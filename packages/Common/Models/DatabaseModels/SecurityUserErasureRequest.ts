@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,7 +15,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { SecurityUserErasureRequestStatus } from "../../Types/SecurityEvent/SecurityUserErasure";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A REQUEST TO ERASE ONE PERSON FROM SECURITY EVENTS' USER VAULT (#10908),
@@ -142,12 +139,7 @@ const WORKER_COLUMNS: Array<string> = [
  * The worker's queue: open requests across every project, oldest first.
  * It does not filter on the project, so the status leads.
  */
-@Index(["status", "requestedAt"])
 // The project's list on its page, and the tokens the vault refuses in it.
-@Index(["projectId", "requestedAt"])
-@Entity({
-  name: "SecurityUserErasureRequest",
-})
 export default class SecurityUserErasureRequest extends BaseModel {
   @ColumnAccessControl({
     create: CREATE_PERMISSIONS,
@@ -161,18 +153,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     title: "Project",
     description: "Relation to the project this erasure request belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -186,11 +166,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this erasure request belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -212,10 +187,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     title: "User to Erase",
     description:
       "The person's user ID, email address or token, as your logs hold it. Write-only: kept encrypted, never returned, and wiped once the request is over.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public userToErase?: string = undefined;
 
@@ -245,10 +216,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     description:
       "Who the erasure worker found the person named as, with the token in each one's place. Write-only: kept encrypted, never returned, and wiped once the request is over.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public namesToErase?: string = undefined;
 
   /*
@@ -275,10 +242,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     description:
       "How far the erasure worker has got, so a long erasure goes on where its last run stopped. Written by the worker; never returned.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public progress?: JSONObject = undefined;
 
   /*
@@ -298,10 +261,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     description:
       'The tokens your Hash scrub rules make of the person, such as "[HASHED:5e29db14e508e09a]": what your logs and traces hold in their place. The user vault never names them again.',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-  })
   public tokens?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -316,11 +275,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     title: "Reference",
     description:
       "Your own reference for the request, such as its ticket number. Never the person's name or email address.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public reference?: string = undefined;
 
@@ -347,12 +301,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
       "Pending, InProgress, Completed or Failed. Written by the erasure worker; a request is always created Pending, whatever the client sends.",
     defaultValue: SecurityUserErasureRequestStatus.Pending,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityUserErasureRequestStatus.Pending,
-  })
   public status?: SecurityUserErasureRequestStatus = undefined;
 
   @ColumnAccessControl({
@@ -367,17 +315,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     title: "Requested by User",
     description: "Relation to the user who filed this erasure request.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "requestedByUserId" })
   public requestedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -393,11 +330,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Requested by User ID",
     description: "ID of the user who filed this erasure request.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public requestedByUserId?: ObjectID = undefined;
 
@@ -420,10 +352,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     description:
       "When the request was filed: from then on the user vault never names the person. Also the worker's queue order.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public requestedAt?: Date = undefined;
 
   /*
@@ -444,10 +372,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     description:
       "When the erasure was over: checked done, or given up on. Empty while it is open.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public completedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -465,12 +389,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
       "How many runs of the erasure have failed. It is retried until this reaches the retry cap; only then is it marked Failed and the Project Owners told.",
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
-  })
   public attempts?: number = undefined;
 
   @ColumnAccessControl({
@@ -485,11 +403,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     title: "Failure Reason",
     description:
       "Why the last run of the erasure failed, if one did. Shown to the requester rather than only logged.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public failureReason?: string = undefined;
 
@@ -514,12 +427,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
       "How many of the user vault's entries named the person and were deleted. 0 when the vault did not know them.",
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
-  })
   public vaultEntriesDeleted?: number = undefined;
 
   @ColumnAccessControl({
@@ -536,12 +443,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     description:
       "How many security events named the person, through the user vault or in a Detection Finding a rule wrote about them, and now show the token instead.",
     defaultValue: 0,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
   })
   public eventsUnnamed?: number = undefined;
 
@@ -560,12 +461,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
       "How many cases named the person in their title, entities or detections, and now show the token instead.",
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
-  })
   public casesUnnamed?: number = undefined;
 
   @ColumnAccessControl({
@@ -582,12 +477,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     description:
       "How many proposals waiting for approval to act on the person were withdrawn: OneUptime AI's actions and playbook runs.",
     defaultValue: 0,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
   })
   public proposalsWithdrawn?: number = undefined;
 
@@ -606,11 +495,6 @@ export default class SecurityUserErasureRequest extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

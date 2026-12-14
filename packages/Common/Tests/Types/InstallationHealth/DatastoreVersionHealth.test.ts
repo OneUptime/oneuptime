@@ -15,7 +15,7 @@ import DatastoreVersionHealthUtil, {
   InstallationHealthDatastoreVersions,
 } from "../../../Types/InstallationHealth/DatastoreVersionHealth";
 import { Datastore } from "../../../Types/Datastore/SupportedVersions";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { describe, expect, jest, test } from "@jest/globals";

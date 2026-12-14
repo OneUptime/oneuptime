@@ -42,6 +42,7 @@ const SCANNED_ROOTS: Array<string> = [
   "packages/App/Tests",
   "packages/E2E",
   "Tests/Ops",
+  "rust/crates",
 ];
 
 // The folders whose *Guard* tests are about what a person sees, unless listed below.
@@ -124,7 +125,8 @@ export const MARKER_PATTERN: RegExp =
 // Something that reads like a UX rule line, written any way.
 const MARKER_LIKE_PATTERN: RegExp = /UX rule\s*:/i;
 
-const TEST_FILE_PATTERN: RegExp = /\.(test|spec)\.(ts|tsx|js)$/;
+const TEST_FILE_PATTERN: RegExp =
+  /(?:\.(test|spec)\.(ts|tsx|js)|\/tests\/[^/]+\.rs)$/;
 
 // A Markdown link: [words](target). The words may run over a line break.
 const LINK_PATTERN: RegExp = /\[[^\]]*\]\(([^)\s]+)\)/g;
@@ -485,6 +487,7 @@ function walkTests(root: string, found: Array<string>): void {
       entry.name === "node_modules" ||
       entry.name === "dist" ||
       entry.name === "build" ||
+      entry.name === "target" ||
       entry.name.startsWith(".")
     ) {
       continue;

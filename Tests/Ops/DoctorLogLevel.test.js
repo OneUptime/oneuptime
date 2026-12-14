@@ -38,8 +38,8 @@ const TEMPLATE = fs.readFileSync(
   path.join(REPO_ROOT, "config.example.env"),
   "utf8",
 );
-const CONFIG_LOG_LEVEL_SOURCE = fs.readFileSync(
-  path.join(REPO_ROOT, "packages/Common/Server/Types/ConfigLogLevel.ts"),
+const RUNTIME_LOG_LEVEL_SOURCE = fs.readFileSync(
+  path.join(REPO_ROOT, "rust/crates/ou-runtime/src/lib.rs"),
   "utf8",
 );
 const BASE_SERVICES = [
@@ -87,8 +87,8 @@ describe("LOG_LEVEL, read as the server reads it", () => {
   });
 
   test("the levels are the server's, in its order", () => {
-    expect(CONFIG_LOG_LEVEL_SOURCE).toContain(
-      "export const CONFIG_LOG_LEVELS: ReadonlyArray<ConfigLogLevel> = [\n  ConfigLogLevel.DEBUG,\n  ConfigLogLevel.INFO,\n  ConfigLogLevel.WARN,\n  ConfigLogLevel.ERROR,\n  ConfigLogLevel.OFF,\n];",
+    expect(RUNTIME_LOG_LEVEL_SOURCE).toContain(
+      'const LOG_LEVELS: &str = "DEBUG, INFO, WARN, ERROR, OFF";',
     );
     expect(LOG_LEVELS).toEqual(["DEBUG", "INFO", "WARN", "ERROR", "OFF"]);
   });

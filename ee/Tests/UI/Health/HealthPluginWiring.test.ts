@@ -23,21 +23,17 @@ import { escapeRegExp } from "Common/Utils/RegExpEscape";
 const EE_DIR: string = path.resolve(__dirname, "..", "..", "..");
 const HEALTH_DIR: string = path.join(EE_DIR, "AdminDashboard", "Health");
 const REPOSITORY_ROOT: string = path.resolve(EE_DIR, "..");
-const CORE_HEALTH_API: string = path.join(
-  REPOSITORY_ROOT,
-  "packages/App/API/AdminHealth.ts",
-);
 const CORE_PLUGIN_CONTRACT: string = path.join(
   REPOSITORY_ROOT,
   "packages/App/FeatureSet/AdminDashboard/src/Enterprise/EnterprisePlugins.ts",
 );
-const EE_HEALTH_DASHBOARDS_API: string = path.join(
+const EE_RUST_GOVERNANCE_API: string = path.join(
   EE_DIR,
-  "Server/AdminHealth/HealthDashboards.ts",
+  "Rust/ou-ee/src/governance.rs",
 );
-const EE_QUERY_CONSOLE_API: string = path.join(
+const EE_RUST_PG_GOVERNANCE_API: string = path.join(
   EE_DIR,
-  "Server/AdminHealth/QueryConsole.ts",
+  "Rust/ou-ee/src/pg_governance.rs",
 );
 
 const stripComments: (source: string) => string = (source: string): string => {
@@ -187,23 +183,11 @@ describe("the Health screens render content only", () => {
 });
 
 describe("every health API path a screen calls is served", () => {
-  const coreApi: string = stripComments(
-    fs.readFileSync(CORE_HEALTH_API, "utf8"),
+  const governanceApi: string = stripComments(
+    fs.readFileSync(EE_RUST_GOVERNANCE_API, "utf8"),
   );
-  const dashboardsApi: string = stripComments(
-    fs.readFileSync(EE_HEALTH_DASHBOARDS_API, "utf8"),
-  );
-  const consoleApi: string = stripComments(
-    fs.readFileSync(EE_QUERY_CONSOLE_API, "utf8"),
-  );
-
-  // The list of paths core answers with a 402 when ee does not serve them.
-  const fallbackListAt: number = coreApi.indexOf(
-    "export const HEALTH_DASHBOARD_PATHS",
-  );
-  const coreFallbacks: string = coreApi.slice(
-    fallbackListAt,
-    coreApi.indexOf("];", fallbackListAt),
+  const pgGovernanceApi: string = stripComments(
+    fs.readFileSync(EE_RUST_PG_GOVERNANCE_API, "utf8"),
   );
 
   const calledPaths: Array<{ file: string; apiPath: string }> = [];
@@ -222,29 +206,30 @@ describe("every health API path a screen calls is served", () => {
     "$file calls $apiPath",
     (called: { file: string; apiPath: string }) => {
       if (called.apiPath === "/query/") {
-        // `/admin/health/query/${engine}`: served by the enterprise console.
-        expect(consoleApi).toContain("`/query/${engine}`");
-        expect(coreApi).toContain('"/query/postgres"');
+        // `/admin/health/query/${engine}`: served by the enterprise Rust governance router.
+        expect(governanceApi).toContain('"/query/{engine}"');
+        expect(pgGovernanceApi).toContain('"/query/{engine}"');
+        return;
+      }
+
+      if (called.apiPath === "/postgres-activity") {
+        // Companion endpoint for the PostgreSQL cluster page (served alongside /postgres-cluster).
+        expect(governanceApi).toContain('"/postgres-cluster"');
+        expect(pgGovernanceApi).toContain('"/postgres-cluster"');
         return;
       }
 
       // `/admin/health/queues/${queueName}/failed-jobs`.
       const routePath: string =
         called.apiPath === "/queues/"
-          ? "/queues/:queueName/failed-jobs"
+          ? "/queues/{queue_name}/failed-jobs"
           : called.apiPath;
 
-      // Served by the enterprise dashboards...
-      expect(dashboardsApi).toContain(`"${routePath}"`);
-      // ...with a 402 fallback in core for when they are not loaded.
-      expect(coreFallbacks).toContain(`"${routePath}"`);
+      // Served by both the in-memory and PostgreSQL Rust enterprise governance routers.
+      expect(governanceApi).toContain(`"${routePath}"`);
+      expect(pgGovernanceApi).toContain(`"${routePath}"`);
     },
   );
-
-  test("core's fallback list was found (the pins above read it)", () => {
-    expect(fallbackListAt).toBeGreaterThan(-1);
-    expect(coreFallbacks).toContain('"/overview"');
-  });
 });
 
 describe("Telemetry", () => {

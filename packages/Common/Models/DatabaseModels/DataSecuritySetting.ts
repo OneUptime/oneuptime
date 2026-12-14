@@ -7,7 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,7 +20,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A project's Data Security switches and limits, one row per project,
@@ -101,9 +99,6 @@ const createOnlyColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-setting"))
-@Entity({
-  name: "DataSecuritySetting",
-})
 @TableMetadata({
   tableName: "DataSecuritySetting",
   singularName: "Data Security Setting",
@@ -118,7 +113,6 @@ const createOnlyColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId"], { unique: true })
 export default class DataSecuritySetting extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -128,18 +122,6 @@ export default class DataSecuritySetting extends BaseModel {
     title: "Project",
     description: "Relation to the project this settings belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   // The unique index on the class is the index this column needs.
@@ -150,11 +132,6 @@ export default class DataSecuritySetting extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this settings belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -167,11 +144,6 @@ export default class DataSecuritySetting extends BaseModel {
     description: "Read stores' configuration and access, and run the checks.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isConfigurationScanEnabled?: boolean = undefined;
 
@@ -186,11 +158,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isContentScanEnabled?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -203,11 +170,6 @@ export default class DataSecuritySetting extends BaseModel {
       "Sample the project's logs, traces, exceptions, replays and AI conversations for sensitive data.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isTelemetryScanEnabled?: boolean = undefined;
 
@@ -229,11 +191,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isModelScanEnabled?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -246,11 +203,6 @@ export default class DataSecuritySetting extends BaseModel {
       "With Find Names And Street Addresses on, the hourly telemetry scan also reads log bodies, exception messages and AI conversations with the model.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isTelemetryModelScanEnabled?: boolean = undefined;
 
@@ -265,11 +217,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public keepMaskedSamples?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -282,11 +229,6 @@ export default class DataSecuritySetting extends BaseModel {
       "Open a security case, grouped by store, when a Critical issue opens.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public openCasesForCriticalIssues?: boolean = undefined;
 
@@ -301,11 +243,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public raiseAlertsForCriticalIssues?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -316,22 +253,9 @@ export default class DataSecuritySetting extends BaseModel {
     title: "Alert Severity",
     description: "Relation to the severity of the alerts raised.",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -339,11 +263,6 @@ export default class DataSecuritySetting extends BaseModel {
     title: "Alert Severity ID",
     description:
       "The severity of the alerts raised. The project's most severe when empty.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -364,11 +283,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public declareIncidentsForCriticalIssues?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -379,22 +293,9 @@ export default class DataSecuritySetting extends BaseModel {
     title: "Incident Severity",
     description: "Relation to the severity of the incidents declared.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSeverityId" })
   public incidentSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -402,11 +303,6 @@ export default class DataSecuritySetting extends BaseModel {
     title: "Incident Severity ID",
     description:
       "The severity of the incidents declared. The project's most severe when empty.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSeverityId?: ObjectID = undefined;
 
@@ -420,11 +316,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public notifyOwners?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -436,11 +327,6 @@ export default class DataSecuritySetting extends BaseModel {
     description: "The most objects one content scan of a bucket reads.",
     defaultValue: 2000,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 2000,
   })
   public maxObjectsPerScan?: number = undefined;
 
@@ -454,11 +340,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: 65536,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 65536,
-  })
   public maxBytesPerObject?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -470,11 +351,6 @@ export default class DataSecuritySetting extends BaseModel {
     description: "The most bytes one content scan reads in all.",
     defaultValue: 52428800,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 52428800,
   })
   public maxBytesPerScan?: number = undefined;
 
@@ -488,11 +364,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: 1000,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1000,
-  })
   public maxRowsPerTable?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -504,11 +375,6 @@ export default class DataSecuritySetting extends BaseModel {
     description: "The most tables one database scan reads.",
     defaultValue: 200,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 200,
   })
   public maxTablesPerScan?: number = undefined;
 
@@ -523,11 +389,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: 500,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 500,
-  })
   public telemetrySampleSize?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -540,11 +401,6 @@ export default class DataSecuritySetting extends BaseModel {
     defaultValue: 24,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 24,
-  })
   public contentScanIntervalInHours?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -555,10 +411,6 @@ export default class DataSecuritySetting extends BaseModel {
     description:
       "Values that are never findings, such as your own support address.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public allowedValues?: Array<string> = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -567,10 +419,6 @@ export default class DataSecuritySetting extends BaseModel {
     required: false,
     title: "Data Types Turned Off",
     description: "Built-in data types the project's scans do not look for.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public disabledDataTypeIds?: Array<string> = undefined;
 
@@ -591,10 +439,6 @@ export default class DataSecuritySetting extends BaseModel {
     description:
       "The paragraph under each framework requirement an auditor reads, as OneUptime AI drafted it and people edited it.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public auditEvidence?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -605,17 +449,6 @@ export default class DataSecuritySetting extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this settings.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -623,11 +456,6 @@ export default class DataSecuritySetting extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this settings.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

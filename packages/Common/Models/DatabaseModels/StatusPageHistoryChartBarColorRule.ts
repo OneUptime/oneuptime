@@ -9,10 +9,7 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -23,7 +20,6 @@ import ListOrderColumn from "../../Types/Database/ListOrderColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("statusPage")
@@ -81,9 +77,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     "Modify the colors of the history chart bars on Status Page",
 })
 @OwnedThrough("statusPageId", StatusPage)
-@Entity({
-  name: "StatusPageHistoryChartBarColorRule",
-})
 export default class StatusPageHistoryChartBarColorRule extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -113,18 +106,6 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -148,18 +129,12 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -192,18 +167,6 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     description:
       "Relation to Status Page Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -227,17 +190,11 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Status Page ID",
     description: "ID of your Status Page resource where this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -276,15 +233,6 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     title: "Uptime Percent Greater than or equal to",
     description:
       "Uptime percent, from 0 to 100, that a day must reach for this rule to color its bar (99.65 for example)",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    /*
-     * Postgres hands a decimal back as text; without this the API answered
-     * "100" for a number, and Terraform read it as null (#4719).
-     */
-    transformer: getDecimalDatabaseTransformer(),
   })
   public uptimePercentGreaterThanOrEqualTo?: number = undefined;
 
@@ -325,13 +273,6 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     description:
       "Color of the bar chart when this rule matches (#32a852 for example)",
   })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    unique: false,
-    nullable: false,
-    transformer: Color.getDatabaseTransformer(),
-  })
   public barColor?: Color = undefined;
 
   @ColumnAccessControl({
@@ -363,17 +304,6 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -402,11 +332,6 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -445,9 +370,6 @@ export default class StatusPageHistoryChartBarColorRule extends BaseModel {
     title: "Order",
     description:
       "Where this rule sits in the list. Rules are evaluated from the top of the list down, lowest number first. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
-  })
-  @Column({
-    type: ColumnType.Number,
   })
   public order?: number = undefined;
 }

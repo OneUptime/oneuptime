@@ -6,7 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,7 +17,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @CanAccessIfCanReadOn("alertEpisode")
 @EnableDocumentation()
@@ -73,10 +71,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.User,
   tableDescription: "Add users as owners to your alert episodes.",
 })
-@Entity({
-  name: "AlertEpisodeOwnerUser",
-})
-@Index(["alertEpisodeId", "userId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["alertEpisodeId", "userId", "projectId"],
   "This user is already an owner of this alert episode.",
@@ -110,18 +104,6 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -145,18 +127,12 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -188,18 +164,6 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     title: "User",
     description: "User that is the owner of this episode",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -223,18 +187,12 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of the user who owns the alert episode",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -267,18 +225,6 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     description:
       "Relation to Alert Episode Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return AlertEpisode;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertEpisodeId" })
   public alertEpisode?: AlertEpisode = undefined;
 
   @ColumnAccessControl({
@@ -308,11 +254,6 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Alert Episode ID",
     description: "ID of the alert episode the user owns",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertEpisodeId?: ObjectID = undefined;
 
@@ -345,17 +286,6 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -385,11 +315,6 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -413,7 +338,6 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     required: true,
@@ -421,11 +345,6 @@ export default class AlertEpisodeOwnerUser extends BaseModel {
     title: "Are Owners Notified",
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 }

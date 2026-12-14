@@ -115,7 +115,7 @@ describe("every actions/setup-go step in .github/", () => {
   const rootGoSum = tracked("go.sum");
 
   test("finds setup-go steps across workflows and composite actions", () => {
-    expect(setupGoSteps.length).toBeGreaterThanOrEqual(6);
+    expect(setupGoSteps.length).toBeGreaterThanOrEqual(2);
     expect(rootGoSum).toBe(false);
   });
 

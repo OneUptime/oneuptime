@@ -11,4 +11,4 @@ paths:
   - packages/App
 
 paths-ignore:
-  - packages/Common/Server/Static/Vendor
+  - packages/Common/Static/Vendor

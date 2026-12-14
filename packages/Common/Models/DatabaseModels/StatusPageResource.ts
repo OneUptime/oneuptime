@@ -11,8 +11,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -23,7 +21,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
 
 @EnableDocumentation()
@@ -79,9 +76,6 @@ import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
   icon: IconProp.AltGlobe,
   tableDescription: "Add resources like monitors to your status page",
 })
-@Entity({
-  name: "StatusPageResource",
-})
 export default class StatusPageResource extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -111,18 +105,6 @@ export default class StatusPageResource extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,7 +128,6 @@ export default class StatusPageResource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -154,11 +135,6 @@ export default class StatusPageResource extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -191,18 +167,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "Relation to Status Page Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -226,18 +190,12 @@ export default class StatusPageResource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Status Page ID",
     description: "ID of your Status Page resource where this object belongs",
     example: "f6a7b8c9-d0e1-2345-6789-abcdef012345",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -277,18 +235,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "The monitor this resource shows. A resource shows one monitor or one monitor group: send this or monitorGroup, never both and never neither.",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -319,7 +265,6 @@ export default class StatusPageResource extends BaseModel {
       Permission.EditStatusPageResource,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -327,11 +272,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "ID of the monitor this resource shows. A resource shows one monitor or one monitor group: send monitorId or monitorGroupId, never both and never neither.",
     example: "a7b8c9d0-e1f2-3456-789a-bcdef0123456",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -371,18 +311,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "The monitor group this resource shows, as one row. A resource shows one monitor or one monitor group: send this or monitor, never both and never neither.",
   })
-  @ManyToOne(
-    () => {
-      return MonitorGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorGroupId" })
   public monitorGroup?: MonitorGroup = undefined;
 
   @ColumnAccessControl({
@@ -413,7 +341,6 @@ export default class StatusPageResource extends BaseModel {
       Permission.EditStatusPageResource,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -421,11 +348,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "ID of the monitor group this resource shows, as one row. A resource shows one monitor or one monitor group: send monitorGroupId or monitorId, never both and never neither.",
     example: "b8c9d0e1-f2a3-4567-89ab-cdef01234567",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorGroupId?: ObjectID = undefined;
 
@@ -465,18 +387,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "Does this monitor belong to a status page group? If so - which one is it?",
   })
-  @ManyToOne(
-    () => {
-      return StatusPageGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageGroupId" })
   public statusPageGroup?: StatusPageGroup = undefined;
 
   @ColumnAccessControl({
@@ -507,18 +417,12 @@ export default class StatusPageResource extends BaseModel {
       Permission.EditStatusPageResource,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Group ID",
     description: "Does this monitor belong to a status page group?",
     example: "c9d0e1f2-a3b4-5678-9abc-def012345678",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageGroupId?: ObjectID = undefined;
 
@@ -550,18 +454,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "Rule that added this resource to the status page, if it was added by a rule instead of by hand",
   })
-  @ManyToOne(
-    () => {
-      return StatusPageMonitorRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageMonitorRuleId" })
   public statusPageMonitorRule?: StatusPageMonitorRule = undefined;
 
   @ColumnAccessControl({
@@ -578,7 +470,6 @@ export default class StatusPageResource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -586,11 +477,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "ID of the rule that added this resource, if it was added by a rule instead of by hand",
     example: "d0e1f2a3-b4c5-4678-9abc-def012345678",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageMonitorRuleId?: ObjectID = undefined;
 
@@ -623,18 +509,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "Monitor group rule that added this resource to the status page, if it was added by a rule instead of by hand",
   })
-  @ManyToOne(
-    () => {
-      return StatusPageMonitorGroupRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageMonitorGroupRuleId" })
   public statusPageMonitorGroupRule?: StatusPageMonitorGroupRule = undefined;
 
   @ColumnAccessControl({
@@ -651,7 +525,6 @@ export default class StatusPageResource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -659,11 +532,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "ID of the monitor group rule that added this resource, if it was added by a rule instead of by hand",
     example: "e1f2a3b4-c5d6-4789-abcd-ef0123456789",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageMonitorGroupRuleId?: ObjectID = undefined;
 
@@ -701,11 +569,6 @@ export default class StatusPageResource extends BaseModel {
     title: "Display Name",
     description: "Display name of the monitor on the Status Page",
     example: "API Server",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public displayName?: string = undefined;
 
@@ -745,10 +608,6 @@ export default class StatusPageResource extends BaseModel {
       "Display description of the monitor on the Status Page. This is in markdown format.",
     example: "Main API server handling all REST requests",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
-  })
   public displayDescription?: string = undefined;
 
   @ColumnAccessControl({
@@ -784,11 +643,6 @@ export default class StatusPageResource extends BaseModel {
     type: TableColumnType.LongText,
     title: "Display Tooltip",
     description: "Tooltip of the monitor on the Status Page",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public displayTooltip?: string = undefined;
 
@@ -827,10 +681,6 @@ export default class StatusPageResource extends BaseModel {
     description: "Show current status like offline, operational or degraded.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public showCurrentStatus?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -867,10 +717,6 @@ export default class StatusPageResource extends BaseModel {
     title: "Show Uptime Percent",
     description: "Show uptime percent of this monitor for the last 90 days",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public showUptimePercent?: boolean = undefined;
 
@@ -910,10 +756,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "Precision of uptime percent of this monitor for the last 90 days",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-  })
   public uptimePercentPrecision?: UptimePrecision = undefined;
 
   @ColumnAccessControl({
@@ -951,10 +793,6 @@ export default class StatusPageResource extends BaseModel {
     description: "Show a 90 day uptime history of this monitor",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public showStatusHistoryChart?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -986,17 +824,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1026,11 +853,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "d0e1f2a3-b4c5-6789-abcd-ef0123456789",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -1068,9 +890,6 @@ export default class StatusPageResource extends BaseModel {
     title: "Order",
     description:
       "This resource's place in its group, or among the page's resources in no group, lowest first. Resources that share a place are shown in the order of their IDs. Setting it places this resource and moves no other, so a configuration that numbers every resource of a group ends up exactly as written. Left out when you create a resource, it goes after the last resource of its group.",
-  })
-  @Column({
-    type: ColumnType.Number,
   })
   public order?: number = undefined;
 
@@ -1110,11 +929,6 @@ export default class StatusPageResource extends BaseModel {
       "Row this resource belongs to when its status page group is rendered as a grid. Should match one of the row axis values defined on the group.",
     example: "API",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public rowAxisValue?: string = undefined;
 
   @ColumnAccessControl({
@@ -1152,11 +966,6 @@ export default class StatusPageResource extends BaseModel {
     description:
       "Column this resource belongs to when its status page group is rendered as a grid. Should match one of the column axis values defined on the group.",
     example: "US-East",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public columnAxisValue?: string = undefined;
 }

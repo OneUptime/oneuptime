@@ -90,7 +90,7 @@
       })();
    </script>
 
-   <%- include('../../../../../Common/Server/Views/Partials/InterFontPreload') -%>
+   <%- include('../../../../../Common/Views/Partials/InterFontPreload') -%>
    <link rel="preload" href="/reference/fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin>
 
    <link rel="stylesheet" href="/oneuptime-assets/highlight/styles/github-dark.min.css">
@@ -169,7 +169,7 @@
       tag but Google's waiting for consent, and the answer given on the
       marketing site's banner is the answer here.
    -%>
-   <%- include('../../../../../Common/Server/Views/Partials/AnalyticsConsent', {
+   <%- include('../../../../../Common/Views/Partials/AnalyticsConsent', {
       enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false
    }) -%>
 

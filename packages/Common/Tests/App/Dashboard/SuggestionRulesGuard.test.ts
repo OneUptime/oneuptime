@@ -164,7 +164,6 @@ describe("the suggestion helpers", () => {
 describe("the trace performance fix's rule", () => {
   test("its thresholds are written once, in its helper", () => {
     const definers: Array<string> = [
-      ...sourceFiles(path.join(COMMON, "Server")),
       ...sourceFiles(path.join(COMMON, "Utils")),
       ...sourceFiles(path.join(COMMON, "UI")),
       ...DASHBOARD_FILES,
@@ -179,12 +178,8 @@ describe("the trace performance fix's rule", () => {
     ]);
   });
 
-  test("the server's create and suggestion paths, insight fix routing and the trace page all use it", () => {
+  test("the trace page uses it", () => {
     const users: Record<string, string> = {
-      "Common/Server/Utils/AI/SRE/FixPerformanceTaskTrigger.ts":
-        "getFindingsWorthFixing",
-      "Common/Server/Utils/AI/SRE/Insights/FixRouting.ts":
-        "getFindingsWorthFixing",
       "App/FeatureSet/Dashboard/src/Components/Traces/TraceExplorer.tsx":
         "parseTracePerformanceFixSuggestion",
     };
@@ -359,35 +354,5 @@ describe("every Dashboard AI action asks the AI rule", () => {
         "App/FeatureSet/Dashboard/src/Utils/UseAiOffered.ts",
       ].sort(),
     );
-  });
-});
-
-describe("every server path that creates an AI code-fix task refuses with AI off", () => {
-  test.each([
-    "Common/Server/Utils/AI/SRE/FixPerformanceTaskTrigger.ts",
-    "Common/Server/Utils/AI/SRE/TelemetryImprovementTaskTrigger.ts",
-    "Common/Server/Services/TelemetryExceptionService.ts",
-    "Common/Server/Utils/AI/SRE/ProfileFixTaskTrigger.ts",
-  ])("%s asserts the project's AI switch", (file: string) => {
-    expect(read(path.join(PACKAGES, file))).toContain(
-      "AIService.assertProjectAIEnabled(",
-    );
-  });
-
-  test("the suggestion routes answer with the same triggers' rules", () => {
-    const api: string = read(
-      path.join(COMMON, "Server/API/AIInvestigationAPI.ts"),
-    );
-
-    expect(api).toContain('"/ai-investigation/performance-fix-suggestion"');
-    expect(api).toContain("FixPerformanceTaskTrigger.getSuggestionForTrace(");
-    expect(api).toContain(
-      '"/ai-investigation/telemetry-improvement-suggestion"',
-    );
-    expect(api).toContain("TelemetryImprovementTaskTrigger.getSuggestion(");
-    expect(api).toContain('"/ai-investigation/profile-fix-suggestion"');
-    expect(api).toContain("ProfileFixTaskTrigger.getSuggestion(");
-    expect(api).toContain('"/ai-investigation/create-profile-fix-task"');
-    expect(api).toContain("ProfileFixTaskTrigger.createFixTask(");
   });
 });

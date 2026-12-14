@@ -7,8 +7,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,7 +23,6 @@ import {
 } from "../../Types/PacketCapture/PacketCaptureLimits";
 import PacketCaptureStatus from "../../Types/PacketCapture/PacketCaptureStatus";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who may see that captures were run - when, on which probe and interface,
@@ -111,10 +108,10 @@ const DELETE_PERMISSIONS: Array<Permission> = [
   update: false,
   delete: true,
 })
-// The probe's claim: this probe's Pending captures, oldest first.
-@Index(["probeId", "status", "createdAt"])
-// A probe's or a device's captures, newest first.
-@Index(["projectId", "createdAt"])
+/*
+ * The probe's claim: this probe's Pending captures, oldest first.
+ * A probe's or a device's captures, newest first.
+ */
 @TableMetadata({
   tableName: "PacketCapture",
   singularName: "Packet Capture",
@@ -122,9 +119,6 @@ const DELETE_PERMISSIONS: Array<Permission> = [
   icon: IconProp.Signal,
   tableDescription:
     "A packet capture run on one of the project's probes, and the pcap file it produced. Captures and their files are deleted 7 days after they start.",
-})
-@Entity({
-  name: "PacketCapture",
 })
 export default class PacketCapture extends BaseModel {
   @ColumnAccessControl({
@@ -139,18 +133,6 @@ export default class PacketCapture extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -164,11 +146,6 @@ export default class PacketCapture extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -189,18 +166,6 @@ export default class PacketCapture extends BaseModel {
    * after its probe is deleted, and retention removes it on schedule. One
    * still waiting for that probe is failed by the stale-capture sweep.
    */
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "probeId" })
   public probe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -215,11 +180,6 @@ export default class PacketCapture extends BaseModel {
     title: "Probe ID",
     description:
       "ID of the probe that runs the capture: one of the project's own probes, with packet capture turned on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public probeId?: ObjectID = undefined;
 
@@ -236,18 +196,6 @@ export default class PacketCapture extends BaseModel {
     description:
       "The network device the capture was started from, if it was started from a device's page.",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDevice;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "networkDeviceId" })
   public networkDevice?: NetworkDevice = undefined;
 
   @ColumnAccessControl({
@@ -255,7 +203,6 @@ export default class PacketCapture extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -263,11 +210,6 @@ export default class PacketCapture extends BaseModel {
     title: "Network Device ID",
     description:
       "ID of the network device the capture was started from, if it was started from a device's page.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public networkDeviceId?: ObjectID = undefined;
 
@@ -291,11 +233,6 @@ export default class PacketCapture extends BaseModel {
       "The interface and the filter of the capture, written by OneUptime: eth0: host 10.0.0.5.",
     example: "eth0: host 10.0.0.5",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -312,11 +249,6 @@ export default class PacketCapture extends BaseModel {
       'The network interface the probe captures on, as the probe reported it: "eth0", or "any" for every interface at once.',
     example: "eth0",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public interfaceName?: string = undefined;
 
   @ColumnAccessControl({
@@ -331,11 +263,6 @@ export default class PacketCapture extends BaseModel {
     description:
       "A BPF filter expression - the capture-filter language of tcpdump and Wireshark - that decides which packets are kept: host 10.0.0.5 and tcp port 443. Empty keeps every packet.",
     example: "host 10.0.0.5 and tcp port 443",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public bpfFilter?: string = undefined;
 
@@ -354,11 +281,6 @@ export default class PacketCapture extends BaseModel {
     defaultValue: PACKET_CAPTURE_DEFAULT_DURATION_IN_SECONDS,
     example: PACKET_CAPTURE_DEFAULT_DURATION_IN_SECONDS,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: PACKET_CAPTURE_DEFAULT_DURATION_IN_SECONDS,
-  })
   public maxDurationInSeconds?: number = undefined;
 
   @ColumnAccessControl({
@@ -375,11 +297,6 @@ export default class PacketCapture extends BaseModel {
       "The capture stops after this many packets: from 1 to 1,000,000.",
     defaultValue: PACKET_CAPTURE_DEFAULT_MAX_PACKETS,
     example: PACKET_CAPTURE_DEFAULT_MAX_PACKETS,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: PACKET_CAPTURE_DEFAULT_MAX_PACKETS,
   })
   public maxPackets?: number = undefined;
 
@@ -398,11 +315,6 @@ export default class PacketCapture extends BaseModel {
     defaultValue: PACKET_CAPTURE_DEFAULT_FILE_SIZE_IN_MB,
     example: PACKET_CAPTURE_DEFAULT_FILE_SIZE_IN_MB,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: PACKET_CAPTURE_DEFAULT_FILE_SIZE_IN_MB,
-  })
   public maxFileSizeInMB?: number = undefined;
 
   // Computed: the server starts every capture Pending.
@@ -411,7 +323,6 @@ export default class PacketCapture extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     isDefaultValueColumn: true,
     required: true,
@@ -424,12 +335,6 @@ export default class PacketCapture extends BaseModel {
       'Where the capture is: "Pending" (waiting for the probe), "Running" (the probe is capturing), "Completed" (the file is ready) or "Failed" (see Status Message). Managed by OneUptime and the probe.',
     defaultValue: PacketCaptureStatus.Pending,
     example: PacketCaptureStatus.Pending,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: PacketCaptureStatus.Pending,
   })
   public status?: PacketCaptureStatus = undefined;
 
@@ -444,11 +349,6 @@ export default class PacketCapture extends BaseModel {
     title: "Status Message",
     description:
       "Why a capture failed - the interface is gone, the probe may not capture, the filter did not compile - or what the capture tool said when it stopped by itself. Managed by OneUptime and the probe.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public statusMessage?: string = undefined;
 
@@ -465,11 +365,6 @@ export default class PacketCapture extends BaseModel {
       'Why a completed capture stopped: "DurationReached", "PacketLimitReached", "FileSizeLimitReached", "StoppedFromDashboard" or "CaptureToolStopped". Managed by the probe.',
     example: "DurationReached",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public endReason?: string = undefined;
 
   @ColumnAccessControl({
@@ -483,10 +378,6 @@ export default class PacketCapture extends BaseModel {
     title: "Started At",
     description: "When the probe started capturing. Managed by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -499,10 +390,6 @@ export default class PacketCapture extends BaseModel {
     type: TableColumnType.Date,
     title: "Completed At",
     description: "When the capture completed or failed. Managed by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public completedAt?: Date = undefined;
 
@@ -518,10 +405,6 @@ export default class PacketCapture extends BaseModel {
     description:
       "When someone pressed Stop on the running capture. The probe stops at its next check, within about ten seconds, and uploads what it captured. Managed by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public stopRequestedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -536,10 +419,6 @@ export default class PacketCapture extends BaseModel {
     description:
       "How many packets the file holds, counted by OneUptime from the file. Managed by OneUptime.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public packetCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -552,10 +431,6 @@ export default class PacketCapture extends BaseModel {
     type: TableColumnType.Number,
     title: "File Size",
     description: "The size of the pcap file in bytes. Managed by OneUptime.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public fileSizeInBytes?: number = undefined;
 
@@ -579,18 +454,6 @@ export default class PacketCapture extends BaseModel {
       "The pcap file the capture produced. Downloaded through the packet capture's download route only.",
     hideColumnInDocumentation: true,
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "fileId" })
   public file?: File = undefined;
 
   @ColumnAccessControl({
@@ -605,11 +468,6 @@ export default class PacketCapture extends BaseModel {
     description:
       "ID of the pcap file the capture produced. Managed by OneUptime.",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public fileId?: ObjectID = undefined;
 
@@ -626,17 +484,6 @@ export default class PacketCapture extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -649,11 +496,6 @@ export default class PacketCapture extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

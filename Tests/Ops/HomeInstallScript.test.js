@@ -1275,12 +1275,17 @@ describe("the script", () => {
   test("is the file the website serves at /install.sh", () => {
     expect(
       fs.readFileSync(
-        path.join(REPO_ROOT, "packages", "Home", "Utils", "Config.ts"),
+        path.join(
+          REPO_ROOT,
+          "rust",
+          "bins",
+          "oneuptime-home",
+          "src",
+          "main.rs",
+        ),
         "utf8",
       ),
-    ).toContain(
-      'export const InstallScriptPath: string = "/usr/src/app/Scripts/Install.sh";',
-    );
+    ).toContain('"/usr/src/app/Scripts/Install.sh"');
   });
 });
 
@@ -1867,16 +1872,11 @@ describe("the admin account (#12837)", () => {
 
   test("the settings it writes are the ones the server reads", () => {
     const server = fs.readFileSync(
-      path.join(
-        REPO_ROOT,
-        "packages/Common/Server/Utils/FirstAdmin/FirstAdminFromConfiguration.ts",
-      ),
+      path.join(REPO_ROOT, "rust/crates/ou-config/src/setup.rs"),
       "utf8",
     );
 
-    expect(server).toContain(
-      'export const FIRST_ADMIN_EMAIL_SETTING: string = "ONEUPTIME_FIRST_ADMIN_EMAIL";',
-    );
+    expect(server).toContain('"ONEUPTIME_FIRST_ADMIN_EMAIL"');
     expect(server).toContain('"ONEUPTIME_FIRST_ADMIN_PASSWORD"');
   });
 });

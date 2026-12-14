@@ -8,8 +8,6 @@ import CustomFieldType from "../../Types/CustomField/CustomFieldType";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -65,9 +62,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.TableCells,
   tableDescription: "Manage custom fields for your scheduled event",
 })
-@Entity({
-  name: "ScheduledMaintenanceCustomField",
-})
 export default class ScheduledMaintenanceCustomField extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -94,18 +88,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -126,7 +108,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -134,11 +115,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -171,11 +147,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     title: "Name",
     description: "Any friendly name of this object",
     example: "Maintenance Window",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -211,11 +182,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     example:
       "This field indicates the maintenance window type (Planned, Emergency, Routine)",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -243,11 +209,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     description:
       "What kind of value the field holds, such as Text, Number or Dropdown.",
     example: "Text",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public customFieldType?: CustomFieldType = undefined;
 
@@ -280,10 +241,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     description:
       'Options and optional colors for dropdown fields, in the order they are listed. Plain one-per-line values remain supported. Records store an option as its text: changing an option here keeps the values records already hold. To rename an option and move those values with it, send the renames with the update, in miscDataProps: {"renamedDropdownOptions": [{"from": "Old text", "to": "New text"}]}. "to" must be one of the options.',
     example: "Option 1\nOption 2\nOption 3",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public dropdownOptions?: string = undefined;
 
@@ -318,11 +275,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
       "Related resource this field copies its value from. Empty means values are entered by hand.",
     example: "Monitor",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mapFromResourceType?: CustomFieldMappingSourceResource = undefined;
 
   @ColumnAccessControl({
@@ -355,11 +307,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
       "Name of the custom field on the related resource this field copies its value from.",
     example: "Vendor",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mapFromCustomFieldName?: string = undefined;
 
   @ColumnAccessControl({
@@ -388,17 +335,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -425,11 +361,6 @@ export default class ScheduledMaintenanceCustomField extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a3f2b1c0-d9e8-4f5a-8b7c-6d5e4f3a2b1c",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

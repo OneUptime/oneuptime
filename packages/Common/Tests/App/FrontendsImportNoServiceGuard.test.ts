@@ -116,7 +116,7 @@ describe("the guard's own machinery", () => {
       'import ProjectService from "Common/Server/Services/ProjectService";',
       'export { default } from "../../../../../Common/Server/Services/UserService";',
       // Neither of these is a service.
-      'import GroupBy from "Common/Server/Types/Database/GroupBy";',
+      'import GroupBy from "Common/Types/BaseDatabase/GroupBy";',
       'import { ReadinessStatus } from "Common/Types/OnCallDutyPolicy/OnCallReadiness";',
       // A string or a comment is not an import.
       'const text: string = "Common/Server/Services/TeamService";',

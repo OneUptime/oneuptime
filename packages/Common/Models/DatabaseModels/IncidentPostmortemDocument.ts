@@ -4,7 +4,6 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -12,7 +11,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import Dictionary from "../../Types/Dictionary";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * THE LIVE DOCUMENT AN INCIDENT'S POSTMORTEM IS WRITTEN IN, TOGETHER (#12071).
@@ -48,9 +46,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Entity({
-  name: "IncidentPostmortemDocument",
-})
 @TableMetadata({
   tableName: "IncidentPostmortemDocument",
   singularName: "Postmortem Document",
@@ -60,15 +55,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     "Internal record of the live document an incident's postmortem is written in together: every edit, merged, and what it was last written to the incident as.",
 })
 // One document per incident.
-@Index(["incidentId"], { unique: true })
 /*
  * The documents with edits still to write back to their incident, or an
  * editing session still to close, for the Workers' sweep: the few being
  * edited at any moment, so the index holds only them.
  */
-@Index(["lastEditedAt"], {
-  where: `"isWriteBackPending" = true OR "editingStartedAt" IS NOT NULL`,
-})
 export default class IncidentPostmortemDocument extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -82,18 +73,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     title: "Project",
     description: "The project of the incident whose postmortem this is.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -101,18 +80,12 @@ export default class IncidentPostmortemDocument extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project of the incident whose postmortem this is.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -128,18 +101,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     title: "Incident",
     description: "The incident whose postmortem this document is.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -153,11 +114,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "ID of the incident whose postmortem this document is.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -173,10 +129,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     description:
       "The shared document's Yjs state, as base64: every edit anyone made, merged into one update, but for the edits still in the document's edit log.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: false,
-  })
   public state?: string = undefined;
 
   @ColumnAccessControl({
@@ -190,10 +142,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     title: "Written Markdown",
     description:
       "The Markdown the document was last written to its incident as, or read from it as: a postmortem note that differs was written somewhere else, and is merged into the document.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public writtenMarkdown?: string = undefined;
 
@@ -211,11 +159,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     description:
       "Whether the document has edits not written back to its incident's postmortem note yet.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isWriteBackPending?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -228,10 +171,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     required: false,
     title: "Last Edited At",
     description: "When someone last edited the document.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastEditedAt?: Date = undefined;
 
@@ -247,17 +186,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     title: "Last Edited By User",
     description: "The person who last edited the document.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "lastEditedByUserId" })
   public lastEditedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -270,11 +198,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     required: false,
     title: "Last Edited By User ID",
     description: "ID of the person who last edited the document.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public lastEditedByUserId?: ObjectID = undefined;
 
@@ -290,10 +213,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     description:
       "When the editing session still open began: the first edit since the incident's feed last said the postmortem was updated. Empty while nobody is editing.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public editingStartedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -307,10 +226,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     title: "Editing Started Markdown",
     description:
       "The postmortem's Markdown as the editing session still open began: a session that ends reading the same changed nothing. Empty while nobody is editing.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public editingStartedMarkdown?: string = undefined;
 
@@ -326,10 +241,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     description:
       "IDs of the people who edited the document in the editing session still open.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public editingUserIds?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -344,10 +255,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     description:
       "IDs of the people the document mentions who were told, or were mentioned before it was first opened: each is told once.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public mentionedUserIds?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -361,10 +268,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     title: "Mentioned By User IDs",
     description:
       "Who mentioned each person the editing session still open mentions: by the mentioned person's ID, the ID of the person whose edit first put a mention of them in. Empty while nobody is editing.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public mentionedByUserIds?: Dictionary<string> = undefined;
 
@@ -382,11 +285,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     description:
       "How many edits wait in the document's edit log, not folded into its state yet.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public pendingEditCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -402,11 +300,6 @@ export default class IncidentPostmortemDocument extends BaseModel {
     title: "Pending Edit Bytes",
     description:
       "How many bytes the edits waiting in the document's edit log take: with its state, what the document's size is held to.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public pendingEditBytes?: number = undefined;
 }

@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import Label from "./Label";
 import Monitor from "./Monitor";
@@ -13,8 +12,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -33,40 +30,12 @@ import SliType from "../../Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../Types/ServiceLevelObjective/SloWindowType";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * Postgres returns `decimal` columns as strings; convert back to numbers so
  * callers see floats. Mirrors the decimal transformer used by
  * NetworkInterface.
  */
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return isNaN(parsed) ? null : parsed;
-  },
-};
 
 /*
  * @OperationalResource marks this as a top-level product resource that has
@@ -166,20 +135,11 @@ const decimalTransformer: ValueTransformer = {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SERVICELEVELOBJECTIVE_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "ServiceLevelObjective",
-})
 /*
  * Every SLO list query pins `isArchived: false` inside a project, and the
  * evaluation worker skips archived SLOs, so the pair is indexed together -
  * the same composite index every other archivable resource carries.
  */
-@Index(["projectId", "isArchived"])
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -220,18 +180,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -256,11 +204,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -282,7 +225,6 @@ export default class ServiceLevelObjective extends BaseModel {
       Permission.EditServiceLevelObjective,
     ],
   })
-  @Index()
   @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
@@ -290,11 +232,6 @@ export default class ServiceLevelObjective extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this Service Level Objective",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -324,11 +261,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description: "Description of this Service Level Objective",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -349,12 +281,6 @@ export default class ServiceLevelObjective extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -385,23 +311,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ServiceLevelObjectiveLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -423,7 +332,6 @@ export default class ServiceLevelObjective extends BaseModel {
       Permission.EditServiceLevelObjective,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -432,11 +340,6 @@ export default class ServiceLevelObjective extends BaseModel {
       "Whether this Service Level Objective is enabled. Disabled SLOs are not evaluated.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -476,11 +379,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description: "Archived SLOs are hidden from lists and are not evaluated.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -505,10 +403,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Archived At",
     description: "When this Service Level Objective was archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -530,17 +424,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -559,11 +442,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -599,11 +477,6 @@ export default class ServiceLevelObjective extends BaseModel {
     isDefaultValueColumn: true,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    default: SliType.MonitorUptime,
-  })
   public sliType?: SliType = undefined;
 
   @ColumnAccessControl({
@@ -635,11 +508,6 @@ export default class ServiceLevelObjective extends BaseModel {
     defaultValue: SloMultiMonitorMode.AnyDown,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    default: SloMultiMonitorMode.AnyDown,
-  })
   public multiMonitorMode?: SloMultiMonitorMode = undefined;
 
   @ColumnAccessControl({
@@ -669,23 +537,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Monitors whose uptime is measured by this Service Level Objective (for Monitor Uptime SLIs).",
     serverOwned: ServerOwned.Shared,
-  })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ServiceLevelObjectiveMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveId",
-      referencedColumnName: "_id",
-    },
   })
   public monitors?: Array<Monitor> = undefined;
 
@@ -723,23 +574,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Services whose requests this Service Level Objective measures, for the Request Success and Request Latency SLI types. Their requests are counted from their traces.",
   })
-  @ManyToMany(
-    () => {
-      return Service;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ServiceLevelObjectiveService",
-    inverseJoinColumn: {
-      name: "serviceId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveId",
-      referencedColumnName: "_id",
-    },
-  })
   public services?: Array<Service> = undefined;
 
   /*
@@ -772,10 +606,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Latency Threshold (ms)",
     description:
       "For the Request Latency SLI type: a request served in this many milliseconds or less counts as good. A whole number from 1 to 3600000.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public latencyThresholdInMilliseconds?: number = undefined;
 
@@ -811,11 +641,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Request Filter",
     description:
       "For request SLI types: count only the requests that match this traces search of span attributes and the span's name, such as @http.route:/checkout* -@http.route:/health. Empty counts every request of the SLO's services.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public requestFilter?: string = undefined;
 
@@ -864,23 +689,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       'Deprecated: superseded by SLO Monitor Rules and no longer read by the SLO engine. Existing labels were migrated into a monitor rule named "Auto-add monitors with labels". Kept only for compatibility during upgrades: labels written here to an SLO with no monitor rules are turned into that rule, and are ignored once the SLO has monitor rules. Use SLO Monitor Rules instead.',
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ServiceLevelObjectiveMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorLabels?: Array<Label> = undefined;
 
   /*
@@ -909,23 +717,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Auto Added Monitors",
     description:
       "Monitors that were attached to this SLO by its monitor rules rather than by hand. Maintained by the server.",
-  })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ServiceLevelObjectiveAutoAddedMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveId",
-      referencedColumnName: "_id",
-    },
   })
   public autoAddedMonitors?: Array<Monitor> = undefined;
 
@@ -963,23 +754,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       'List of monitor statuses that are considered as "down" for this Service Level Objective.',
   })
-  @ManyToMany(
-    () => {
-      return MonitorStatus;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ServiceLevelObjectiveDownMonitorStatus",
-    inverseJoinColumn: {
-      name: "monitorStatusId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveId",
-      referencedColumnName: "_id",
-    },
-  })
   public downtimeMonitorStatuses?: Array<MonitorStatus> = undefined;
 
   @ColumnAccessControl({
@@ -1007,10 +781,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Metric Query Config",
     description:
       "Query configuration for Metric SLIs: metric name, good-event predicate and optional attribute filters.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public metricQueryConfig?: JSONObject = undefined;
 
@@ -1043,11 +813,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Target of this Service Level Objective as a percentage (e.g. 99.9). Must be less than 100.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public targetPercentage?: number = undefined;
 
   @ColumnAccessControl({
@@ -1079,11 +844,6 @@ export default class ServiceLevelObjective extends BaseModel {
     defaultValue: SloWindowType.Rolling,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    default: SloWindowType.Rolling,
-  })
   public windowType?: SloWindowType = undefined;
 
   @ColumnAccessControl({
@@ -1114,11 +874,6 @@ export default class ServiceLevelObjective extends BaseModel {
     defaultValue: 30,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 30,
-  })
   public windowDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -1146,11 +901,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Timezone",
     description:
       "IANA timezone (e.g. America/New_York) used for Calendar Month window boundaries. Defaults to UTC when not set.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
   })
   public timezone?: string = undefined;
 
@@ -1182,11 +932,6 @@ export default class ServiceLevelObjective extends BaseModel {
     defaultValue: 20,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 20,
-  })
   public atRiskThresholdPercentage?: number = undefined;
 
   /*
@@ -1213,11 +958,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Current Service Level Indicator over the compliance window, as a percentage. Computed by the worker.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public currentSliPercentage?: number = undefined;
 
   @ColumnAccessControl({
@@ -1239,11 +979,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Percentage of the error budget that remains. Can be negative when the budget is exhausted. Computed by the worker.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public errorBudgetRemainingPercentage?: number = undefined;
 
   @ColumnAccessControl({
@@ -1264,10 +999,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Seconds of error budget that remain. Can be negative when the budget is exhausted. Computed by the worker.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public errorBudgetRemainingSeconds?: number = undefined;
 
   @ColumnAccessControl({
@@ -1287,10 +1018,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Error Budget Total (Seconds)",
     description:
       "Total seconds of error budget for the compliance window. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public errorBudgetTotalSeconds?: number = undefined;
 
@@ -1323,11 +1050,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "For request SLIs: the requests in the compliance window that counted as good (did not fail, or were fast enough). Computed by the worker.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public goodEventCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1349,11 +1071,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "For request SLIs: every request in the compliance window that this Service Level Objective measures. Computed by the worker.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public totalEventCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1373,11 +1090,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Error Budget Total (Requests)",
     description:
       "For request SLIs: how many bad requests the target allows in the compliance window. Computed by the worker.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public errorBudgetTotalEvents?: number = undefined;
 
@@ -1399,11 +1111,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "For request SLIs: how many more bad requests the target allows in the compliance window. Negative when the budget is exhausted. Computed by the worker.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public errorBudgetRemainingEvents?: number = undefined;
 
   @ColumnAccessControl({
@@ -1424,11 +1131,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Rate at which the error budget is currently being consumed. A burn rate of 1 exhausts the budget exactly at the end of the window. Computed by the worker.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public currentBurnRate?: number = undefined;
 
   @ColumnAccessControl({
@@ -1442,7 +1144,6 @@ export default class ServiceLevelObjective extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.ShortText,
@@ -1453,11 +1154,6 @@ export default class ServiceLevelObjective extends BaseModel {
       "Current status of this Service Level Objective (Healthy, At Risk, Budget Exhausted, Misconfigured, Paused). Computed by the worker.",
     defaultValue: SloStatus.Healthy,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    default: SloStatus.Healthy,
   })
   public sloStatus?: SloStatus = undefined;
 
@@ -1478,10 +1174,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Status Change Notification Sent At",
     description:
       "The last time a status-change notification was sent to owners. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public statusChangeNotificationSentAt?: Date = undefined;
 
@@ -1516,11 +1208,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "ID of the error budget policy tier this Service Level Objective is in. Empty while its error budget is above every tier, or when it has no error budget policy. Computed by the worker.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public currentErrorBudgetPolicyTierId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1541,11 +1228,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Name of the error budget policy tier this Service Level Objective is in. Empty while its error budget is above every tier, or when it has no error budget policy. Computed by the worker.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
-  })
   public currentErrorBudgetPolicyTierName?: string = undefined;
 
   @ColumnAccessControl({
@@ -1565,10 +1247,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Current Error Budget Policy Tier Entered At",
     description:
       "When this Service Level Objective entered the error budget policy tier it is in. Empty while it is in no tier. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public currentErrorBudgetPolicyTierEnteredAt?: Date = undefined;
 
@@ -1606,11 +1284,6 @@ export default class ServiceLevelObjective extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public deploymentsAllowed?: boolean = undefined;
 
   /*
@@ -1636,10 +1309,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "When deployments of this Service Level Objective were frozen: when it entered a tier of its error budget policy that freezes deployments, or the tier it is in started freezing them. Empty while deployments are allowed. Computed by the worker.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public deploymentsFrozenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1661,10 +1330,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "The last time this Service Level Objective was evaluated. Computed by the worker.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastEvaluatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1678,7 +1343,6 @@ export default class ServiceLevelObjective extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -1686,10 +1350,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Next Evaluation At",
     description:
       "When this Service Level Objective is next due for evaluation. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextEvaluationAt?: Date = undefined;
 
@@ -1711,10 +1371,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Last Accumulated Bucket End At",
     description:
       "For request SLIs: the end of the newest 5-minute step whose good and total requests were counted. Computed by the worker.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastAccumulatedBucketEndAt?: Date = undefined;
 
@@ -1744,10 +1400,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "For request SLIs: the start of the oldest 5-minute step whose good and total requests were counted, so the time this objective's numbers cover. Computed by the worker.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstAccumulatedBucketStartAt?: Date = undefined;
 
   /*
@@ -1768,11 +1420,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Event Accumulation Fingerprint",
     description:
       "For request SLIs: what the counted requests were counted for (SLI type, services and latency threshold). Maintained by the worker.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
   })
   public eventAccumulationFingerprint?: string = undefined;
 
@@ -1801,17 +1448,6 @@ export default class ServiceLevelObjective extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1834,11 +1470,6 @@ export default class ServiceLevelObjective extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -94,18 +94,14 @@ describe("every test draws from one seeded generator", () => {
      * Guards the guard: a moved folder or a broken walk would otherwise
      * leave the scan below passing over nothing.
      */
-    expect(testFiles.length).toBeGreaterThan(5000);
+    expect(testFiles.length).toBeGreaterThan(2500);
     expect(testFiles).toEqual(
       expect.arrayContaining([
         SEEDED_RANDOM_HELPER,
         "packages/Common/Tests/Helpers/GeneratedTexts.ts",
-        "packages/Common/Tests/Server/Utils/Topology/TopologyEstateGenerator.ts",
         "packages/Common/Tests/Utils/AI/PromptTextInLongRunningProcess.test.ts",
-        "packages/App/Tests/Workers/Jobs/TelemetryMonitor/ProxmoxNativeClusterSimulator.ts",
         "packages/App/Tests/Dashboard/TopologyLayoutCollision.test.ts",
         "packages/App/FeatureSet/MobileRecorder/Tests/ContractParity.test.ts",
-        "packages/Probe/Tests/Utils/Discovery/NetbiosNbstatCodec.test.ts",
-        "packages/Home/Tests/Books/BookHtml.test.ts",
         // The offline E2E fixtures, which are no *.test.* files.
         "packages/E2E/Topology/Fixture.js",
         "packages/E2E/Topology/Datasets.js",

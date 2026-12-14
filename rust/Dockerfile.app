@@ -63,16 +63,15 @@ COPY ./packages/Common /usr/src/Common
 # mermaid for the docs and the blog, served under /oneuptime-assets/mermaid.
 RUN node /usr/src/Common/Scripts/build-mermaid-browser.js
 RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
-    /usr/src/Common/Server/Static/Vendor \
-    /usr/src/Common/Server/Static/Brand \
+    /usr/src/Common/Static/Vendor \
+    /usr/src/Common/Static/Brand \
     /usr/src/Common/build/mermaid-browser
 
 ENV PRODUCTION=true
 
 WORKDIR /usr/src/app
 COPY ./packages/App/package*.json /usr/src/app/
-RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline \
-    && rm -rf node_modules/aedes/examples
+RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
 
 WORKDIR /usr/src/app/FeatureSet/Accounts
 COPY ./packages/App/FeatureSet/Accounts/package*.json /usr/src/app/FeatureSet/Accounts/
@@ -181,10 +180,6 @@ FROM ${RUST_IMAGE} AS binary
 WORKDIR /src
 RUN apt-get update -qq && apt-get install -y -qq pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 COPY rust/ ./rust/
-# ou-i18n compiles the server's locale files in, and ou-notifications Node's email
-# templates.
-COPY packages/Common/Server/Locales/ ./packages/Common/Server/Locales/
-COPY packages/App/FeatureSet/Notification/Templates/ ./packages/App/FeatureSet/Notification/Templates/
 WORKDIR /src/rust
 ARG CARGO_BUILD_JOBS=8
 ENV CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS}
@@ -289,7 +284,7 @@ COPY --from=frontends /usr/src/app/FeatureSet/APIReference/Static /usr/src/app/F
 COPY --from=frontends /usr/src/app/FeatureSet/APIReference/build /usr/src/app/FeatureSet/APIReference/build
 # /oneuptime-assets: vendored fonts, highlighter and Tailwind, the brand's
 # images, and mermaid.
-COPY --from=frontends /usr/src/Common/Server/Static /usr/src/Common/Server/Static
+COPY --from=frontends /usr/src/Common/Static /usr/src/Common/Static
 COPY --from=frontends /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser
 
 # What /install serves, where the Node image keeps it.
@@ -308,9 +303,9 @@ COPY ./agents/XcpNgAgent /usr/src/agents/XcpNgAgent
 COPY ./HelmChart/Public/kubernetes-agent/troubleshoot.sh /usr/src/HelmChart/Public/kubernetes-agent/troubleshoot.sh
 COPY ./HelmChart/AirGap/install.sh /usr/src/HelmChart/AirGap/install.sh
 COPY ./HelmChart/Public/diagnose.sh /usr/src/HelmChart/Public/diagnose.sh
-COPY ./packages/CLI/Install /usr/src/packages/CLI/Install
-COPY ./packages/Probe/Install /usr/src/packages/Probe/Install
-COPY ./packages/Runner/Install /usr/src/packages/Runner/Install
+COPY ./Install/CLI /usr/src/Install/CLI
+COPY ./Install/Probe /usr/src/Install/Probe
+COPY ./Install/Runner /usr/src/Install/Runner
 
 WORKDIR /usr/src/app
 ENV GIT_SHA=${GIT_SHA} \

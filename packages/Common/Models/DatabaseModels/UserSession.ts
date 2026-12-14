@@ -5,8 +5,6 @@ import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessContro
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AllowUserQueryWithoutTenant from "../../Types/Database/AllowUserQueryWithoutTenant";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { IDENTITY_PROVIDER_SIGN_OUT_ENCRYPTED_FIELDS } from "../../Types/SSO/IdentityProviderSignOut";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Not in the API. Sign-in, refresh and sign-out keep these sessions
@@ -38,9 +35,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [Permission.CurrentUser],
 })
 @CrudApiEndpoint(new Route("/user-session"))
-@Entity({
-  name: "UserSession",
-})
 @TableMetadata({
   tableName: "UserSession",
   singularName: "User Session",
@@ -64,18 +58,6 @@ class UserSession extends BaseModel {
     title: "User",
     description: "User account this session belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -83,18 +65,12 @@ class UserSession extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "User ID",
     description: "Identifier for the user that owns this session.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -110,13 +86,6 @@ class UserSession extends BaseModel {
     required: true,
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: false,
-    unique: true,
-    transformer: HashedString.getDatabaseTransformer(),
-  })
   public refreshToken?: HashedString = undefined;
 
   @ColumnAccessControl({
@@ -130,10 +99,6 @@ class UserSession extends BaseModel {
     description: "Expiration timestamp for the refresh token.",
     required: true,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public refreshTokenExpiresAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -145,10 +110,6 @@ class UserSession extends BaseModel {
     type: TableColumnType.Date,
     title: "Last Active At",
     description: "Last time this session was used.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastActiveAt?: Date = undefined;
 
@@ -162,11 +123,6 @@ class UserSession extends BaseModel {
     title: "Device Name",
     description: "Friendly name for the device used to sign in.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public deviceName?: string = undefined;
 
   @ColumnAccessControl({
@@ -178,11 +134,6 @@ class UserSession extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Device Type",
     description: "Type of device (e.g., desktop, mobile).",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public deviceType?: string = undefined;
 
@@ -196,11 +147,6 @@ class UserSession extends BaseModel {
     title: "Device OS",
     description: "Operating system reported for this session.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public deviceOS?: string = undefined;
 
   @ColumnAccessControl({
@@ -212,11 +158,6 @@ class UserSession extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Browser",
     description: "Browser or client application used for this session.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public deviceBrowser?: string = undefined;
 
@@ -230,11 +171,6 @@ class UserSession extends BaseModel {
     title: "IP Address",
     description: "IP address observed for this session.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public ipAddress?: string = undefined;
 
   @ColumnAccessControl({
@@ -246,10 +182,6 @@ class UserSession extends BaseModel {
     type: TableColumnType.VeryLongText,
     title: "User Agent",
     description: "Complete user agent string supplied by the client.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public userAgent?: string = undefined;
 
@@ -265,11 +197,6 @@ class UserSession extends BaseModel {
     isDefaultValueColumn: true,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isRevoked?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -281,10 +208,6 @@ class UserSession extends BaseModel {
     type: TableColumnType.Date,
     title: "Revoked At",
     description: "Timestamp when the session was revoked, if applicable.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public revokedAt?: Date = undefined;
 
@@ -298,11 +221,6 @@ class UserSession extends BaseModel {
     title: "Revoked Reason",
     description: "Optional reason describing why the session was revoked.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public revokedReason?: string = undefined;
 
   @ColumnAccessControl({
@@ -315,10 +233,6 @@ class UserSession extends BaseModel {
     title: "Additional Info",
     description:
       "Flexible JSON payload for storing structured session metadata.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public additionalInfo?: JSONObject = undefined;
 
@@ -349,10 +263,6 @@ class UserSession extends BaseModel {
     encrypted: true,
     encryptedFields: IDENTITY_PROVIDER_SIGN_OUT_ENCRYPTED_FIELDS,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public identityProviderSignOut?: JSONObject = undefined;
 }

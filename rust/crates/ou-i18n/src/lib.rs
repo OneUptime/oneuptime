@@ -13,89 +13,34 @@ pub const MAX_ACCEPT_LANGUAGE_LENGTH: usize = 1024;
 /// Maximum `Accept-Language` tags parsed (`MAX_ACCEPT_LANGUAGE_TAGS`).
 pub const MAX_ACCEPT_LANGUAGE_TAGS: usize = 32;
 
-/// All 18 server locale codes bundled in `packages/Common/Server/Locales/`.
+/// All 18 server locale codes bundled in `rust/locales/`.
 pub const SUPPORTED_LOCALES: &[&str] = &[
     "ar", "da", "de", "en", "es", "fa", "fr", "hi", "it", "ja", "ko", "nl", "no", "pt", "ru", "sv",
     "zh-CN", "zh-TW",
 ];
 
 const LOCALE_BUNDLES: &[(&str, &str)] = &[
-    (
-        "ar",
-        include_str!("../../../../packages/Common/Server/Locales/ar.json"),
-    ),
-    (
-        "da",
-        include_str!("../../../../packages/Common/Server/Locales/da.json"),
-    ),
-    (
-        "de",
-        include_str!("../../../../packages/Common/Server/Locales/de.json"),
-    ),
-    (
-        "en",
-        include_str!("../../../../packages/Common/Server/Locales/en.json"),
-    ),
-    (
-        "es",
-        include_str!("../../../../packages/Common/Server/Locales/es.json"),
-    ),
-    (
-        "fa",
-        include_str!("../../../../packages/Common/Server/Locales/fa.json"),
-    ),
-    (
-        "fr",
-        include_str!("../../../../packages/Common/Server/Locales/fr.json"),
-    ),
-    (
-        "hi",
-        include_str!("../../../../packages/Common/Server/Locales/hi.json"),
-    ),
-    (
-        "it",
-        include_str!("../../../../packages/Common/Server/Locales/it.json"),
-    ),
-    (
-        "ja",
-        include_str!("../../../../packages/Common/Server/Locales/ja.json"),
-    ),
-    (
-        "ko",
-        include_str!("../../../../packages/Common/Server/Locales/ko.json"),
-    ),
-    (
-        "nl",
-        include_str!("../../../../packages/Common/Server/Locales/nl.json"),
-    ),
-    (
-        "no",
-        include_str!("../../../../packages/Common/Server/Locales/no.json"),
-    ),
-    (
-        "pt",
-        include_str!("../../../../packages/Common/Server/Locales/pt.json"),
-    ),
-    (
-        "ru",
-        include_str!("../../../../packages/Common/Server/Locales/ru.json"),
-    ),
-    (
-        "sv",
-        include_str!("../../../../packages/Common/Server/Locales/sv.json"),
-    ),
-    (
-        "zh-CN",
-        include_str!("../../../../packages/Common/Server/Locales/zh-CN.json"),
-    ),
-    (
-        "zh-TW",
-        include_str!("../../../../packages/Common/Server/Locales/zh-TW.json"),
-    ),
+    ("ar", include_str!("../../../locales/ar.json")),
+    ("da", include_str!("../../../locales/da.json")),
+    ("de", include_str!("../../../locales/de.json")),
+    ("en", include_str!("../../../locales/en.json")),
+    ("es", include_str!("../../../locales/es.json")),
+    ("fa", include_str!("../../../locales/fa.json")),
+    ("fr", include_str!("../../../locales/fr.json")),
+    ("hi", include_str!("../../../locales/hi.json")),
+    ("it", include_str!("../../../locales/it.json")),
+    ("ja", include_str!("../../../locales/ja.json")),
+    ("ko", include_str!("../../../locales/ko.json")),
+    ("nl", include_str!("../../../locales/nl.json")),
+    ("no", include_str!("../../../locales/no.json")),
+    ("pt", include_str!("../../../locales/pt.json")),
+    ("ru", include_str!("../../../locales/ru.json")),
+    ("sv", include_str!("../../../locales/sv.json")),
+    ("zh-CN", include_str!("../../../locales/zh-CN.json")),
+    ("zh-TW", include_str!("../../../locales/zh-TW.json")),
 ];
 
-const SAME_AS_ENGLISH_JSON: &str =
-    include_str!("../../../../packages/Common/Server/Locales/SameAsEnglish.json");
+const SAME_AS_ENGLISH_JSON: &str = include_str!("../../../locales/SameAsEnglish.json");
 
 struct LoadedLocales {
     dictionaries: HashMap<&'static str, HashMap<String, String>>,

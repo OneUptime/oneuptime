@@ -131,7 +131,6 @@ const WAITED_FOR_BEFORE = {
     "draft-github-release",
     "helm-chart-deploy",
     "generate-sboms",
-    "infrastructure-agent-build",
     "android-agent-build",
     "mobile-app-android-build",
     "mobile-app-ios-build",
@@ -467,7 +466,6 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
   const published = [
     "packages/Common",
     "packages/App/FeatureSet/MobileRecorder",
-    "packages/CLI",
   ].map((directory) => {
     return JSON.parse(read(`${directory}/package.json`)).name;
   });
@@ -489,14 +487,13 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
     "packages/SipVoiceGateway/Dockerfile.tpl",
   ];
 
-  test("the packages it publishes are the three it always has (the checks below are not vacuous)", () => {
+  test("the packages it publishes are @oneuptime/common and @oneuptime/react-native-replay (the checks below are not vacuous)", () => {
     expect(published).toEqual([
       "@oneuptime/common",
       "@oneuptime/react-native-replay",
-      "@oneuptime/cli",
     ]);
     expect(read("Scripts/NPM/PublishAllPackages.sh")).toContain(
-      'publish_to_npm "packages/CLI"',
+      'publish_to_npm "packages/App/FeatureSet/MobileRecorder"',
     );
   });
 
@@ -874,17 +871,6 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       whenPublished: "skip",
       required: true,
     },
-    {
-      job: "infrastructure-agent-build",
-      artifact: "release-infrastructure-agent",
-      directory: "release-assets/infrastructure-agent",
-      attach: "Attach the infrastructure agent to release",
-      files: "release-assets/infrastructure-agent/*",
-      // What the package managers record: the published ones, or this run's.
-      whenPublished: "verify-checksums",
-      required: true,
-      alsoKeeps: ["infrastructure-agent-package-manifests"],
-    },
     /*
      * Grype's report for each SBOM: a failed scan lets the release go out
      * without them, as a failed app build does, so a vulnerability database
@@ -1101,31 +1087,6 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       stepsUsing(jobs["mobile-app-ios-build"], "actions/upload-artifact")[0]
         .with.path,
     ).toBe("${{ runner.temp }}/build/oneuptime-on-call-ios-app.ipa");
-  });
-
-  /*
-   * The agent's own files at the top of dist/ - no directories, no dotfiles,
-   * and none of GoReleaser's working files (artifacts.json, metadata.json,
-   * config.yaml), which every release had carried, and of which
-   * metadata.json holds the build's time (#11466).
-   */
-  test("the infrastructure agent keeps its own files at the top of dist/, and none of GoReleaser's", () => {
-    const collect = (jobs["infrastructure-agent-build"].steps || [])
-      .map(stepCommand)
-      .join("\n");
-
-    expect(collect).toContain(
-      "find agents/InfrastructureAgent/dist -maxdepth 1 -type f \\\n",
-    );
-    expect(collect).toContain(
-      "\\( -name 'oneuptime-infrastructure-agent*' -o -name 'oneuptime_*_checksums.txt' \\)",
-    );
-    expect(
-      stepsUsing(
-        jobs["infrastructure-agent-build"],
-        "actions/upload-artifact",
-      )[0].with.path,
-    ).toBe("${{ runner.temp }}/release-infrastructure-agent/*");
   });
 
   test("the SBOM job waits for the merge of exactly the images generate_sboms.sh scans", () => {

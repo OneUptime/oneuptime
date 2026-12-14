@@ -54,9 +54,9 @@ const CODE_SOURCES = [
   "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/KubernetesAiAccessSetup.ts",
   "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/KubernetesAiAgentSettings.ts",
   "packages/App/FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/KubernetesMetricsSetup.ts",
-  "packages/Common/Server/Services/KubernetesClusterAiAccessService.ts",
-  "packages/Runner/Services/KubectlExecutor.ts",
-  "packages/Runner/Services/RegisterRunner.ts",
+  "rust/crates/ou-runbook/src/runner_runtime.rs",
+  "rust/bins/oneuptime/src/migrate.rs",
+  "rust/crates/ou-ops/src/backup_check_in.rs",
 ];
 
 // The flag itself, not --reset-then-reuse-values.
@@ -431,7 +431,7 @@ describe("recommended helm upgrades never use --reuse-values", () => {
       commands.filter((entry) => {
         return entry.command.includes(KEEP_VALUES);
       }).length,
-    ).toBeGreaterThanOrEqual(4);
+    ).toBeGreaterThanOrEqual(2);
     expectNoReuseValues(commands);
     expect(
       read(

@@ -1,15 +1,29 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
-import { REFERENCE_MARKER } from "Common/Server/Config/SettingFiles";
 import {
   MarkdownHeading,
   getMarkdownHeadingShape,
   readMarkdownHeadings,
-} from "Common/Server/Types/MarkdownHeadings";
-import { DOCS_CONTAINER_NAMES } from "Common/Server/Types/MarkdownDocsExtensions";
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+} from "Common/Utils/MarkdownHeadings";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import fs from "fs";
 import path from "path";
+
+const REFERENCE_MARKER: string =
+  "<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->";
+
+const DOCS_CONTAINER_NAMES: ReadonlyArray<string> = [
+  "steps",
+  "tabs",
+  "cards",
+  "details",
+  "note",
+  "tip",
+  "info",
+  "important",
+  "warning",
+  "caution",
+];
 
 /*
  * Reading the docs' Markdown the way the renderer does, for the tests that

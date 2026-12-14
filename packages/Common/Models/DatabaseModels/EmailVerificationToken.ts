@@ -3,8 +3,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -12,12 +10,8 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @CrudApiEndpoint(new Route("/email-verification-token"))
-@Entity({
-  name: "EmailVerificationToken",
-})
 @TableMetadata({
   tableName: "EmailVerificationToken",
   singularName: "Email Verification Token",
@@ -43,18 +37,6 @@ export default class EmailVerificationToken extends BaseModel {
     type: TableColumnType.Entity,
     modelType: User,
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -67,13 +49,7 @@ export default class EmailVerificationToken extends BaseModel {
    * database finds them by this: without an index it read every token there
    * is, inside the delete (#12212).
    */
-  @Index()
   @TableColumn({ required: true, type: TableColumnType.ObjectID })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -82,12 +58,6 @@ export default class EmailVerificationToken extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Email })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    nullable: false,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public email?: Email = undefined;
 
   @ColumnAccessControl({
@@ -101,13 +71,6 @@ export default class EmailVerificationToken extends BaseModel {
     unique: true,
     type: TableColumnType.ObjectID,
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    unique: true,
-
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public token?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -116,9 +79,5 @@ export default class EmailVerificationToken extends BaseModel {
     update: [],
   })
   @TableColumn({ required: true, type: TableColumnType.Date })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public expires?: Date = undefined;
 }

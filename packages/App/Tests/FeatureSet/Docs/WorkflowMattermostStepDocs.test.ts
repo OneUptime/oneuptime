@@ -1,4 +1,4 @@
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { Argument } from "Common/Types/Workflow/Component";
 import ComponentID from "Common/Types/Workflow/ComponentID";
 import MattermostComponents, {

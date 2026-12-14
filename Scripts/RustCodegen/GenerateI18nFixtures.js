@@ -31,7 +31,7 @@ const { getEmailLanguageVariables } = require(
   ),
 );
 
-const LOCALES_DIR = path.join(REPO_ROOT, "packages/Common/Server/Locales");
+const LOCALES_DIR = path.join(REPO_ROOT, "rust/locales");
 const locales = fs
   .readdirSync(LOCALES_DIR)
   .filter((f) => f.endsWith(".json") && f !== "SameAsEnglish.json")

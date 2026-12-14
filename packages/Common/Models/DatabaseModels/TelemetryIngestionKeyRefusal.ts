@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -14,7 +12,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Telemetry the ingest guards refused, counted per ingestion key, reason and
@@ -58,12 +55,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Telemetry the ingest endpoints refused, counted per ingestion key, reason and ingest surface: how many requests, and when the first and the latest were refused. Written by the ingest endpoints; not user-editable.",
 })
-@Index(["telemetryIngestionKeyId", "reason", "surface"], {
-  unique: true,
-})
-@Entity({
-  name: "TelemetryIngestionKeyRefusal",
-})
 export default class TelemetryIngestionKeyRefusal extends BaseModel {
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
   @TableColumn({
@@ -73,33 +64,15 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
     title: "Project",
     description: "Relation to the Project the refused key belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project the refused key belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -111,18 +84,6 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
     title: "Ingestion Key",
     description: "The ingestion key the refused telemetry was sent with.",
   })
-  @ManyToOne(
-    () => {
-      return TelemetryIngestionKey;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "telemetryIngestionKeyId" })
   public telemetryIngestionKey?: TelemetryIngestionKey = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -132,11 +93,6 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Ingestion Key ID",
     description: "ID of the ingestion key the refused telemetry was sent with.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public telemetryIngestionKeyId?: ObjectID = undefined;
 
@@ -150,11 +106,6 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
       "Why the telemetry was refused (TelemetryIngestRefusalReason): key-disabled, key-expired, origin-not-allowed, browser-key-not-allowed-here, mobile-key-not-allowed-here, pinned-key-not-allowed-here, key-requests-per-minute, key-daily-budget, key-ingestion-rate, project-daily-budget, project-ingestion-rate, payment-required or project-blocked.",
     example: "key-disabled",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public reason?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -166,11 +117,6 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
     description:
       "The ingest surface that refused it (TelemetryIngestSurface), such as otel-traces, otel-logs or session-replay; unnamed for an endpoint that names none.",
     example: "otel-traces",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public surface?: string = undefined;
 
@@ -184,10 +130,6 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
       "How many requests were refused for this reason since the first one, as the ingest endpoints counted them. Stops counting at 2147483647.",
     example: 120,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-  })
   public refusedCount?: number = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -198,14 +140,9 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
     title: "First Refused At",
     description: "When the first request was refused for this reason.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public firstRefusedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Date,
@@ -214,10 +151,6 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
     description:
       "When the latest request was refused for this reason. Written a few minutes behind at most: refusals are counted in memory and written in batches.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public lastRefusedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -225,11 +158,6 @@ export default class TelemetryIngestionKeyRefusal extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row (ingest writes as root).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

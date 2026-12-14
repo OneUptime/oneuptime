@@ -3,8 +3,6 @@ import ToolImportRun from "./ToolImportRun";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -13,7 +11,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import ToolImportResourceKind from "../../Types/ToolImport/ToolImportResourceKind";
 import ToolImportSource from "../../Types/ToolImport/ToolImportSource";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHAT AN IMPORT BROUGHT OVER, REMEMBERED BY THE OTHER TOOL'S ID.
@@ -39,14 +36,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Index(
-  "IDX_ToolImportRecord_projectId_source_kind_sourceId",
-  ["projectId", "source", "kind", "sourceId"],
-  {
-    unique: true,
-    where: '"deletedAt" IS NULL',
-  },
-)
 @TableMetadata({
   tableName: "ToolImportRecord",
   singularName: "Tool Import Record",
@@ -54,9 +43,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.InboxArrowDown,
   tableDescription:
     "What an import from another tool brought over, by the other tool's id, so the import never creates the same thing twice. Managed by the server; not user-writable.",
-})
-@Entity({
-  name: "ToolImportRecord",
 })
 export default class ToolImportRecord extends BaseModel {
   @ColumnAccessControl({
@@ -71,18 +57,6 @@ export default class ToolImportRecord extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -90,18 +64,12 @@ export default class ToolImportRecord extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -116,11 +84,6 @@ export default class ToolImportRecord extends BaseModel {
     allowedValues: Object.values(ToolImportSource),
     title: "Source",
     description: "The tool the item was imported from (ToolImportSource).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public source?: ToolImportSource = undefined;
 
@@ -137,11 +100,6 @@ export default class ToolImportRecord extends BaseModel {
     description:
       "What the item is in OneUptime: a person, a team, an on-call schedule (ToolImportResourceKind).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: ToolImportResourceKind = undefined;
 
   @ColumnAccessControl({
@@ -154,11 +112,6 @@ export default class ToolImportRecord extends BaseModel {
     type: TableColumnType.LongText,
     title: "Source ID",
     description: "The other tool's id for the item.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public sourceId?: string = undefined;
 
@@ -174,11 +127,6 @@ export default class ToolImportRecord extends BaseModel {
     description:
       "The OneUptime record the item became, or was matched to. Its table follows from the kind.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public recordId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -191,11 +139,6 @@ export default class ToolImportRecord extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Name",
     description: "The item's name when it was imported.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -213,11 +156,6 @@ export default class ToolImportRecord extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isComplete?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -232,18 +170,6 @@ export default class ToolImportRecord extends BaseModel {
     title: "Import",
     description: "The import that brought the item over.",
   })
-  @ManyToOne(
-    () => {
-      return ToolImportRun;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "toolImportRunId" })
   public toolImportRun?: ToolImportRun = undefined;
 
   @ColumnAccessControl({
@@ -251,16 +177,10 @@ export default class ToolImportRecord extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Import ID",
     description: "ID of the import that brought the item over.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public toolImportRunId?: ObjectID = undefined;
 }

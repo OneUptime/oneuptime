@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import {
   DASHBOARD_PLAYLIST_DEFAULT_INTERVAL_IN_SECONDS,
   DashboardPlaylistDashboard,
 } from "../../Types/Dashboard/DashboardPlaylist";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who makes, changes and deletes a playlist: project owners and admins, and
@@ -88,9 +85,6 @@ const READERS: Array<Permission> = [
   tableDescription:
     "Dashboards shown one after another on a screen, such as a NOC wall, each for the same time.",
 })
-@Entity({
-  name: "DashboardPlaylist",
-})
 export default class DashboardPlaylist extends BaseModel {
   @ColumnAccessControl({
     create: CREATORS,
@@ -105,18 +99,6 @@ export default class DashboardPlaylist extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -124,7 +106,6 @@ export default class DashboardPlaylist extends BaseModel {
     read: READERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -132,11 +113,6 @@ export default class DashboardPlaylist extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -153,11 +129,6 @@ export default class DashboardPlaylist extends BaseModel {
     description: "Any friendly name of this object",
     example: "NOC wall",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -173,10 +144,6 @@ export default class DashboardPlaylist extends BaseModel {
     description:
       'The dashboards shown, in order: a list like [{"dashboardId": "<id>"}]. One may appear more than once.',
     example: [{ dashboardId: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e" }],
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public dashboards?: Array<DashboardPlaylistDashboard> = undefined;
 
@@ -195,11 +162,6 @@ export default class DashboardPlaylist extends BaseModel {
     defaultValue: DASHBOARD_PLAYLIST_DEFAULT_INTERVAL_IN_SECONDS,
     example: 60,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: DASHBOARD_PLAYLIST_DEFAULT_INTERVAL_IN_SECONDS,
-  })
   public intervalInSeconds?: number = undefined;
 
   @ColumnAccessControl({
@@ -216,17 +178,6 @@ export default class DashboardPlaylist extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -240,11 +191,6 @@ export default class DashboardPlaylist extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

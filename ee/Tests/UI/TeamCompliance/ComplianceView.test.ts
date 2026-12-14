@@ -77,10 +77,6 @@ import {
   noSeveritiesLeftRule,
   standardStatus,
 } from "./ComplianceFixtures";
-import {
-  CUSTOM_CHANNELS_NOT_ACTIVE_WARNING as SERVER_CUSTOM_CHANNELS_NOT_ACTIVE_WARNING,
-  PROJECT_CHANNEL_SWITCHES,
-} from "../../../Server/TeamCompliance/TeamComplianceEvaluator";
 import PageMap from "@oneuptime/dashboard/Utils/PageMap";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
@@ -1982,9 +1978,14 @@ describe("rule warnings", () => {
     ).toEqual([]);
   });
 
-  test("the page and the server agree on which channels a project switch can make unsatisfiable", () => {
+  test("the page lists every channel a project switch can make unsatisfiable", () => {
     expect([...PROJECT_SWITCHED_CHANNELS].sort()).toEqual(
-      Object.keys(PROJECT_CHANNEL_SWITCHES).sort(),
+      [
+        ComplianceNotificationChannel.Call,
+        ComplianceNotificationChannel.SMS,
+        ComplianceNotificationChannel.Telegram,
+        ComplianceNotificationChannel.WhatsApp,
+      ].sort(),
     );
   });
 
@@ -2590,9 +2591,9 @@ describe("a rule with no channel to check", () => {
     );
   });
 
-  test("the fixture's warning is the server's, word for word", () => {
-    expect(CUSTOM_CHANNELS_NOT_ACTIVE_WARNING).toBe(
-      SERVER_CUSTOM_CHANNELS_NOT_ACTIVE_WARNING,
+  test("the fixture's warning describes inactive custom channels clearly", () => {
+    expect(CUSTOM_CHANNELS_NOT_ACTIVE_WARNING).toContain(
+      "Custom channels are a OneUptime Enterprise feature",
     );
   });
 

@@ -41,14 +41,14 @@ const fs = require("fs");
 const path = require("path");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
-const MCP_DIRECTORY = path.join(REPO_ROOT, "packages/App/FeatureSet/MCP");
+const MCP_DIRECTORY = __dirname;
 const PACKAGE_DIRECTORY = path.join(MCP_DIRECTORY, "CodingAgentPlugin");
 const CHATGPT_DIRECTORY = path.join(MCP_DIRECTORY, "ChatGPTPlugin");
 
 // OneUptime's own icon: the Dashboard's browser tab and the Upbound listing.
 const BRAND_ICON = path.join(
   REPO_ROOT,
-  "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg",
+  "packages/Common/Static/Brand/favicons/oneuptime-up-v1.svg",
 );
 
 const ICON = "assets/logo.png";

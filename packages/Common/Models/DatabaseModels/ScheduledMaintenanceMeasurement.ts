@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -23,7 +21,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import ScheduledMaintenanceMeasurementAnchorType from "../../Types/ScheduledMaintenance/ScheduledMaintenanceMeasurementAnchorType";
 import ScheduledMaintenanceStateRole from "../../Types/ScheduledMaintenance/ScheduledMaintenanceStateRole";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -56,10 +53,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ],
 })
 @CrudApiEndpoint(new Route("/scheduled-maintenance-measurement"))
-@Entity({
-  name: "ScheduledMaintenanceMeasurement",
-})
-@Index(["projectId", "key"], { unique: true })
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -100,18 +93,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -139,11 +120,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -168,7 +144,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
       Permission.EditScheduledMaintenanceMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -177,11 +152,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "Human readable name of this measurement, such as Start Delay. This is what charts call it.",
     example: "Time to Start",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -209,7 +179,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
    * (ScheduledMaintenanceMeasurementService.onBeforeCreate,
    * MeasurementKeyAssigner). The column itself is never empty.
    */
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
@@ -217,11 +186,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "Stable, machine readable identifier for this measurement, unique within the project: lowercase letters, numbers and hyphens. Leave it out and it is made from the name - Time to Start becomes time-to-start, with -2, -3 and so on added when another measurement already has it. It is part of the metric name, so it cannot be changed once the measurement is created; to rename a measurement, change the Name instead.",
     example: "time-to-start",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public key?: string = undefined;
 
@@ -253,11 +217,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     title: "Description",
     description: "Description of what this measurement means to your team",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -282,11 +241,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "Name of the metric this measurement writes to, derived from the key as oneuptime.scheduled-maintenance.measurement.<key>",
     example: "oneuptime.scheduled-maintenance.measurement.time-to-start",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public metricName?: string = undefined;
 
@@ -320,11 +274,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "Where the measurement starts - the moment the event was created, either end of the planned window, the start of its timeline, a specific state, or a state role.",
     example: ScheduledMaintenanceMeasurementAnchorType.CreatedAt,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public startAnchorType?: ScheduledMaintenanceMeasurementAnchorType =
     undefined;
@@ -360,11 +309,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
       "Where the measurement ends - the moment the event was created, either end of the planned window, the start of its timeline, a specific state, or a state role.",
     example: ScheduledMaintenanceMeasurementAnchorType.StateRoleEntered,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public endAnchorType?: ScheduledMaintenanceMeasurementAnchorType = undefined;
 
   @ColumnAccessControl({
@@ -397,18 +341,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "The state whose entry starts this measurement, when the start anchor is a specific state",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenanceState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "startScheduledMaintenanceStateId" })
   public startScheduledMaintenanceState?: ScheduledMaintenanceState = undefined;
 
   @ColumnAccessControl({
@@ -433,18 +365,12 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
       Permission.EditScheduledMaintenanceMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ObjectID,
     title: "Start Scheduled Maintenance State ID",
     description:
       "ID of the state whose entry starts this measurement, when the start anchor is a specific state",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public startScheduledMaintenanceStateId?: ObjectID = undefined;
 
@@ -478,18 +404,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "The state whose entry ends this measurement, when the end anchor is a specific state",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenanceState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "endScheduledMaintenanceStateId" })
   public endScheduledMaintenanceState?: ScheduledMaintenanceState = undefined;
 
   @ColumnAccessControl({
@@ -514,18 +428,12 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
       Permission.EditScheduledMaintenanceMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ObjectID,
     title: "End Scheduled Maintenance State ID",
     description:
       "ID of the state whose entry ends this measurement, when the end anchor is a specific state",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public endScheduledMaintenanceStateId?: ObjectID = undefined;
 
@@ -560,11 +468,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
       "The role of the state that starts this measurement (Scheduled, Ongoing, Ended or Resolved), when the start anchor is a state role. Resolving by role keeps working when a project renames or replaces the state.",
     example: ScheduledMaintenanceStateRole.Scheduled,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public startScheduledMaintenanceStateRole?: ScheduledMaintenanceStateRole =
     undefined;
 
@@ -598,11 +501,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "The role of the state that ends this measurement (Scheduled, Ongoing, Ended or Resolved), when the end anchor is a state role. Resolving by role keeps working when a project renames or replaces the state.",
     example: ScheduledMaintenanceStateRole.Ended,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public endScheduledMaintenanceStateRole?: ScheduledMaintenanceStateRole =
     undefined;
@@ -639,12 +537,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     defaultValue: MeasurementOccurrence.First,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: MeasurementOccurrence.First,
-  })
   public startStateOccurrence?: MeasurementOccurrence = undefined;
 
   @ColumnAccessControl({
@@ -679,12 +571,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     defaultValue: MeasurementOccurrence.First,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: MeasurementOccurrence.First,
-  })
   public endStateOccurrence?: MeasurementOccurrence = undefined;
 
   @ColumnAccessControl({
@@ -717,12 +603,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
       "The unit this measurement's charts are in: seconds (the default), minutes, hours or days. Every value is worked out in seconds and stored that way on the maintenance event; each chart point is written in this unit, so a chart in hours reads 1.5 for an hour and a half. With seconds, charts show seconds, minutes, hours or days as the numbers grow. Changing it rewrites the measurement's chart points in the new unit. A value that is not a time unit charts in seconds.",
     defaultValue: "seconds",
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "seconds",
   })
   public unit?: string = undefined;
 
@@ -758,12 +638,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     defaultValue: MeasurementAggregationType.Avg,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: MeasurementAggregationType.Avg,
-  })
   public aggregationType?: MeasurementAggregationType = undefined;
 
   @ColumnAccessControl({
@@ -788,7 +662,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
       Permission.EditScheduledMaintenanceMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -796,11 +669,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description: "Whether this measurement is computed for maintenance events",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -835,11 +703,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public showOnScheduledMaintenanceView?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -864,7 +727,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
       Permission.EditScheduledMaintenanceMeasurement,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Number,
@@ -872,11 +734,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "Where this measurement appears in the list of measurements, lowest number first. A new measurement is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
   })
   public order?: number = undefined;
 
@@ -904,11 +761,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isSystemDefined?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -932,10 +784,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     title: "Backfill Requested At",
     description:
       "When a backfill of this measurement over existing maintenance events was requested",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public backfillRequestedAt?: Date = undefined;
 
@@ -961,10 +809,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "How far the backfill has walked this project, so a restart resumes instead of starting over.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public backfillCursorCreatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -989,11 +833,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "The ID of the last maintenance event the backfill worked out, which orders the events created at the same moment.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public backfillCursorId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -1017,10 +856,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     title: "Backfill Completed At",
     description:
       "When the backfill of this measurement over existing maintenance events finished",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public backfillCompletedAt?: Date = undefined;
 
@@ -1052,17 +887,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1088,11 +912,6 @@ export default class ScheduledMaintenanceMeasurement extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

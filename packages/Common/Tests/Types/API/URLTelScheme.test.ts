@@ -121,18 +121,12 @@ describe("URL — tel: is no longer mangled into an https URL", () => {
   });
 
   test("the value survives the database round-trip", () => {
-    const transformer: {
-      to: (value: unknown) => unknown;
-      from: (value: unknown) => unknown;
-    } = URL.getDatabaseTransformer() as {
-      to: (value: unknown) => unknown;
-      from: (value: unknown) => unknown;
-    };
-
-    const stored: unknown = transformer.to(URL.fromString("tel:3136361710"));
+    const stored: string | null = URL.toDatabase(
+      URL.fromString("tel:3136361710"),
+    );
     expect(stored).toBe("tel:3136361710");
 
-    const readBack: URL = transformer.from(stored) as URL;
+    const readBack: URL = URL.fromDatabase(stored as string) as URL;
     expect(readBack.toString()).toBe("tel:3136361710");
     expect(readBack.isMalformed()).toBe(false);
   });

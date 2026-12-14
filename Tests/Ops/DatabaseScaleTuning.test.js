@@ -83,9 +83,6 @@ describe("PostgreSQL, Valkey, and ClickHouse compose scale tuning", () => {
     expect(compose.services.clickhouse.volumes).toContain(
       "./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml",
     );
-    expect(readFile("Scripts/Perf/stack.sh")).toContain(
-      "Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml:ro",
-    );
     expect(readFile("Clickhouse/config.xml")).toContain(
       "<uncompressed_cache_size>0</uncompressed_cache_size>",
     );

@@ -1,14 +1,11 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import McpOAuthClientAuthMethod from "../../Types/Mcp/McpOAuthClientAuthMethod";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * An MCP client that registered itself with the MCP authorization server
@@ -52,9 +49,6 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "MCP clients that registered themselves with the MCP authorization server so that people can sign in to them with OneUptime.",
 })
-@Entity({
-  name: "McpOAuthClient",
-})
 export default class McpOAuthClient extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -69,11 +63,6 @@ export default class McpOAuthClient extends BaseModel {
       "The name the client gave itself when it registered. Self-asserted.",
     example: "Claude Code",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public clientName?: string = undefined;
 
   @ColumnAccessControl({
@@ -87,11 +76,6 @@ export default class McpOAuthClient extends BaseModel {
     title: "Client URI",
     description: "The home page the client gave for itself. Self-asserted.",
     example: "https://claude.ai",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public clientUri?: string = undefined;
 
@@ -112,10 +96,6 @@ export default class McpOAuthClient extends BaseModel {
     description:
       "The redirect URIs the client registered. A code is only ever sent to one of these.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-  })
   public redirectUris?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -131,11 +111,6 @@ export default class McpOAuthClient extends BaseModel {
     description:
       "How the client authenticates at the token endpoint: none (PKCE only), client_secret_post or client_secret_basic.",
     example: McpOAuthClientAuthMethod.None,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public tokenEndpointAuthMethod?: McpOAuthClientAuthMethod = undefined;
 
@@ -158,11 +133,6 @@ export default class McpOAuthClient extends BaseModel {
     description: "SHA-256 digest of the client secret, when the client has one",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public clientSecretHash?: string = undefined;
 
   /*
@@ -176,17 +146,12 @@ export default class McpOAuthClient extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: true,
     computed: true,
     title: "Last Used At",
     description: "When this client last registered or exchanged a token",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public lastUsedAt?: Date = undefined;
 }

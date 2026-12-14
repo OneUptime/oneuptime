@@ -38,6 +38,8 @@ const path = require("path");
 
 const MIGRATIONS_FOLDER =
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrations";
+const RUST_MIGRATIONS_TSV =
+  "rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv";
 
 // As Scripts/Install/BackupDumps.sh names a dump: db-2026-12-04T0215Z-v18.3.0.backup.
 const DATED_BACKUP =
@@ -71,7 +73,7 @@ const migrationContract = () => {
   }
 };
 
-// The schema migrations a commit has, as paths, or null when git cannot list them.
+// The schema migrations a commit has, as paths (or Rust baseline TSV names), or null when git cannot list them.
 const migrationsAt = (runGit, cwd, ref, contract) => {
   const migrationFile = (contract || migrationContract()).MIGRATION_FILE;
   const listed = runGit(
@@ -79,20 +81,36 @@ const migrationsAt = (runGit, cwd, ref, contract) => {
     { cwd: cwd },
   );
 
-  if (!succeeded(listed)) {
+  if (succeeded(listed)) {
+    const files = String(listed.stdout || "")
+      .split("\n")
+      .map((line) => {
+        return line.trim();
+      })
+      .filter((line) => {
+        return migrationFile.test(path.posix.basename(line));
+      });
+
+    if (files.length > 0) {
+      return files;
+    }
+  }
+
+  const tsv = runGit(["show", `${ref}:${RUST_MIGRATIONS_TSV}`], { cwd: cwd });
+
+  if (!succeeded(tsv)) {
     return null;
   }
 
-  const files = String(listed.stdout || "")
-    .split("\n")
+  const entries = String(tsv.stdout || "")
+    .split(/\r?\n/)
     .map((line) => {
-      return line.trim();
+      const match = /^(\d{13})\t(\S+)/.exec(line.trim());
+      return match ? `${match[1]}-${match[2]}.sql` : null;
     })
-    .filter((line) => {
-      return migrationFile.test(path.posix.basename(line));
-    });
+    .filter(Boolean);
 
-  return files.length > 0 ? files : null;
+  return entries.length > 0 ? entries : null;
 };
 
 /*

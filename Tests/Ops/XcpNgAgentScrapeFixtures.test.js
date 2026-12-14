@@ -25,8 +25,7 @@ const { POOLS } = require("./Fixtures/XcpNg/XenOrchestraScrape");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = "Tests/Ops/xcp-ng-agent-scrape-behaviour.sh";
-const FIXTURES_DIR =
-  "packages/Common/Tests/Server/Utils/Telemetry/Fixtures/XcpNg";
+const FIXTURES_DIR = "Tests/Ops/Fixtures/XcpNg";
 
 function read(relativePath) {
   return fs.readFileSync(path.join(REPO_ROOT, relativePath), "utf8");

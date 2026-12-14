@@ -7,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -17,7 +15,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import AIChatMessageRole from "../../Types/AI/AIChatMessageRole";
 import AIChatMessageStatus from "../../Types/AI/AIChatMessageStatus";
@@ -54,9 +51,6 @@ export enum AIConversationMessageFeedback {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/ai-conversation-message"))
-@Entity({
-  name: "AIConversationMessage",
-})
 @TableMetadata({
   tableName: "AIConversationMessage",
   singularName: "AI Conversation Message",
@@ -97,19 +91,6 @@ export default class AIConversationMessage extends BaseModel {
     title: "Project",
     description: "Project this message belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -121,18 +102,12 @@ export default class AIConversationMessage extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this message belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -153,19 +128,6 @@ export default class AIConversationMessage extends BaseModel {
     title: "Conversation",
     description: "Conversation this message belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return AIConversation;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "conversationId" })
   public conversation?: AIConversation = undefined;
 
   @ColumnAccessControl({
@@ -177,18 +139,12 @@ export default class AIConversationMessage extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Conversation ID",
     description: "ID of the conversation this message belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public conversationId?: ObjectID = undefined;
 
@@ -209,19 +165,6 @@ export default class AIConversationMessage extends BaseModel {
     title: "User",
     description: "User who owns the conversation this message belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -233,18 +176,12 @@ export default class AIConversationMessage extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of the user who owns the conversation.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -265,11 +202,6 @@ export default class AIConversationMessage extends BaseModel {
     description: "Who authored this message: User or Assistant.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public role?: AIChatMessageRole = undefined;
 
   @ColumnAccessControl({
@@ -287,10 +219,6 @@ export default class AIConversationMessage extends BaseModel {
     title: "Content",
     description: "Message content in markdown.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public contentInMarkdown?: string = undefined;
 
   @ColumnAccessControl({
@@ -302,7 +230,6 @@ export default class AIConversationMessage extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -310,12 +237,6 @@ export default class AIConversationMessage extends BaseModel {
     title: "Status",
     description: "Current status of this message.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: AIChatMessageStatus.Pending,
   })
   public status?: AIChatMessageStatus = undefined;
 
@@ -328,17 +249,11 @@ export default class AIConversationMessage extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "AI Run ID",
     description: "ID of the AI run that produced this assistant message.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -358,10 +273,6 @@ export default class AIConversationMessage extends BaseModel {
     description:
       "Server-minted citations for this assistant message. Each citation records the tool, the exact validated query arguments and the row count.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public citations?: Array<AIChatCitation> = undefined;
 
   @ColumnAccessControl({
@@ -379,10 +290,6 @@ export default class AIConversationMessage extends BaseModel {
     title: "Widgets",
     description:
       "Inline widgets (charts, tables, trace waterfalls, resource cards) built from this assistant message's tool results and rendered inline in the chat.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public widgets?: Array<AIChatWidget> = undefined;
 
@@ -402,10 +309,6 @@ export default class AIConversationMessage extends BaseModel {
     description:
       "Mutating actions the agent proposed or performed in this turn, with their approval status (pending, approved, denied, executed).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public toolActions?: Array<AIChatToolAction> = undefined;
 
   @ColumnAccessControl({
@@ -422,11 +325,6 @@ export default class AIConversationMessage extends BaseModel {
     type: TableColumnType.LongText,
     title: "Error Message",
     description: "Error message if this message failed to generate.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public errorMessage?: string = undefined;
 
@@ -453,11 +351,6 @@ export default class AIConversationMessage extends BaseModel {
     description:
       "Thumbs feedback the user left on this assistant message: Up or Down.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public userFeedback?: AIConversationMessageFeedback = undefined;
 
   @ColumnAccessControl({
@@ -466,17 +359,6 @@ export default class AIConversationMessage extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Entity, modelType: User })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -489,11 +371,6 @@ export default class AIConversationMessage extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

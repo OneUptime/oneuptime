@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import Permission from "../../Types/Permission";
 import { JSONObject } from "../../Types/JSON";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { SecurityTelemetrySourceKind } from "../../Types/SecurityEvent/SecurityTelemetrySource";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Turning it on decides which telemetry becomes security data, so it sits
@@ -64,9 +61,6 @@ const readPermissions: Array<Permission> = [
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/security-telemetry-source"))
-@Entity({
-  name: "SecurityTelemetrySource",
-})
 @TableMetadata({
   tableName: "SecurityTelemetrySource",
   singularName: "Security Telemetry Source",
@@ -94,18 +88,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     title: "Project",
     description: "Relation to the project whose telemetry is read.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -113,18 +95,12 @@ export default class SecurityTelemetrySource extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project whose telemetry is read.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -133,7 +109,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -143,11 +118,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     description:
       "Which telemetry this source reads: 'traces', 'network-flows', 'audit-log', 'rum-sessions' or 'cloud-audit' (the audit logs of the cloud accounts connected under Cloud). Fixed once created.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: SecurityTelemetrySourceKind = undefined;
 
   @ColumnAccessControl({
@@ -155,7 +125,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     read: readPermissions,
     update: adminPermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -165,11 +134,6 @@ export default class SecurityTelemetrySource extends BaseModel {
       "Whether OneUptime looks for security events in this kind of the project's telemetry.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -185,11 +149,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     description:
       "The time up to which this telemetry has been read, as an ISO string: the end of the last window the scan finished.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public cursor?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -201,7 +160,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     description: "When this telemetry was last read.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastScannedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -213,7 +171,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     description: "When a security event was last found in this telemetry.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastEventFoundAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -225,7 +182,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     description:
       "What the last scan read and found: the records read, the security events found, and how many of each signal.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public lastScanResult?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -242,10 +198,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     description:
       "Why the last scan failed, if it did. Cleared by the next scan that succeeds.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastError?: string = undefined;
 
   @ColumnAccessControl({
@@ -260,17 +212,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who turned this source on.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -282,11 +223,6 @@ export default class SecurityTelemetrySource extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who turned this source on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

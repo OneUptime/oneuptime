@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import EnableMCP from "../../Types/Database/EnableMCP";
 import DataAsset from "./DataAsset";
@@ -13,10 +12,7 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -30,7 +26,6 @@ import {
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A RECONCILIATION: TWO COPIES OF THE SAME DATA, KEPT HONEST.
@@ -126,14 +121,6 @@ const serverWrittenColumnAccess: {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_DATARECONCILIATION_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "DataReconciliation",
-})
 @TableMetadata({
   tableName: "DataReconciliation",
   singularName: "Data Reconciliation",
@@ -142,7 +129,6 @@ const serverWrittenColumnAccess: {
   tableDescription:
     "One measure of two tables - rows, a sum, distinct values, a query's number - compared, in one database or two, with a tolerance, and an alert when they drift.",
 })
-@Index(["projectId", "name"], { unique: true })
 export default class DataReconciliation extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -153,18 +139,6 @@ export default class DataReconciliation extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -175,11 +149,6 @@ export default class DataReconciliation extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -192,11 +161,6 @@ export default class DataReconciliation extends BaseModel {
     description: "What the reconciliation is called, as its alert names it.",
     example: "Orders: app vs warehouse",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -205,11 +169,6 @@ export default class DataReconciliation extends BaseModel {
     required: false,
     title: "Description",
     description: "Why the two must agree, and what to do when they do not.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -221,10 +180,6 @@ export default class DataReconciliation extends BaseModel {
     description:
       "How often both sides are read and compared: every 15 minutes, hour, 6 hours or day.",
     example: 60,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public intervalInMinutes?: number = undefined;
 
@@ -238,11 +193,6 @@ export default class DataReconciliation extends BaseModel {
       "How the tolerance is read: Absolute, an amount, or Percent, of the source's value.",
     example: "Percent",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public toleranceType?: DataReconciliationToleranceType = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -254,11 +204,6 @@ export default class DataReconciliation extends BaseModel {
       "How far apart the two may be before they have drifted: 0 means they must agree exactly.",
     example: 0.5,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: false,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public tolerance?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -269,32 +214,14 @@ export default class DataReconciliation extends BaseModel {
     title: "Source Table",
     description: "The source table the reconciliation reads.",
   })
-  @ManyToOne(
-    () => {
-      return DataAsset;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "sourceDataAssetId" })
   public sourceDataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Source Table ID",
     description: "ID of the source table the reconciliation reads.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public sourceDataAssetId?: ObjectID = undefined;
 
@@ -307,11 +234,6 @@ export default class DataReconciliation extends BaseModel {
     description: "What is measured of the source table.",
     example: "Row Count",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public sourceMeasure?: DataReconciliationMeasure = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -322,11 +244,6 @@ export default class DataReconciliation extends BaseModel {
     description: "For Sum or Distinct Count: the column of the source table.",
     example: "amount",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public sourceColumnName?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -336,10 +253,6 @@ export default class DataReconciliation extends BaseModel {
     title: "Source Custom SQL",
     description:
       "For Custom SQL: a read-only query of the source's database returning one number, as value.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public sourceCustomSql?: string = undefined;
 
@@ -352,33 +265,15 @@ export default class DataReconciliation extends BaseModel {
     description:
       "The data check that reads the source, made and kept by the reconciliation.",
   })
-  @ManyToOne(
-    () => {
-      return DataCheck;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "sourceDataCheckId" })
   public sourceDataCheck?: DataCheck = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Source Check ID",
     description:
       "ID of the data check that reads the source, made and kept by the reconciliation.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public sourceDataCheckId?: ObjectID = undefined;
 
@@ -390,11 +285,6 @@ export default class DataReconciliation extends BaseModel {
     title: "Source Value",
     description: "The source's value at the latest comparison.",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public sourceValue?: number = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -405,32 +295,14 @@ export default class DataReconciliation extends BaseModel {
     title: "Target Table",
     description: "The target table the reconciliation reads.",
   })
-  @ManyToOne(
-    () => {
-      return DataAsset;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "targetDataAssetId" })
   public targetDataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Target Table ID",
     description: "ID of the target table the reconciliation reads.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public targetDataAssetId?: ObjectID = undefined;
 
@@ -443,11 +315,6 @@ export default class DataReconciliation extends BaseModel {
     description: "What is measured of the target table.",
     example: "Row Count",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public targetMeasure?: DataReconciliationMeasure = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -458,11 +325,6 @@ export default class DataReconciliation extends BaseModel {
     description: "For Sum or Distinct Count: the column of the target table.",
     example: "amount",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public targetColumnName?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -472,10 +334,6 @@ export default class DataReconciliation extends BaseModel {
     title: "Target Custom SQL",
     description:
       "For Custom SQL: a read-only query of the target's database returning one number, as value.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public targetCustomSql?: string = undefined;
 
@@ -488,33 +346,15 @@ export default class DataReconciliation extends BaseModel {
     description:
       "The data check that reads the target, made and kept by the reconciliation.",
   })
-  @ManyToOne(
-    () => {
-      return DataCheck;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "targetDataCheckId" })
   public targetDataCheck?: DataCheck = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Target Check ID",
     description:
       "ID of the data check that reads the target, made and kept by the reconciliation.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public targetDataCheckId?: ObjectID = undefined;
 
@@ -525,11 +365,6 @@ export default class DataReconciliation extends BaseModel {
     computed: true,
     title: "Target Value",
     description: "The target's value at the latest comparison.",
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public targetValue?: number = undefined;
 
@@ -542,11 +377,6 @@ export default class DataReconciliation extends BaseModel {
     description:
       "The target's value less the source's, at the latest comparison.",
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public difference?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -557,11 +387,6 @@ export default class DataReconciliation extends BaseModel {
     title: "Difference (%)",
     description:
       "The difference as a percentage of the source's value, at the latest comparison.",
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public differencePercent?: number = undefined;
 
@@ -576,11 +401,6 @@ export default class DataReconciliation extends BaseModel {
       "In Step, Drifted, Waiting for both sides to be read together, or Failed when a side's check could not run.",
     example: "In Step",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public status?: DataReconciliationStatus = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -590,11 +410,6 @@ export default class DataReconciliation extends BaseModel {
     computed: true,
     title: "Status Message",
     description: "Why the reconciliation is waiting or failed.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public statusMessage?: string = undefined;
 
@@ -606,10 +421,6 @@ export default class DataReconciliation extends BaseModel {
     title: "Compared At",
     description: "When the later of the two compared values was read.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public comparedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -619,10 +430,6 @@ export default class DataReconciliation extends BaseModel {
     computed: true,
     title: "Status Changed At",
     description: "When the status last changed.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public statusChangedAt?: Date = undefined;
 
@@ -634,32 +441,14 @@ export default class DataReconciliation extends BaseModel {
     title: "Monitor",
     description: "The Metrics monitor that alerts when the two drift.",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     title: "Monitor ID",
     description: "ID of the Metrics monitor that alerts when the two drift.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -672,17 +461,6 @@ export default class DataReconciliation extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -691,11 +469,6 @@ export default class DataReconciliation extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

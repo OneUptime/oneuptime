@@ -405,19 +405,21 @@ describe("which images are OneUptime's", () => {
     ).toBe(false);
   });
 
-  test.each(["App", "Probe", "Runner", "Nginx"])(
-    "the label is the one packages/%s/Dockerfile.tpl gives its image",
-    (name) => {
-      const dockerfile = fs.readFileSync(
-        path.join(REPO_ROOT, "packages", name, "Dockerfile.tpl"),
-        "utf8",
-      );
+  test.each([
+    "rust/Dockerfile.app",
+    "rust/Dockerfile.probe",
+    "rust/Dockerfile.runner",
+    "packages/Nginx/Dockerfile.tpl",
+  ])("the label is the one %s gives its image", (relativePath) => {
+    const dockerfile = fs.readFileSync(
+      path.join(REPO_ROOT, relativePath),
+      "utf8",
+    );
 
-      expect(dockerfile).toContain(
-        'LABEL org.opencontainers.image.vendor="OneUptime"',
-      );
-    },
-  );
+    expect(dockerfile).toContain(
+      'LABEL org.opencontainers.image.vendor="OneUptime"',
+    );
+  });
 
   test("names as the compose files write them and as Docker lists them compare as one", () => {
     expect(normalizedReference("docker.io/library/postgres:15")).toBe(

@@ -7,9 +7,7 @@ import Route from "../../Types/API/Route";
 import { ColumnAccessControl as BaseColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -20,7 +18,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PROJECT_TELEMETRY_USAGE_READ_PERMISSIONS } from "../../Utils/Project/ProjectBilling";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A TEAM'S OR A LABEL'S INGESTION BUDGET INSIDE A PROJECT (issue #6386).
@@ -77,9 +74,6 @@ const TARGET_COLUMN_ACCESS: BaseColumnAccessControl = {
 @EnableDocumentation()
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/telemetry-ingestion-team-label-budget"))
-@Entity({
-  name: "TelemetryIngestionTeamLabelBudget",
-})
 @TableAccessControl({
   create: [...WRITE_PERMISSIONS],
   read: [...READ_PERMISSIONS],
@@ -94,8 +88,6 @@ const TARGET_COLUMN_ACCESS: BaseColumnAccessControl = {
   tableDescription:
     "Daily ingestion budgets for the telemetry of the services, hosts and other resources a team owns, or that carry a label.",
 })
-@Index(["projectId", "teamId"], { unique: true })
-@Index(["projectId", "labelId"], { unique: true })
 @UniqueColumnsTogether(
   ["projectId", "teamId"],
   "This team already has a budget. Edit that one instead.",
@@ -114,18 +106,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(TARGET_COLUMN_ACCESS)
@@ -136,11 +116,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -154,18 +129,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
       "The team the budget is for: every service, host and other resource the team owns. Empty for a label's budget.",
     example: "a1b2c3d4-e5f6-7890-ab12-cd34ef567890",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl(TARGET_COLUMN_ACCESS)
@@ -177,11 +140,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     description:
       "ID of the team the budget is for: every service, host and other resource it owns. Empty for a label's budget.",
     example: "a1b2c3d4-e5f6-7890-ab12-cd34ef567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -195,18 +153,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
       "The label the budget is for: every service, host and other resource that carries it. Empty for a team's budget.",
     example: "b2c3d4e5-f6a7-8901-bc23-de45fa678901",
   })
-  @ManyToOne(
-    () => {
-      return Label;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "labelId" })
   public label?: Label = undefined;
 
   @ColumnAccessControl(TARGET_COLUMN_ACCESS)
@@ -219,11 +165,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
       "ID of the label the budget is for: every service, host and other resource that carries it. Empty for a team's budget.",
     example: "b2c3d4e5-f6a7-8901-bc23-de45fa678901",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public labelId?: ObjectID = undefined;
 
   @ColumnAccessControl(BUDGET_COLUMN_ACCESS)
@@ -234,11 +175,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     description:
       "The most logs the team's or label's services may send in a budget day, in GB, counted decompressed as they arrive; once used up, their logs are dropped until the budget resets. At most the project's own budget. Empty: no logs budget of their own (the project's still applies).",
     example: 5,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public logsDailyIngestionBudgetInGB?: number = undefined;
 
@@ -251,11 +187,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
       "The most traces the team's or label's services may send in a budget day, in GB, counted decompressed as they arrive; once used up, their traces are dropped until the budget resets. At most the project's own budget. Empty: no traces budget of their own (the project's still applies).",
     example: 5,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public tracesDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(BUDGET_COLUMN_ACCESS)
@@ -267,11 +198,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
       "The most metrics the team's or label's services may send in a budget day, in GB, counted decompressed as they arrive; once used up, their metrics are dropped until the budget resets. At most the project's own budget. Empty: no metrics budget of their own (the project's still applies).",
     example: 5,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public metricsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(BUDGET_COLUMN_ACCESS)
@@ -282,11 +208,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     description:
       "The most profiles the team's or label's services may send in a budget day, in GB, counted decompressed as they arrive; once used up, their profiles are dropped until the budget resets. At most the project's own budget. Empty: no profiles budget of their own (the project's still applies).",
     example: 5,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public profilesDailyIngestionBudgetInGB?: number = undefined;
 
@@ -300,17 +221,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(TARGET_COLUMN_ACCESS)
@@ -320,11 +230,6 @@ export default class TelemetryIngestionTeamLabelBudget extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

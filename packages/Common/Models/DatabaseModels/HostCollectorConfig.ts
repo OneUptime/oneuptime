@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -20,15 +18,6 @@ import { HostCollectorOsType } from "../../Types/HostCollector/HostCollector";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A Collector Config: the config.yaml OneUptime sends to the hosts it
@@ -83,9 +72,6 @@ import {
   tableDescription:
     "The OpenTelemetry Collector config OneUptime sends to the hosts it manages, by system and label.",
 })
-@Entity({
-  name: "HostCollectorConfig",
-})
 export default class HostCollectorConfig extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -108,18 +94,6 @@ export default class HostCollectorConfig extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -136,18 +110,12 @@ export default class HostCollectorConfig extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -177,11 +145,6 @@ export default class HostCollectorConfig extends BaseModel {
     description: "What the hosts this config is for have in common.",
     example: "Web servers",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -208,11 +171,6 @@ export default class HostCollectorConfig extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "What this config collects, for the people who edit it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -246,12 +204,6 @@ export default class HostCollectorConfig extends BaseModel {
     isDefaultValueColumn: true,
     example: "linux",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: HostCollectorOsType.Linux,
-  })
   public osType?: HostCollectorOsType = undefined;
 
   @ColumnAccessControl({
@@ -280,23 +232,6 @@ export default class HostCollectorConfig extends BaseModel {
     description:
       "Only hosts with at least one of these labels get this config. Leave empty for every host of its system.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "HostCollectorConfigLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "hostCollectorConfigId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -317,17 +252,12 @@ export default class HostCollectorConfig extends BaseModel {
       Permission.EditHostCollectorConfig,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Number,
     title: "Order",
     description:
       "Where this config sits in the list. A host runs the first config in the list that applies to it. A new config is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public order?: number = undefined;
 
@@ -356,10 +286,6 @@ export default class HostCollectorConfig extends BaseModel {
     description:
       "The collector's config.yaml. Left empty on create, it starts as OneUptime's default for the config's system. Every saved change is checked and becomes a new version.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public configYaml?: string = undefined;
 
   @ColumnAccessControl({
@@ -381,11 +307,6 @@ export default class HostCollectorConfig extends BaseModel {
       "The number of the config's current version. Every saved change to the config adds one.",
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
-  })
   public currentVersionNumber?: number = undefined;
 
   @ColumnAccessControl({
@@ -404,11 +325,6 @@ export default class HostCollectorConfig extends BaseModel {
     title: "Config Hash",
     description:
       "The SHA-256 of the current version's config, which a host reports back once it runs it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public configHash?: string = undefined;
 
@@ -434,17 +350,6 @@ export default class HostCollectorConfig extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -466,11 +371,6 @@ export default class HostCollectorConfig extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

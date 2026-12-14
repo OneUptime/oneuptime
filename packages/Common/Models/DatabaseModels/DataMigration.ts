@@ -2,15 +2,12 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
 
 @TableAccessControl({
   create: [],
@@ -25,9 +22,6 @@ import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Database,
   tableDescription: "Log of all the database migrations executed.",
 })
-@Entity({
-  name: "DataMigrations",
-})
 export default class DataMigration extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -39,11 +33,6 @@ export default class DataMigration extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Name",
     description: "Name of the migration.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -58,11 +47,6 @@ export default class DataMigration extends BaseModel {
     title: "Executed",
     description: "Did the migration execute successfully?",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public executed?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -75,10 +59,6 @@ export default class DataMigration extends BaseModel {
     type: TableColumnType.Date,
     title: "Executed At",
     description: "When was the migration executed?",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public executedAt?: Date = undefined;
 
@@ -101,17 +81,6 @@ export default class DataMigration extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -124,11 +93,6 @@ export default class DataMigration extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

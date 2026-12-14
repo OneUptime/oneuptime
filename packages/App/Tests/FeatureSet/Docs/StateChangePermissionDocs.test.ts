@@ -1,5 +1,5 @@
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

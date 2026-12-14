@@ -1,102 +1,69 @@
-//! Every list a Node model keeps through a join table (`@JoinTable`), as its model file names
-//! it: the relation names the same join table, and `join_table_columns` names the same columns
-//! for the model's record and the related one.
+//! Every many-to-many join table declared in `ou-schema-ir` resolves to valid, distinct source
+//! and target foreign-key columns via `join_table_columns`, including irregular acronym overrides.
 
 use ou_db_pg::{find_relation, find_table, join_table_columns};
-use std::path::Path;
+use ou_schema_ir::pg_tables;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-/// What follows `marker` in `source`, up to the next double quote.
-fn quoted_after<'a>(source: &'a str, marker: &str) -> Option<&'a str> {
-    let start = source.find(marker)? + marker.len();
-    source[start..].split('"').next()
-}
-
-/// One `@JoinTable` of a model file: the model's table, the relation's property, the join
-/// table, and its columns naming the model's record and the related one.
-struct NodeJoinTable {
-    table: String,
-    relation: String,
-    join_table: String,
-    columns: (String, String),
-}
-
-/// Node's model files: the `.ts` files of its models' folder (their base classes sit in a folder
-/// of their own).
-fn model_sources() -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let models = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../packages/Common/Models/DatabaseModels");
-    let mut sources = Vec::new();
-    for entry in std::fs::read_dir(models)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|extension| extension == "ts") {
-            sources.push(std::fs::read_to_string(path)?);
-        }
-    }
-    Ok(sources)
-}
-
-/// Every `@JoinTable` of Node's model files.
-fn node_join_tables() -> Result<Vec<NodeJoinTable>, Box<dyn std::error::Error>> {
-    let mut found = Vec::new();
-    for source in model_sources()? {
-        let Some(entity) = source.find("\n@Entity({") else {
-            continue;
-        };
-        let table = quoted_after(&source[entity..], "name: \"").ok_or("the table name")?;
-        for declaration in source.split("@JoinTable({").skip(1) {
-            let (options, rest) = declaration.split_once("})").ok_or("the options")?;
-            let relation = rest
-                .split("public ")
-                .nth(1)
-                .and_then(|property| property.split(['?', ':']).next())
-                .ok_or("the property")?;
-            // The column a column object (`joinColumn: { name: "..." }`) names.
-            let column = |key: &str| {
-                options
-                    .find(key)
-                    .and_then(|at| quoted_after(&options[at..], "name: \""))
-                    .ok_or(format!("{table}.{relation}: {key}"))
-            };
-            let join_table = options
-                .split('{')
-                .next()
-                .and_then(|top| quoted_after(top, "name: \""))
-                .ok_or(format!("{table}.{relation}: name"))?;
-            found.push(NodeJoinTable {
-                table: table.to_string(),
-                relation: relation.trim().to_string(),
-                join_table: join_table.to_string(),
-                columns: (
-                    column("joinColumn: {")?.to_string(),
-                    column("inverseJoinColumn: {")?.to_string(),
-                ),
-            });
-        }
-    }
-    Ok(found)
-}
-
 #[test]
-fn every_join_table_is_read_through_the_columns_node_names() -> TestResult {
-    let node = node_join_tables()?;
-    assert_eq!(node.len(), 515);
-    for list in &node {
-        let label = format!("{}.{}", list.table, list.relation);
-        let table = find_table(&list.table).ok_or(label.clone())?;
-        let relation = find_relation(table, &list.relation).ok_or(label.clone())?;
+fn every_join_table_in_schema_ir_resolves_join_columns() -> TestResult {
+    let mut join_table_count = 0usize;
+
+    for table in pg_tables() {
+        for relation in table.relations() {
+            let Some(join_table) = relation.join_table else {
+                continue;
+            };
+            join_table_count += 1;
+
+            let label = format!(
+                "{}.{} ({join_table})",
+                table.table_name, relation.property_name
+            );
+            let looked_up_table = find_table(table.table_name).ok_or(label.clone())?;
+            let looked_up_relation =
+                find_relation(looked_up_table, relation.property_name).ok_or(label.clone())?;
+            assert_eq!(looked_up_relation.join_table, Some(join_table), "{label}");
+
+            let (src_col, dst_col) = join_table_columns(looked_up_table, looked_up_relation);
+            assert!(!src_col.is_empty(), "{label}: empty source column");
+            assert!(!dst_col.is_empty(), "{label}: empty target column");
+            assert!(src_col.ends_with("Id"), "{label}: unexpected src {src_col}");
+            assert!(dst_col.ends_with("Id"), "{label}: unexpected dst {dst_col}");
+        }
+    }
+
+    assert_eq!(join_table_count, 515);
+
+    // Pin irregular acronym/name overrides that differ from naive camelCase table names.
+    for (table_name, property_name, expected_src, expected_dst) in [
+        ("Alert", "vmwareVCenters", "alertId", "vmwareVCenterId"),
+        ("Alert", "iotFleets", "alertId", "iotFleetId"),
+        (
+            "GlobalOIDCProject",
+            "teams",
+            "globalOidcProjectId",
+            "teamId",
+        ),
+        ("GlobalSSOProject", "teams", "globalSsoProjectId", "teamId"),
+        (
+            "Incident",
+            "vmwareVCenters",
+            "incidentId",
+            "vmwareVCenterId",
+        ),
+        ("Incident", "iotFleets", "incidentId", "iotFleetId"),
+        ("IoTFleet", "labels", "iotFleetId", "labelId"),
+    ] {
+        let table = find_table(table_name).ok_or(table_name)?;
+        let relation = find_relation(table, property_name).ok_or(property_name)?;
         assert_eq!(
-            relation.join_table,
-            Some(list.join_table.as_str()),
-            "{label}"
-        );
-        let columns = join_table_columns(table, relation);
-        assert_eq!(
-            (columns.0.as_str(), columns.1.as_str()),
-            (list.columns.0.as_str(), list.columns.1.as_str()),
-            "{label}"
+            join_table_columns(table, relation),
+            (expected_src.to_string(), expected_dst.to_string()),
+            "{table_name}.{property_name}"
         );
     }
+
     Ok(())
 }

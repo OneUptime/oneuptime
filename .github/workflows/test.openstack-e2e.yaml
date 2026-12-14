@@ -167,11 +167,6 @@ jobs:
         with:
           working-directory: packages/Common
 
-      - name: Install Probe dependencies
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Probe
-
       - name: Run the probe against it, and break it
         run: bash Tests/Ops/openstack-e2e/probe-live.sh
         env:
@@ -245,7 +240,7 @@ jobs:
           # The test images are as new as the last test-release run to finish, and main moving
           # cancels those, so the app's can be a day older than what this is here to test. The app
           # is what answers everything this reads, so it comes from this checkout: about 12 minutes.
-          docker build --file ./packages/App/Dockerfile --target community \
+          docker build --file ./rust/Dockerfile.app --target community \
             --build-arg "GIT_SHA=$GITHUB_SHA" \
             --build-arg "APP_VERSION=$(tr -d ' \n' <VERSION)-test" \
             --label com.oneuptime.edition=community \
@@ -309,10 +304,10 @@ jobs:
           export APP_TAG=test
           source ./Scripts/GHA/retry.sh
           version="$(tr -d ' \n' <VERSION)-test"
-          docker build --file ./packages/App/Dockerfile --target community \
+          docker build --file ./rust/Dockerfile.app --target community \
             --build-arg "GIT_SHA=$GITHUB_SHA" --build-arg "APP_VERSION=$version" \
             --label com.oneuptime.edition=community --tag oneuptime/app:test .
-          docker build --file ./packages/Probe/Dockerfile \
+          docker build --file ./rust/Dockerfile.probe \
             --build-arg "GIT_SHA=$GITHUB_SHA" --build-arg "APP_VERSION=$version" \
             --build-arg IS_ENTERPRISE_EDITION=false \
             --label com.oneuptime.edition=community --tag oneuptime/probe:test .
@@ -492,10 +487,10 @@ jobs:
           export APP_TAG=test
           source ./Scripts/GHA/retry.sh
           version="$(tr -d ' \n' <VERSION)-test"
-          docker build --file ./packages/App/Dockerfile --target community \
+          docker build --file ./rust/Dockerfile.app --target community \
             --build-arg "GIT_SHA=$GITHUB_SHA" --build-arg "APP_VERSION=$version" \
             --label com.oneuptime.edition=community --tag oneuptime/app:test .
-          docker build --file ./packages/Probe/Dockerfile \
+          docker build --file ./rust/Dockerfile.probe \
             --build-arg "GIT_SHA=$GITHUB_SHA" --build-arg "APP_VERSION=$version" \
             --build-arg IS_ENTERPRISE_EDITION=false \
             --label com.oneuptime.edition=community --tag oneuptime/probe:test .
@@ -1148,11 +1143,6 @@ jobs:
         uses: ./.github/actions/npm-install
         with:
           working-directory: packages/Common
-
-      - name: Install Probe dependencies
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Probe
 
       # tls-proxy puts the host's full name in a certificate's CN, which holds 64 characters, and a
       # hosted runner's is longer.

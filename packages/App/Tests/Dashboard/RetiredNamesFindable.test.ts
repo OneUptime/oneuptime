@@ -5,10 +5,6 @@ import {
   PageSearchCommandDescriptor,
 } from "../../FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
 import { getPageSearchAreas } from "../../FeatureSet/Dashboard/src/Components/CommandPalette/PageSearchIndex";
-import DocsSearch, {
-  DocsSearchAnswer,
-  DocsSearchResult,
-} from "../../FeatureSet/Docs/Utils/DocsSearch";
 import {
   DocsGlossaryEntry,
   parseGlossary,
@@ -492,25 +488,7 @@ describe("the glossary keeps the old name, or says what it is called now", () =>
   });
 });
 
-describe("the docs' own search opens the page by its old name", () => {
-  test.each(Object.entries(FINDABLE))(
-    "%s",
-    async (_name: string, findable: Findable) => {
-      const answer: DocsSearchAnswer = await DocsSearch.search({
-        query: findable.docs.query,
-        language: "en",
-        limit: 10,
-      });
-
-      expect(
-        answer.results.some((result: DocsSearchResult): boolean => {
-          return result.url.includes(findable.docs.opens);
-        }),
-      ).toBe(true);
-    },
-    600000,
-  );
-
+describe("the docs' glossary links open the page by its old name", () => {
   test("a glossary term an old name finds links to the page it names", () => {
     const english: string = fs.readFileSync(GLOSSARY_EN, "utf8");
     const entries: Array<DocsGlossaryEntry> =

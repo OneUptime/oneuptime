@@ -289,13 +289,13 @@ describe("the SBOM drift check's own machinery", () => {
 
   test("names an image that gained an enterprise target but is not scanned, and the reverse (negative control)", () => {
     const builds = [
-      { image: "app", dockerfile: "./packages/App/Dockerfile" },
-      { image: "probe", dockerfile: "./packages/Probe/Dockerfile" },
+      { image: "app", dockerfile: "./rust/Dockerfile.app" },
+      { image: "probe", dockerfile: "./rust/Dockerfile.probe" },
       { image: "nginx", dockerfile: "./packages/Nginx/Dockerfile" },
     ];
     const withEnterprise = new Set([
-      "packages/App/Dockerfile.tpl",
-      "packages/Probe/Dockerfile.tpl",
+      "rust/Dockerfile.app",
+      "rust/Dockerfile.probe",
     ]);
     const fakeRender = (template) => {
       return withEnterprise.has(template)

@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -22,15 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import MonitorType from "../../Types/Monitor/MonitorType";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A rule that decides which monitors an SLO measures, instead of picking every
@@ -94,9 +83,6 @@ import {
 })
 @CrudApiEndpoint(new Route("/service-level-objective-monitor-rule"))
 @OwnedThrough("serviceLevelObjectiveId", ServiceLevelObjective)
-@Entity({
-  name: "ServiceLevelObjectiveMonitorRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -134,18 +120,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -163,18 +137,12 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -202,18 +170,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     title: "Service Level Objective",
     description: "The Service Level Objective this monitor rule belongs to",
   })
-  @ManyToOne(
-    () => {
-      return ServiceLevelObjective;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceLevelObjectiveId" })
   public serviceLevelObjective?: ServiceLevelObjective = undefined;
 
   /*
@@ -236,7 +192,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -244,11 +199,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     title: "Service Level Objective ID",
     description:
       "ID of the Service Level Objective this monitor rule belongs to",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceLevelObjectiveId?: ObjectID = undefined;
 
@@ -271,18 +221,12 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
       Permission.EditServiceLevelObjectiveMonitorRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this SLO monitor rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -311,11 +255,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this SLO monitor rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -337,7 +276,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
       Permission.EditServiceLevelObjectiveMonitorRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -346,11 +284,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
       "Whether this rule is enabled. A disabled rule matches nothing, so monitors that only this rule attached are detached from the SLO.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -383,23 +316,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     description:
       "Only match monitors that carry at least one of these labels. Leave empty to skip the label filter.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ServiceLevelObjectiveMonitorRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "serviceLevelObjectiveMonitorRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -427,11 +343,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     title: "Monitor Type",
     description:
       "Only match monitors of this type. Leave empty to skip the type filter.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    length: ColumnLength.ShortText,
   })
   public monitorType?: MonitorType = undefined;
 
@@ -461,11 +372,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     description:
       "Regex (case-insensitive) matched against the monitor name. Leave empty to skip the name filter. Use .* to match every monitor.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public monitorNamePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -494,11 +400,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     description:
       "Regex (case-insensitive) matched against the monitor description. Leave empty to skip the description filter.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public monitorDescriptionPattern?: string = undefined;
 
   // Created By / Deleted By User Relations
@@ -526,17 +427,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -559,11 +449,6 @@ export default class ServiceLevelObjectiveMonitorRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -102,28 +102,6 @@ const ESCAPE_REGEXP: string = "escapeRegExp";
 const BY_ESCAPE_REGEXP: string =
   "escapes the text with the shared escapeRegExp";
 
-// The subject of a public note's feed item, as both note suites wrote it.
-const subjectInMarkdown: (title: string) => string = (
-  title: string,
-): string => {
-  return code(
-    "const subject: string =",
-    "  " +
-      BACKTICK +
-      SUBSTITUTION_START +
-      "DEFAULT_SUBJECT_PREFIX[trigger.job]}" +
-      SUBSTITUTION_START +
-      title +
-      "}" +
-      BACKTICK,
-    String.raw`    .replace("[", "\\[")`,
-    String.raw`    .replace("]", "\\]");`,
-  );
-};
-
-// An ORDER BY term's bound name, as both analytics suites read it.
-const ORDER_BY_TERM_READ: string = String.raw`      const param: string = term.split(":")[0]!.replace("{", "");`;
-
 // A setup guide's URL line, as the Docker and Podman suites matched it.
 const URL_LINE_PATTERN: string =
   "        new RegExp(" +
@@ -135,78 +113,6 @@ const URL_LINE_PATTERN: string =
   "),";
 
 const FIXED_ALERTS: Array<FixedAlert> = [
-  {
-    alerts: [2177],
-    file: "packages/Common/Tests/Server/Types/Database/Permissions/CredentialSettingsReferences.test.ts",
-    original: code(
-      "const refusedFor: (title: string, id: string) => RegExp = (",
-      "  title: string,",
-      "  id: string,",
-      "): RegExp => {",
-      "  return new RegExp(",
-      "    " +
-        BACKTICK +
-        "references records that are not in this project: " +
-        SUBSTITUTION_START +
-        "title.replace(",
-      "      /[/]/g,",
-      String.raw`      "\\/",`,
-      '    )} "' + SUBSTITUTION_START + 'id}"' + BACKTICK + ",",
-      "  );",
-      "};",
-    ),
-    messages: [DOES_NOT_ESCAPE_BACKSLASHES],
-    fixedBy: BY_ESCAPE_REGEXP,
-    imports: [ESCAPE_REGEXP],
-  },
-  {
-    alerts: [2173, 2174],
-    file: "packages/Common/Tests/Server/Utils/IRC/IRCClient.test.ts",
-    original: code(
-      "expect(error.message).toMatch(",
-      "  new RegExp(",
-      "    " +
-        BACKTICK +
-        "^The TLS certificate of the IRC server " +
-        SUBSTITUTION_START +
-        String.raw`HOST_NAME.replace(/\./g, "\\.")}:` +
-        SUBSTITUTION_START +
-        "fakeServer.port} is not trusted: self-signed certificate" +
-        BACKTICK +
-        ",",
-      "  ),",
-      ");",
-      "expect(error.message).toMatch(",
-      "  new RegExp(",
-      "    " +
-        BACKTICK +
-        "^Could not start TLS with the IRC server " +
-        SUBSTITUTION_START +
-        String.raw`HOST_NAME.replace(/\./g, "\\.")}:` +
-        SUBSTITUTION_START +
-        "fakeServer.port}: " +
-        BACKTICK +
-        ",",
-      "  ),",
-      ");",
-    ),
-    messages: [DOES_NOT_ESCAPE_BACKSLASHES, DOES_NOT_ESCAPE_BACKSLASHES],
-    fixedBy: BY_ESCAPE_REGEXP,
-    imports: [ESCAPE_REGEXP],
-  },
-  {
-    alerts: [2155],
-    file: "packages/Common/Tests/Utils/Markdown/MarkdownEscape.test.ts",
-    original: code(
-      String.raw`expect(slackTextOf(value.replace(/</g, "\\<"))).toMatch(`,
-      "  SLACK_CONTROL_SEQUENCE_PATTERN,",
-      ");",
-    ),
-    messages: [DOES_NOT_ESCAPE_BACKSLASHES],
-    fixedBy:
-      "escapes every punctuation character, backslashes included, and shows Slack still reads the mention",
-    imports: [],
-  },
   {
     alerts: [2130],
     file: "packages/Common/Tests/App/Dashboard/ProjectAiDailyLimitsSettings.test.tsx",
@@ -239,16 +145,6 @@ const FIXED_ALERTS: Array<FixedAlert> = [
     messages: [DOES_NOT_ESCAPE_BACKSLASHES],
     fixedBy: BY_ESCAPE_REGEXP,
     imports: [ESCAPE_REGEXP],
-  },
-  {
-    alerts: [1869, 1870],
-    file: "packages/App/FeatureSet/MCP/Tests/OAuth/BearerChallenge.test.ts",
-    original: String.raw`const expected: string = all.replace('"', "'").replace("\\", "'");`,
-    // The outer replace first: the backslash, then the quote.
-    messages: [firstOccurrenceOnly("\\"), firstOccurrenceOnly('"')],
-    fixedBy:
-      "builds the expected header value character by character as the text is built",
-    imports: [],
   },
   {
     alerts: [1864],
@@ -288,22 +184,6 @@ const FIXED_ALERTS: Array<FixedAlert> = [
     messages: [DOES_NOT_ESCAPE_BACKSLASHES],
     fixedBy: BY_ESCAPE_REGEXP,
     imports: [ESCAPE_REGEXP],
-  },
-  {
-    alerts: [1840, 1841],
-    file: "packages/App/Tests/Workers/Jobs/IncidentPublicNote/SendNotificationToSubscribers.test.ts",
-    original: subjectInMarkdown("INCIDENT_TITLE"),
-    messages: [firstOccurrenceOnly("]"), firstOccurrenceOnly("[")],
-    fixedBy: "spells out the subject's Markdown, its brackets escaped",
-    imports: [],
-  },
-  {
-    alerts: [1838, 1839],
-    file: "packages/App/Tests/Workers/Jobs/IncidentEpisodePublicNote/SendNotificationToSubscribers.test.ts",
-    original: subjectInMarkdown("EPISODE_TITLE"),
-    messages: [firstOccurrenceOnly("]"), firstOccurrenceOnly("[")],
-    fixedBy: "spells out the subject's Markdown, its brackets escaped",
-    imports: [],
   },
   {
     alerts: [1832, 1833],
@@ -370,57 +250,6 @@ const FIXED_ALERTS: Array<FixedAlert> = [
       "sets the page text as the paragraph's text, with no markup to escape it for",
     imports: [],
   },
-  {
-    alerts: [1805],
-    file: "packages/Common/Tests/Server/Utils/Monitor/MonitorCriteriaEvaluatorBreachingSamples.test.ts",
-    original: code(
-      "expect(slack).toMatch(",
-      "  new RegExp(" +
-        BACKTICK +
-        String.raw`(^|\\n)` +
-        SUBSTITUTION_START +
-        String.raw`i}\\.\\s+\`` +
-        SUBSTITUTION_START +
-        String.raw`iso(i - 1).replace(/\./g, "\\.")}\`` +
-        BACKTICK +
-        "),",
-      ");",
-    ),
-    messages: [DOES_NOT_ESCAPE_BACKSLASHES],
-    fixedBy: BY_ESCAPE_REGEXP,
-    imports: [ESCAPE_REGEXP],
-  },
-  {
-    alerts: [1786],
-    file: "packages/Common/Tests/App/Dashboard/SecurityEventsGuideContent.test.ts",
-    original: code(
-      "for (const doc of SIGMA_MODIFIER_DOCS) {",
-      String.raw`  expect(writing).toContain(doc.example.replace(/\|/g, "\\|"));`,
-      "}",
-    ),
-    messages: [DOES_NOT_ESCAPE_BACKSLASHES],
-    fixedBy:
-      "places the example with markdownTableCell and reads it back from its row as marked reads the table",
-    imports: ["markdownTableCell", "Lexer"],
-  },
-  {
-    alerts: [1738],
-    file: "packages/Common/Tests/Server/Services/AnalyticsDatabasePaginationStability.test.ts",
-    original: ORDER_BY_TERM_READ,
-    messages: [firstOccurrenceOnly("{")],
-    fixedBy:
-      "reads each ORDER BY term whole, as a bound column name and a direction",
-    imports: [],
-  },
-  {
-    alerts: [1737],
-    file: "packages/Common/Tests/Server/Services/AnalyticsDatabaseSortKeyBoundary.test.ts",
-    original: ORDER_BY_TERM_READ,
-    messages: [firstOccurrenceOnly("{")],
-    fixedBy:
-      "reads each ORDER BY term whole, as a bound column name and a direction",
-    imports: [],
-  },
 ];
 
 // Thousands of files are parsed: about ten seconds here, more on a runner.
@@ -483,20 +312,18 @@ describe("every test file writes nothing code scanning reports", () => {
      * Guards the guard: a moved folder or a broken walk would leave the scan
      * below passing over nothing.
      */
-    expect(files.length).toBeGreaterThan(5000);
+    expect(files.length).toBeGreaterThan(2500);
     expect(files).toEqual(
       expect.arrayContaining([
         "packages/Common/Tests/Helpers/TestCodeScanningGuard.test.ts",
         "packages/Common/Tests/Helpers/CodeScanning.ts",
         "packages/Common/Tests/RenderedMarkup.ts",
-        "packages/App/Tests/FeatureSet/Docs/DocsTranslationChecks.ts",
-        "packages/Home/Tests/ViewRendering.test.ts",
-        "packages/Probe/Tests/Build/PrivateNetworkMonitorsDeploymentSurfaces.test.ts",
+        "packages/App/Tests/FeatureSet/Docs/DocsHtmlText.ts",
         "packages/E2E/Topology/Fixture.js",
         // The checkout's own Tests/ folder, outside every package.
         "Tests/Ops/CodeQlWorkflow.test.js",
         ...(EE_IS_CHECKED_OUT
-          ? ["ee/Tests/Server/TestCodeScanningGuard.test.ts"]
+          ? ["ee/Tests/UI/License/LicenseStatus.test.ts"]
           : []),
         ...FIXED_ALERTS.map((fixed: FixedAlert): string => {
           return fixed.file;
@@ -504,14 +331,11 @@ describe("every test file writes nothing code scanning reports", () => {
       ]),
     );
 
-    // Every package that has tests: the agents, the scripts, the mobile app ...
+    // Every package that has tests: BrowserRecorder, BrowserRunner, the scripts, the mobile app ...
     for (const tree of [
       "packages/App/FeatureSet/BrowserRecorder/Tests/",
-      "packages/App/FeatureSet/MCP/Tests/",
-      "packages/CLI/Tests/",
-      "packages/Runner/Tests/",
+      "packages/BrowserRunner/Tests/",
       "packages/MobileApp/src/",
-      "agents/ResourceAIAgent/Tests/",
       "Scripts/TerraformProvider/Tests/",
     ]) {
       expect([
@@ -638,8 +462,8 @@ describe("every test file writes nothing code scanning reports", () => {
       },
     );
 
-    expect(alerts).toHaveLength(23);
-    expect(new Set<number>(alerts).size).toBe(23);
+    expect(alerts).toHaveLength(9);
+    expect(new Set<number>(alerts).size).toBe(9);
 
     for (const fixed of FIXED_ALERTS) {
       expect([fixed.alerts, fixed.messages.length]).toEqual([
@@ -803,7 +627,7 @@ describe("isTestCodeFile and listTestCodeFiles, on a tree written here", () => {
     "packages/E2E/playwright-report/index.html",
     "packages/E2E/test-results/Some-spec/fixture.js",
     "packages/Common/.hidden/Tests/t.test.ts",
-    "packages/Common/Server/Static/Vendor/tailwind/Tests/q.test.js",
+    "packages/Common/Static/Vendor/tailwind/Tests/q.test.js",
   ];
 
   let root: string = "";

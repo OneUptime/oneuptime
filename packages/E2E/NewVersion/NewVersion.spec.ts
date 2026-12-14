@@ -35,7 +35,7 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  * inside the product's own MasterPage puts the "You're offline" card in the
  * page's place and keeps the page as it was; a page whose app cannot start
  * at all - its entry bundle does not load - says what is wrong in the same
- * card (the real Common/Server/Views/Partials/EntryLoadFailure.ejs) and
+ * card (the real Common/Views/Partials/EntryLoadFailure.ejs) and
  * loads once it can.
  */
 

@@ -1,4 +1,4 @@
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

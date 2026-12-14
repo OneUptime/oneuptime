@@ -197,19 +197,15 @@ describe("Common/UI's images and fonts", () => {
       return NAMED_BY.get(path.join(REPOSITORY, file)) || [];
     };
 
-    // A relative import, an import from another package, and server code.
+    // A relative import and an import from another package.
     expect(
       namedBy("packages/Common/UI/Images/users/blank-profile.svg"),
     ).toEqual(
       expect.arrayContaining([
         "packages/Common/UI/Components/Feed/FeedItem.tsx",
         "packages/App/FeatureSet/Dashboard/src/Components/User/User.tsx",
-        "packages/Common/Server/API/UserAPI.ts",
       ]),
     );
-    expect(
-      namedBy("packages/Common/UI/Images/favicon/status-green.png"),
-    ).toEqual(["packages/Common/Server/API/StatusPageAPI.ts"]);
     // A file made from it.
     expect(namedBy("packages/Common/UI/Images/logo-sm.svg")).toEqual([
       "agents/AndroidAgent/app/src/main/res/drawable/ic_launcher_foreground.xml",

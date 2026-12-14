@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -18,7 +16,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -69,9 +66,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Configure what a device can be on your network (Router, Switch, Firewall and so on), how each role is drawn on the topology map, and which roles sit at the core.",
 })
-@Entity({
-  name: "NetworkDeviceRole",
-})
 export default class NetworkDeviceRole extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -101,18 +95,6 @@ export default class NetworkDeviceRole extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -136,18 +118,12 @@ export default class NetworkDeviceRole extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -187,11 +163,6 @@ export default class NetworkDeviceRole extends BaseModel {
     description: "Any friendly name of this object",
     example: "Router",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -216,11 +187,6 @@ export default class NetworkDeviceRole extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -263,11 +229,6 @@ export default class NetworkDeviceRole extends BaseModel {
       "Stable identifier for this role, derived from its name when it is created. SNMP classification and the topology map match on this, so it never changes when the role is renamed.",
     example: "wirelessAccessPoint",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public key?: string = undefined;
 
@@ -305,11 +266,6 @@ export default class NetworkDeviceRole extends BaseModel {
     title: "Description",
     description: "Friendly description that will help you remember",
     example: "Moves traffic between networks.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -355,11 +311,6 @@ export default class NetworkDeviceRole extends BaseModel {
     description:
       "The shape devices of this role are drawn with on the network topology map.",
     example: "rounded-square",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public topologyShape?: string = undefined;
 
@@ -408,11 +359,6 @@ export default class NetworkDeviceRole extends BaseModel {
       "The icon drawn inside the shape of this role's devices on the network topology map, such as kiosk or ups. Empty draws the shape alone.",
     example: "kiosk",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public topologyIcon?: string = undefined;
 
   @ColumnAccessControl({
@@ -456,10 +402,6 @@ export default class NetworkDeviceRole extends BaseModel {
     description:
       "Devices of this role sit at the top of the network - the tiered and radial topology layouts band them above everything else.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isCoreLayer?: boolean = undefined;
 
@@ -509,10 +451,6 @@ export default class NetworkDeviceRole extends BaseModel {
       "Devices of this role usually speak SNMP. Turn it off for roles that only answer a ping - adopting one from the topology map then defaults to a monitor rather than SNMP polling.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isSnmpWalkable?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -553,10 +491,6 @@ export default class NetworkDeviceRole extends BaseModel {
       "Where this role appears in the role picker and the topology map legend, lowest number first. A new role is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     example: "1",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public order?: number = undefined;
 
   @ColumnAccessControl({
@@ -588,17 +522,6 @@ export default class NetworkDeviceRole extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -627,11 +550,6 @@ export default class NetworkDeviceRole extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

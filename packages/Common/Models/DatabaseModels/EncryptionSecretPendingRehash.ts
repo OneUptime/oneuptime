@@ -1,14 +1,11 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * CREDENTIALS NOT HASHED AGAIN YET SINCE ENCRYPTION_SECRET WAS ROTATED (#12875).
@@ -44,9 +41,6 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "Internal: credentials kept only as a hash of the previous ENCRYPTION_SECRET that have not been presented since it was rotated.",
 })
-@Entity({
-  name: "EncryptionSecretPendingRehash",
-})
 export default class EncryptionSecretPendingRehash extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -58,11 +52,6 @@ export default class EncryptionSecretPendingRehash extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Credential Table",
     description: "The table the credential is kept in, such as ApiKey.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public credentialTable?: string = undefined;
 
@@ -77,11 +66,6 @@ export default class EncryptionSecretPendingRehash extends BaseModel {
     title: "Credential Column",
     description: "The column the credential's hash is kept in, such as apiKey.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public credentialColumn?: string = undefined;
 
   @ColumnAccessControl({
@@ -89,18 +73,12 @@ export default class EncryptionSecretPendingRehash extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ObjectID,
     title: "Credential ID",
     description: "The ID of the row the credential is kept in.",
     example: "a1b2c3d4-e5f6-7890-ab12-cd34ef567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public credentialId?: ObjectID = undefined;
 }

@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,32 +16,12 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
-import { ValueTransformer } from "typeorm/decorator/options/ValueTransformer";
 
 /*
  * Postgres returns `decimal` columns as strings; without a transformer every
  * arithmetic comparison downstream silently becomes a string comparison.
  * Same convention as LlmCostBudget / ServiceLevelObjectiveBurnRateRule.
  */
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return isNaN(parsed) ? null : parsed;
-  },
-};
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -54,9 +32,6 @@ const decimalTransformer: ValueTransformer = {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/llm-model-price"))
-@Entity({
-  name: "LlmModelPrice",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -125,18 +100,6 @@ export default class LlmModelPrice extends BaseModel {
     title: "Project",
     description: "Relation to the project this LLM model price belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -157,18 +120,12 @@ export default class LlmModelPrice extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this LLM model price belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -202,11 +159,6 @@ export default class LlmModelPrice extends BaseModel {
     description:
       "Model-name prefix this price matches, e.g. gpt-4o or my-custom-finetune. Stored lowercase; the longest matching prefix wins and a project entry beats a built-in catalog entry on ties.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public modelPrefix?: string = undefined;
 
   @ColumnAccessControl({
@@ -239,11 +191,6 @@ export default class LlmModelPrice extends BaseModel {
     description:
       "Description of this price entry, e.g. which negotiated rate or self-hosted deployment it reflects.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -268,7 +215,6 @@ export default class LlmModelPrice extends BaseModel {
       Permission.EditProjectLlmModelPrice,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -276,11 +222,6 @@ export default class LlmModelPrice extends BaseModel {
     description: "Whether this price entry is used when pricing LLM spans.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -314,11 +255,6 @@ export default class LlmModelPrice extends BaseModel {
     description:
       "Price of one million input (prompt) tokens in USD. Use 0 for free input tokens.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public inputPricePerMillionTokensInUSD?: number = undefined;
 
   @ColumnAccessControl({
@@ -351,11 +287,6 @@ export default class LlmModelPrice extends BaseModel {
     description:
       "Price of one million output (completion) tokens in USD. Use 0 for free output tokens (e.g. embeddings).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public outputPricePerMillionTokensInUSD?: number = undefined;
 
   @ColumnAccessControl({
@@ -379,17 +310,6 @@ export default class LlmModelPrice extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this price entry.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -410,11 +330,6 @@ export default class LlmModelPrice extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this price entry.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -9,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A form's own domain: report.acme.com answering with the form, over HTTPS,
@@ -110,9 +107,6 @@ const DELETE_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Your own domains a form answers on, such as report.acmeinc.com, verified and served over HTTPS.",
 })
-@Entity({
-  name: "FormDomain",
-})
 export default class FormDomain extends BaseModel {
   @ColumnAccessControl({
     create: [...CREATE_PERMISSIONS],
@@ -126,18 +120,6 @@ export default class FormDomain extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -145,7 +127,6 @@ export default class FormDomain extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -153,11 +134,6 @@ export default class FormDomain extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -174,18 +150,6 @@ export default class FormDomain extends BaseModel {
     description:
       "The verified domain this one is a subdomain of (Project Settings > Advanced > Domains).",
   })
-  @ManyToOne(
-    () => {
-      return Domain;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "domainId" })
   public domain?: Domain = undefined;
 
   @ColumnAccessControl({
@@ -193,7 +157,6 @@ export default class FormDomain extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -201,11 +164,6 @@ export default class FormDomain extends BaseModel {
     description:
       "ID of the verified domain this one is a subdomain of. The domain must be verified in Project Settings > Advanced > Domains.",
     example: "d4e5f6a7-b8c9-4123-8ef4-567890abcdef",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public domainId?: ObjectID = undefined;
 
@@ -221,18 +179,6 @@ export default class FormDomain extends BaseModel {
     title: "Form",
     description: "The form this domain answers with.",
   })
-  @ManyToOne(
-    () => {
-      return Form;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "formId" })
   public form?: Form = undefined;
 
   @ColumnAccessControl({
@@ -240,7 +186,6 @@ export default class FormDomain extends BaseModel {
     read: [...READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -248,11 +193,6 @@ export default class FormDomain extends BaseModel {
     description:
       "ID of the form this domain answers with. Fixed once the domain is added: to put the domain on another form, delete it and add it there.",
     example: "b2c3d4e5-f6a7-4901-8cde-f1234567890a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public formId?: ObjectID = undefined;
 
@@ -274,11 +214,6 @@ export default class FormDomain extends BaseModel {
       "Subdomain label for your form such as 'report'. Leave blank or enter @ to use the root domain.",
     example: "report",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public subdomain?: string = undefined;
 
   @ColumnAccessControl({
@@ -295,12 +230,6 @@ export default class FormDomain extends BaseModel {
       "Full domain of your form (like report.acmeinc.com). This is autogenerated and is derived from subdomain and domain.",
     example: "report.acmeinc.com",
   })
-  @Index()
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public fullDomain?: string = undefined;
 
   @ColumnAccessControl({
@@ -316,17 +245,6 @@ export default class FormDomain extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -340,11 +258,6 @@ export default class FormDomain extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-4012-8def-234567890abc",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -367,11 +280,6 @@ export default class FormDomain extends BaseModel {
     title: "CNAME Verification Token",
     description: "CNAME Verification Token",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public cnameVerificationToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -388,12 +296,6 @@ export default class FormDomain extends BaseModel {
     description:
       "Whether the domain's CNAME record has been found pointing to this installation. Checked every 15 minutes, or on Check now.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isCnameVerified?: boolean = undefined;
 
@@ -412,12 +314,6 @@ export default class FormDomain extends BaseModel {
       "Whether a free SSL certificate has been ordered for the domain. Ordered on its own once the CNAME record is verified.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isSslOrdered?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -434,12 +330,6 @@ export default class FormDomain extends BaseModel {
     description: "Whether the domain serves its free SSL certificate yet.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isSslProvisioned?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -452,11 +342,6 @@ export default class FormDomain extends BaseModel {
     title: "Custom Certificate",
     description:
       "The certificate, in PEM format, to serve the domain with instead of the free one. Used while isCustomCertificate is on.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    unique: false,
   })
   public customCertificate?: string = undefined;
 
@@ -481,11 +366,6 @@ export default class FormDomain extends BaseModel {
     description:
       "The custom certificate's private key, in PEM format, without a passphrase. Used while isCustomCertificate is on. Write-only: kept encrypted and never returned by the API.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-    unique: false,
-  })
   public customCertificateKey?: string = undefined;
 
   // On: the domain is served with the certificate uploaded above, not ours.
@@ -502,12 +382,6 @@ export default class FormDomain extends BaseModel {
     description:
       "Serve the domain with the certificate you upload rather than the free SSL certificate OneUptime issues and renews.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isCustomCertificate?: boolean = undefined;
 
@@ -534,11 +408,6 @@ export default class FormDomain extends BaseModel {
       "When the certificate uploaded for this domain expires. OneUptime reads it from the certificate whenever one is saved.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public customCertificateExpiresAt?: Date = undefined;
 
   /*
@@ -563,10 +432,6 @@ export default class FormDomain extends BaseModel {
       "What OneUptime last found about to stop this domain's certificate working, and when the Project Owners were emailed of it.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public certificateNotice?: JSONObject = undefined;
 
   /*
@@ -587,11 +452,6 @@ export default class FormDomain extends BaseModel {
     title: "Certificate Reissue Requested At",
     description:
       "When a reissue of the SSL certificate for this domain was last requested. Used to rate limit how often a certificate can be reissued.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public certificateReissueRequestedAt?: Date = undefined;
 }

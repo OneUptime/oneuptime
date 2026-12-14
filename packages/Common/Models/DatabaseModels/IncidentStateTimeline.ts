@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -24,7 +23,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @EnableMCP()
@@ -36,7 +34,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * also name the project, and ("incidentId") and
  * ("incidentId", "projectId", "startsAt") went (#12209).
  */
-@Index(["incidentId", "startsAt"])
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -87,13 +84,7 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * were told of before - in the job's order, so its page needs no sort
  * (#12215).
  */
-@Index(["createdAt", "_id"], {
-  where: '"isOwnerNotified" = false AND "deletedAt" IS NULL',
-})
 @TimeOrderedIds()
-@Entity({
-  name: "IncidentStateTimeline",
-})
 @TableMetadata({
   tableName: "IncidentStateTimeline",
   singularName: "Incident State Timeline",
@@ -132,18 +123,6 @@ export default class IncidentStateTimeline extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -167,7 +146,6 @@ export default class IncidentStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -175,11 +153,6 @@ export default class IncidentStateTimeline extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -212,18 +185,6 @@ export default class IncidentStateTimeline extends BaseModel {
     description: "Relation to Incident in which this resource belongs",
     example: "e5f6a7b8-c9d0-1234-5678-90abcdef0123",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -253,11 +214,6 @@ export default class IncidentStateTimeline extends BaseModel {
     title: "Incident ID",
     description: "Relation to Incident ID in which this resource belongs",
     example: "e5f6a7b8-c9d0-1234-5678-90abcdef0123",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -291,17 +247,6 @@ export default class IncidentStateTimeline extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -331,11 +276,6 @@ export default class IncidentStateTimeline extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -376,18 +316,6 @@ export default class IncidentStateTimeline extends BaseModel {
       "Incident State Relation. Which incident state does this incident change to?",
     example: "f6a7b8c9-d0e1-2345-6789-0abcdef12345",
   })
-  @ManyToOne(
-    () => {
-      return IncidentState;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentStateId" })
   public incidentState?: IncidentState = undefined;
 
   @ColumnAccessControl({
@@ -418,7 +346,6 @@ export default class IncidentStateTimeline extends BaseModel {
       Permission.EditIncidentStateTimeline,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -426,11 +353,6 @@ export default class IncidentStateTimeline extends BaseModel {
     description:
       "Incident State ID Relation. Which incident state does this incident change to?",
     example: "f6a7b8c9-d0e1-2345-6789-0abcdef12345",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentStateId?: ObjectID = undefined;
 
@@ -477,11 +399,6 @@ export default class IncidentStateTimeline extends BaseModel {
     defaultValue: StatusPageSubscriberNotificationStatus.Pending,
     example: "Success",
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    default: StatusPageSubscriberNotificationStatus.Pending,
-  })
   public subscriberNotificationStatus?: StatusPageSubscriberNotificationStatus =
     undefined;
 
@@ -516,10 +433,6 @@ export default class IncidentStateTimeline extends BaseModel {
     example:
       "Successfully sent notifications to 47 subscribers via email and SMS",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public subscriberNotificationStatusMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -551,10 +464,6 @@ export default class IncidentStateTimeline extends BaseModel {
     defaultValue: true,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public shouldStatusPageSubscribersBeNotified?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -581,11 +490,6 @@ export default class IncidentStateTimeline extends BaseModel {
     description: "Are owners notified of state change?",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 
@@ -614,11 +518,6 @@ export default class IncidentStateTimeline extends BaseModel {
       triggeredBy: "automated-resolution",
       duration: 3600,
     },
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
   })
   public stateChangeLog?: JSONObject = undefined;
 
@@ -652,13 +551,8 @@ export default class IncidentStateTimeline extends BaseModel {
     example:
       "Database connection pool exhaustion caused by sudden spike in traffic from marketing campaign launch.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public rootCause?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -687,14 +581,8 @@ export default class IncidentStateTimeline extends BaseModel {
     example: "2024-01-15T14:45:00.000Z",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public endsAt?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -729,11 +617,6 @@ export default class IncidentStateTimeline extends BaseModel {
     description:
       "When did this status change? Correct this when the recorded time is wrong - every measurement derived from this timeline is recomputed from the corrected value.",
     example: "2024-01-15T13:15:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public startsAt?: Date = undefined;
 }

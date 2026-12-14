@@ -135,6 +135,5 @@ publish_to_npm "packages/Common" "build/npm/package"
 echo "Installing packages/Common dependencies so dependents can compile against it"
 (cd packages/Common && npm install)
 
-# Then the React Native recorder and the CLI, in that order, as always.
+# Then the React Native recorder.
 publish_to_npm "packages/App/FeatureSet/MobileRecorder"
-publish_to_npm "packages/CLI"

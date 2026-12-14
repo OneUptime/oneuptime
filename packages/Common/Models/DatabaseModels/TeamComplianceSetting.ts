@@ -11,8 +11,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import TableEditionAccessControl from "../../Types/Database/AccessControl/TableEditionAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -26,15 +24,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import ComplianceNotificationChannel from "../../Types/Team/ComplianceNotificationChannel";
 import ComplianceRuleType from "../../Types/Team/ComplianceRuleType";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @TableEditionAccessControl({
   requiresEnterprise: true,
@@ -83,9 +72,6 @@ import {
  * are both HasIncidentOnCallRules. TeamComplianceSettingService rejects exact
  * duplicates (same type, channels and severities) instead.
  */
-@Entity({
-  name: "TeamComplianceSetting",
-})
 @EnableWorkflow({
   create: false,
   delete: false,
@@ -122,18 +108,6 @@ export default class TeamComplianceSetting extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -151,18 +125,12 @@ export default class TeamComplianceSetting extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -188,18 +156,6 @@ export default class TeamComplianceSetting extends BaseModel {
     title: "Team",
     description: "Team this compliance setting belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -217,17 +173,11 @@ export default class TeamComplianceSetting extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Team ID",
     description: "ID of Team this compliance setting belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -254,17 +204,6 @@ export default class TeamComplianceSetting extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -287,11 +226,6 @@ export default class TeamComplianceSetting extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -321,11 +255,6 @@ export default class TeamComplianceSetting extends BaseModel {
     title: "Rule Type",
     description: "Type of compliance rule.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public ruleType?: ComplianceRuleType = undefined;
 
   @ColumnAccessControl({
@@ -354,10 +283,6 @@ export default class TeamComplianceSetting extends BaseModel {
     description: "Whether this compliance rule is enabled.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public enabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -384,10 +309,6 @@ export default class TeamComplianceSetting extends BaseModel {
     type: TableColumnType.JSON,
     title: "Options",
     description: "Additional options for this compliance rule.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public options?: JSONObject = undefined;
 
@@ -430,11 +351,6 @@ export default class TeamComplianceSetting extends BaseModel {
     description:
       "Deprecated: use notificationChannels. The first of the rule's notification channels, or empty when it accepts any channel. Sending this field without notificationChannels sets the rule to that one channel (Call, SMS, Push, Email, WhatsApp, Telegram, Slack, MicrosoftTeams, Mattermost, Webhook or CustomChannel).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public notificationChannel?: ComplianceNotificationChannel = undefined;
 
   @ColumnAccessControl({
@@ -462,10 +378,6 @@ export default class TeamComplianceSetting extends BaseModel {
     title: "Notification Channels",
     description:
       "On-call rules only: the channels members must be notified on, as a list - each member needs a rule on every one of them (Call, SMS, Push, Email, WhatsApp, Telegram, Slack, MicrosoftTeams, Mattermost, Webhook or CustomChannel, which any custom channel that is on meets). Leave empty to accept any channel.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public notificationChannels?: Array<ComplianceNotificationChannel> =
     undefined;
@@ -497,23 +409,6 @@ export default class TeamComplianceSetting extends BaseModel {
     description:
       "Incident and incident episode on-call rules only: the severities members must have a rule for. Leave empty to require every incident severity.",
   })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "TeamComplianceSettingIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "teamComplianceSettingId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
   @ColumnAccessControl({
@@ -542,23 +437,6 @@ export default class TeamComplianceSetting extends BaseModel {
     title: "Alert Severities",
     description:
       "Alert and alert episode on-call rules only: the severities members must have a rule for. Leave empty to require every alert severity.",
-  })
-  @ManyToMany(
-    () => {
-      return AlertSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "TeamComplianceSettingAlertSeverity",
-    inverseJoinColumn: {
-      name: "alertSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "teamComplianceSettingId",
-      referencedColumnName: "_id",
-    },
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 }

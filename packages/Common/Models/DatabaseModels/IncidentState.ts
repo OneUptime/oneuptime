@@ -7,8 +7,6 @@ import Color from "../../Types/Color";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
@@ -25,7 +23,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Growth,
@@ -84,12 +81,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Where an incident is in your response. A new project starts with Identified, Acknowledged and Resolved: rename them or add your own between them.",
 })
-@Entity({
-  name: "IncidentState",
-})
-@Index(["projectId", "isCreatedState"])
-@Index(["projectId", "isResolvedState"])
-@Index(["projectId", "order"])
 export default class IncidentState extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -117,18 +108,6 @@ export default class IncidentState extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -157,11 +136,6 @@ export default class IncidentState extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -197,11 +171,6 @@ export default class IncidentState extends BaseModel {
     description: "Any friendly name of this object",
     example: "Acknowledged",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -226,11 +195,6 @@ export default class IncidentState extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -266,11 +230,6 @@ export default class IncidentState extends BaseModel {
     example:
       "The incident has been acknowledged by the on-call engineer and is being investigated",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -300,17 +259,6 @@ export default class IncidentState extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -337,11 +285,6 @@ export default class IncidentState extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -378,13 +321,6 @@ export default class IncidentState extends BaseModel {
     canReadOnRelationQuery: true,
     description: "Color of this resource in Hex (#32a852 for example)",
   })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    unique: false,
-    nullable: false,
-    transformer: Color.getDatabaseTransformer(),
-  })
   public color?: Color = undefined;
 
   @ColumnAccessControl({
@@ -417,10 +353,6 @@ export default class IncidentState extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Is Created State",
     description: "Is it the created state of the incident?",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isCreatedState?: boolean = undefined;
 
@@ -455,10 +387,6 @@ export default class IncidentState extends BaseModel {
     title: "Is Acknowledged State",
     description: "Is it the acknowledged state of the incident?",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isAcknowledgedState?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -491,10 +419,6 @@ export default class IncidentState extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Is Resolved State",
     description: "Is it the resolved state of the incident?",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isResolvedState?: boolean = undefined;
 
@@ -530,9 +454,6 @@ export default class IncidentState extends BaseModel {
     required: false,
     description:
       "Where this state sits in the project's list of incident states: 1 is the top. Incidents only ever move down the list, and an incident in a state at or below the acknowledged (or resolved) state counts as acknowledged (or resolved), so the created, acknowledged and resolved states have to stay in that order. A new state without a number goes just above the resolved state. Setting a number places the state there and moves no other: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
-  })
-  @Column({
-    type: ColumnType.SmallNumber,
   })
   public order?: number = undefined;
 
@@ -577,11 +498,6 @@ export default class IncidentState extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -610,10 +526,6 @@ export default class IncidentState extends BaseModel {
     description:
       "When this incident state was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -638,17 +550,6 @@ export default class IncidentState extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -670,11 +571,6 @@ export default class IncidentState extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 }

@@ -30,7 +30,7 @@ const {
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RELEASE = ".github/workflows/release.yml";
 const SCRIPT = "Scripts/MCP/PublishToMcpRegistry.sh";
-const SERVER_JSON = "packages/App/FeatureSet/MCP/server.json";
+const SERVER_JSON = "Scripts/MCP/server.json";
 const JOB = "publish-mcp-registry";
 const ENVIRONMENT = "mcp-registry-publish";
 

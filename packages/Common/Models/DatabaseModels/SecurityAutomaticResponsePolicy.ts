@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -7,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -29,7 +26,6 @@ import {
   SecurityBlockAction,
   SecurityBlockDuration,
 } from "../../Types/SecurityBlocklist/SecurityBlock";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * AN AUTOMATIC RESPONSE POLICY (#10350): challenge or block the address a
@@ -113,14 +109,6 @@ const serverColumnAccess: {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SECURITYAUTOMATICRESPONSEPOLICY_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "SecurityAutomaticResponsePolicy",
-})
 @TableMetadata({
   tableName: "SecurityAutomaticResponsePolicy",
   singularName: "Automatic Response Policy",
@@ -130,10 +118,6 @@ const serverColumnAccess: {
     "Policies that challenge or block the address a security detection is about as the detection is made, under guardrails: never a protected or own address, never one a signed-in user used, longer blocks for repeat offenders, at most 50 an hour, and a trial run first.",
 })
 // One of each ready policy a project.
-@Index(["projectId", "kind"], {
-  unique: true,
-  where: `"deletedAt" IS NULL AND "kind" <> 'Custom'`,
-})
 export default class SecurityAutomaticResponsePolicy extends BaseModel {
   @ColumnAccessControl({
     create: writePermissions,
@@ -147,18 +131,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     title: "Project",
     description: "Relation to the project the policy acts for.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -166,18 +138,12 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project the policy acts for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -191,12 +157,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "Which policy it is: one of the ready ones (Scanners, Password Guessing, Known-Bad Addresses), or Custom for one the project made.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityAutomaticResponsePolicyKind.Custom,
-  })
   public kind?: SecurityAutomaticResponsePolicyKind = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -208,11 +168,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     title: "Name",
     description: "The policy's name: Scanners.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -221,15 +176,9 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     title: "Description",
     description: "What the policy does, in a sentence.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     required: true,
@@ -239,12 +188,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
       "Off (does nothing), Trial Run (records what it would have done, for a week, and does nothing else) or On (acts).",
     defaultValue: SecurityAutomaticResponseMode.Off,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityAutomaticResponseMode.Off,
   })
   public mode?: SecurityAutomaticResponseMode = undefined;
 
@@ -258,12 +201,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
       "What the policy does to the address: Block, or Challenge (people pass a challenge, scripts do not). Where an edge cannot challenge, a challenge is enforced there as a block for the same time.",
     defaultValue: SecurityBlockAction.Block,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockAction.Block,
   })
   public blockAction?: SecurityBlockAction = undefined;
 
@@ -282,12 +219,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     defaultValue: SecurityBlockDuration.OneHour,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlockDuration.OneHour,
-  })
   public duration?: SecurityBlockDuration = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -297,10 +228,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "What a detection must be for a project's own policy to act on it: its ATT&CK techniques or detection rules, whether threat intel must list the address, and whether every request so far must have been turned away. A ready policy's are its own.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public matchConditions?: JSONObject = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -309,10 +236,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     computed: true,
     title: "Trial Started At",
     description: "When the policy's trial run started.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public trialStartedAt?: Date = undefined;
 
@@ -324,10 +247,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "When the policy's trial run has run its week, and it asks to be turned on.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public trialEndsAt?: Date = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -338,10 +257,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "When the policy last finished a whole week of trial run. Empty while it has never finished one.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public trialFinishedAt?: Date = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -351,10 +266,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     title: "Trial Skipped At",
     description:
       "When the policy was turned on before a week of trial run, skipping the rest of it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public trialSkippedAt?: Date = undefined;
 
@@ -368,17 +279,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "The person who turned the policy on before its trial run was up.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "trialSkippedByUserId" })
   public trialSkippedByUser?: User = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -389,11 +289,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "ID of the person who turned the policy on before its trial run was up.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public trialSkippedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -403,10 +298,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     title: "Turned On At",
     description:
       "When the policy was last turned on: its blocks run without approval from here.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public turnedOnAt?: Date = undefined;
 
@@ -420,17 +311,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "The person who last turned the policy on: every block it makes runs without approval in their name.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "turnedOnByUserId" })
   public turnedOnByUser?: User = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -439,11 +319,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     computed: true,
     title: "Turned On By User ID",
     description: "ID of the person who last turned the policy on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public turnedOnByUserId?: ObjectID = undefined;
 
@@ -454,10 +329,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     title: "Mode Changed At",
     description:
       "When the policy was last turned on, off or into its trial run.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public modeChangedAt?: Date = undefined;
 
@@ -471,17 +342,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "The person who last turned the policy on, off or into its trial run.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "modeChangedByUserId" })
   public modeChangedByUser?: User = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -491,11 +351,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     title: "Mode Changed By User ID",
     description:
       "ID of the person who last turned the policy on, off or into its trial run.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public modeChangedByUserId?: ObjectID = undefined;
 
@@ -509,17 +364,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     description:
       "The person who made the policy. Empty for a ready policy, which OneUptime makes.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -528,11 +372,6 @@ export default class SecurityAutomaticResponsePolicy extends BaseModel {
     computed: true,
     title: "Created By User ID",
     description: "ID of the person who made the policy.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

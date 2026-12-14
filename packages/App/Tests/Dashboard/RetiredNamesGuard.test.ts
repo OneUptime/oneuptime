@@ -62,12 +62,9 @@ const DASHBOARD_LOCALES: string = path.join(
 const DOCS_EN: string = path.join(PACKAGES, "App/FeatureSet/Docs/Content/en");
 const EMAIL_TEMPLATES: string = path.join(
   PACKAGES,
-  "App/FeatureSet/Notification/Templates",
+  "../rust/crates/ou-notifications/templates",
 );
-const SERVER_ENGLISH: string = path.join(
-  PACKAGES,
-  "Common/Server/Locales/en.json",
-);
+const SERVER_ENGLISH: string = path.join(PACKAGES, "../rust/locales/en.json");
 /*
  * Every front end's English locale but the Dashboard's, which the
  * extractor's tests read: the public status page says "Scheduled
@@ -92,30 +89,15 @@ interface Sighting {
 
 /*
  * Names another app keeps, as an API keeps its names: the Slack app's
- * shortcuts, which a workspace shows as its app was set up from
- * app-manifest.json ("Create Scheduled Event"). Renaming one there would
- * leave every installed app showing the old name while the docs and the
- * prompts said the new one, so the docs and the prompts say what Slack
- * shows.
+ * shortcuts ("Create Scheduled Event", "Create New Incident"). Renaming one
+ * there would leave every installed app showing the old name while the docs
+ * and the prompts said the new one, so the docs and the prompts say what
+ * Slack shows.
  */
-const SLACK_MANIFEST: string = path.join(
-  PACKAGES,
-  "Common/Server/Utils/Workspace/Slack/app-manifest.json",
-);
-
-function keptExternalNames(): Array<string> {
-  const manifest: {
-    features?: { shortcuts?: Array<{ name: string }> };
-  } = JSON.parse(fs.readFileSync(SLACK_MANIFEST, "utf8"));
-
-  return (manifest.features?.shortcuts || []).map(
-    (shortcut: { name: string }): string => {
-      return shortcut.name;
-    },
-  );
-}
-
-const KEPT_EXTERNAL_NAMES: Array<string> = keptExternalNames();
+const KEPT_EXTERNAL_NAMES: Array<string> = [
+  "Create Scheduled Event",
+  "Create New Incident",
+];
 
 function sightings(where: string, rawText: string): Array<Sighting> {
   // A name another app keeps is not a retired name's sighting.

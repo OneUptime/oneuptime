@@ -3,8 +3,6 @@ import User from "./User";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -13,35 +11,15 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import EntitySource from "../../Types/Telemetry/EntitySource";
 import EntityType from "../../Types/Telemetry/EntityType";
-import {
-  InventoryLiveness,
-  getInventoryLivenessSql,
-} from "../../Types/Telemetry/InventoryLiveness";
-import AndroidSecurityPatch, {
-  AndroidSecurityPatchStatus,
-} from "../../Types/Host/AndroidSecurityPatch";
-import AndroidAgentPermissions, {
-  AndroidAgentPermissionsStatus,
-} from "../../Types/Host/AndroidAgentPermissions";
-import {
-  InventoryPlacementLevel,
-  getInventoryPlacementSql,
-} from "../../Utils/Inventory/InventoryItemPlacement";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  ManyToOne,
-  VirtualColumn,
-} from "typeorm";
+import { InventoryLiveness } from "../../Types/Telemetry/InventoryLiveness";
+import { AndroidSecurityPatchStatus } from "../../Types/Host/AndroidSecurityPatch";
+import { AndroidAgentPermissionsStatus } from "../../Types/Host/AndroidAgentPermissions";
 import DatabaseBaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 
 /*
@@ -125,20 +103,16 @@ const UPDATE_PERMS: Array<Permission> = [
   tableDescription:
     "Catalog of everything OneUptime knows about your estate (service, host, k8s.pod, container, network device, ...), discovered from telemetry resource attributes, mirrored from inventory tables, or registered by hand.",
 })
-@Entity({ name: "InventoryItem" })
 /*
  * Natural key + upsert conflict target for the throttled ingest reconciler,
  * and list-by-type (entity explorer): it leads with ("projectId",
  * "entityType"), whose own index went (#12209).
  */
-@Index(["projectId", "entityType", "entityKey"], { unique: true })
 // Reverse lookup from a typed resource row.
-@Index(["projectId", "resourceType", "resourceId"])
 /*
  * Every list view filters on `isArchived`, so it belongs in the same index as
  * the tenant column rather than being scanned per row.
  */
-@Index(["projectId", "isArchived"])
 /*
  * The inventory mirror's reverse pass (InventoryEntityRegistry) reads one
  * type's mirrored rows in keyset pages - `entityType = $1 AND source =
@@ -148,7 +122,6 @@ const UPDATE_PERMS: Array<Permission> = [
  * of its type's. Partial: the entities telemetry discovers - most of the
  * table, and its busiest writes - carry none of it.
  */
-@Index(["entityType", "_id"], { where: `"source" = 'inventory'` })
 /*
  * What the prune of what telemetry stopped reporting reads
  * (InventoryItem:PruneStaleEntities): of every project's discovered items,
@@ -159,9 +132,6 @@ const UPDATE_PERMS: Array<Permission> = [
  * update (InventoryLastSeen, #12217). Partial: the prune never takes an
  * item mirrored from inventory or made by hand.
  */
-@Index(["entityType", "coarseLastSeenAt"], {
-  where: `"source" = 'discovered'`,
-})
 /*
  * Lookup by entity key alone. Relationships name their ends by key, never by
  * type, so every "what is at the other end" join (the Topology API's callee,
@@ -175,11 +145,6 @@ const UPDATE_PERMS: Array<Permission> = [
  * builder from dropping it or generating a second copy (see
  * UnsynchronizedIndex).
  */
-@Index(
-  "IDX_INVENTORY_ITEM_PROJECT_ENTITY_KEY",
-  ["projectId", "entityKey"],
-  UNSYNCHRONIZED_INDEX,
-)
 export default class InventoryItem extends DatabaseBaseModel {
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
   @TableColumn({
@@ -190,18 +155,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
@@ -212,11 +165,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -231,11 +179,6 @@ export default class InventoryItem extends DatabaseBaseModel {
       "The OpenTelemetry entity type (service, host, k8s.pod, container, ...).",
     example: "k8s.pod",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public entityType?: EntityType = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
@@ -248,11 +191,6 @@ export default class InventoryItem extends DatabaseBaseModel {
       "Stable identity hash derived from the entity's identifying attributes (matches the keys stamped into signal entityKeys columns).",
     example: "210dac24142f1baa",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public entityKey?: string = undefined;
 
@@ -267,11 +205,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     title: "Display Name",
     description: "Human-readable name shown in the Inventory list.",
     example: "checkout-7d9f",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public displayName?: string = undefined;
 
@@ -292,13 +225,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     example: "discovered",
     serverOwned: ServerOwned.Always,
   })
-  @Index()
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: EntitySource.Discovered,
-  })
   public source?: EntitySource = undefined;
 
   @ColumnAccessControl({
@@ -313,11 +239,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     description:
       "Free-text description. Primarily for manually created entities, where there are no telemetry attributes to explain what the thing is.",
     example: "Stripe payments API - vendor managed, no telemetry.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -334,7 +255,6 @@ export default class InventoryItem extends DatabaseBaseModel {
       "The immutable identifying attribute set (the entity's identity). Descriptive attributes are deliberately excluded so they can change without changing the entity key.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public identifyingAttributes?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -350,7 +270,6 @@ export default class InventoryItem extends DatabaseBaseModel {
       "Mutable descriptive metadata (image tag, version, IP, ...) merged last-writer-wins. Never part of the identity.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public descriptiveAttributes?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -366,7 +285,6 @@ export default class InventoryItem extends DatabaseBaseModel {
       "Labels observed on this entity's telemetry (e.g. promoted from oneuptime.label.* resource attributes), merged as a set union. Simple string array in v1 — a relation to the Label table is a follow-up.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public labels?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -382,11 +300,6 @@ export default class InventoryItem extends DatabaseBaseModel {
       "Polymorphic pointer type to a rich typed row, if one exists (Service / Host / DockerHost / KubernetesCluster).",
     example: "Host",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public resourceType?: string = undefined;
 
@@ -404,11 +317,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     example: "d4e5f6a7-b8c9-0123-def1-234567890123",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public resourceId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -424,7 +332,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     example: "2025-12-10T08:15:00.000Z",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -442,7 +349,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     example: "2025-12-12T16:20:00.000Z",
     serverOwned: ServerOwned.Always,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSeenAt?: Date = undefined;
 
   /*
@@ -471,10 +377,6 @@ export default class InventoryItem extends DatabaseBaseModel {
       "When this item was last seen, to within a day. Managed by the server, for removing what telemetry stopped reporting.",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public coarseLastSeenAt?: Date = undefined;
 
   /**
@@ -493,12 +395,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     title: "Status",
     description:
       "Current heartbeat status: live, recent, stale, never seen, or not tracked.",
-  })
-  @VirtualColumn({
-    type: ColumnType.ShortText,
-    query: (alias: string): string => {
-      return getInventoryLivenessSql(alias);
-    },
   })
   public inventoryStatus?: InventoryLiveness = undefined;
 
@@ -519,12 +415,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     description:
       "An Android device's security patch: up to date when its patch level is 90 days old or newer, out of date when older.",
   })
-  @VirtualColumn({
-    type: ColumnType.ShortText,
-    query: (alias: string): string => {
-      return AndroidSecurityPatch.getStatusSql(alias);
-    },
-  })
   public securityPatchStatus?: AndroidSecurityPatchStatus = undefined;
 
   /*
@@ -542,12 +432,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     title: "Agent Permissions Status",
     description:
       "Whether the OneUptime Android agent still lacks a grant on the device - READ_LOGS, READ_DROPBOX_DATA or usage access - or has them all.",
-  })
-  @VirtualColumn({
-    type: ColumnType.ShortText,
-    query: (alias: string): string => {
-      return AndroidAgentPermissions.getStatusSql(alias);
-    },
   })
   public agentPermissionsStatus?: AndroidAgentPermissionsStatus = undefined;
 
@@ -568,12 +452,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     description:
       "The cluster the item is in, read from its attributes: a VMware VM's or ESXi host's cluster, a Proxmox node's or guest's, or a Kubernetes namespace's, node's, pod's or deployment's.",
   })
-  @VirtualColumn({
-    type: ColumnType.ShortText,
-    query: (alias: string): string => {
-      return getInventoryPlacementSql(alias, InventoryPlacementLevel.Cluster);
-    },
-  })
   public placementCluster?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMS, update: [] })
@@ -584,12 +462,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     description:
       "The host the item runs on, read from its attributes: a VMware VM's ESXi host, or an OpenStack instance's hypervisor.",
   })
-  @VirtualColumn({
-    type: ColumnType.ShortText,
-    query: (alias: string): string => {
-      return getInventoryPlacementSql(alias, InventoryPlacementLevel.Host);
-    },
-  })
   public placementHost?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMS, update: [] })
@@ -599,15 +471,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     title: "Datacenter",
     description:
       "The vSphere datacenter the item is in, read from its attributes: a VMware VM's, ESXi host's, cluster's or datastore's.",
-  })
-  @VirtualColumn({
-    type: ColumnType.ShortText,
-    query: (alias: string): string => {
-      return getInventoryPlacementSql(
-        alias,
-        InventoryPlacementLevel.Datacenter,
-      );
-    },
   })
   public placementDatacenter?: string = undefined;
 
@@ -640,11 +503,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     defaultValue: false,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -659,10 +517,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     title: "Archived At",
     description: "When this item was archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMS, update: [] })
@@ -674,17 +528,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMS, update: [] })
@@ -693,11 +536,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -719,7 +557,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     title: "Custom Fields",
     description: "Custom fields on this item.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public customFields?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
@@ -732,17 +569,6 @@ export default class InventoryItem extends DatabaseBaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
@@ -752,11 +578,6 @@ export default class InventoryItem extends DatabaseBaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

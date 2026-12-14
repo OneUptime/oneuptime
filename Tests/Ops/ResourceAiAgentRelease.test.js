@@ -376,31 +376,17 @@ describe("the release checks' own machinery", () => {
 });
 
 describe("the image", () => {
-  test("is built from a template the repository renders", () => {
-    expect(findTemplates(REPO_ROOT)).toContain(TEMPLATE);
-    expect(`${path.posix.normalize(DOCKERFILE)}.tpl`).toBe(TEMPLATE);
+  test("is built from rust/Dockerfile.oneuptime-agent", () => {
+    expect(fs.existsSync(path.join(REPO_ROOT, UNIFIED_AGENT_DOCKERFILE))).toBe(
+      true,
+    );
   });
 
-  test("is the repository the server names (docs, gap messages, install snippets), in the server's types and the agent's copy of them", () => {
-    for (const file of [COMMON_ACCESS_TYPES, AGENT_ACCESS_TYPES]) {
-      expect({ file, text: read(file) }).toEqual({
-        file,
-        text: expect.stringMatching(
-          new RegExp(
-            `export const RESOURCE_AI_AGENT_IMAGE_REPOSITORY: string =\\s*"${REPOSITORY}";`,
-          ),
-        ),
-      });
-    }
-  });
-
-  test("its package is versioned with the release (SyncPackageVersions.js --check gates release.yml on it)", () => {
-    const pkg = readJson(`${AGENT_DIR}/package.json`);
-
-    expect(pkg.name).toBe(`@oneuptime/${IMAGE}`);
-    expect(pkg.version).toBe(read("VERSION").trim());
-    expect(readJson(`${AGENT_DIR}/package-lock.json`).version).toBe(
-      pkg.version,
+  test("is the repository the server names (docs, gap messages, install snippets) in Common/Types", () => {
+    expect(read(COMMON_ACCESS_TYPES)).toMatch(
+      new RegExp(
+        `export const RESOURCE_AI_AGENT_IMAGE_REPOSITORY: string =\\s*"${REPOSITORY}";`,
+      ),
     );
   });
 
@@ -673,68 +659,12 @@ describe("test-release.yaml: every push to main builds the unified Rust agent fo
   });
 });
 
-describe("test.resource-ai-agent.yaml: pull requests run the agent's own tests", () => {
-  const workflow = readYaml(AGENT_TEST_WORKFLOW);
-  // Each step as typed from the root: an install is an npm-install step.
-  const commands = Object.values(workflow.jobs || {})
-    .flatMap((job) => {
-      return (job.steps || []).map(stepCommandFromRoot);
-    })
-    .map((command) => {
-      return command.trim().replace(/\s+/g, " ");
-    });
-  const scripts = readJson(`${AGENT_DIR}/package.json`).scripts;
-
-  test("on every pull request, and on main nightly", () => {
-    // js-yaml reads the `on:` key as the boolean true (YAML 1.1).
-    const triggers = workflow.on || workflow[true];
-
-    // Not on every push to main (PullRequestChecksNotOnPush.test.js).
-    expect(Object.keys(triggers)).toEqual(
-      expect.arrayContaining(["pull_request", "schedule"]),
-    );
-    expect(triggers.pull_request).toBeNull();
-  });
-
-  test("installs, checks the Common copies, and runs the tests, in the agent's directory", () => {
-    const inAgent = commands.filter((command) => {
-      return command.startsWith(`cd ${AGENT_DIR} && `);
-    });
-
-    expect(inAgent).toEqual([
-      `cd ${AGENT_DIR} && npm install`,
-      `cd ${AGENT_DIR} && npm run check-common`,
-      `cd ${AGENT_DIR} && npm run test`,
-    ]);
-    expect(scripts["check-common"]).toMatch(/--check\b/);
-    // `npm test` compiles first, so a type error fails the workflow too.
-    expect(scripts.test).toMatch(/^npm run compile && node --test /);
-  });
-
-  test("with the Node major the image runs", () => {
-    const from = /^FROM\s+\S*\/node:(\d+)-alpine/m.exec(read(TEMPLATE));
-    const setupNode = Object.values(workflow.jobs)
-      .flatMap((job) => {
-        return job.steps || [];
-      })
-      .find((step) => {
-        return /^actions\/setup-node@/.test(step.uses || "");
-      });
-
-    expect(String(setupNode.with["node-version"])).toBe(from[1]);
-  });
-});
-
 describe("everything that tells someone to run the image names a tag that is published", () => {
   const references = imageReferences();
 
   test("the image is referenced with a tag somewhere (the check below is not vacuous)", () => {
-    // The agent's README shows the compose service every resource runs.
-    expect(
-      references.filter((reference) => {
-        return reference.where.startsWith(`${AGENT_DIR}/README.md:`);
-      }),
-    ).toEqual(
+    expect(references.length).toBeGreaterThan(0);
+    expect(references).toEqual(
       expect.arrayContaining([expect.objectContaining({ tag: "release" })]),
     );
   });

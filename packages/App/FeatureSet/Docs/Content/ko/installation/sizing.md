@@ -162,20 +162,20 @@ app:
 
 | 하루 텔레메트리(압축 전) | 보관 기간 | `scale` | ClickHouse 볼륨 | PostgreSQL 볼륨 | 파드 요청량(최소) | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| 최대 7 GB | 15일 | `small` | 50Gi(프로필 기본값) | 25Gi(프로필 기본값) | 1.9 CPU, 3.9 GiB | `docker-compose.yml` |
-| 최대 7 GB | 30일 | `small` | 100Gi | 25Gi(프로필 기본값) | 1.9 CPU, 3.9 GiB | `docker-compose.yml` |
-| 최대 30 GB | 15일 | `medium` | 200Gi(프로필 기본값) | 100Gi(프로필 기본값) | 10.2 CPU, 20.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 30 GB | 30일 | `medium` | 400Gi | 100Gi(프로필 기본값) | 10.2 CPU, 20.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 30 GB | 90일 | `medium` | 1200Gi | 100Gi(프로필 기본값) | 10.2 CPU, 20.8 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
-| 최대 100 GB | 30일 | `large` | 샤드 2개 각각에 1Ti(프로필 기본값) | 500Gi(프로필 기본값) | 45.3 CPU, 147.3 GiB | 없음 |
-| 최대 100 GB | 90일 | `large` | 샤드 2개 각각에 2Ti | 500Gi(프로필 기본값) | 45.3 CPU, 147.3 GiB | 없음 |
-| 최대 400 GB | 90일 | `petabyte` | 샤드 4개 각각에 4Ti(프로필 기본값) | 2Ti(프로필 기본값) | 121.0 CPU, 380.0 GiB | 없음 |
+| 최대 7 GB | 15일 | `small` | 50Gi(프로필 기본값) | 25Gi(프로필 기본값) | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
+| 최대 7 GB | 30일 | `small` | 100Gi | 25Gi(프로필 기본값) | 2.0 CPU, 4.1 GiB | `docker-compose.yml` |
+| 최대 30 GB | 15일 | `medium` | 200Gi(프로필 기본값) | 100Gi(프로필 기본값) | 10.4 CPU, 21.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 30 GB | 30일 | `medium` | 400Gi | 100Gi(프로필 기본값) | 10.4 CPU, 21.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 30 GB | 90일 | `medium` | 1200Gi | 100Gi(프로필 기본값) | 10.4 CPU, 21.3 GiB | `docker-compose.yml` 및 `docker-compose.scale.yml` |
+| 최대 100 GB | 30일 | `large` | 샤드 2개 각각에 1Ti(프로필 기본값) | 500Gi(프로필 기본값) | 45.5 CPU, 148.0 GiB | 없음 |
+| 최대 100 GB | 90일 | `large` | 샤드 2개 각각에 2Ti | 500Gi(프로필 기본값) | 45.5 CPU, 148.0 GiB | 없음 |
+| 최대 400 GB | 90일 | `petabyte` | 샤드 4개 각각에 4Ti(프로필 기본값) | 2Ti(프로필 기본값) | 121.4 CPU, 381.0 GiB | 없음 |
 
 ClickHouse 볼륨은 측정한 설치가 아니라 [스토리지 공식](#스토리지-공식)에서 나온 값입니다. [결정하기 전에 측정하기](#결정하기-전에-측정하기)에서 말하듯 직접 디스크를 지켜보며 조정하세요. `large`와 `petabyte` 행은 새 설치에서 `highAvailability: true`가 필요합니다. 이 설정은 ClickHouse를 Altinity 오퍼레이터에서 프로필의 샤드 수와 샤드마다 복제본 두 개로 실행합니다. 이 행의 볼륨은 각 복제본의 볼륨으로 `clickhouseOperator.altinity.persistence.size`로 설정하고, PostgreSQL의 볼륨은 `postgresOperator.cnpg.persistence.size`로 설정합니다.
 
 요청량은 자동 확장이 파드를 더하기 전, 가장 적은 파드 수에서 OneUptime의 파드와 내장 데이터베이스가 요청하는 양입니다. `highAvailability`를 쓰면 오퍼레이터가 데이터베이스를 더 많은 파드로 실행하며, 각 파드가 따로 요청합니다. PostgreSQL 인스턴스 세 개, ClickHouse 샤드마다 복제본 두 개, ClickHouse Keeper 노드 세 개입니다. Docker Compose는 모든 것을 서버 한 대에서 실행하므로 `medium`까지이며, 행에 적힌 파일을 사용합니다([Docker Compose](/docs/installation/docker-compose) 참고).
 
-이 값은 새 설치의 요청량이며, `medium` 이상에서는 큐 전용 Valkey(`valkey.queue`)를 포함합니다. 프로필로의 `helm upgrade`는 `valkey.queue.enabled`가 그렇게 정하지 않는 한 그것 없이 실행 중인 설치에 그것을 추가하지 않으며, 그런 설치의 요청량은 `medium`에서 9.9 CPU, 19.8 GiB, `large`에서 44.3 CPU, 131.3 GiB, `petabyte`에서 119.0 CPU, 348.0 GiB입니다.
+이 값은 새 설치의 요청량이며, `medium` 이상에서는 큐 전용 Valkey(`valkey.queue`)를 포함합니다. 프로필로의 `helm upgrade`는 `valkey.queue.enabled`가 그렇게 정하지 않는 한 그것 없이 실행 중인 설치에 그것을 추가하지 않으며, 그런 설치의 요청량은 `medium`에서 10.2 CPU, 20.3 GiB, `large`에서 44.5 CPU, 132.0 GiB, `petabyte`에서 119.4 CPU, 349.0 GiB입니다.
 
 프로필은 새 볼륨의 크기만 정합니다. 볼륨이 이미 있는 설치에서는 더 큰 크기를 설정하고 `helm upgrade`를 실행하세요. 스토리지 클래스가 허용하는 경우 차트가 각 볼륨을 그 자리에서 늘립니다.
 

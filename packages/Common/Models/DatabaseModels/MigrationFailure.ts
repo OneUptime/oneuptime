@@ -1,13 +1,10 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * Persistent log of migrations that FAILED to apply. Neither the TypeORM
@@ -35,26 +32,17 @@ import { Column, Entity, Index } from "typeorm";
   tableDescription:
     "Log of database migrations that failed to apply, with the error and when they were attempted.",
 })
-@Entity({
-  name: "MigrationFailure",
-})
 export default class MigrationFailure extends BaseModel {
   @ColumnAccessControl({
     create: [],
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     title: "Migration Name",
     description: "Name of the migration that failed to apply.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public migrationName?: string = undefined;
 
@@ -63,18 +51,12 @@ export default class MigrationFailure extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     title: "Migration Type",
     description:
       "Which runner the migration belongs to: 'PostgresSchema' (TypeORM schema migration) or 'DataMigration' (ClickHouse / data backfill).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public migrationType?: string = undefined;
 
@@ -90,10 +72,6 @@ export default class MigrationFailure extends BaseModel {
     description:
       "The error message from the failed attempt (credentials redacted).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public errorMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -108,10 +86,6 @@ export default class MigrationFailure extends BaseModel {
     description:
       "The stack trace from the failed attempt, if available (credentials redacted).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public errorStack?: string = undefined;
 
   @ColumnAccessControl({
@@ -119,16 +93,11 @@ export default class MigrationFailure extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Date,
     title: "Attempted At",
     description: "When this migration was attempted (and failed).",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public attemptedAt?: Date = undefined;
 
@@ -143,11 +112,6 @@ export default class MigrationFailure extends BaseModel {
     title: "Host Name",
     description: "Hostname / pod that ran the failed migration.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public hostName?: string = undefined;
 
   @ColumnAccessControl({
@@ -160,11 +124,6 @@ export default class MigrationFailure extends BaseModel {
     type: TableColumnType.ShortText,
     title: "App Version",
     description: "Build / app version that attempted the migration.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public appVersion?: string = undefined;
 }

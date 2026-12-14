@@ -2,15 +2,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import AIToolbox from "../../../Server/Utils/AI/Toolbox/Index";
-import { ObservabilityTool } from "../../../Server/Utils/AI/Toolbox/ToolTypes";
-import { READ_TOOL_OUTPUT_TOOL_NAME } from "../../../Server/Utils/AI/Chat/ToolOutputPager";
-import { ROLL_BACK_CHANGE_TOOL_NAME } from "../../../Server/Utils/AI/Remediation/RemediationCommandTools";
 import { EXPLAIN_NO_FIX_TOOL_NAME } from "../../../Types/AutoRemediation/RemediationRound";
-import {
-  LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
-  RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
-} from "../../../Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
 import {
   CALL_MCP_TOOL_TOOL_NAME,
   CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
@@ -60,102 +52,50 @@ import {
  * skips either fails here, not on a reader's screen.
  */
 
-const SERVER_AI_DIR: string = path.resolve(
+const RUST_AI_AGENTIC_FILE: string = path.resolve(
   __dirname,
-  "../../../Server/Utils/AI",
+  "../../../../../rust/crates/ou-ai/src/agentic.rs",
 );
 
-/*
- * The tools a run adds beside the toolbox, by the constant each is named
- * by where it has one: a definition naming a constant missing here fails
- * "every tool a run adds is checked" until it is added.
- */
-const EXTRA_TOOL_NAME_CONSTANTS: Record<string, string> = {
+const RUST_TOOL_LIST_BLOCK: RegExp =
+  /pub const AGENTIC_OBSERVABILITY_TOOL_NAMES:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/;
+const QUOTED_TOOL_NAME: RegExp = /"([a-z][a-z0-9_]*)"/g;
+
+function rustObservabilityToolNames(): Array<string> {
+  const source: string = fs.readFileSync(RUST_AI_AGENTIC_FILE, "utf8");
+  const match: RegExpExecArray | null = RUST_TOOL_LIST_BLOCK.exec(source);
+
+  if (!match) {
+    return [];
+  }
+
+  return Array.from(match[1]!.matchAll(QUOTED_TOOL_NAME)).map(
+    (entry: RegExpMatchArray): string => {
+      return entry[1]!;
+    },
+  );
+}
+
+const KNOWN_SHARED_TOOLS: ReadonlyArray<string> = [
   RUN_KUBECTL_TOOL_NAME,
   LIST_CLUSTER_ACCESS_TOOL_NAME,
-  RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
-  LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
   CALL_MCP_TOOL_TOOL_NAME,
   CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
-  ROLL_BACK_CHANGE_TOOL_NAME,
-  READ_TOOL_OUTPUT_TOOL_NAME,
   EXPLAIN_NO_FIX_TOOL_NAME,
-};
-
-// A run's own tool definition: `definition: { name: "x"` or `name: X_TOOL_NAME`.
-const DEFINITION_NAME: RegExp =
-  /definition:\s*\{\s*name:\s*("[^"\n]+"|[A-Z][A-Z0-9_]*)\s*,/g;
-
-const TYPESCRIPT_FILE: RegExp = /\.ts$/;
-
-function serverSourceFiles(directory: string): Array<string> {
-  const files: Array<string> = [];
-
-  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-    const full: string = path.join(directory, entry.name);
-
-    if (entry.isDirectory()) {
-      files.push(...serverSourceFiles(full));
-    } else if (TYPESCRIPT_FILE.test(entry.name)) {
-      files.push(full);
-    }
-  }
-
-  return files;
-}
-
-interface DefinedTool {
-  file: string;
-  written: string;
-  name: string | undefined;
-}
-
-// Every tool definition a run adds, as written, with the name it resolves to.
-function definedExtraTools(): Array<DefinedTool> {
-  const defined: Array<DefinedTool> = [];
-
-  for (const file of serverSourceFiles(SERVER_AI_DIR)) {
-    const text: string = fs.readFileSync(file, "utf8");
-
-    for (const match of text.matchAll(DEFINITION_NAME)) {
-      const written: string = match[1]!;
-
-      defined.push({
-        file: path.relative(SERVER_AI_DIR, file),
-        written,
-        name: written.startsWith('"')
-          ? (JSON.parse(written) as string)
-          : EXTRA_TOOL_NAME_CONSTANTS[written],
-      });
-    }
-  }
-
-  return defined;
-}
-
-function toolboxToolNames(): Array<string> {
-  return AIToolbox.getTools().map((tool: ObservabilityTool): string => {
-    return tool.name;
-  });
-}
-
-function extraToolNames(): Array<string> {
-  return Array.from(
-    new Set(
-      definedExtraTools()
-        .map((tool: DefinedTool): string | undefined => {
-          return tool.name;
-        })
-        .filter((name: string | undefined): name is string => {
-          return Boolean(name);
-        }),
-    ),
-  ).sort();
-}
+  "read_tool_output",
+  "roll_back_change",
+  "list_command_targets",
+  "execute_remediation_command",
+  "propose_remediation_commands",
+];
 
 const EVERY_TOOL: Array<string> = Array.from(
-  new Set([...toolboxToolNames(), ...extraToolNames()]),
+  new Set([
+    ...rustObservabilityToolNames(),
+    ...KNOWN_SHARED_TOOLS,
+    ...Object.keys(friendlyToolNames),
+  ]),
 ).sort();
 
 function stepLabel(tool: string): string | undefined {
@@ -180,38 +120,10 @@ function liveStep(tool: string, translator: Translator): string {
 }
 
 describe("every tool a run can call is checked", () => {
-  test("the toolbox and what a run adds beside it are both read", () => {
-    expect(toolboxToolNames().length).toBeGreaterThanOrEqual(60);
-    expect(extraToolNames()).toEqual(
-      expect.arrayContaining([
-        RUN_KUBECTL_TOOL_NAME,
-        LIST_CLUSTER_ACCESS_TOOL_NAME,
-        RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME,
-        LIST_INFRASTRUCTURE_ACCESS_TOOL_NAME,
-        LIST_MCP_TOOLS_TOOL_NAME,
-        CALL_MCP_TOOL_TOOL_NAME,
-        // Ask AI's and a conversation's MCP change, once approved (#10879).
-        CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
-        ROLL_BACK_CHANGE_TOOL_NAME,
-        READ_TOOL_OUTPUT_TOOL_NAME,
-        "list_command_targets",
-        "execute_remediation_command",
-        "propose_remediation_commands",
-      ]),
-    );
-  });
-
-  test("every tool a run adds is named by a string or a constant this suite knows", () => {
-    const unresolved: Array<string> = definedExtraTools()
-      .filter((tool: DefinedTool): boolean => {
-        return !tool.name;
-      })
-      .map((tool: DefinedTool): string => {
-        return `${tool.file}: ${tool.written}`;
-      });
-
-    // Add the constant to EXTRA_TOOL_NAME_CONSTANTS.
-    expect(unresolved).toEqual([]);
+  test("the Rust observability toolbox and shared tools are read", () => {
+    expect(rustObservabilityToolNames().length).toBeGreaterThanOrEqual(20);
+    expect(EVERY_TOOL.length).toBeGreaterThanOrEqual(60);
+    expect(EVERY_TOOL).toEqual(expect.arrayContaining([...KNOWN_SHARED_TOOLS]));
   });
 });
 

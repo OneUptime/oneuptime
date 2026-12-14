@@ -102,7 +102,6 @@ describe("workflows that check every pull request", () => {
         "common-jobs.yaml",
         "test.app.yaml",
         "test.common.yaml",
-        "postgres-schema-drift.yaml",
       ]),
     );
   });

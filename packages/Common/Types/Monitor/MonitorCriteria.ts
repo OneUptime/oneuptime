@@ -7,7 +7,6 @@ import ObjectID from "../ObjectID";
 import { Translator } from "../Translator";
 import MonitorCriteriaInstance from "./MonitorCriteriaInstance";
 import MonitorType from "./MonitorType";
-import { FindOperator } from "typeorm";
 
 export interface MonitorCriteriaType {
   monitorCriteriaInstanceArray: Array<MonitorCriteriaInstance>;
@@ -194,7 +193,7 @@ export default class MonitorCriteria extends DatabaseProperty {
   }
 
   protected static override toDatabase(
-    value: MonitorCriteria | FindOperator<MonitorCriteria>,
+    value: MonitorCriteria,
   ): JSONObject | null {
     if (value && value instanceof MonitorCriteria) {
       return (value as MonitorCriteria).toJSON();

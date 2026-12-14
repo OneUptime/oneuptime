@@ -104,7 +104,7 @@ function adminBuild() {
 
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 const readingDirection = path.join(
   repository,
@@ -113,7 +113,7 @@ const readingDirection = path.join(
 const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 
 /*

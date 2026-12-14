@@ -7,8 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * The endpoints ("host:port", "host:port@cluster") a database is reached at.
@@ -86,11 +83,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/database-server-endpoint"))
 @OwnedThrough("databaseServerId", DatabaseServer)
-@Index(["projectId", "endpoint"], { unique: true })
-@Index(["databaseServerId"])
-@Entity({
-  name: "DatabaseServerEndpoint",
-})
 @TableMetadata({
   tableName: "DatabaseServerEndpoint",
   singularName: "Database Endpoint",
@@ -129,18 +121,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -170,11 +150,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -206,18 +181,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     title: "Database",
     description: "Database this endpoint belongs to",
   })
-  @ManyToOne(
-    () => {
-      return DatabaseServer;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "databaseServerId" })
   public databaseServer?: DatabaseServer = undefined;
 
   @ColumnAccessControl({
@@ -247,11 +210,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Database ID",
     description: "ID of the database this endpoint belongs to",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public databaseServerId?: ObjectID = undefined;
 
@@ -291,11 +249,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
       "Canonical endpoint of the database: host:port, with an @cluster qualifier for Kubernetes-internal names and private IPs (e.g. orders-db.data.svc.cluster.local:5432@prod-cluster). What you type is canonicalized; the default port of the engine is filled in.",
     example: "orders-db.internal:5432",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public endpoint?: string = undefined;
 
   @ColumnAccessControl({
@@ -329,11 +282,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     defaultValue: false,
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isPrimary?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -366,11 +314,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     example: "user",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public source?: string = undefined;
 
   @ColumnAccessControl({
@@ -394,10 +337,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     title: "Last Matched At",
     description:
       "When telemetry or discovery last matched this endpoint to its database, refreshed at most once an hour. For a workload endpoint, when the workload last produced it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastMatchedAt?: Date = undefined;
 
@@ -430,17 +369,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -469,11 +397,6 @@ export default class DatabaseServerEndpoint extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

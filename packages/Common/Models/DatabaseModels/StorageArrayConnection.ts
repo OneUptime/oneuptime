@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -23,7 +21,6 @@ import {
   StorageArrayPresentedCertificate,
 } from "../../Types/StorageArray/Collection/StorageArrayProbeCollection";
 import StorageArrayProbeCollectors from "../../Types/StorageArray/Collection/StorageArrayProbeCollectors";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who may see, connect, change and remove a storage array connection: the
@@ -92,9 +89,6 @@ const CONNECTION_DELETERS: Array<Permission> = [
   update: CONNECTION_EDITORS,
 })
 @CrudApiEndpoint(new Route("/storage-array-connection"))
-@Entity({
-  name: "StorageArrayConnection",
-})
 @TableMetadata({
   tableName: "StorageArrayConnection",
   singularName: "Storage Array Connection",
@@ -103,8 +97,6 @@ const CONNECTION_DELETERS: Array<Permission> = [
   tableDescription:
     "Storage management servers, such as Unisphere for PowerMax, that a OneUptime probe reads every storage array from with a read-only account.",
 })
-@Index(["projectId", "name"], { unique: true })
-@Index(["collectionProbeId", "nextCollectionAt"])
 export default class StorageArrayConnection extends BaseModel {
   @ColumnAccessControl({
     create: CONNECTION_CREATORS,
@@ -118,18 +110,6 @@ export default class StorageArrayConnection extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -143,11 +123,6 @@ export default class StorageArrayConnection extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -165,11 +140,6 @@ export default class StorageArrayConnection extends BaseModel {
       "How this connection is named in OneUptime. Defaults to the server's host name.",
     example: "unisphere-prod",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -184,11 +154,6 @@ export default class StorageArrayConnection extends BaseModel {
     title: "Description",
     description: "A note about this connection.",
     example: "Unisphere for PowerMax of the primary datacenter",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -209,12 +174,6 @@ export default class StorageArrayConnection extends BaseModel {
     defaultValue: StorageArrayProbeCollectors.getDefault().storageSystem,
     example: "dell.powermax",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: StorageArrayProbeCollectors.getDefault().storageSystem,
-  })
   public storageSystem?: string = undefined;
 
   @ColumnAccessControl({
@@ -229,11 +188,6 @@ export default class StorageArrayConnection extends BaseModel {
     description:
       "The HTTPS address of the management server the probe connects to, such as https://unisphere.example.com:8443. Stored as https://host:port; a path such as /univmax is dropped. Changing it asks for the password again.",
     example: "https://unisphere.example.com:8443",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public address?: string = undefined;
 
@@ -250,11 +204,6 @@ export default class StorageArrayConnection extends BaseModel {
       "The read-only user the probe logs in as. On Unisphere for PowerMax, a user with the Monitor role, and the PerfMonitor role for performance.",
     example: "oneuptime",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public username?: string = undefined;
 
   @ColumnAccessControl({
@@ -269,10 +218,6 @@ export default class StorageArrayConnection extends BaseModel {
     title: "Password",
     description:
       "The user's password. Write-only: encrypted at rest, never returned by the API, and sent only to the probe that collects this connection. Leave it out of an update to keep the saved one; changing the address, the probe or the trusted certificate needs it again.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public password?: string = undefined;
 
@@ -290,11 +235,6 @@ export default class StorageArrayConnection extends BaseModel {
       "Whether a password is saved. Set by the server from the password itself.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isPasswordSet?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -308,10 +248,6 @@ export default class StorageArrayConnection extends BaseModel {
     title: "Credentials Changed At",
     description:
       "When the user name or password was last changed. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public credentialsUpdatedAt?: Date = undefined;
 
@@ -328,18 +264,6 @@ export default class StorageArrayConnection extends BaseModel {
     description:
       "The OneUptime probe that reads this server: one of this project's own probes, in a network that reaches it (on a self-hosted install, the instance's own probes may be picked too).",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "collectionProbeId" })
   public collectionProbe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -353,11 +277,6 @@ export default class StorageArrayConnection extends BaseModel {
     title: "Collection Probe ID",
     description:
       "ID of the OneUptime probe that reads this server. Changing it asks for the password again.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public collectionProbeId?: ObjectID = undefined;
 
@@ -374,11 +293,6 @@ export default class StorageArrayConnection extends BaseModel {
       "The SHA-256 fingerprint of the one certificate the probe accepts from the server, for a server whose certificate is not from a public authority (Unisphere's own, by default). Empty: the certificate must be signed by an authority the probe's machine trusts. Verification is never skipped. Trusting a different certificate asks for the password again.",
     example:
       "3A:7F:12:9C:4B:D0:55:E1:08:6A:B2:C3:91:F4:27:8E:6D:0B:A5:C8:13:4E:F9:72:B6:5D:0A:E3:29:C1:7B:44",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public trustedCertificateFingerprint?: string = undefined;
 
@@ -397,11 +311,6 @@ export default class StorageArrayConnection extends BaseModel {
     defaultValue: 5,
     example: 5,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 5,
-  })
   public collectionIntervalInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -417,11 +326,6 @@ export default class StorageArrayConnection extends BaseModel {
       "Where collection stands: Pending (the probe has not tried the current settings yet), Succeeded or Failed. Written by the server and the probe.",
     allowedValues: Object.values(StorageArrayCollectionStatus),
     example: StorageArrayCollectionStatus.Succeeded,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public collectionStatus?: StorageArrayCollectionStatus = undefined;
 
@@ -439,11 +343,6 @@ export default class StorageArrayConnection extends BaseModel {
     allowedValues: Object.values(StorageArrayCollectionErrorCode),
     example: StorageArrayCollectionErrorCode.InvalidLogin,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public collectionErrorCode?: StorageArrayCollectionErrorCode = undefined;
 
   @ColumnAccessControl({
@@ -457,11 +356,6 @@ export default class StorageArrayConnection extends BaseModel {
     title: "Collection Error",
     description:
       "What went wrong in the last collection, in words. Written by the probe.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public collectionError?: string = undefined;
 
@@ -477,10 +371,6 @@ export default class StorageArrayConnection extends BaseModel {
     description:
       "The certificate the server presented when the last collection did not trust it: its SHA-256 fingerprint, subject, issuer and validity, so a person can check it and trust exactly that certificate. Written by the probe.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public presentedCertificate?: StorageArrayPresentedCertificate = undefined;
 
   @ColumnAccessControl({
@@ -495,10 +385,6 @@ export default class StorageArrayConnection extends BaseModel {
     description:
       "What the last successful collection found: the server's product and version, each array behind it with its model, version and inventory counts, whether the server collects its performance, and what could not be read. Written by the probe.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public collectionSummary?: StorageArrayCollectionSummary = undefined;
 
   @ColumnAccessControl({
@@ -511,10 +397,6 @@ export default class StorageArrayConnection extends BaseModel {
     type: TableColumnType.Date,
     title: "Next Collection At",
     description: "When the probe reads the server next. Written by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextCollectionAt?: Date = undefined;
 
@@ -530,10 +412,6 @@ export default class StorageArrayConnection extends BaseModel {
     description:
       "When the probe last tried to read the server, whether it worked or not. Written by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastCollectionAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -547,10 +425,6 @@ export default class StorageArrayConnection extends BaseModel {
     title: "Last Successful Collection At",
     description:
       "When the probe last read the server successfully. Written by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastSuccessfulCollectionAt?: Date = undefined;
 
@@ -574,11 +448,6 @@ export default class StorageArrayConnection extends BaseModel {
       "Counts changes to the collection settings, so a report from a collection that started before a change is not shown as the current status. Written by the server.",
     defaultValue: 0,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public collectionSettingsVersion?: number = undefined;
 
   @ColumnAccessControl({
@@ -594,17 +463,6 @@ export default class StorageArrayConnection extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -617,11 +475,6 @@ export default class StorageArrayConnection extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

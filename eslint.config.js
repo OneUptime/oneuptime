@@ -63,18 +63,6 @@ export default tseslint.config(
       "**/Static/", // TODO: Remove this ignore
       "**/*.js", // TODO: Remove this ignore
       "packages/BrowserRunner/Tests/SyntheticRuntime/Fixtures/*.cjs", // CommonJS fork fixtures are intentionally outside the TypeScript project.
-      "packages/Probe/Tests/Utils/Monitors/SyntheticRuntime/Fixtures/*.cjs", // CommonJS fork fixtures are intentionally outside the TypeScript project.
-      "packages/Probe/Tests/TestingUtils/FakeTcpdump.cjs", // A stand-in for tcpdump the runner's tests start as a child process: plain CommonJS, outside the TypeScript project.
-      "packages/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs", // The worker thread that reads external .ics calendars: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
-      "packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs", // The worker thread that runs Data Security's names-and-addresses model: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
-      "packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelNetworkLockdown.cjs", // What that worker thread loads first, to shut every network API: plain CommonJS, as the worker is.
-      "packages/Common/Tests/Server/Utils/DataSecurity/Model/Fixtures/*.cjs", // Worker threads the model's tests start in its place, and one that tries the network after the lockdown: plain CommonJS, outside the TypeScript project.
-      "packages/App/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs", // The compatible endpoints' translation thread: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
-      "packages/App/Tests/Telemetry/Compatible/Fixtures/*.cjs", // Threads the translation pool's tests start in its place (one that never starts, one that stops mid-request): plain CommonJS, outside the TypeScript project.
-      "packages/App/FeatureSet/Telemetry/Utils/Dsym/DsymUploadWorker.cjs", // The thread a dSYM upload is read in: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
-      "packages/App/Tests/Telemetry/Dsym/Fixtures/*.cjs", // Threads the dSYM upload thread's tests start in its place (one that cannot load, one that does what its upload is named): plain CommonJS, outside the TypeScript project.
-      "packages/Common/Server/Utils/OpenAPISpecWorker.cjs", // The worker thread the App builds its OpenAPI spec in: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
-      "packages/App/Tests/Utils/Fixtures/*.cjs", // Worker threads the OpenAPI spec thread's tests start in its place: plain CommonJS, outside the TypeScript project.
       "Tests/Ops/openstack-e2e/whole-path-pages.cjs", // What the whole path's real pages look like, which whole-path.py runs with plain Node in Playwright's image: plain CommonJS, outside the TypeScript project.
       "packages/SDK/src/generated/", // What `oneuptime generate ts-sdk` writes from ou-schema-ir, never edited by hand: its generator's tests and tsc check it, and CI fails when it is stale.
       "packages/SDK/Tests/Fixtures/Uncompiled/", // Descriptors that must not compile, which the SDK's GeneratedTypes test compiles on purpose: outside every TypeScript project.

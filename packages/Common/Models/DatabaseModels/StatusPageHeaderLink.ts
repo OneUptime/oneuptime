@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -22,7 +20,6 @@ import TotalItemsBy from "../../Types/Database/TotalItemsBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("statusPage")
@@ -79,9 +76,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription: "Manage header links on your status page",
 })
 @OwnedThrough("statusPageId", StatusPage)
-@Entity({
-  name: "StatusPageHeaderLink",
-})
 @TotalItemsBy(
   "statusPageId",
   3,
@@ -116,18 +110,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -151,7 +133,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -159,11 +140,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -196,18 +172,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     description:
       "Relation to Status Page Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -231,18 +195,12 @@ export default class StatusPageHeaderLink extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Status Page ID",
     description: "ID of your Status Page resource where this object belongs",
     example: "b2c3d4e5-f6a7-8901-bcde-f1234567890a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -281,11 +239,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     description: "Title of this resource",
     example: "Documentation",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public title?: string = undefined;
 
   @ColumnAccessControl({
@@ -323,12 +276,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     description: "URL to a website or any other resource on the internet",
     example: "https://docs.example.com",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortURL,
-    length: ColumnLength.ShortURL,
-    transformer: URL.getDatabaseTransformer(),
-  })
   public link?: URL = undefined;
 
   @ColumnAccessControl({
@@ -360,17 +307,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -400,11 +336,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-234567890abc",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -443,9 +374,6 @@ export default class StatusPageHeaderLink extends BaseModel {
     title: "Order",
     description:
       "Where this link appears among the status page's header links, lowest number first. A new link is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
-  })
-  @Column({
-    type: ColumnType.Number,
   })
   public order?: number = undefined;
 }

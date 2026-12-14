@@ -5,8 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -19,7 +17,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import { SecurityEntityType } from "../../Types/SecurityCase/SecurityEntity";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A user, host or address the project's containment never touches: a
@@ -90,9 +87,6 @@ const editableColumnAccess: {
   update: updatePermissions,
 })
 @CrudApiEndpoint(new Route("/security-protected-entity"))
-@Entity({
-  name: "SecurityProtectedEntity",
-})
 @TableMetadata({
   tableName: "SecurityProtectedEntity",
   singularName: "Protected Entity",
@@ -101,7 +95,6 @@ const editableColumnAccess: {
   tableDescription:
     "Users, hosts and IP addresses that security playbooks never contain and the blocklist never blocks, such as break-glass accounts, domain controllers, VPN gateways and office addresses.",
 })
-@Index(["projectId", "entityType"])
 export default class SecurityProtectedEntity extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -115,18 +108,6 @@ export default class SecurityProtectedEntity extends BaseModel {
     title: "Project",
     description: "Relation to the project this protected entity belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -141,11 +122,6 @@ export default class SecurityProtectedEntity extends BaseModel {
     title: "Project ID",
     description: "ID of the project this protected entity belongs to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -156,11 +132,6 @@ export default class SecurityProtectedEntity extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Type",
     description: "User, Host or IP Address: what the value names.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public entityType?: SecurityEntityType = undefined;
 
@@ -173,11 +144,6 @@ export default class SecurityProtectedEntity extends BaseModel {
     description:
       "The user's sign-in name or the host's name, matched whatever the case. * stands for any run of characters: svc-* protects every service account. For an IP Address, an IPv4 or IPv6 address or a range such as 203.0.113.0/24, which protects every address inside it.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public value?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -186,11 +152,6 @@ export default class SecurityProtectedEntity extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "Why it is protected, for whoever reads the list later.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -206,17 +167,6 @@ export default class SecurityProtectedEntity extends BaseModel {
     title: "Created By User",
     description: "The person who protected it.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -228,11 +178,6 @@ export default class SecurityProtectedEntity extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who protected it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

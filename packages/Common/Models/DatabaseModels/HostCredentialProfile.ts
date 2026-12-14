@@ -4,8 +4,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -22,7 +20,6 @@ import SnmpPrivProtocol from "../../Types/Monitor/SnmpMonitor/SnmpPrivProtocol";
 import SnmpSecurityLevel from "../../Types/Monitor/SnmpMonitor/SnmpSecurityLevel";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Reusable credentials for agentless (probe-based) host monitoring, scoped to
@@ -107,9 +104,6 @@ export const HOST_CREDENTIAL_PROFILE_BOOKKEEPING_COLUMNS: Array<string> = [
   tableDescription:
     "Reusable encrypted credentials for agentless (probe-based) host monitoring over SSH, WinRM, SNMP, or Redfish.",
 })
-@Entity({
-  name: "HostCredentialProfile",
-})
 export default class HostCredentialProfile extends BaseModel {
   @ColumnAccessControl({
     create: PROFILE_CREATORS,
@@ -123,18 +117,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -142,18 +124,12 @@ export default class HostCredentialProfile extends BaseModel {
     read: PROFILE_READERS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -171,11 +147,6 @@ export default class HostCredentialProfile extends BaseModel {
       "Unique name of this credential profile within the project, shown when attaching credentials to a host.",
     example: "Production Linux SSH (read-only)",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -191,11 +162,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "Description",
     description: "Friendly description for this credential profile.",
     example: "Dedicated unprivileged oneuptime user for Linux fleet",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -214,11 +180,6 @@ export default class HostCredentialProfile extends BaseModel {
       "Agentless host monitoring protocol this profile is for: SSH, WinRM, SNMP, or Redfish.",
     example: HostCollectionProtocol.SSH,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public protocol?: HostCollectionProtocol = undefined;
 
   @ColumnAccessControl({
@@ -236,11 +197,6 @@ export default class HostCredentialProfile extends BaseModel {
       "How the probe authenticates to the host (SshKey, SshPassword, WinRmNtlm, WinRmBasic, SnmpV2c, SnmpV3, RedfishBasic).",
     example: HostCredentialAuthMethod.SshKey,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public authMethod?: HostCredentialAuthMethod = undefined;
 
   @ColumnAccessControl({
@@ -257,11 +213,6 @@ export default class HostCredentialProfile extends BaseModel {
       "Account name for SSH, WinRM, SNMPv3, or Redfish authentication.",
     example: "oneuptime",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public username?: string = undefined;
 
   @ColumnAccessControl({
@@ -277,11 +228,6 @@ export default class HostCredentialProfile extends BaseModel {
     description:
       "Optional Active Directory domain for WinRM NTLM authentication (leave empty for local or UPN accounts).",
     example: "CORP",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public winRmDomain?: string = undefined;
 
@@ -300,10 +246,6 @@ export default class HostCredentialProfile extends BaseModel {
     description:
       "Password for SSH password, WinRM, or Redfish authentication. Write-only: encrypted at rest and never returned by the API.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public password?: string = undefined;
 
   @ColumnAccessControl({
@@ -321,11 +263,6 @@ export default class HostCredentialProfile extends BaseModel {
       "Whether a password is saved in this profile. Set by the server.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isPasswordSet?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -340,10 +277,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "SSH Private Key",
     description:
       "PEM or OpenSSH private key for SSH authentication. Write-only: encrypted at rest and never returned by the API.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public sshPrivateKey?: string = undefined;
 
@@ -362,11 +295,6 @@ export default class HostCredentialProfile extends BaseModel {
       "Whether an SSH private key is saved in this profile. Set by the server.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isSshPrivateKeySet?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -381,10 +309,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "SSH Private Key Passphrase",
     description:
       "Optional passphrase decrypting the SSH private key. Write-only: encrypted at rest and never returned by the API.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public sshPassphrase?: string = undefined;
 
@@ -403,11 +327,6 @@ export default class HostCredentialProfile extends BaseModel {
       "Whether an SSH key passphrase is saved in this profile. Set by the server.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isSshPassphraseSet?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -422,10 +341,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "SNMP Community String",
     description:
       "Community string for SNMPv2c authentication. Write-only: encrypted at rest and never returned by the API.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public snmpCommunity?: string = undefined;
 
@@ -443,11 +358,6 @@ export default class HostCredentialProfile extends BaseModel {
     description:
       "Whether an SNMP community string is saved in this profile. Set by the server.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isSnmpCommunitySet?: boolean = undefined;
 
@@ -468,11 +378,6 @@ export default class HostCredentialProfile extends BaseModel {
       "SNMPv3 USM security level: noAuthNoPriv, authNoPriv, or authPriv.",
     example: SnmpSecurityLevel.AuthPriv,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public snmpV3SecurityLevel?: SnmpSecurityLevel = undefined;
 
   @ColumnAccessControl({
@@ -489,11 +394,6 @@ export default class HostCredentialProfile extends BaseModel {
     description: "SNMPv3 authentication hash algorithm (SHA, SHA256, etc.).",
     example: SnmpAuthProtocol.SHA256,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public snmpV3AuthProtocol?: SnmpAuthProtocol = undefined;
 
   @ColumnAccessControl({
@@ -508,10 +408,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "SNMPv3 Authentication Key",
     description:
       "SNMPv3 authentication passphrase. Write-only: encrypted at rest and never returned by the API.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public snmpV3AuthKey?: string = undefined;
 
@@ -530,11 +426,6 @@ export default class HostCredentialProfile extends BaseModel {
       "Whether an SNMPv3 authentication key is saved in this profile. Set by the server.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isSnmpV3AuthKeySet?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -551,11 +442,6 @@ export default class HostCredentialProfile extends BaseModel {
     description: "SNMPv3 encryption cipher (AES, AES256, etc.).",
     example: SnmpPrivProtocol.AES,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public snmpV3PrivProtocol?: SnmpPrivProtocol = undefined;
 
   @ColumnAccessControl({
@@ -570,10 +456,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "SNMPv3 Privacy Key",
     description:
       "SNMPv3 privacy passphrase. Write-only: encrypted at rest and never returned by the API.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public snmpV3PrivKey?: string = undefined;
 
@@ -592,11 +474,6 @@ export default class HostCredentialProfile extends BaseModel {
       "Whether an SNMPv3 privacy key is saved in this profile. Set by the server.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isSnmpV3PrivKeySet?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -610,10 +487,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "Credentials Changed At",
     description:
       "When the credentials in this profile were last updated. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public credentialsUpdatedAt?: Date = undefined;
 
@@ -630,17 +503,6 @@ export default class HostCredentialProfile extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -653,11 +515,6 @@ export default class HostCredentialProfile extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

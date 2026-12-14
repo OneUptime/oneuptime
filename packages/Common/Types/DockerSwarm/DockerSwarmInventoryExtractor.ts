@@ -1,9 +1,27 @@
 import { JSONObject } from "../JSON";
-import { ParsedDockerSwarmResource } from "../../Server/Services/DockerSwarmResourceService";
 import {
   isOtlpKvlistValue,
   readOtlpAnyValue,
 } from "../../Utils/Telemetry/OtlpAnyValue";
+
+export interface ParsedDockerSwarmResource {
+  kind: string; // Node | Service | Task | Stack | Network | Secret | Config | Volume
+  externalId: string; // node/<id>, service/<id>, task/<id>, stack/<name>, ...
+  name: string | null;
+  state: string | null;
+  role: string | null; // Node: manager | worker
+  serviceMode: string | null; // Service: replicated | global
+  desiredReplicas: number | null;
+  runningReplicas: number | null;
+  image: string | null;
+  stackName: string | null;
+  serviceName: string | null;
+  nodeHostname: string | null;
+  driver: string | null;
+  isReady: boolean | null;
+  attributes: JSONObject | null;
+  lastSeenAt: Date;
+}
 
 /*
  * ------------------------------------------------------------------

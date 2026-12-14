@@ -65,8 +65,8 @@ describe("the marketing site's image", () => {
     expect(mermaid).toBeGreaterThan(-1);
     expect(lines[mermaid + 1].startsWith(WRITE)).toBe(true);
     expect(writtenFolders(lines[mermaid + 1])).toEqual([
-      "/usr/src/Common/Server/Static/Brand",
-      "/usr/src/Common/Server/Static/Vendor",
+      "/usr/src/Common/Static/Brand",
+      "/usr/src/Common/Static/Vendor",
       "/usr/src/Common/build/mermaid-browser",
     ]);
   });
@@ -107,8 +107,8 @@ describe("the marketing site's image", () => {
       expect.arrayContaining([
         "COPY --from=build --chown=1000:1000 /usr/src/app/Static /usr/src/app/Static",
         "COPY --from=build --chown=1000:1000 /usr/src/app/build/tailwind /usr/src/app/build/tailwind",
-        "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Vendor /usr/src/Common/Server/Static/Vendor",
-        "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Brand /usr/src/Common/Server/Static/Brand",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Vendor /usr/src/Common/Static/Vendor",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Brand /usr/src/Common/Static/Brand",
         "COPY --from=build --chown=1000:1000 /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser",
       ]),
     );
@@ -120,20 +120,14 @@ describe("the marketing site's image", () => {
     expect(fs.existsSync(path.join(REPO_ROOT, "packages/Home/Static"))).toBe(
       true,
     );
-    expect(read("packages/Home/Utils/TailwindStylesheet.ts")).toMatch(
-      /TailwindStylesheetDirectory: string = path\.join\([\s\S]*?"build",\s*"tailwind",?\s*\)/,
+    expect(read("rust/bins/oneuptime-home/src/main.rs")).toContain(
+      '"build/tailwind"',
     );
   });
 
-  test("sends what the image compressed (both Rust production server and Node dev server)", () => {
+  test("sends what the image compressed (Rust production server)", () => {
     expect(read("rust/crates/ou-home/src/assets.rs")).toContain(
       "serve_precompressed_file(",
-    );
-    expect(read("packages/Home/Routes.ts")).toMatch(
-      /PrecompressedFiles\.getStaticFilesHandler\(\{\s*root: StaticPath,/,
-    );
-    expect(read("packages/Home/Utils/TailwindStylesheet.ts")).toContain(
-      "PrecompressedFiles.sendFile(",
     );
   });
 });

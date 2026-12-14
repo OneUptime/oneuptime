@@ -6,8 +6,6 @@ import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessContro
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnerOnlyColumn from "../../Types/Database/AccessControl/OwnerOnlyColumn";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,7 +17,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Text from "../../Types/Text";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * `read` names Permission.CurrentUser and nothing else. That single entry is
@@ -60,9 +57,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [Permission.CurrentUser],
 })
 @CrudApiEndpoint(new Route("/user-email"))
-@Entity({
-  name: "UserEmail",
-})
 @TableMetadata({
   tableName: "UserEmail",
   singularName: "Email for Notifications",
@@ -84,18 +78,6 @@ class UserEmail extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -103,7 +85,6 @@ class UserEmail extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -111,11 +92,6 @@ class UserEmail extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -139,13 +115,6 @@ class UserEmail extends BaseModel {
     canReadOnRelationQuery: true,
     example: "john.smith@example.com",
   })
-  @Column({
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    unique: false,
-    nullable: false,
-    transformer: Email.getDatabaseTransformer(),
-  })
   public email?: Email = undefined;
 
   @ColumnAccessControl({
@@ -160,18 +129,6 @@ class UserEmail extends BaseModel {
     title: "User",
     description: "Relation to User who this email belongs to",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -185,12 +142,6 @@ class UserEmail extends BaseModel {
     description: "User ID who this email belongs to",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  @Index()
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -206,17 +157,6 @@ class UserEmail extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -230,11 +170,6 @@ class UserEmail extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -251,10 +186,6 @@ class UserEmail extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isVerified?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -270,11 +201,6 @@ class UserEmail extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isAddedByAdmin?: boolean = undefined;
 
@@ -313,11 +239,6 @@ class UserEmail extends BaseModel {
     },
     example: "9f2c1b4a7d3e6058c1f0a9b8d7e6f5c4b3a291807f6e5d4c3b2a19081726354",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    length: ColumnLength.ShortText,
-  })
   public verificationCode?: string = undefined;
 
   @ColumnAccessControl({
@@ -339,10 +260,6 @@ class UserEmail extends BaseModel {
     description: "When the verification code on this row stops being accepted",
     computed: true,
     type: TableColumnType.Date,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public verificationCodeExpiresAt?: Date = undefined;
 
@@ -367,11 +284,6 @@ class UserEmail extends BaseModel {
     computed: true,
     type: TableColumnType.Number,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public verificationFailedAttempts?: number = undefined;
 
   @ColumnAccessControl({
@@ -392,10 +304,6 @@ class UserEmail extends BaseModel {
     description: "When a verification code was last sent for this row",
     computed: true,
     type: TableColumnType.Date,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public verificationCodeSentAt?: Date = undefined;
 }

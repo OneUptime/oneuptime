@@ -152,7 +152,7 @@ describe("Subscribers & Announcements (English): Email reports", () => {
     const template: string = fs.readFileSync(
       path.resolve(
         __dirname,
-        "../../../FeatureSet/Notification/Templates/StatusPageSubscriberReport.hbs",
+        "../../../../rust/crates/ou-notifications/templates/StatusPageSubscriberReport.hbs",
       ),
       "utf8",
     );

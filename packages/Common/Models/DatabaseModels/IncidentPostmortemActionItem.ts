@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -22,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import PostmortemActionItemStatus from "../../Types/Incident/PostmortemActionItemStatus";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE THING A POSTMORTEM SAYS THE TEAM WILL DO SO IT DOES NOT HAPPEN AGAIN
@@ -118,9 +115,6 @@ const serverWrittenColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/incident-postmortem-action-item"))
 @OwnedThrough("incidentId", Incident)
-@Entity({
-  name: "IncidentPostmortemActionItem",
-})
 @TableMetadata({
   tableName: "IncidentPostmortemActionItem",
   singularName: "Postmortem Action Item",
@@ -135,10 +129,10 @@ const serverWrittenColumnAccess: {
     delete: true,
   },
 })
-// An incident's action items, in the order they were added.
-@Index(["incidentId", "createdAt"])
-// Incidents > Action Items: the project's open ones, soonest due first.
-@Index(["projectId", "status", "dueDate"])
+/*
+ * An incident's action items, in the order they were added.
+ * Incidents > Action Items: the project's open ones, soonest due first.
+ */
 export default class IncidentPostmortemActionItem extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -152,18 +146,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     title: "Project",
     description: "Relation to the project this action item belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -179,11 +161,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     description: "ID of the project this action item belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -198,18 +175,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     title: "Incident",
     description: "The incident whose postmortem this action item is from.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -226,11 +191,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
       "ID of the incident whose postmortem this action item is from.",
     example: "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public incidentId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -245,11 +205,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     title: "Title",
     description: "What the team will do, in a line.",
     example: "Alert on connection pool usage above 80%",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public title?: string = undefined;
 
@@ -266,10 +221,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
       "More about the action item, in Markdown: why it matters, and how anyone will know it is done.",
     example:
       "The pool ran out at 10 connections during the incident. Page when it is above 80% for 5 minutes.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Markdown,
   })
   public description?: string = undefined;
 
@@ -290,12 +241,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     defaultValue: PostmortemActionItemStatus.Open,
     example: PostmortemActionItemStatus.Open,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: PostmortemActionItemStatus.Open,
-  })
   public status?: PostmortemActionItemStatus = undefined;
 
   @ColumnAccessControl({
@@ -310,18 +255,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     title: "Owner",
     description: "The person who owns the action item and sees it done.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "ownerUserId" })
   public ownerUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -329,7 +262,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
@@ -337,11 +269,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     description:
       "ID of the person who owns the action item. Empty while nobody does.",
     example: "b2c3d4e5-f6a7-4b8c-9d0e-1f2a3b4c5d6e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public ownerUserId?: ObjectID = undefined;
 
@@ -358,10 +285,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
       "The day the action item is due: the start of that day in your time zone. An open action item is overdue once the day is over.",
     example: "2026-11-20T00:00:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public dueDate?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -372,10 +295,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     title: "Closed At",
     description:
       "When the action item was marked Done or Won't Do. Empty while it is open.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public closedAt?: Date = undefined;
 
@@ -389,17 +308,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     description:
       "The person who marked the action item Done or Won't Do. Empty when OneUptime did, as a pull request merged.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "closedByUserId" })
   public closedByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -410,15 +318,9 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     description:
       "ID of the person who marked the action item Done or Won't Do.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public closedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     computed: true,
@@ -426,11 +328,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     title: "Code Task ID",
     description:
       "The code task OneUptime AI works on for this action item: a pull request, or a test, it writes. Empty until someone asks for one.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeTaskId?: ObjectID = undefined;
 
@@ -446,18 +343,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     title: "Monitor",
     description: "The monitor created for this action item.",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -465,7 +350,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     read: readPermissions,
     update: updatePermissions,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     canReadOnRelationQuery: true,
@@ -473,11 +357,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     description:
       "ID of the monitor created for this action item. Empty until one is.",
     example: "c3d4e5f6-a7b8-4c9d-8e0f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -493,17 +372,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     title: "Created By User",
     description: "The person who added the action item.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -515,11 +383,6 @@ export default class IncidentPostmortemActionItem extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who added the action item.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

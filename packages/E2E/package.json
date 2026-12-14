@@ -161,6 +161,8 @@
   "license": "Apache-2.0",
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
+    "@simplewebauthn/server": "^13.2.2",
+    "@types/js-yaml": "^4.0.9",
     "@types/node": "^26.1.1"
   },
   "dependencies": {

@@ -692,13 +692,11 @@ describe("agents/StorageArrayAgent collector configs", () => {
      * other endpoint as its platform's StorageArrayPlatform.scrapeEndpoints
      * names it (#11000).
      */
-    const extractor = read(
-      "packages/Common/Server/Utils/Telemetry/StorageArray/StorageArrayExtractor.ts",
+    const platformSpec = read(
+      "packages/Common/Types/StorageArray/StorageArrayPlatform.ts",
     );
-    expect(extractor).toContain(
-      'SCRAPE_ENDPOINT_LABEL: string = "scrape_endpoint"',
-    );
-    expect(extractor).toContain('value === "array"');
+    expect(platformSpec).toContain("`scrape_endpoint: <job>`");
+    expect(platformSpec).toContain("`array`");
     // Every platform's folder: Platforms/<Vendor>/<Product>/<Product>Platform.ts.
     const platformsDir = "packages/Common/Types/StorageArray/Platforms";
     const platforms = fs

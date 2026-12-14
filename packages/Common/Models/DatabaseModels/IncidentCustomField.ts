@@ -8,8 +8,6 @@ import CustomFieldType from "../../Types/CustomField/CustomFieldType";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,7 +19,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -67,10 +64,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.TableCells,
   tableDescription: "Manage custom fields for your incident.",
 })
-@Entity({
-  name: "IncidentCustomField",
-})
-@Index(["projectId", "variableKey"], { unique: true })
 export default class IncidentCustomField extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -97,18 +90,6 @@ export default class IncidentCustomField extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -136,11 +117,6 @@ export default class IncidentCustomField extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -173,11 +149,6 @@ export default class IncidentCustomField extends BaseModel {
     title: "Name",
     description: "Any friendly name of this object",
     example: "Severity Level",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -213,11 +184,6 @@ export default class IncidentCustomField extends BaseModel {
     example:
       "This field tracks the severity level of the incident (Minor, Major, Critical)",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -245,11 +211,6 @@ export default class IncidentCustomField extends BaseModel {
     description:
       "What kind of value the field holds, such as Text, Number or Dropdown.",
     example: "Text",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public customFieldType?: CustomFieldType = undefined;
 
@@ -282,10 +243,6 @@ export default class IncidentCustomField extends BaseModel {
     description:
       'Options and optional colors for dropdown fields, in the order they are listed. Plain one-per-line values remain supported. Records store an option as its text: changing an option here keeps the values records already hold. To rename an option and move those values with it, send the renames with the update, in miscDataProps: {"renamedDropdownOptions": [{"from": "Old text", "to": "New text"}]}. "to" must be one of the options.',
     example: "Option 1\nOption 2\nOption 3",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public dropdownOptions?: string = undefined;
 
@@ -320,11 +277,6 @@ export default class IncidentCustomField extends BaseModel {
       "Related resource this field copies its value from. Empty means values are entered by hand.",
     example: "Monitor",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public mapFromResourceType?: CustomFieldMappingSourceResource = undefined;
 
   @ColumnAccessControl({
@@ -356,11 +308,6 @@ export default class IncidentCustomField extends BaseModel {
     description:
       "Name of the custom field on the related resource this field copies its value from.",
     example: "Vendor",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public mapFromCustomFieldName?: string = undefined;
 
@@ -402,11 +349,6 @@ export default class IncidentCustomField extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isRequiredOnCreate?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -438,10 +380,6 @@ export default class IncidentCustomField extends BaseModel {
     description:
       "Where this field appears among the incident's custom fields, lowest number first. A new field is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     example: 1,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public sortOrder?: number = undefined;
 
@@ -476,11 +414,6 @@ export default class IncidentCustomField extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public showOnCreate?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -513,11 +446,6 @@ export default class IncidentCustomField extends BaseModel {
       "When on, this field and its value appear in the messages status page subscribers get about an incident: the default email, Slack and Microsoft Teams messages, and webhooks (under customFields, by the field's template variable key). The default SMS is kept short and leaves it out. Subscribers are usually people outside your team, so turn this on only for fields that are safe to share with them.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public includeInSubscriberNotifications?: boolean = undefined;
 
@@ -560,11 +488,6 @@ export default class IncidentCustomField extends BaseModel {
       "The key this field is reached by in templates, as {{incident.customFields.<key>}}. Made from the field's name when it is created - lowercase letters, digits and underscores, with _2, _3 and so on added when another field already has it - and never changed afterwards, so renaming the field does not break templates that use it.",
     example: "expected_resolution",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public variableKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -593,17 +516,6 @@ export default class IncidentCustomField extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -630,11 +542,6 @@ export default class IncidentCustomField extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a3f2b1c0-d9e8-4f5a-8b7c-6d5e4f3a2b1c",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

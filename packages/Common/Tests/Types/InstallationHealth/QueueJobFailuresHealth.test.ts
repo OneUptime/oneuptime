@@ -16,7 +16,7 @@ import QueueJobFailuresHealthUtil, {
   QueueJobFailureGroup,
 } from "../../../Types/InstallationHealth/QueueJobFailuresHealth";
 import { InstallationHealthQueue } from "../../../Types/InstallationHealth/QueueWorkersHealth";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

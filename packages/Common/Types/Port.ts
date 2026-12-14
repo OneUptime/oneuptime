@@ -3,7 +3,6 @@ import BadDataException from "./Exception/BadDataException";
 import { JSONObject, ObjectType } from "./JSON";
 import PositiveNumber from "./PositiveNumber";
 import Typeof from "./Typeof";
-import { FindOperator } from "typeorm/find-options/FindOperator";
 
 export default class Port extends DatabaseProperty {
   private _port: PositiveNumber = new PositiveNumber(0);
@@ -65,9 +64,7 @@ export default class Port extends DatabaseProperty {
    * deserialization. Dropping a number on the floor here wrote NULL over a
    * port the user had just typed, with no error anywhere.
    */
-  public static override toDatabase(
-    value: Port | FindOperator<Port>,
-  ): number | null {
+  public static override toDatabase(value: Port): number | null {
     /*
      * The declared parameter type stays Port-shaped so this still overrides
      * DatabaseProperty.toDatabase, but a raw string or number genuinely

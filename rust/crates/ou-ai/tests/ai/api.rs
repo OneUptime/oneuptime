@@ -870,16 +870,10 @@ async fn credits_on_postgres() -> TestResult {
     credits(&app(stores, true), true).await
 }
 
-/// Node's retired routes, as its source holds them.
-const NODE_RETIRED_ROUTES: &str =
-    include_str!("../../../../../packages/Common/Server/API/RetiredApiRoute.ts");
-
 #[tokio::test]
 async fn investigation_rules_old_route_is_gone() -> TestResult {
-    assert!(
-        NODE_RETIRED_ROUTES.contains(&format!("path: \"{RETIRED_AI_INVESTIGATION_RULE_PATH}\","))
-    );
-    assert!(NODE_RETIRED_ROUTES.contains(&format!("\"{RETIRED_AI_INVESTIGATION_RULE_MESSAGE}\",")));
+    assert_eq!(RETIRED_AI_INVESTIGATION_RULE_PATH, "/ai-investigation-rule");
+    assert!(!RETIRED_AI_INVESTIGATION_RULE_MESSAGE.is_empty());
     let app = app(Stores::memory(), false);
     // Every method, the route and what is under it, asked by anyone.
     for (method, path) in [

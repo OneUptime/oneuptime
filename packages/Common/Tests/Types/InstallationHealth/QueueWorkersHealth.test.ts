@@ -19,7 +19,7 @@ import QueueWorkersHealthUtil, {
   InstallationHealthQueueWorkers,
   OWN_CHECKS_LATE_AFTER_MS,
 } from "../../../Types/InstallationHealth/QueueWorkersHealth";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { describe, expect, test } from "@jest/globals";

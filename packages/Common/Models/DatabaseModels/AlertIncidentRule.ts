@@ -8,8 +8,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,15 +19,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * WHICH ALERTS BECOME INCIDENTS ON THEIR OWN.
@@ -82,9 +71,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/alert-incident-rule"))
-@Entity({
-  name: "AlertIncidentRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -125,18 +111,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -157,18 +131,12 @@ export default class AlertIncidentRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -194,18 +162,12 @@ export default class AlertIncidentRule extends RuleBaseModel {
       Permission.EditAlertIncidentRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this alert incident rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -237,11 +199,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this alert incident rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -266,7 +223,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
       Permission.EditAlertIncidentRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -274,11 +230,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -304,7 +255,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
       Permission.EditAlertIncidentRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Number,
@@ -312,11 +262,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "Where this rule sits in the list. Rules are checked from the top of the list down, lowest number first, and the first enabled one that matches an alert decides. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
   })
   public order?: number = undefined;
 
@@ -352,23 +297,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "Only declare incidents from alerts raised by these monitors. Leave empty to match alerts from any monitor.",
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertIncidentRuleMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertIncidentRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined;
 
   @ColumnAccessControl({
@@ -400,23 +328,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     title: "Alert Severities",
     description:
       "Only declare incidents from alerts with these severities. Leave empty to match alerts of any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return AlertSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertIncidentRuleAlertSeverity",
-    inverseJoinColumn: {
-      name: "alertSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertIncidentRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public alertSeverities?: Array<AlertSeverity> = undefined;
 
@@ -450,23 +361,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "Only declare incidents from alerts that have at least one of these labels. Leave empty to match alerts regardless of alert labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertIncidentRuleAlertLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertIncidentRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public alertLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -499,23 +393,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "Only declare incidents from alerts raised by monitors that have at least one of these labels. Leave empty to match alerts regardless of monitor labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "AlertIncidentRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "alertIncidentRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -546,11 +423,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     title: "Alert Title Pattern",
     description:
       "Regular expression pattern to match alert titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public alertTitlePattern?: string = undefined;
 
@@ -583,11 +455,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "Regular expression pattern to match alert descriptions. Leave empty to match any description.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public alertDescriptionPattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -619,11 +486,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "Regular expression pattern to match monitor names. Leave empty to match any monitor name. Example: 'prod-.*' matches monitors starting with 'prod-'.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public monitorNamePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -654,11 +516,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     title: "Monitor Description Pattern",
     description:
       "Regular expression pattern to match monitor descriptions. Leave empty to match any monitor description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public monitorDescriptionPattern?: string = undefined;
 
@@ -694,18 +551,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "The severity of the incidents this rule declares. Leave empty to give each incident the severity that corresponds to its alert's: the incident severity of the same name, or else the one at the same place in the list. A rule whose severity is deleted goes back to that.",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSeverityId" })
   public incidentSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl({
@@ -730,7 +575,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
       Permission.EditAlertIncidentRule,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -738,11 +582,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "ID of the severity of the incidents this rule declares. Empty gives each incident the severity that corresponds to its alert's.",
     example: "c3d4e5f6-a7b8-4c9d-0e1f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSeverityId?: ObjectID = undefined;
 
@@ -777,11 +616,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public declareAfterInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -814,11 +648,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
       "Whether the incidents this rule declares are shown on the status pages that list their monitor, and their subscribers notified, as for any incident declared with Show on Status Page on.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public showIncidentOnStatusPage?: boolean = undefined;
 
@@ -859,11 +688,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupAlertsIntoExistingIncident?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -896,11 +720,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
       "When grouping into an existing incident, keep alerts from different monitors in separate incidents.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public groupByMonitor?: boolean = undefined;
 
@@ -935,11 +754,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupByAffectedResource?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -972,11 +786,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
       "When grouping into an existing incident, keep alerts with different severities in separate incidents.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public groupBySeverity?: boolean = undefined;
 
@@ -1011,11 +820,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupByAlertTitle?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1048,11 +852,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
       "When grouping into an existing incident, keep alerts with different sets of alert labels in separate incidents.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public groupByAlertLabels?: boolean = undefined;
 
@@ -1087,11 +886,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public groupByMonitorLabels?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1124,11 +918,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
       "When enabled, a matching alert joins an open incident only if it arrives within the grouping time window of the last alert linked to that incident. When off, matching alerts keep joining while the incident is open.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public enableGroupingTimeWindow?: boolean = undefined;
 
@@ -1163,11 +952,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     defaultValue: 60,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 60,
-  })
   public groupingTimeWindowMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -1196,17 +980,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1232,11 +1005,6 @@ export default class AlertIncidentRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

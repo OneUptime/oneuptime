@@ -11,8 +11,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -28,15 +26,6 @@ import Permission from "../../Types/Permission";
 import CodeRepositoryType from "../../Types/CodeRepository/CodeRepositoryType";
 import { ProductionReviewPullRequestContent } from "../../Types/CodeRepository/ProductionReview";
 import URL from "../../Types/API/URL";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @AccessControlColumn("labels")
 @EnableDocumentation()
@@ -96,9 +85,6 @@ import {
   tableDescription:
     "Connect and manage code repositories from GitHub, GitLab, Forgejo, Gitea and any other Git server",
 })
-@Entity({
-  name: "CodeRepository",
-})
 export default class CodeRepository extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -128,18 +114,6 @@ export default class CodeRepository extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -163,7 +137,6 @@ export default class CodeRepository extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -171,11 +144,6 @@ export default class CodeRepository extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -215,11 +183,6 @@ export default class CodeRepository extends BaseModel {
     description: "A friendly name for this code repository",
     example: "My Backend API",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -244,11 +207,6 @@ export default class CodeRepository extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -287,11 +245,6 @@ export default class CodeRepository extends BaseModel {
     description: "A description of this code repository",
     example: "Main backend API service for user authentication and data access",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -324,11 +277,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "Where this repository is hosted, and so how OneUptime reaches it: GitHub (the GitHub App), GitLab, Forgejo (Forgejo, Gitea and Codeberg) or Git (any Git server over HTTPS).",
     example: "GitHub",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public repositoryHostedAt?: CodeRepositoryType = undefined;
 
@@ -371,10 +319,6 @@ export default class CodeRepository extends BaseModel {
       "The organization, group or user that owns this repository, as its host names it (a GitLab group's full path, such as my-group/backend).",
     example: "my-organization",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public organizationName?: string = undefined;
 
   @ColumnAccessControl({
@@ -405,11 +349,6 @@ export default class CodeRepository extends BaseModel {
     title: "Repository Name",
     description: "The name of the repository",
     example: "my-backend-api",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public repositoryName?: string = undefined;
 
@@ -458,12 +397,6 @@ export default class CodeRepository extends BaseModel {
     description: "The name of the main/default branch",
     example: "main",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    default: "main",
-  })
   public mainBranchName?: string = undefined;
 
   @ColumnAccessControl({
@@ -504,11 +437,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "Optional. Leave it empty: the code agent learns how to set up, build and test the repository from the repository itself (its AGENTS.md first) and checks its change that way. When set, a Runner of the project's own also runs it at the repository root, in the cloned workspace, to install dependencies before the build and test commands check an AI-authored fix (e.g. 'npm ci').",
     example: "npm ci",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public setupCommand?: string = undefined;
 
@@ -551,11 +479,6 @@ export default class CodeRepository extends BaseModel {
       "Optional. Leave it empty: the code agent learns how to build the repository from the repository itself (its AGENTS.md first) and checks its change that way. When set, a Runner of the project's own also runs it at the repository root to check that an AI-authored fix builds (e.g. 'npm run build'); a failure is fed back to the code agent for bounded repair attempts before the pull request opens.",
     example: "npm run build",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public buildCommand?: string = undefined;
 
   @ColumnAccessControl({
@@ -596,11 +519,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "Optional. Leave it empty: the code agent learns how to test the repository from the repository itself (its AGENTS.md first) and checks its change that way. When set, a Runner of the project's own also runs it at the repository root to run the test suite against an AI-authored fix (e.g. 'npm test'); a failure is fed back to the code agent for bounded repair attempts before the pull request opens.",
     example: "npm test",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public testCommand?: string = undefined;
 
@@ -672,18 +590,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "The Runner AI works in this repository on. Empty means the project's default Runner when it has one, and otherwise a global Runner, one OneUptime runs for every project.",
   })
-  @ManyToOne(
-    () => {
-      return Runner;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "runnerId" })
   public runner?: Runner = undefined;
 
   @ColumnAccessControl({
@@ -717,7 +623,6 @@ export default class CodeRepository extends BaseModel {
       Permission.RunbookAdmin,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -725,11 +630,6 @@ export default class CodeRepository extends BaseModel {
     title: "Runner ID",
     description:
       "ID of the Runner AI works in this repository on: one of the project's own Runners. Empty means the project's default Runner when it has one, and otherwise a global Runner, one OneUptime runs for every project.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runnerId?: ObjectID = undefined;
 
@@ -786,10 +686,6 @@ export default class CodeRepository extends BaseModel {
       "Whether this repository runs on a global Runner, one OneUptime runs for every project, even when the project has a default Runner. Read only when the repository picks no Runner of its own. Unset, a repository that picks no Runner follows the project's default Runner, and runs on a global Runner while there is none.",
     example: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isGlobalRunnerPicked?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -827,10 +723,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "Maximum AI-authored fix pull requests that may be open on this repository at the same time. At the cap, new AI fix runs are refused a repository token, so they cannot push branches or open pull requests. Unset means no cap; 0 blocks AI fix pull requests for this repository entirely.",
     example: 5,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public maxOpenFixPullRequests?: number = undefined;
 
@@ -880,11 +772,6 @@ export default class CodeRepository extends BaseModel {
       "Whether the OneUptime GitHub App acts on mentions, assignments and trigger labels in this repository. Only people with write access to the repository can command it, and it never merges anything. On by default.",
     example: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isGitHubCommandsEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -922,11 +809,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "The issue label that hands an issue to the OneUptime GitHub App. Adding this label to an issue starts the same work an '@mention implement this' would, which is how you assign work to the app from the GitHub UI. Unset means 'oneuptime'.",
     example: "oneuptime",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public gitHubTriggerLabel?: string = undefined;
 
@@ -976,10 +858,6 @@ export default class CodeRepository extends BaseModel {
       "Whether OneUptime comments on this repository's pull requests with what production says about the code they change: the exceptions thrown in it, how busy and slow the operations it runs are, and the incidents and deploys around it. Only pull requests from people who can write to the repository are reviewed on their own.",
     example: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isProductionReviewEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1018,11 +896,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "What a production review posts on a pull request. Review (the default): the review, or only a link to it in OneUptime on a public repository. Link: only a link, whatever the repository. ReviewEvenIfPublic: the review, even on a public repository.",
     example: "Review",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public productionReviewPullRequestContent?: ProductionReviewPullRequestContent =
     undefined;
@@ -1073,18 +946,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "The LLM provider OneUptime AI reads this repository's pull requests with in its production reviews: one of the project's providers or a global one. Empty: the project's default provider, else the global one.",
   })
-  @ManyToOne(
-    () => {
-      return LlmProvider;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "productionReviewLlmProviderId" })
   public productionReviewLlmProvider?: LlmProvider = undefined;
 
   @ColumnAccessControl({
@@ -1115,7 +976,6 @@ export default class CodeRepository extends BaseModel {
       Permission.EditCodeRepository,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1123,11 +983,6 @@ export default class CodeRepository extends BaseModel {
     title: "Production Review LLM Provider ID",
     description:
       "ID of the LLM provider OneUptime AI reads this repository's pull requests with in its production reviews. Empty: the project's default provider, else the global one.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public productionReviewLlmProviderId?: ObjectID = undefined;
 
@@ -1177,10 +1032,6 @@ export default class CodeRepository extends BaseModel {
       "Whether a production review fails its check when a pull request writes a secret or Restricted data to telemetry, makes a store that may hold sensitive data public, or adds a column for a password or a card security code stored as it is. Off: the check stays neutral.",
     example: false,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isProductionReviewFailOnLeakEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1212,11 +1063,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "The repository's address: its page on GitHub, GitLab or Forgejo, or the HTTPS address a Git repository is cloned with.",
     example: "https://github.com/my-organization/my-backend-api",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
   })
   public repositoryUrl?: URL = undefined;
 
@@ -1251,11 +1097,6 @@ export default class CodeRepository extends BaseModel {
       "The GitHub App installation ID used to authenticate with this repository",
     example: "12345678",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public gitHubAppInstallationId?: string = undefined;
 
   /*
@@ -1280,18 +1121,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "How OneUptime reaches a repository that is not on GitHub: its server's address and access token.",
   })
-  @ManyToOne(
-    () => {
-      return CodeRepositoryConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "codeRepositoryConnectionId" })
   public codeRepositoryConnection?: CodeRepositoryConnection = undefined;
 
   @ColumnAccessControl({
@@ -1299,7 +1128,6 @@ export default class CodeRepository extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1307,11 +1135,6 @@ export default class CodeRepository extends BaseModel {
     title: "Connection ID",
     description:
       "ID of the connection OneUptime reaches a repository that is not on GitHub with.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeRepositoryConnectionId?: ObjectID = undefined;
 
@@ -1337,11 +1160,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "The GitLab project ID OneUptime reads this repository by. Set when the repository is connected.",
     example: "12345678",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public gitLabProjectId?: string = undefined;
 
@@ -1371,10 +1189,6 @@ export default class CodeRepository extends BaseModel {
     title: "Minted Token Refused At",
     description:
       "When the repository's host last refused to make the short-lived access token an AI code fix pushes with. Empty while it makes one. Set by OneUptime, and cleared when the connection's token is replaced.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public mintedTokenRefusedAt?: Date = undefined;
 
@@ -1409,10 +1223,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "Secret token used to verify incoming webhooks. Write-only: kept encrypted and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public secretToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -1444,17 +1254,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1484,11 +1283,6 @@ export default class CodeRepository extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -1526,23 +1320,6 @@ export default class CodeRepository extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CodeRepositoryLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "codeRepositoryId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 }

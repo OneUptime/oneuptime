@@ -7,8 +7,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -17,7 +15,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A recording somebody has attached to an incident or an alert and wants
@@ -76,10 +73,6 @@ const CREATE_PERMISSIONS: Array<Permission> = [
  * recording from two incidents would silently queue two copies of the
  * same multi-megabyte session.
  */
-@Index(["projectId", "rumApplicationId", "sessionId"], { unique: true })
-@Entity({
-  name: "RumSessionPin",
-})
 export default class RumSessionPin extends BaseModel {
   @ColumnAccessControl({
     create: CREATE_PERMISSIONS,
@@ -93,18 +86,6 @@ export default class RumSessionPin extends BaseModel {
     title: "Project",
     description: "Relation to Project this pin belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -118,11 +99,6 @@ export default class RumSessionPin extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this pin belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -138,18 +114,6 @@ export default class RumSessionPin extends BaseModel {
     title: "RUM Application",
     description: "Application the pinned recording belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return RumApplication;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "rumApplicationId" })
   public rumApplication?: RumApplication = undefined;
 
   @ColumnAccessControl({
@@ -157,18 +121,12 @@ export default class RumSessionPin extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "RUM Application ID",
     description: "ID of the application the pinned recording belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public rumApplicationId?: ObjectID = undefined;
 
@@ -185,11 +143,6 @@ export default class RumSessionPin extends BaseModel {
     description:
       "Identifier of the pinned session. Not a foreign key - the recording itself lives in ClickHouse.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public sessionId?: string = undefined;
 
   @ColumnAccessControl({
@@ -204,17 +157,6 @@ export default class RumSessionPin extends BaseModel {
     title: "Pinned by User",
     description: "Relation to the user who pinned this recording.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "pinnedByUserId" })
   public pinnedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -237,11 +179,6 @@ export default class RumSessionPin extends BaseModel {
     title: "Pinned by User ID",
     description: "ID of the user who pinned this recording.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public pinnedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -255,11 +192,6 @@ export default class RumSessionPin extends BaseModel {
     title: "Reason",
     description:
       "Why this recording is worth keeping. Read by whoever finds the pin months later.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public reason?: string = undefined;
 
@@ -275,18 +207,6 @@ export default class RumSessionPin extends BaseModel {
     title: "Incident",
     description: "Incident this recording is pinned to, if any.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -299,18 +219,12 @@ export default class RumSessionPin extends BaseModel {
    * (the foreign key's ON DELETE), as the purge of resolved incidents
    * and alerts does in batches (#6903), without reading the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "ID of the incident this recording is pinned to, if any.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -326,18 +240,6 @@ export default class RumSessionPin extends BaseModel {
     title: "Alert",
     description: "Alert this recording is pinned to, if any.",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl({
@@ -350,18 +252,12 @@ export default class RumSessionPin extends BaseModel {
    * (the foreign key's ON DELETE), as the purge of resolved incidents
    * and alerts does in batches (#6903), without reading the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Alert ID",
     description: "ID of the alert this recording is pinned to, if any.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -376,10 +272,6 @@ export default class RumSessionPin extends BaseModel {
     title: "Expires At",
     description:
       "When the pin lapses and the copied recording becomes eligible for deletion again. Leave blank to keep it indefinitely.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public expiresAt?: Date = undefined;
 
@@ -401,10 +293,6 @@ export default class RumSessionPin extends BaseModel {
     description:
       "When the pinned recording was copied to durable storage. Null means the pin is recorded but the copy has not completed, so the recording can still expire.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public materializedAt?: Date = undefined;
 
   /*
@@ -422,11 +310,6 @@ export default class RumSessionPin extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

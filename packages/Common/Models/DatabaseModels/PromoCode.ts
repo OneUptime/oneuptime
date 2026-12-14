@@ -7,8 +7,6 @@ import Route from "../../Types/API/Route";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -17,7 +15,6 @@ import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableAccessControl({
   create: [],
@@ -33,9 +30,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Billing,
   tableDescription: "List of Promo Codes that customers can use in OneUptime.",
 })
-@Entity({
-  name: "PromoCode",
-})
 export default class PromoCode extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -49,11 +43,6 @@ export default class PromoCode extends BaseModel {
     title: "Resller ID",
     description: "ID that is shared between resller and OneUptime.",
     example: "SUMMER2024",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public promoCodeId?: string = undefined;
 
@@ -72,11 +61,6 @@ export default class PromoCode extends BaseModel {
       "If this promocode can be used for specific plan, please specify here. If null, it can be used for all the plans",
     example: "Growth",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public planType?: PlanType = undefined;
 
   @ColumnAccessControl({
@@ -92,12 +76,6 @@ export default class PromoCode extends BaseModel {
     description:
       "Which user can redeem this promocode? If no one is specified, anyone can redeem this promocode.",
     example: "user@example.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Email,
-    length: ColumnLength.Email,
-    transformer: Email.getDatabaseTransformer(),
   })
   public userEmail?: Email = undefined;
 
@@ -128,17 +106,6 @@ export default class PromoCode extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -166,11 +133,6 @@ export default class PromoCode extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -186,18 +148,6 @@ export default class PromoCode extends BaseModel {
     description: "Relation to Reseller Resource in which this object belongs",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
   })
-  @ManyToOne(
-    () => {
-      return Reseller;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "resellerId" })
   public reseller?: Reseller = undefined;
 
   @ColumnAccessControl({
@@ -205,7 +155,6 @@ export default class PromoCode extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -213,11 +162,6 @@ export default class PromoCode extends BaseModel {
     title: "Reseller ID",
     description: "ID of your OneUptime Reseller in which this object belongs",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resellerId?: ObjectID = undefined;
 
@@ -235,18 +179,6 @@ export default class PromoCode extends BaseModel {
       "Relation to ResellerPlan Resource in which this object belongs",
     example: "d4e5f6a7-b8c9-0123-def1-234567890123",
   })
-  @ManyToOne(
-    () => {
-      return ResellerPlan;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "resellerPlanId" })
   public resellerPlan?: ResellerPlan = undefined;
 
   @ColumnAccessControl({
@@ -254,7 +186,6 @@ export default class PromoCode extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -263,11 +194,6 @@ export default class PromoCode extends BaseModel {
     description:
       "ID of your OneUptime Reseller Plan in which this object belongs",
     example: "d4e5f6a7-b8c9-0123-def1-234567890123",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public resellerPlanId?: ObjectID = undefined;
 
@@ -299,11 +225,6 @@ export default class PromoCode extends BaseModel {
     canReadOnRelationQuery: true,
     example: "LIC-2024-ABCD1234",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public resellerLicenseId?: string = undefined;
 
   @ColumnAccessControl({
@@ -317,10 +238,6 @@ export default class PromoCode extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isPromoCodeUsed?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -332,10 +249,6 @@ export default class PromoCode extends BaseModel {
     isDefaultValueColumn: false,
     type: TableColumnType.Date,
     example: "2024-06-15T10:30:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public promoCodeUsedAt?: Date = undefined;
 
@@ -353,18 +266,6 @@ export default class PromoCode extends BaseModel {
       "If promo code is used for a specific project, please specify here.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -372,7 +273,6 @@ export default class PromoCode extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -381,11 +281,6 @@ export default class PromoCode extends BaseModel {
     description:
       "If promo code is used for a specific project, please specify here.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 }

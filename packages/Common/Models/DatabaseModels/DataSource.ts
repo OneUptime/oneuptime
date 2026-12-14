@@ -6,8 +6,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import DataSourceType from "../../Types/DataSource/DataSourceType";
 import { JSONObject } from "../../Types/JSON";
@@ -46,9 +43,6 @@ import { JSONObject } from "../../Types/JSON";
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-source"))
 @SlugifyColumn("name", "slug")
-@Entity({
-  name: "DataSource",
-})
 @TableMetadata({
   tableName: "DataSource",
   singularName: "Data Source",
@@ -111,18 +105,6 @@ export default class DataSource extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -143,7 +125,6 @@ export default class DataSource extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -151,11 +132,6 @@ export default class DataSource extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -189,11 +165,6 @@ export default class DataSource extends BaseModel {
     description: "Any friendly name of this object",
     example: "Production Prometheus",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -219,11 +190,6 @@ export default class DataSource extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "production-prometheus",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -255,11 +221,6 @@ export default class DataSource extends BaseModel {
     title: "Description",
     description: "Friendly description that will help you remember",
     example: "Prometheus in the production Kubernetes cluster",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -294,11 +255,6 @@ export default class DataSource extends BaseModel {
       "The kind of external system this data source connects to (Prometheus, PostgreSQL, MySQL, Microsoft SQL Server, ClickHouse, Loki, Elasticsearch, or REST API).",
     example: "Prometheus",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public dataSourceType?: DataSourceType = undefined;
 
   @ColumnAccessControl({
@@ -330,10 +286,6 @@ export default class DataSource extends BaseModel {
     description:
       "Base URL for HTTP-based sources (Prometheus, Loki, Elasticsearch, REST API) — e.g. https://prometheus.example.com",
     example: "https://prometheus.example.com",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
   })
   public url?: string = undefined;
 
@@ -367,11 +319,6 @@ export default class DataSource extends BaseModel {
       "Hostname or IP address for database sources (PostgreSQL, MySQL, SQL Server, ClickHouse).",
     example: "db.example.com",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public databaseHost?: string = undefined;
 
   @ColumnAccessControl({
@@ -404,10 +351,6 @@ export default class DataSource extends BaseModel {
       "Port for database sources. Defaults per engine: PostgreSQL 5432, MySQL 3306, SQL Server 1433, ClickHouse 8123.",
     example: "5432",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public databasePort?: number = undefined;
 
   @ColumnAccessControl({
@@ -438,11 +381,6 @@ export default class DataSource extends BaseModel {
     title: "Database Name",
     description: "Database (or ClickHouse database) to connect to.",
     example: "analytics",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public databaseName?: string = undefined;
 
@@ -476,11 +414,6 @@ export default class DataSource extends BaseModel {
       "Username for database sources, or HTTP basic-auth username for HTTP sources. Use a READ-ONLY account — dashboards only ever read.",
     example: "oneuptime_readonly",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public username?: string = undefined;
 
   /*
@@ -509,10 +442,6 @@ export default class DataSource extends BaseModel {
     description:
       "Password for database sources, or HTTP basic-auth password. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public password?: string = undefined;
 
   @ColumnAccessControl({
@@ -536,10 +465,6 @@ export default class DataSource extends BaseModel {
     description:
       "Bearer token for HTTP sources (Prometheus behind an auth proxy, Elasticsearch API key, REST APIs). Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public apiToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -562,10 +487,6 @@ export default class DataSource extends BaseModel {
     title: "Custom HTTP Headers",
     description:
       "Extra HTTP headers sent to HTTP-based sources (e.g. auth headers for a proxy). Values are encrypted at rest and never returned by the API.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public customHeaders?: JSONObject = undefined;
 
@@ -598,10 +519,6 @@ export default class DataSource extends BaseModel {
     description:
       'Per-type options that are not secrets — e.g. { "sslEnabled": true, "elasticsearchIndex": "logs-*" }.',
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public additionalOptions?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -631,17 +548,6 @@ export default class DataSource extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -668,11 +574,6 @@ export default class DataSource extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

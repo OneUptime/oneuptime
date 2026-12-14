@@ -1,6 +1,8 @@
 //! Live PostgreSQL integration tests for `PgAiPipelinesStore` and the full
 //! `ou_ai::pipelines::build_pipelines_router` HTTP pipeline stack backed by PostgreSQL.
 
+// UX rule: Docs/ux/README.md#asking-people
+
 use std::sync::Arc;
 
 use async_trait::async_trait;

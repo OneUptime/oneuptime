@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -15,7 +13,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ------------------------------------------------------------------
@@ -75,12 +72,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Snapshot of a Ceph object (OSD, pool, mon, mgr, mds, rgw) as last reported by the Ceph agent. Populated by the telemetry ingest pipeline; not user-editable.",
 })
-@Index(["projectId", "cephClusterId", "kind", "externalId"], {
-  unique: true,
-})
-@Entity({
-  name: "CephResource",
-})
 export default class CephResource extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -94,18 +85,6 @@ export default class CephResource extends BaseModel {
     title: "Project",
     description: "Relation to Project this resource belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -119,11 +98,6 @@ export default class CephResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this resource belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -139,18 +113,6 @@ export default class CephResource extends BaseModel {
     title: "Ceph Cluster",
     description: "Cluster this resource lives in.",
   })
-  @ManyToOne(
-    () => {
-      return CephCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cephClusterId" })
   public cephCluster?: CephCluster = undefined;
 
   @ColumnAccessControl({
@@ -158,18 +120,12 @@ export default class CephResource extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Ceph Cluster ID",
     description: "ID of the Ceph Cluster this resource lives in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cephClusterId?: ObjectID = undefined;
 
@@ -186,11 +142,6 @@ export default class CephResource extends BaseModel {
     description:
       "Ceph resource kind in singular PascalCase: Osd, Pool, Mon, Mgr, Mds or Rgw.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: string = undefined;
 
   @ColumnAccessControl({
@@ -205,11 +156,6 @@ export default class CephResource extends BaseModel {
     title: "External ID",
     description:
       "The `ceph_daemon` label for daemon kinds (e.g. osd.3, mon.a) or the `pool_id` label for Pool kinds. Immutable and collision-free within a cluster; also the detail-route param.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public externalId?: string = undefined;
 
@@ -226,11 +172,6 @@ export default class CephResource extends BaseModel {
     description:
       "Human-friendly name — the pool name from ceph_pool_metadata for Pool kinds. Null for daemon kinds (externalId is already the daemon name).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -245,11 +186,6 @@ export default class CephResource extends BaseModel {
     title: "Hostname",
     description:
       "Host this daemon runs on, from the *_metadata `hostname` label. Null for Pool kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public hostname?: string = undefined;
 
@@ -266,11 +202,6 @@ export default class CephResource extends BaseModel {
     description:
       "Daemon version from the *_metadata `ceph_version` label. Null for Pool kinds. (Named daemonVersion because BaseModel already owns the `version` column.)",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public daemonVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -285,11 +216,6 @@ export default class CephResource extends BaseModel {
     title: "Device Class",
     description:
       "OSD device class (hdd / ssd / nvme) from ceph_osd_metadata. Null for non-Osd kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public deviceClass?: string = undefined;
 
@@ -306,10 +232,6 @@ export default class CephResource extends BaseModel {
     description:
       "True when the latest ceph_osd_up value is 1. Null for non-Osd kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isUp?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -324,10 +246,6 @@ export default class CephResource extends BaseModel {
     title: "Is In",
     description:
       "True when the latest ceph_osd_in value is 1. Null for non-Osd kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
   })
   public isIn?: boolean = undefined;
 
@@ -344,10 +262,6 @@ export default class CephResource extends BaseModel {
     description:
       "True when the latest ceph_mon_quorum_status value is 1. Null for non-Mon kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public inQuorum?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -362,25 +276,6 @@ export default class CephResource extends BaseModel {
     title: "Stat Bytes",
     description:
       "OSD total capacity (ceph_osd_stat_bytes). Null for non-Osd kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public statBytes?: number = undefined;
 
@@ -397,25 +292,6 @@ export default class CephResource extends BaseModel {
     description:
       "OSD used capacity (ceph_osd_stat_bytes_used). Null for non-Osd kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public statBytesUsed?: number = undefined;
 
   @ColumnAccessControl({
@@ -430,28 +306,6 @@ export default class CephResource extends BaseModel {
     title: "Apply Latency Ms",
     description:
       "Latest OSD apply latency in milliseconds (ceph_osd_apply_latency_ms). Stored as decimal. Null for non-Osd kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public applyLatencyMs?: number = undefined;
 
@@ -468,28 +322,6 @@ export default class CephResource extends BaseModel {
     description:
       "Latest OSD commit latency in milliseconds (ceph_osd_commit_latency_ms). Stored as decimal. Null for non-Osd kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public commitLatencyMs?: number = undefined;
 
   @ColumnAccessControl({
@@ -504,10 +336,6 @@ export default class CephResource extends BaseModel {
     title: "PG Count",
     description:
       "Number of placement groups on this OSD (ceph_osd_numpg). Null for non-Osd kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public pgCount?: number = undefined;
 
@@ -524,25 +352,6 @@ export default class CephResource extends BaseModel {
     description:
       "Pool stored bytes (ceph_pool_stored). Null for non-Pool kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public storedBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -557,25 +366,6 @@ export default class CephResource extends BaseModel {
     title: "Max Avail Bytes",
     description:
       "Pool max available bytes (ceph_pool_max_avail). Pool used percent = stored / (stored + max_avail) * 100. Null for non-Pool kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public maxAvailBytes?: number = undefined;
 
@@ -592,25 +382,6 @@ export default class CephResource extends BaseModel {
     description:
       "Number of objects in this pool (ceph_pool_objects). Null for non-Pool kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public objects?: number = undefined;
 
   @ColumnAccessControl({
@@ -625,25 +396,6 @@ export default class CephResource extends BaseModel {
     title: "Read Ops Counter",
     description:
       "Latest raw value of the cumulative ceph_pool_rd counter — NOT a per-second rate. Read IOPS are computed on read from the ClickHouse time series. Null for non-Pool kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public readOpsCounter?: number = undefined;
 
@@ -660,25 +412,6 @@ export default class CephResource extends BaseModel {
     description:
       "Latest raw value of the cumulative ceph_pool_wr counter — NOT a per-second rate. Write IOPS are computed on read from the ClickHouse time series. Null for non-Pool kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public writeOpsCounter?: number = undefined;
 
   @ColumnAccessControl({
@@ -693,10 +426,6 @@ export default class CephResource extends BaseModel {
     title: "Metrics Updated At",
     description:
       "Observed timestamp of the latest metric point. Acts as the monotonic guard for metric updates and the cutoff for staleness rendering.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public metricsUpdatedAt?: Date = undefined;
 
@@ -713,10 +442,6 @@ export default class CephResource extends BaseModel {
     description:
       "Agent-observed timestamp of the most recent scrape containing this resource. Also acts as the monotonic guard for upserts.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -732,17 +457,6 @@ export default class CephResource extends BaseModel {
     description:
       "Not user-facing; ingest writes as isRoot so this stays null in practice.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -754,11 +468,6 @@ export default class CephResource extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

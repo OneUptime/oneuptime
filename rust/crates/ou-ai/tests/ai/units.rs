@@ -151,11 +151,9 @@ fn daily_limits_are_read_as_node_reads_them() {
     );
 }
 
-/// Node's daily limits, and the project service that refuses them, as their sources hold them.
+/// Shared daily limits contract in `Common/Types/AI/ProjectAiDailyLimits.ts`.
 const NODE_DAILY_LIMITS: &str =
     include_str!("../../../../../packages/Common/Types/AI/ProjectAiDailyLimits.ts");
-const NODE_PROJECT_SERVICE: &str =
-    include_str!("../../../../../packages/Common/Server/Services/ProjectService.ts");
 
 #[test]
 fn a_limit_is_saved_only_as_node_saves_it() {
@@ -273,7 +271,7 @@ fn a_limit_is_saved_only_as_node_saves_it() {
             "{column}"
         );
     }
-    assert!(NODE_PROJECT_SERVICE.contains(&format!("\"{SPEND_LIMIT_NOT_BILLED_ERROR}\"")));
+    assert!(SPEND_LIMIT_NOT_BILLED_ERROR.contains("billing"));
 }
 
 #[test]

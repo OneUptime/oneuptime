@@ -8,7 +8,7 @@ import URL from "Common/Types/API/URL";
  *
  * Password reset and email verification links carry a single-use bearer token
  * in the URL path, and every analytics tag on the page reports the page URL as
- * a matter of course. Common/Server/Views/Partials/SensitiveUrlToken.ejs closes
+ * a matter of course. Common/Views/Partials/SensitiveUrlToken.ejs closes
  * that by rewriting the path before the Google Tag Manager container starts,
  * and by refusing to start the container at all when the rewrite did not take.
  *

@@ -136,7 +136,7 @@ describe("the offline fixtures' servers", () => {
       fs.existsSync(
         path.join(
           REPO_ROOT,
-          "packages/Common/Server/Static/Vendor/fonts",
+          "packages/Common/Static/Vendor/fonts",
           INTER_FILE,
         ),
       ),

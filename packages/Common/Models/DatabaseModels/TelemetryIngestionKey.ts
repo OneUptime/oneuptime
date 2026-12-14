@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import ServerOwned from "../../Types/Database/ServerOwned";
 import Project from "./Project";
 import User from "./User";
@@ -8,9 +7,6 @@ import Route from "../../Types/API/Route";
 import { ColumnAccessControl as BaseColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
-import { getDecimalDatabaseTransformer } from "../../Types/Database/DecimalColumnTransformer";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,8 +18,6 @@ import HashedString from "../../Types/HashedString";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import TelemetryIngestionKeyType from "../../Types/Telemetry/TelemetryIngestionKeyType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
-import { getNotEncryptedSql } from "../../Types/Database/EncryptedValue";
 
 /*
  * The key's own ingestion budgets are set like its requests per minute
@@ -57,14 +51,6 @@ const INGESTION_BUDGET_COLUMN_ACCESS: BaseColumnAccessControl = {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_TELEMETRYINGESTIONKEY_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "TelemetryIngestionKey",
-})
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -119,18 +105,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,7 +120,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -154,11 +127,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -179,7 +147,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       Permission.EditTelemetryIngestionKey,
     ],
   })
-  @Index()
   @UniqueNameWhenRequired()
   @TableColumn({
     required: true,
@@ -188,11 +155,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description: "Any friendly name of this object",
     canReadOnRelationQuery: true,
     example: "Production Telemetry Key",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -221,11 +183,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     example:
       "This key is used for ingesting telemetry data from production services",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -250,17 +207,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -283,11 +229,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -309,7 +250,6 @@ export default class TelemetryIngestionKey extends BaseModel {
    * stored so, and nothing finds a ciphertext by its value. Empty once every
    * key is protected at rest.
    */
-  @Index({ where: getNotEncryptedSql('"secretKey"') })
   @TableColumn({
     secret: true,
     encrypted: true,
@@ -321,11 +261,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     title: "Ingestion Key",
     description: "Secret ingestion key",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public secretKey?: ObjectID = undefined;
 
@@ -342,7 +277,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.HashedString,
     computed: true,
@@ -350,12 +284,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     title: "Ingestion Key Hash",
     description:
       "The lookup hash of secretKey, which a request that presents the key finds this record by. OneUptime writes it with every write of the key; nobody reads or writes it through the API.",
-  })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
   })
   public secretKeyHash?: HashedString = undefined;
 
@@ -405,12 +333,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     defaultValue: TelemetryIngestionKeyType.Server,
     example: TelemetryIngestionKeyType.Server,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: TelemetryIngestionKeyType.Server,
-  })
   public keyType?: TelemetryIngestionKeyType = undefined;
 
   /*
@@ -452,13 +374,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description:
       "Web origins (for example https://app.example.com or https://*.example.com) and exact React Native identities (for example app://com.example.mobile) that may use this key. Required on a Browser key. Web requests need a listed Origin; mobile replay requests without Origin need a listed app identity. app:// entries cannot use wildcards and are self-asserted identifiers, not platform attestation. Ignored on a Server key and on a Mobile key, because neither a server nor a mobile app sends an Origin header.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
-  })
   public allowedOrigins?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -490,11 +405,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description:
       "When set, every OpenTelemetry resource ingested with this key has its service.name REPLACED with this value. This is what stops data written with a scraped key from masquerading as another service: forged spans land in one service you can see and mute, instead of poisoning your backend services' dashboards and alerts. Required on a Mobile key, where it is the service.name of the app the key ships in, and the only RUM application it may send session replays for.",
     example: "checkout-web",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public pinnedServiceName?: string = undefined;
 
@@ -532,11 +442,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     defaultValue: true,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -565,10 +470,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     example: "2025-12-31T23:59:59Z",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public expiresAt?: Date = undefined;
 
   /*
@@ -594,10 +495,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description:
       "The last time telemetry was accepted with this key. Empty means it has never been used since this was recorded. Use it to find keys that are safe to rotate or delete.",
     example: "2025-12-31T23:59:59Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastUsedAt?: Date = undefined;
 
@@ -626,10 +523,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       "Maximum ingest requests per minute accepted with this key. Leave empty to use the shipped default for a Browser or Mobile key, and to leave a Server key unlimited. The limit is per key, across every client using it, so it has to clear your whole fleet - see DEFAULT_BROWSER_KEY_REQUESTS_PER_MINUTE for the default and the reasoning behind its size.",
     example: 6000,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public requestsPerMinuteLimit?: number = undefined;
 
   /*
@@ -648,11 +541,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       "The most logs accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public logsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(INGESTION_BUDGET_COLUMN_ACCESS)
@@ -663,11 +551,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description:
       "The most traces accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public tracesDailyIngestionBudgetInGB?: number = undefined;
 
@@ -680,11 +563,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       "The most metrics accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public metricsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(INGESTION_BUDGET_COLUMN_ACCESS)
@@ -695,11 +573,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description:
       "The most profiles accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public profilesDailyIngestionBudgetInGB?: number = undefined;
 
@@ -712,11 +585,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       "The most security events accepted with this key in a budget day, in GB, counted decompressed as they arrive; once used up they are refused until the budget resets. At most the project's own budget. Empty: no budget of the key's own (the project's still applies).",
     example: 10,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public securityEventsDailyIngestionBudgetInGB?: number = undefined;
 
   @ColumnAccessControl(INGESTION_BUDGET_COLUMN_ACCESS)
@@ -727,11 +595,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description:
       "The fastest logs may be sent with this key, in MB per second; faster requests are answered 429 with Retry-After. At most the project's own limit. Empty: no limit of the key's own.",
     example: 5,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public logsIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -744,11 +607,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       "The fastest traces may be sent with this key, in MB per second; faster requests are answered 429 with Retry-After. At most the project's own limit. Empty: no limit of the key's own.",
     example: 5,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public tracesIngestionRateLimitInMBPerSecond?: number = undefined;
 
   @ColumnAccessControl(INGESTION_BUDGET_COLUMN_ACCESS)
@@ -759,11 +617,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description:
       "The fastest metrics may be sent with this key, in MB per second; faster requests are answered 429 with Retry-After. At most the project's own limit. Empty: no limit of the key's own.",
     example: 5,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public metricsIngestionRateLimitInMBPerSecond?: number = undefined;
 
@@ -776,11 +629,6 @@ export default class TelemetryIngestionKey extends BaseModel {
       "The fastest profiles may be sent with this key, in MB per second; faster requests are answered 429 with Retry-After. At most the project's own limit. Empty: no limit of the key's own.",
     example: 5,
   })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
-  })
   public profilesIngestionRateLimitInMBPerSecond?: number = undefined;
 
   @ColumnAccessControl(INGESTION_BUDGET_COLUMN_ACCESS)
@@ -791,11 +639,6 @@ export default class TelemetryIngestionKey extends BaseModel {
     description:
       "The fastest security events may be sent with this key, in MB per second; faster requests are answered 429 with Retry-After. At most the project's own limit. Empty: no limit of the key's own.",
     example: 5,
-  })
-  @Column({
-    type: ColumnType.Decimal,
-    nullable: true,
-    transformer: getDecimalDatabaseTransformer(),
   })
   public securityEventsIngestionRateLimitInMBPerSecond?: number = undefined;
 }

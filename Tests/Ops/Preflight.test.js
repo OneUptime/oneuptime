@@ -4561,18 +4561,18 @@ describe("the scale overlay's tiers", () => {
       const source = fs.readFileSync(
         path.join(
           REPO_ROOT,
-          "packages",
-          "Common",
-          "Server",
-          "Infrastructure",
-          "Queue.ts",
+          "rust",
+          "crates",
+          "ou-workers",
+          "src",
+          "queues.rs",
         ),
         "utf8",
       );
-      const start = source.indexOf("export enum QueueName {");
+      const start = source.indexOf("pub enum QueueName {");
       const body = source.slice(start, source.indexOf("\n}", start));
 
-      return Array.from(body.matchAll(/^\s+\w+ = "(\w+)",$/gm)).map((match) => {
+      return Array.from(body.matchAll(/^\s+([A-Z]\w+),$/gm)).map((match) => {
         return match[1];
       });
     }

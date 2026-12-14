@@ -1118,7 +1118,7 @@ describe("the repository's tests", () => {
     ).toBe(true);
     expect(
       scanned.some((entry: { file: string }): boolean => {
-        return entry.file.startsWith("packages/App/FeatureSet/MCP/Tests/");
+        return entry.file.startsWith("packages/Common/Tests/");
       }),
     ).toBe(true);
   });

@@ -1,7 +1,7 @@
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
 import { VOICEMAIL_DETECTION_TITLE } from "../../../FeatureSet/Dashboard/src/Components/NotificationMethods/VoicemailDetectionWords";
 import { drawnDashboardLabel } from "./DocsDashboardLabels";
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import {
   CallOutcomeLine,
   getCallMachineAnsweredFeedSentence,

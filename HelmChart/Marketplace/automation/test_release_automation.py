@@ -393,7 +393,7 @@ class AwsCatalogTest(unittest.TestCase):
     def test_the_runbook_shows_the_usage_instructions_the_workflow_sends(self) -> None:
         # Wrapped for reading there, word for word the same.
         runbook: str = (
-            HERE.parents[2] / "packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md"
+            HERE.parents[2] / "Docs/releasing/self-hosted-marketplace.md"
         ).read_text(encoding="utf-8")
         copy: str = runbook.split("**Usage instructions (AWS delivery option):**\n\n```text\n", 1)[1]
         copy = copy.split("\n```", 1)[0]
@@ -405,7 +405,7 @@ class AwsCatalogTest(unittest.TestCase):
         # none. Two of its links redirected then (/docs/... to /docs/en/...), and the support
         # description's last link, the docs, was the listing's Get support button.
         runbook: str = (
-            HERE.parents[2] / "packages/Common/Server/Utils/Marketplace/SELF_HOSTED_RELEASING.md"
+            HERE.parents[2] / "Docs/releasing/self-hosted-marketplace.md"
         ).read_text(encoding="utf-8")
         support: str = runbook.split("**Support description (AWS):**", 1)[1].split("```text\n", 1)[1]
         support = support.split("\n```", 1)[0]

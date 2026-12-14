@@ -6,8 +6,6 @@ import SnmpOid from "../../Types/Monitor/SnmpMonitor/SnmpOid";
 import { SnmpTableDefinition } from "../../Types/Monitor/SnmpMonitor/SnmpTable";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,7 +18,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A reusable set of SNMP health OIDs, shared by every network device linked
@@ -93,9 +90,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "A reusable set of SNMP health OIDs. Every network device linked to a template collects its OIDs, and editing the template changes what every linked device collects on its next poll.",
 })
-@Entity({
-  name: "NetworkDeviceOidTemplate",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -131,18 +125,6 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -166,18 +148,12 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -218,11 +194,6 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
       "The device type this template describes. Devices linked to it all collect the same OIDs.",
     example: "Cisco Catalyst 9300",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -247,11 +218,6 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -289,11 +255,6 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
     title: "Description",
     description: "Friendly description that will help you remember",
     example: "Branch routers: CPU, memory pool and chassis temperature.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -353,10 +314,6 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
     description:
       "SNMP OIDs (CPU, memory, temperature, or any custom OID) collected by every device linked to this template. You do not need OIDs for interfaces - bits in/out, errors, utilization and up/down are walked for every port automatically.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public oids?: Array<SnmpOid> = undefined;
 
   @ColumnAccessControl({
@@ -401,10 +358,6 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
     description:
       "SNMP tables walked by every device linked to this template - one row per IPsec tunnel, Wi-Fi radio, routing neighbour, fan or power supply. Each table lists the column OIDs to collect and, optionally, the columns that name each row.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public tables?: Array<SnmpTableDefinition> = undefined;
 
   @ColumnAccessControl({
@@ -436,17 +389,6 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -475,11 +417,6 @@ export default class NetworkDeviceOidTemplate extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

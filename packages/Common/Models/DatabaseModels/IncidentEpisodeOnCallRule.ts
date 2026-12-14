@@ -7,8 +7,6 @@ import OnCallRuleBaseModel from "./DatabaseBaseModel/OnCallRuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -19,15 +17,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -59,9 +48,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/incident-episode-on-call-rule"))
-@Entity({
-  name: "IncidentEpisodeOnCallRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -102,18 +88,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -134,18 +108,12 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -171,18 +139,12 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
       Permission.EditIncidentEpisodeOnCallRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this incident episode on-call rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -214,11 +176,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     title: "Description",
     description: "Description of this incident episode on-call rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -243,7 +200,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
       Permission.EditIncidentEpisodeOnCallRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -251,11 +207,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -289,23 +240,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     description:
       "Only trigger for episodes with these severities. Leave empty to match any severity.",
   })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentEpisodeOnCallRuleIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentEpisodeOnCallRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
   @ColumnAccessControl({
@@ -338,23 +272,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     description:
       "Only trigger for episodes that have at least one of these labels. Leave empty to match regardless of labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentEpisodeOnCallRuleEpisodeLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentEpisodeOnCallRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public episodeLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -384,11 +301,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     type: TableColumnType.LongText,
     title: "Episode Title Pattern",
     description: "Regex (case-insensitive) matched against the episode title.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public episodeTitlePattern?: string = undefined;
 
@@ -420,11 +332,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     title: "Episode Description Pattern",
     description:
       "Regex (case-insensitive) matched against the episode description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public episodeDescriptionPattern?: string = undefined;
 
@@ -460,23 +367,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     description:
       "On-call policies to execute when an incident episode matches this rule.",
   })
-  @ManyToMany(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentEpisodeOnCallRuleOnCallDutyPolicy",
-    inverseJoinColumn: {
-      name: "onCallDutyPolicyId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentEpisodeOnCallRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public onCallDutyPolicies?: Array<OnCallDutyPolicy> = undefined;
 
   @ColumnAccessControl({
@@ -505,17 +395,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -541,11 +420,6 @@ export default class IncidentEpisodeOnCallRule extends OnCallRuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,14 +19,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * One way to spend less in a connected cloud account, as the cloud's own
@@ -51,24 +41,6 @@ import {
  */
 
 // Postgres answers a decimal as text: read it back as the number it is.
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  },
-};
 
 const READ_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
@@ -104,12 +76,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Ways to spend less in your connected cloud accounts - rightsizing, idle resources, newer generations and commitments - with what each saves a month, from AWS Cost Optimization Hub, Azure Advisor, Google Cloud's Recommender and OneUptime's own CPU and memory readings. Written by the cloud connections; not user-editable.",
 })
-@Index(["projectId", "provider", "recommendationId"], {
-  unique: true,
-})
-@Entity({
-  name: "CloudCostRecommendation",
-})
 export default class CloudCostRecommendation extends BaseModel {
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
   @TableColumn({
@@ -119,18 +85,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Project",
     description: "Relation to the project this recommendation belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -140,11 +94,6 @@ export default class CloudCostRecommendation extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this recommendation belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -156,33 +105,15 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Cloud Account",
     description: "The account the recommendation is for.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Cloud Account ID",
     description: "ID of the account the recommendation is for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -195,22 +126,9 @@ export default class CloudCostRecommendation extends BaseModel {
     description:
       "The resource the recommendation is about, when OneUptime holds it.",
   })
-  @ManyToOne(
-    () => {
-      return CloudResource;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudResourceId" })
   public cloudResource?: CloudResource = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -218,11 +136,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Cloud Resource ID",
     description:
       "ID of the resource the recommendation is about, when OneUptime holds it.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudResourceId?: ObjectID = undefined;
 
@@ -236,11 +149,6 @@ export default class CloudCostRecommendation extends BaseModel {
     description: "Which cloud the account is in: 'aws', 'azure' or 'gcp'.",
     example: "aws",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public provider?: CloudProvider = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -250,11 +158,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Recommendation ID",
     description:
       "The recommender's own id for the recommendation, kept from one read to the next.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public recommendationId?: string = undefined;
 
@@ -266,11 +169,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Region",
     description: "The Region the resource is in; empty when none is given.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public region?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -281,11 +179,6 @@ export default class CloudCostRecommendation extends BaseModel {
     description:
       "The resource the recommendation is about, as its cloud names it: an ARN, an ARM id, a full resource name.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public resourceId?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -294,11 +187,6 @@ export default class CloudCostRecommendation extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Resource Type",
     description: "What kind of resource it is, in the recommender's words.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public resourceType?: string = undefined;
 
@@ -309,11 +197,6 @@ export default class CloudCostRecommendation extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Resource Name",
     description: "What the resource is called, when the recommender says.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public resourceName?: string = undefined;
 
@@ -328,11 +211,6 @@ export default class CloudCostRecommendation extends BaseModel {
       "What it asks: rightsize, stop or delete something idle, upgrade to a newer generation, commit to use, or other.",
     example: "rightsize",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: CloudSavingKind = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -344,11 +222,6 @@ export default class CloudCostRecommendation extends BaseModel {
     description:
       "What to do, in the recommender's words: 'Rightsize', 'Delete the unattached disk'.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public action?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -359,11 +232,6 @@ export default class CloudCostRecommendation extends BaseModel {
     description: "What the resource is now, in the recommender's words.",
     example: "m5.2xlarge",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public currentConfiguration?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -373,11 +241,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Recommended Configuration",
     description: "What the recommender would make it.",
     example: "m5.large",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public recommendedConfiguration?: string = undefined;
 
@@ -391,11 +254,6 @@ export default class CloudCostRecommendation extends BaseModel {
       "What doing it saves a month, as the recommender estimates it, in the recommendation's currency.",
     example: "182.4",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public monthlySavings?: number = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -405,11 +263,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Monthly Cost",
     description:
       "What the resource costs a month now, when the recommender says.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public monthlyCost?: number = undefined;
 
@@ -421,11 +274,6 @@ export default class CloudCostRecommendation extends BaseModel {
     description: "The currency the figures are in.",
     example: "USD",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public currency?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -436,11 +284,6 @@ export default class CloudCostRecommendation extends BaseModel {
     description:
       "How much work it is, in the recommender's words: 'Low', 'Medium', 'High'.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public effort?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -450,11 +293,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Source",
     description:
       "Which recommender made it: AWS Cost Optimization Hub, Azure Advisor, Google Cloud Recommender or OneUptime.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public source?: string = undefined;
 
@@ -473,10 +311,6 @@ export default class CloudCostRecommendation extends BaseModel {
     description:
       "For a right-sizing OneUptime worked out from its own readings: the CPU and memory readings and the days it was judged from.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public evidence?: JSONObject = undefined;
 
   /*
@@ -494,10 +328,6 @@ export default class CloudCostRecommendation extends BaseModel {
     description:
       "For a recommendation to buy a commitment: its term, payment option, amount, and what it costs up front and a month.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public commitmentDetails?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -509,7 +339,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Last Seen At",
     description: "When the account's connection last read the recommendation.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -518,11 +347,6 @@ export default class CloudCostRecommendation extends BaseModel {
     title: "Created By User ID",
     description:
       "ID of the user who created this row (the connection writes as root).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

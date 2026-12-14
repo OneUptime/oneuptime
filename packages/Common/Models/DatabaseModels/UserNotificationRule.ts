@@ -17,8 +17,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -31,7 +29,6 @@ import PushNotificationLevel from "../../Types/NotificationRule/PushNotification
 import { NO_NOTIFICATION_REPEAT } from "../../Types/NotificationRule/NotificationRepeat";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Who, other than the owner, may look at a member's paging configuration, and
@@ -105,9 +102,6 @@ const ADMIN_WRITE_PERMISSIONS: Array<Permission> = [
   update: [Permission.CurrentUser, ...ADMIN_WRITE_PERMISSIONS],
 })
 @CrudApiEndpoint(new Route("/user-notification-rule"))
-@Entity({
-  name: "UserNotificationRule",
-})
 @TableMetadata({
   tableName: "UserNotificationRule",
   singularName: "Notification Rule",
@@ -135,18 +129,6 @@ class UserNotificationRule extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   /*
@@ -158,7 +140,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -166,11 +147,6 @@ class UserNotificationRule extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -196,12 +172,6 @@ class UserNotificationRule extends BaseModel {
     canReadOnRelationQuery: true,
     example: "When incident on-call policy is executed",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: false,
-  })
   public ruleType?: NotificationRuleType = undefined;
 
   /*
@@ -224,18 +194,6 @@ class UserNotificationRule extends BaseModel {
     title: "User",
     description: "Relation to User who this email belongs to",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   /*
@@ -280,12 +238,6 @@ class UserNotificationRule extends BaseModel {
     description: "User ID who this email belongs to",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  @Index()
   public userId?: ObjectID = undefined;
 
   /*
@@ -308,17 +260,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -332,11 +273,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -409,18 +345,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Call",
     description: "Relation to User Call Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserCall;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userCallId" })
   public userCall?: UserCall = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -429,7 +353,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -437,11 +360,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Call ID",
     description: "ID of User Call in which this object belongs",
     example: "9e8d7c6b-5a4f-3e2d-1c0b-9a8f7e6d5c4b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userCallId?: ObjectID = undefined;
 
@@ -475,18 +393,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Push",
     description: "Relation to User Push Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserPush;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userPushId" })
   public userPush?: UserPush = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -495,7 +401,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -503,11 +408,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Push ID",
     description: "ID of User Push in which this object belongs",
     example: "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userPushId?: ObjectID = undefined;
 
@@ -541,18 +441,6 @@ class UserNotificationRule extends BaseModel {
     title: "User SMS",
     description: "Relation to User SMS Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserSMS;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userSmsId" })
   public userSms?: UserSMS = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -561,7 +449,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -569,11 +456,6 @@ class UserNotificationRule extends BaseModel {
     title: "User SMS ID",
     description: "ID of User SMS in which this object belongs",
     example: "2b3c4d5e-6f7a-8b9c-0d1e-2f3a4b5c6d7e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userSmsId?: ObjectID = undefined;
 
@@ -608,18 +490,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to User WhatsApp Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserWhatsApp;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userWhatsAppId" })
   public userWhatsApp?: UserWhatsApp = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -628,7 +498,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -636,11 +505,6 @@ class UserNotificationRule extends BaseModel {
     title: "User WhatsApp ID",
     description: "ID of User WhatsApp in which this object belongs",
     example: "3c4d5e6f-7a8b-9c0d-1e2f-3a4b5c6d7e8f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userWhatsAppId?: ObjectID = undefined;
 
@@ -675,18 +539,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to User Telegram Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserTelegram;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userTelegramId" })
   public userTelegram?: UserTelegram = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -695,7 +547,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -703,11 +554,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Telegram ID",
     description: "ID of User Telegram in which this object belongs",
     example: "8f7e6d5c-4b3a-2f1e-0d9c-8b7a6f5e4d3c",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userTelegramId?: ObjectID = undefined;
 
@@ -741,18 +587,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Slack",
     description: "Relation to User Slack Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserSlack;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userSlackId" })
   public userSlack?: UserSlack = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -761,7 +595,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -769,11 +602,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Slack ID",
     description: "ID of User Slack in which this object belongs",
     example: "4d5e6f7a-8b9c-0d1e-2f3a-4b5c6d7e8f9a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userSlackId?: ObjectID = undefined;
 
@@ -808,18 +636,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to User Microsoft Teams Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserMicrosoftTeams;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userMicrosoftTeamsId" })
   public userMicrosoftTeams?: UserMicrosoftTeams = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -828,7 +644,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -836,11 +651,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Microsoft Teams ID",
     description: "ID of User Microsoft Teams in which this object belongs",
     example: "5e6f7a8b-9c0d-1e2f-3a4b-5c6d7e8f9a0b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userMicrosoftTeamsId?: ObjectID = undefined;
 
@@ -875,18 +685,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to User Mattermost Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserMattermost;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userMattermostId" })
   public userMattermost?: UserMattermost = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -895,7 +693,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -903,11 +700,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Mattermost ID",
     description: "ID of User Mattermost in which this object belongs",
     example: "6f7a8b9c-0d1e-2f3a-4b5c-6d7e8f9a0b1d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userMattermostId?: ObjectID = undefined;
 
@@ -942,18 +734,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to User Webhook Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserWebhook;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userWebhookId" })
   public userWebhook?: UserWebhook = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -962,7 +742,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -970,11 +749,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Webhook ID",
     description: "ID of User Webhook in which this object belongs",
     example: "9e8d7c6b-5a4f-3e2d-1c0b-9a8f7e6d5c4b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userWebhookId?: ObjectID = undefined;
 
@@ -1008,18 +782,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to the Custom Channel this rule pages through, if it pages through one",
   })
-  @ManyToOne(
-    () => {
-      return CustomNotificationChannel;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "customNotificationChannelId" })
   public customNotificationChannel?: CustomNotificationChannel = undefined;
 
   // Re-pointable by an administrator, as the method ids above are.
@@ -1028,7 +790,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1036,11 +797,6 @@ class UserNotificationRule extends BaseModel {
     title: "Custom Channel ID",
     description: "ID of the Custom Channel this rule pages through",
     example: "3c4d5e6f-7a8b-9c0d-1e2f-3a4b5c6d7e8f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public customNotificationChannelId?: ObjectID = undefined;
 
@@ -1074,18 +830,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Email",
     description: "Relation to User Email Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return UserEmail;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userEmailId" })
   public userEmail?: UserEmail = undefined;
 
   // Re-pointable by an administrator. Read the essay above `userCall` first.
@@ -1094,7 +838,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1102,11 +845,6 @@ class UserNotificationRule extends BaseModel {
     title: "User Email ID",
     description: "ID of User Email in which this object belongs",
     example: "4d5e6f7a-8b9c-0d1e-2f3a-4b5c6d7e8f9a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userEmailId?: ObjectID = undefined;
 
@@ -1125,7 +863,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [Permission.CurrentUser, ...ADMIN_WRITE_PERMISSIONS],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Number,
     required: true,
@@ -1135,11 +872,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "How long should we wait before sending a notification to the user after the event has occurred?",
     example: 5,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public notifyAfterMinutes?: number = undefined;
 
@@ -1180,12 +912,6 @@ class UserNotificationRule extends BaseModel {
     defaultValue: PushNotificationLevel.Critical,
     example: PushNotificationLevel.Critical,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: PushNotificationLevel.Critical,
-  })
   public pushNotificationLevel?: PushNotificationLevel = undefined;
 
   /*
@@ -1218,11 +944,6 @@ class UserNotificationRule extends BaseModel {
     defaultValue: NO_NOTIFICATION_REPEAT,
     example: 5,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: NO_NOTIFICATION_REPEAT,
-  })
   public repeatEveryMinutes?: number = undefined;
 
   /*
@@ -1241,18 +962,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to Incident Severity Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSeverityId" })
   public incidentSeverity?: IncidentSeverity = undefined;
 
   @ColumnAccessControl({
@@ -1260,7 +969,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1268,11 +976,6 @@ class UserNotificationRule extends BaseModel {
     title: "Incident Severity ID",
     description: "ID of Incident Severity in which this object belongs",
     example: "5e6f7a8b-9c0d-1e2f-3a4b-5c6d7e8f9a0b",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSeverityId?: ObjectID = undefined;
 
@@ -1291,18 +994,6 @@ class UserNotificationRule extends BaseModel {
     description:
       "Relation to Alert Severity Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return AlertSeverity;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertSeverityId" })
   public alertSeverity?: AlertSeverity = undefined;
 
   @ColumnAccessControl({
@@ -1310,7 +1001,6 @@ class UserNotificationRule extends BaseModel {
     read: [Permission.CurrentUser, ...ADMIN_READ_PERMISSIONS],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1318,11 +1008,6 @@ class UserNotificationRule extends BaseModel {
     title: "Alert Severity ID",
     description: "ID of Alert Severity in which this object belongs",
     example: "6f7a8b9c-0d1e-2f3a-4b5c-6d7e8f9a0b1c",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertSeverityId?: ObjectID = undefined;
 
@@ -1379,11 +1064,6 @@ class UserNotificationRule extends BaseModel {
       "When true, this rule deliberately suppresses notifications for its rule type and severity instead of delivering any. A rule with this set carries no notification method.",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: false,
   })
   public isOptOut?: boolean = undefined;
 }

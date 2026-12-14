@@ -24,32 +24,22 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
-    
+      CARGO_INCREMENTAL: "0"
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
         with:
-          node-version: 26
-          cache: 'npm'
+          workspaces: rust -> target
 
-      - name: Install Common dependencies
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: packages/Common
-
-      - name: Install root dependencies
-        uses: ./.github/actions/npm-install
-
-      - name: Install Script dependencies
-        uses: ./.github/actions/npm-install
-        with:
-          working-directory: Scripts
-
-      - name: Generate OpenAPI specification
-        run: npm run generate-openapi-spec
+      - name: Generate OpenAPI specification via oneuptime generate
+        run: cd rust && cargo run --bin oneuptime -- generate openapi --out ../openapi.json
 
       - name: Check if OpenAPI spec was generated
         run: |
@@ -66,15 +56,13 @@ jobs:
 
       - name: Validate OpenAPI spec format
         run: |
-          # Check if the file is valid JSON
           if jq empty ./openapi.json; then
             echo "✅ OpenAPI spec is valid JSON"
           else
             echo "❌ OpenAPI spec is not valid JSON"
             exit 1
           fi
-          
-          # Check if it has required OpenAPI fields
+
           if jq -e '.openapi and .info and .paths' ./openapi.json > /dev/null; then
             echo "✅ OpenAPI spec has required fields"
           else

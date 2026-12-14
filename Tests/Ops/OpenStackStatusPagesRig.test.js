@@ -22,7 +22,7 @@ const WORKFLOW = yaml.load(
 );
 const JOB = WORKFLOW.jobs["status-pages-live"];
 const API = fs.readFileSync(
-  path.join(ROOT, "packages/Common/Server/API/OpenStackProjectNoticeAPI.ts"),
+  path.join(ROOT, "rust/crates/ou-domain-core/src/network_inventory.rs"),
   "utf8",
 );
 
@@ -69,10 +69,7 @@ describe("the status pages job", () => {
 
   test("takes no other job with it", () => {
     for (const [name, job] of Object.entries(WORKFLOW.jobs)) {
-      if (
-        typeof job.if === "string" &&
-        job.if.includes("!inputs.whole_path")
-      ) {
+      if (typeof job.if === "string" && job.if.includes("!inputs.whole_path")) {
         expect(`${name}: ${job.if}`).toContain("!inputs.status_pages_live");
       }
     }
@@ -88,7 +85,9 @@ describe("the status pages job", () => {
     expect(step["timeout-minutes"]).toBeLessThan(JOB["timeout-minutes"]);
 
     const upload = JOB.steps.find((candidate) => {
-      return candidate.with && candidate.with.name === "openstack-status-pages-live";
+      return (
+        candidate.with && candidate.with.name === "openstack-status-pages-live"
+      );
     });
     expect(upload).toBeDefined();
     expect(upload.if).toBe("always()");
@@ -112,7 +111,13 @@ describe("what it asks of the product", () => {
     "who-would-be-told",
   ])("%s is a route", (route) => {
     expect(WALK).toContain(`{NOTICE_API}/${route}/`);
-    expect(API).toContain(`\${path}/${route}/:`);
+    const isDirectRoute = API.includes(`"/openstack-project-notice/${route}/{`);
+    const isCloudAction =
+      API.includes(
+        'format!("/openstack-project-notice/{action}/{{cloudId}}")',
+      ) && API.includes(`"${route}",`);
+
+    expect(isDirectRoute || isCloudAction).toBe(true);
   });
 
   test("it reuses the whole path's parts, and starts nothing of its own", () => {

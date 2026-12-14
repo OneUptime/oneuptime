@@ -7,8 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -21,7 +19,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import WriteSource from "../../Types/BaseDatabase/WriteSource";
 import { WorkflowVersionType } from "../../Types/Workflow/WorkflowVersion";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One version of a workflow's graph: the graph as it was saved, numbered
@@ -64,10 +61,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Every saved version of a workflow's graph: who saved it, when, and what it changed, so an earlier one can be looked at and restored.",
 })
-@Index(["workflowId", "versionNumber"], { unique: true })
-@Entity({
-  name: "WorkflowVersion",
-})
 export default class WorkflowVersion extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -90,18 +83,6 @@ export default class WorkflowVersion extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -118,18 +99,12 @@ export default class WorkflowVersion extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -154,18 +129,6 @@ export default class WorkflowVersion extends BaseModel {
     title: "Workflow",
     description: "The workflow this is a version of.",
   })
-  @ManyToOne(
-    () => {
-      return Workflow;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "workflowId" })
   public workflow?: Workflow = undefined;
 
   @ColumnAccessControl({
@@ -188,11 +151,6 @@ export default class WorkflowVersion extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Workflow ID",
     description: "ID of the workflow this is a version of.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public workflowId?: ObjectID = undefined;
 
@@ -218,10 +176,6 @@ export default class WorkflowVersion extends BaseModel {
     description:
       "The version's number: one more than the version before it. Only the newest 100 versions of a workflow are kept.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-  })
   public versionNumber?: number = undefined;
 
   @ColumnAccessControl({
@@ -246,11 +200,6 @@ export default class WorkflowVersion extends BaseModel {
     description:
       "What made this version: Created (the workflow as it was created), Changed (changes saved in the builder, by Ask AI or through the API), Restored (an earlier version put back) or Earlier (the workflow as it was when version history began).",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public versionType?: WorkflowVersionType = undefined;
 
   @ColumnAccessControl({
@@ -273,10 +222,6 @@ export default class WorkflowVersion extends BaseModel {
     title: "Workflow Graph",
     description:
       "The workflow's graph as this version saved it: its steps, where each one sits, and their connections.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
   })
   public graph?: JSONObject = undefined;
 
@@ -301,11 +246,6 @@ export default class WorkflowVersion extends BaseModel {
     description:
       "SHA-256 of the graph without what only the builder's canvas keeps (which card is selected, how big each one is). Two versions with the same graph have the same fingerprint.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public graphFingerprint?: string = undefined;
 
   @ColumnAccessControl({
@@ -328,10 +268,6 @@ export default class WorkflowVersion extends BaseModel {
     title: "Changes",
     description:
       "What this version changed from the version before it, one plain line per change: steps added, removed or reconfigured, connections made or removed, steps moved. A setting is named, never quoted. At most 25 lines.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public changes?: Array<string> = undefined;
 
@@ -364,11 +300,6 @@ export default class WorkflowVersion extends BaseModel {
     defaultValue: 0,
     example: 3,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public changeCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -391,10 +322,6 @@ export default class WorkflowVersion extends BaseModel {
     title: "Restored From Version",
     description:
       "For a Restored version: the number of the earlier version it put back.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public restoredFromVersionNumber?: number = undefined;
 
@@ -420,17 +347,6 @@ export default class WorkflowVersion extends BaseModel {
     description:
       "The person who saved this version. Empty for a save made through the API without a person, and for the workflow as it was when version history began.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -451,11 +367,6 @@ export default class WorkflowVersion extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Saved by User ID",
     description: "ID of the person who saved this version.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -488,11 +399,6 @@ export default class WorkflowVersion extends BaseModel {
     description:
       "AskAi when Ask AI saved this version for the person in Saved by User: each change Ask AI makes is a version of its own. Empty when the person saved it themselves, or the API did.",
     example: "AskAi",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public savedThrough?: WriteSource = undefined;
 }

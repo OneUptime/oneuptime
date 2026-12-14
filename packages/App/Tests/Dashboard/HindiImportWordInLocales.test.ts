@@ -42,7 +42,7 @@ const HINDI_LOCALES: ReadonlyArray<string> = [
   "FeatureSet/PublicDashboard/src/Locales/hi.json",
   "FeatureSet/Docs/Locales/hi.json",
   "FeatureSet/APIReference/Locales/hi.json",
-  "../Common/Server/Locales/hi.json",
+  "../../rust/locales/hi.json",
 ];
 
 const HINDI_DOCS: string = path.join(APP, "FeatureSet/Docs/Content/hi");

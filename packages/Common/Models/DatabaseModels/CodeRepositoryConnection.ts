@@ -3,8 +3,6 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -12,7 +10,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import CodeRepositoryType from "../../Types/CodeRepository/CodeRepositoryType";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * HOW A PROJECT REACHES A GIT SERVER THAT IS NOT GITHUB.
@@ -53,9 +50,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "How a project reaches a GitLab, Forgejo, Gitea or other Git server: its address and an access token. Managed by the server; not user-writable.",
 })
-@Entity({
-  name: "CodeRepositoryConnection",
-})
 export default class CodeRepositoryConnection extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -69,18 +63,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -88,18 +70,12 @@ export default class CodeRepositoryConnection extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -116,11 +92,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     description:
       "What the server is: GitLab, Forgejo (which reads Gitea too) or Git (any Git server).",
     example: "GitLab",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public provider?: CodeRepositoryType = undefined;
 
@@ -142,11 +113,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     description: "The Git server's address.",
     example: "https://gitlab.com",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public hostUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -162,11 +128,6 @@ export default class CodeRepositoryConnection extends BaseModel {
       "For a Forgejo-family server, what it says it is: Forgejo or Gitea.",
     example: "Forgejo",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public hostProduct?: string = undefined;
 
   @ColumnAccessControl({
@@ -181,11 +142,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     description:
       "The account the access token acts as, as the server names it - who OneUptime's pull requests are opened by.",
     example: "oneuptime-bot",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public accountLogin?: string = undefined;
 
@@ -207,10 +163,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     description:
       "The access token (and, for a Git repository, the username) OneUptime reaches the server with. Encrypted at rest and never returned by any API.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public credentials?: string = undefined;
 
   @ColumnAccessControl({
@@ -225,11 +177,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     description:
       "The last characters of the access token, so people can tell which token is in use without it being shown.",
     example: "a1b2",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public credentialHint?: string = undefined;
 
@@ -249,10 +196,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     title: "Refused At",
     description:
       "When the Git server last refused the access token. Cleared when it takes it again or it is replaced.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public refusedAt?: Date = undefined;
 
@@ -277,11 +220,6 @@ export default class CodeRepositoryConnection extends BaseModel {
       "Whether OneUptime's server may reach the Git server. Off for a repository on a private network, which only a Runner of the project's own works in.",
     example: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isReachableFromServer?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -296,17 +234,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     title: "Created by User",
     description: "The person who connected the server.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -318,11 +245,6 @@ export default class CodeRepositoryConnection extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the person who connected the server.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

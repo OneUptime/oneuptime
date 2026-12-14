@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -15,7 +13,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One revision an App Platforms app ran: an ECS task definition revision, a
@@ -56,12 +53,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "The revisions an App Platforms app ran, as its instances reported them: its deploy history. Written by the ingest pipeline; not user-editable.",
 })
-@Index(["projectId", "cloudAppId", "revision"], {
-  unique: true,
-})
-@Entity({
-  name: "CloudAppRevision",
-})
 export default class CloudAppRevision extends BaseModel {
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
   @TableColumn({
@@ -71,18 +62,6 @@ export default class CloudAppRevision extends BaseModel {
     title: "Project",
     description: "Relation to Project this revision belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -92,11 +71,6 @@ export default class CloudAppRevision extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this revision belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -108,33 +82,15 @@ export default class CloudAppRevision extends BaseModel {
     title: "Cloud Environment",
     description: "The App Platforms environment the app runs in.",
   })
-  @ManyToOne(
-    () => {
-      return CloudResource;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudResourceId" })
   public cloudResource?: CloudResource = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Cloud Environment ID",
     description: "ID of the App Platforms environment the app runs in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudResourceId?: ObjectID = undefined;
 
@@ -146,33 +102,15 @@ export default class CloudAppRevision extends BaseModel {
     title: "App",
     description: "The app that ran this revision.",
   })
-  @ManyToOne(
-    () => {
-      return CloudApp;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAppId" })
   public cloudApp?: CloudApp = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "App ID",
     description: "ID of the app that ran this revision.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAppId?: ObjectID = undefined;
 
@@ -185,11 +123,6 @@ export default class CloudAppRevision extends BaseModel {
     description:
       "The revision as the platform names it: a task definition revision, a Cloud Run revision, a version.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public revision?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -201,15 +134,9 @@ export default class CloudAppRevision extends BaseModel {
     description:
       "The revision the app ran before this one was deployed. Empty for the first revision OneUptime saw.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public previousRevision?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Date,
@@ -217,10 +144,6 @@ export default class CloudAppRevision extends BaseModel {
     title: "First Seen At",
     description:
       "When an instance first reported this revision: when it was deployed.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public firstSeenAt?: Date = undefined;
 
@@ -232,10 +155,6 @@ export default class CloudAppRevision extends BaseModel {
     title: "Last Seen At",
     description: "When an instance last reported this revision.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -245,11 +164,6 @@ export default class CloudAppRevision extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Service Version",
     description: "The service.version the revision's instances reported.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public serviceVersion?: string = undefined;
 
@@ -261,11 +175,6 @@ export default class CloudAppRevision extends BaseModel {
     description:
       "The container image and tag the revision's instances reported.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public image?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -273,11 +182,6 @@ export default class CloudAppRevision extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row (ingest writes as root).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

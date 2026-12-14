@@ -2,15 +2,12 @@ import Project from "./Project";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHEN A BLOCKLIST DESTINATION WAS LAST READ BACK (#12499).
@@ -36,9 +33,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Entity({
-  name: "SecurityBlockDestinationConfirmation",
-})
 @TableMetadata({
   tableName: "SecurityBlockDestinationConfirmation",
   singularName: "Block Destination Confirmation",
@@ -48,7 +42,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     "Internal record of when OneUptime last read a blocklist destination back and found there the blocks it holds.",
 })
 // One row per project and destination: written over in place, and read by both.
-@Index(["projectId", "destinationKey"], { unique: true })
 export default class SecurityBlockDestinationConfirmation extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -62,18 +55,6 @@ export default class SecurityBlockDestinationConfirmation extends BaseModel {
     title: "Project",
     description: "The project whose blocklist destination this is.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -87,11 +68,6 @@ export default class SecurityBlockDestinationConfirmation extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project whose blocklist destination this is.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -107,11 +83,6 @@ export default class SecurityBlockDestinationConfirmation extends BaseModel {
     description:
       "Which destination this is, as its enforcement rows key it: its provider and its connection, and what in it (a zone, a web ACL) when it holds more than one.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public destinationKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -125,10 +96,6 @@ export default class SecurityBlockDestinationConfirmation extends BaseModel {
     title: "Last Confirmed At",
     description:
       "When OneUptime last read the destination back and found there every block it left Applied: for a feed, when its firewall last fetched it.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public confirmedAt?: Date = undefined;
 }

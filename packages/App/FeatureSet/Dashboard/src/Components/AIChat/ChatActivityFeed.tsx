@@ -24,7 +24,7 @@ import {
   CALL_MCP_TOOL_WITH_APPROVAL_TOOL_NAME,
   LIST_MCP_TOOLS_TOOL_NAME,
 } from "Common/Types/AI/ExternalMcpServer/ExternalMcpToolNames";
-import { RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME } from "Common/Server/Utils/AI/ResourceAccess/ResourceAccessToolNames";
+import { RUN_INFRASTRUCTURE_COMMAND_TOOL_NAME } from "Common/Types/AI/ResourceAccessToolNames";
 import Icon from "Common/UI/Components/Icon/Icon";
 import {
   composedValue,

@@ -2,15 +2,12 @@ import McpOAuthGrant from "./McpOAuthGrant";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import McpOAuthTokenType from "../../Types/Mcp/McpOAuthTokenType";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One credential issued under an MCP client authorization (McpOAuthGrant): an
@@ -52,9 +49,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Digests of the authorization codes, access tokens and refresh tokens issued to connected MCP clients.",
 })
-@Entity({
-  name: "McpOAuthToken",
-})
 export default class McpOAuthToken extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -68,18 +62,6 @@ export default class McpOAuthToken extends BaseModel {
     title: "MCP Client Authorization",
     description: "The authorization this credential was issued under",
   })
-  @ManyToOne(
-    () => {
-      return McpOAuthGrant;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "mcpOAuthGrantId" })
   public mcpOAuthGrant?: McpOAuthGrant = undefined;
 
   @ColumnAccessControl({
@@ -87,17 +69,11 @@ export default class McpOAuthToken extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "MCP Client Authorization ID",
     description: "ID of the authorization this credential was issued under",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public mcpOAuthGrantId?: ObjectID = undefined;
 
@@ -113,11 +89,6 @@ export default class McpOAuthToken extends BaseModel {
     title: "Token Type",
     description: "authorization_code, access_token or refresh_token",
     example: McpOAuthTokenType.AccessToken,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public tokenType?: McpOAuthTokenType = undefined;
 
@@ -136,12 +107,6 @@ export default class McpOAuthToken extends BaseModel {
     description: "SHA-256 digest of the credential; the lookup key",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: true,
-  })
   public tokenHash?: string = undefined;
 
   // Indexed because the retention sweep deletes by it.
@@ -150,16 +115,11 @@ export default class McpOAuthToken extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: true,
     title: "Expires At",
     description: "When this credential stops being accepted",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public expiresAt?: Date = undefined;
 
@@ -176,10 +136,6 @@ export default class McpOAuthToken extends BaseModel {
     required: false,
     title: "Consumed At",
     description: "When this single-use credential was exchanged",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public consumedAt?: Date = undefined;
 
@@ -202,11 +158,6 @@ export default class McpOAuthToken extends BaseModel {
     description: "PKCE S256 challenge bound to an authorization code",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public codeChallenge?: string = undefined;
 
   @ColumnAccessControl({
@@ -220,10 +171,6 @@ export default class McpOAuthToken extends BaseModel {
     title: "Redirect URI",
     description: "The redirect URI an authorization code was sent to",
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public redirectUri?: string = undefined;
 }

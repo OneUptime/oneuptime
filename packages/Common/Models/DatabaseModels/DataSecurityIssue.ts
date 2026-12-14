@@ -12,7 +12,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -29,10 +28,8 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import SecuritySeverity from "../../Types/SecuritySeverity";
 import DataSecurityIssueStatus from "../../Types/DataSecurity/DataSecurityIssueStatus";
 import DataSecurityIssueResolution from "../../Types/DataSecurity/DataSecurityIssueResolution";
-import ColumnLength from "../../Types/Database/ColumnLength";
 import { DataSecurityAiVerdict } from "../../Types/DataSecurity/DataSecurityIssueAnalysis";
 import { JSONArray, JSONObject } from "../../Types/JSON";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One failing check on one store
@@ -136,9 +133,6 @@ const peopleEditableColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-security-issue"))
-@Entity({
-  name: "DataSecurityIssue",
-})
 @TableMetadata({
   tableName: "DataSecurityIssue",
   singularName: "Data Security Issue",
@@ -154,9 +148,6 @@ const peopleEditableColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId", "issueKey"], { unique: true })
-@Index(["projectId", "status", "severity"])
-@Index(["projectId", "riskScore"])
 export default class DataSecurityIssue extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -166,18 +157,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Project",
     description: "Relation to the project this issue belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -187,11 +166,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this issue belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -203,22 +177,9 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Data Store",
     description: "Relation to the store the issue is on.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -226,11 +187,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Data Store ID",
     description: "The store the issue is on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -244,11 +200,6 @@ export default class DataSecurityIssue extends BaseModel {
     description:
       "The store and check, which identify the issue within the project.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public issueKey?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -259,11 +210,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Check",
     description: "The check that failed.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public checkId?: string = undefined;
 
@@ -277,11 +223,6 @@ export default class DataSecurityIssue extends BaseModel {
     description:
       "The check's group: Exposure, Encryption, Recovery, Visibility, Access, Data hygiene, Telemetry, Residency or AI.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public checkGroup?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -292,11 +233,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Title",
     description: "What is wrong, in a few words.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
   })
   public title?: string = undefined;
 
@@ -309,15 +245,9 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Evidence",
     description: "What the check saw, in one sentence.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public evidence?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(SecuritySeverity),
@@ -327,11 +257,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Severity",
     description:
       "How severe the issue is for this store's data: Critical, High, Medium or Low.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public severity?: SecuritySeverity = undefined;
 
@@ -347,11 +272,6 @@ export default class DataSecurityIssue extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public riskScore?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -362,14 +282,9 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Risk Factors",
     description: "Each part of the risk score, with its points.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public riskFactors?: JSONArray = undefined;
 
   @ColumnAccessControl(peopleEditableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(DataSecurityIssueStatus),
@@ -380,12 +295,6 @@ export default class DataSecurityIssue extends BaseModel {
     defaultValue: "Open",
     isDefaultValueColumn: true,
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: "Open",
   })
   public status?: DataSecurityIssueStatus = undefined;
 
@@ -398,10 +307,6 @@ export default class DataSecurityIssue extends BaseModel {
     description:
       "The sensitive data types the store holds, which make the issue as severe as it is.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public dataTypeIds?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -411,10 +316,6 @@ export default class DataSecurityIssue extends BaseModel {
     computed: true,
     title: "Frameworks",
     description: "The framework requirements the check is evidence for.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public frameworks?: JSONArray = undefined;
 
@@ -427,11 +328,6 @@ export default class DataSecurityIssue extends BaseModel {
     description: "Why the risk was accepted.",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public acceptedReason?: string = undefined;
 
   @ColumnAccessControl(peopleEditableColumnAccess)
@@ -443,10 +339,6 @@ export default class DataSecurityIssue extends BaseModel {
     description: "When an accepted issue opens again if its check still fails.",
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public acceptedUntil?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -457,21 +349,9 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Accepted By",
     description: "Relation to the person who accepted the risk.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "acceptedByUserId" })
   public acceptedByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -479,11 +359,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Accepted By ID",
     description: "The person who accepted the risk.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public acceptedByUserId?: ObjectID = undefined;
 
@@ -495,33 +370,15 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Assigned To User",
     description: "Relation to the person working on the issue.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "assignedToUserId" })
   public assignedToUser?: User = undefined;
 
   @ColumnAccessControl(peopleEditableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Assigned To User ID",
     description: "The person working on the issue.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public assignedToUserId?: ObjectID = undefined;
 
@@ -533,33 +390,15 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Assigned To Team",
     description: "Relation to the team working on the issue.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "assignedToTeamId" })
   public assignedToTeam?: Team = undefined;
 
   @ColumnAccessControl(peopleEditableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
     canReadOnRelationQuery: true,
     title: "Assigned To Team ID",
     description: "The team working on the issue.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public assignedToTeamId?: ObjectID = undefined;
 
@@ -571,22 +410,9 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Security Case",
     description: "Relation to the security case opened for the issue.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -594,11 +420,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Security Case ID",
     description: "The security case opened for the issue, if any.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -610,22 +431,9 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Alert",
     description: "Relation to the alert raised for the issue.",
   })
-  @ManyToOne(
-    () => {
-      return Alert;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "alertId" })
   public alert?: Alert = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -633,11 +441,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Alert ID",
     description: "The alert raised for the issue, if any.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public alertId?: ObjectID = undefined;
 
@@ -649,22 +452,9 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Incident",
     description: "Relation to the incident declared for the issue.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -672,11 +462,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "The incident declared for the issue, if any.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -694,22 +479,9 @@ export default class DataSecurityIssue extends BaseModel {
     description:
       "Relation to the group of issues one mistake made that this issue is in, if any.",
   })
-  @ManyToOne(
-    () => {
-      return DataSecurityIssueGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataSecurityIssueGroupId" })
   public dataSecurityIssueGroup?: DataSecurityIssueGroup = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -718,11 +490,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Data Security Issue Group ID",
     description:
       "The group of issues of the same check whose stores share what made them, so the cause is fixed once: one pull request, or one approval. Empty for an issue in no group.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataSecurityIssueGroupId?: ObjectID = undefined;
 
@@ -735,14 +502,9 @@ export default class DataSecurityIssue extends BaseModel {
     title: "First Detected At",
     description: "When the check first failed.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstDetectedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -751,10 +513,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Detected At",
     description: "When the check last failed.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastDetectedAt?: Date = undefined;
 
@@ -766,10 +524,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Resolved At",
     description: "When the check last passed after failing.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public resolvedAt?: Date = undefined;
 
@@ -793,11 +547,6 @@ export default class DataSecurityIssue extends BaseModel {
     description:
       "How a resolved issue was resolved: FixedInCode, FixedInInfrastructureCode, FixedFromHere, ContainedAtIngest (a scrub rule hides the data at ingest, but the code still writes it), CheckPassed, ResolvedByPerson, NoLongerChecked or StoreArchived. Empty while the issue is not resolved.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public resolution?: DataSecurityIssueResolution = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -808,10 +557,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Resolution Details",
     description:
       "The facts behind the resolution: the pull request that fixed it, the version that shipped it and when production verified it; the scrub rules that contain it; the response action that fixed it; or who resolved it.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public resolutionDetails?: JSONObject = undefined;
 
@@ -830,10 +575,6 @@ export default class DataSecurityIssue extends BaseModel {
     description:
       "A change made to fix the open issue that waits for its check to pass: the response action that changed the store.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public pendingResolution?: JSONObject = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -847,11 +588,6 @@ export default class DataSecurityIssue extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public reopenCount?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -862,10 +598,6 @@ export default class DataSecurityIssue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Re-check Requested At",
     description: "When a person last asked for the store to be checked again.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public recheckRequestedAt?: Date = undefined;
 
@@ -879,11 +611,6 @@ export default class DataSecurityIssue extends BaseModel {
     description: "Whether the store's owners were told about the issue.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 
@@ -900,11 +627,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Why Not an Issue",
     description: "Why a person said the finding was wrong.",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public notAnIssueReason?: string = undefined;
 
@@ -927,11 +649,6 @@ export default class DataSecurityIssue extends BaseModel {
     description:
       "OneUptime AI's verdict on the issue: Real, Likely by design, Likely a wrong finding, or Cannot tell. A person decides what to do with it.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public aiVerdict?: DataSecurityAiVerdict = undefined;
 
   @ColumnAccessControl(hiddenColumnAccess)
@@ -942,10 +659,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "OneUptime AI Analysis",
     description:
       "OneUptime AI's analysis and the facts it rests on. Read through the issue's analysis route, which leaves out what the reader may not read.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public aiAnalysis?: JSONObject = undefined;
 
@@ -958,10 +671,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "OneUptime AI Analyzed At",
     description: "When OneUptime AI last wrote its analysis of the issue.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAnalyzedAt?: Date = undefined;
 
   // What the analysis was written from, hashed: the same input is not analyzed again.
@@ -973,11 +682,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "OneUptime AI Analysis Input Hash",
     description:
       "The hash of what the analysis was written from. An evaluation with the same input makes no new model call.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public aiAnalysisInputHash?: string = undefined;
 
@@ -992,11 +696,6 @@ export default class DataSecurityIssue extends BaseModel {
     description:
       "The AI Logs row of the model call that wrote the analysis: which model, its tokens and its cost.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public aiAnalysisLlmLogId?: ObjectID = undefined;
 
   /*
@@ -1009,7 +708,6 @@ export default class DataSecurityIssue extends BaseModel {
    * wins; kept once the issue resolves.
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1018,11 +716,6 @@ export default class DataSecurityIssue extends BaseModel {
     title: "Code Fix Task ID",
     description:
       "The Code task whose pull request fixes this issue in code: Fix with AI's, or the one that stops its service writing its telemetry leaks. Empty until a fix is asked for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeFixTaskId?: ObjectID = undefined;
 }

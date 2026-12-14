@@ -53,7 +53,7 @@ const CHART = path.join(REPO_ROOT, "HelmChart", "Public", "oneuptime");
 const BUDGET_SOURCE = fs.readFileSync(
   path.join(
     REPO_ROOT,
-    "packages/Probe/Utils/Monitors/SyntheticRuntime/SyntheticMemoryBudget.ts",
+    "packages/BrowserRunner/src/SyntheticRuntime/SyntheticMemoryBudget.ts",
   ),
   "utf8",
 );

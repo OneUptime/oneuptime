@@ -147,15 +147,8 @@ describe("which templates build Node images", () => {
     // it exists so a detection bug cannot make every check below vacuous.
     expect(nodeTemplates()).toEqual([
       "Tests/Dockerfile.tpl",
-      "agents/KubernetesAIAgent/Dockerfile.tpl",
-      "agents/KubernetesCostAgent/Dockerfile.tpl",
-      "agents/KubernetesLogTailer/Dockerfile.tpl",
-      "agents/ResourceAIAgent/Dockerfile.tpl",
-      "packages/App/Dockerfile.tpl",
       "packages/BrowserRunner/Dockerfile.tpl",
       "packages/E2E/Dockerfile.tpl",
-      "packages/Probe/Dockerfile.tpl",
-      "packages/Runner/Dockerfile.tpl",
       "packages/SipVoiceGateway/Dockerfile.tpl",
       "packages/TestServer/Dockerfile.tpl",
     ]);
@@ -330,7 +323,9 @@ describe(".dockerignore", () => {
         return entry.name;
       });
 
-    expect(packages).toEqual(expect.arrayContaining(["Common", "Probe"]));
+    expect(packages).toEqual(
+      expect.arrayContaining(["Common", "BrowserRunner"]),
+    );
 
     for (const name of packages) {
       const tsconfig = read(`packages/${name}/tsconfig.json`);
@@ -510,7 +505,7 @@ describe("no image starts FROM a full Debian node image", () => {
   }
 
   test("there are node base images to check", () => {
-    expect(froms.length).toBeGreaterThan(10);
+    expect(froms.length).toBeGreaterThanOrEqual(10);
   });
 
   test.each(froms)("%s (%s): %s is alpine or slim", (template, env, from) => {
@@ -611,14 +606,7 @@ describe("production images do not ship a build toolchain", () => {
   });
 
   test("the Debian purges use --auto-remove, which is what takes the kernel headers and binutils", () => {
-    /*
-     * The Runner's and the Probe's production images never have the
-     * toolchain (only their build stages, which do not ship, install it): the
-     * Runner's development image is the one that purges, and the Probe's
-     * keeps it (below).
-     */
     for (const [template, environment] of [
-      ["packages/Runner/Dockerfile.tpl", "development"],
       ["packages/E2E/Dockerfile.tpl", "production"],
     ]) {
       const lines = stagesOf(template, environment).flatMap((stage) => {
@@ -639,17 +627,6 @@ describe("production images do not ship a build toolchain", () => {
       }
     }
   });
-
-  test("the Probe development image keeps its toolchain (Start.dev.sh rebuilds native modules)", () => {
-    const development = stagesOf("packages/Probe/Dockerfile.tpl", "development")
-      .flatMap((stage) => {
-        return stage.instructions;
-      })
-      .join("\n");
-    expect(development).not.toMatch(/apt-get purge\b[^&|;\n]*\sg\+\+(\s|$)/m);
-    expect(development).toMatch(/apt-get install\b[^&|;\n]*\sg\+\+\s/m);
-    expect(read("packages/Probe/Start.dev.sh")).toMatch(/npm (ci|install)/);
-  });
 });
 
 describe("tini is started from where the image's package manager installs it", () => {
@@ -667,7 +644,7 @@ describe("tini is started from where the image's package manager installs it", (
   }
 
   test("there are tini images to check", () => {
-    expect(cases.length).toBeGreaterThanOrEqual(4);
+    expect(cases.length).toBeGreaterThanOrEqual(1);
   });
 
   test.each(cases)("%s", (template, lines, entrypoint) => {
@@ -685,538 +662,6 @@ describe("tini is started from where the image's package manager installs it", (
     expect(viaApk !== viaApt).toBe(true);
     expect(entrypoint).toBe(
       `ENTRYPOINT ["${viaApk ? "/sbin/tini" : "/usr/bin/tini"}", "--"]`,
-    );
-  });
-});
-
-describe("Runner", () => {
-  const stages = stagesOf("packages/Runner/Dockerfile.tpl", "production");
-  const lines = stages.flatMap((stage) => {
-    return stage.instructions;
-  });
-  const final = stages[stages.length - 1];
-  const base = stages.find((stage) => {
-    return stage.name === "base";
-  });
-  const build = stages.find((stage) => {
-    return stage.name === "build";
-  });
-
-  test("has a base stage, a build stage, and an image that starts from the base", () => {
-    expect(base).toBeDefined();
-    expect(build).toBeDefined();
-    expect(build.from).toBe("base");
-    expect(final.from).toBe("base");
-    expect(final.name).not.toBe("build");
-  });
-
-  test("the toolchain for native modules is installed in the build stage only, never in a stage the image starts from", () => {
-    const installsToolchain = (stage) => {
-      return stage.instructions.some((line) => {
-        return installedPackagesIn(line).some((name) => {
-          return COMPILERS.includes(name);
-        });
-      });
-    };
-    expect(installsToolchain(build)).toBe(true);
-    expect(installsToolchain(base)).toBe(false);
-    expect(installsToolchain(final)).toBe(false);
-    // ...and before any npm install of the build stage.
-    const install = build.instructions.findIndex((line) => {
-      return installedPackagesIn(line).includes("g++");
-    });
-    const firstNpm = build.instructions.findIndex((line) => {
-      return NPM_INSTALLS.test(line);
-    });
-    expect(install).toBeGreaterThanOrEqual(0);
-    expect(install).toBeLessThan(firstNpm);
-  });
-
-  /*
-   * Installing Common in the image that ships put 810 MB of packages and
-   * Common's 181 MB of tests in it, for a Runner that loads a fraction of
-   * them: 1.6 GB unpacked, a 474 MB download. The build stage installs,
-   * type-checks and prunes, Common's packages and the modules of its source
-   * the Runner never loads (--source); the image copies /usr/src out of it
-   * and installs nothing (PruneUnreachablePackages.test.js covers the prune,
-   * and RunnerImageRuntime.test.js starts the image and has it run steps).
-   */
-  describe("ships only what the Runner runs", () => {
-    const PRUNE_COPY =
-      "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
-    const PRUNE_RUN =
-      "RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests";
-    const PRECOMPILE =
-      "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
-
-    function indexOf(stageLines, line) {
-      const index = stageLines.indexOf(line);
-      expect({ line, found: index !== -1 }).toEqual({ line, found: true });
-      return index;
-    }
-
-    test("the image installs nothing with npm, and takes only /usr/src and the JavaScript sandbox from the build stage", () => {
-      expect(
-        final.instructions.filter((line) => {
-          return NPM_INSTALLS.test(line);
-        }),
-      ).toEqual([]);
-      expect(
-        final.instructions.filter((line) => {
-          return /^COPY/.test(line);
-        }),
-      ).toEqual([
-        "COPY --from=build /usr/src /usr/src",
-        "COPY --from=build /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner",
-      ]);
-    });
-
-    /*
-     * A global Runner runs each JavaScript step in a process of its own, as a
-     * user of its own and off the network (packages/Runner/Utils/
-     * JavaScriptSandbox): the build stage compiles the launcher, which
-     * switches the step's process to that user, the no-network filter, which
-     * sets a seccomp filter that keeps it off every socket, and bundles the
-     * worker it runs; the image owns the launcher as root, setuid, runnable
-     * by the node group alone, the no-network filter as root, runnable by
-     * all, never setuid, and runs all three once.
-     * RunnerJavaScriptSandboxImage.test.ts in the Runner holds the flags and
-     * the source; RunnerImageRuntime.test.js has the built image run a step
-     * as its own user and off the network.
-     */
-    test("the build stage compiles the JavaScript sandbox's launcher, its no-network filter and bundles its worker; the image owns, sets and runs them as root", () => {
-      const compile = build.instructions.find((line) => {
-        return line.includes(
-          "-o /usr/lib/oneuptime-runner/javascript-sandbox /usr/src/app/Utils/JavaScriptSandbox/Native/javascript-sandbox.c",
-        );
-      });
-      expect(compile).toBeDefined();
-      expect(compile).toContain("gcc -O2 -Wall -Wextra -Werror");
-      expect(compile).toContain(
-        "-o /usr/lib/oneuptime-runner/javascript-sandbox-no-network /usr/src/app/Utils/JavaScriptSandbox/Native/javascript-sandbox-no-network.c",
-      );
-      expect(compile).toContain(
-        "--outfile=/usr/lib/oneuptime-runner/javascript-sandbox-worker.js",
-      );
-      // Bundled before the prune, which may remove what the bundle holds.
-      expect(build.instructions.indexOf(compile)).toBeLessThan(
-        build.instructions.length - 1,
-      );
-
-      const setUp = final.instructions.find((line) => {
-        return line.includes(
-          "chmod 4750 /usr/lib/oneuptime-runner/javascript-sandbox",
-        );
-      });
-      expect(setUp).toBeDefined();
-      expect(setUp).toContain(
-        "chown root:node /usr/lib/oneuptime-runner/javascript-sandbox",
-      );
-      // The no-network filter: root's, runnable by all, never setuid.
-      expect(setUp).toContain(
-        "chmod 0755 /usr/lib/oneuptime-runner/javascript-sandbox-no-network",
-      );
-      expect(setUp).toContain(
-        "{ /usr/lib/oneuptime-runner/javascript-sandbox 2>/dev/null; test $? -eq 64; }",
-      );
-      expect(setUp).toContain(
-        "{ /usr/lib/oneuptime-runner/javascript-sandbox-no-network check; test $? -eq 0; }",
-      );
-      expect(setUp).toContain(
-        "node --no-node-snapshot /usr/lib/oneuptime-runner/javascript-sandbox-worker.js 3>/dev/null 4>/dev/null; test $? -eq 2; }",
-      );
-      // Never setuid: the no-network filter needs no privilege.
-      expect(setUp).not.toMatch(
-        /chmod [0-7]*[4567][0-7][0-7][0-7] \/usr\/lib\/oneuptime-runner\/javascript-sandbox-no-network/,
-      );
-      // Set as root, before the image becomes the node user's.
-      expect(final.instructions.indexOf(setUp)).toBeLessThan(
-        final.instructions.indexOf("USER node"),
-      );
-    });
-
-    test("the build stage installs Common and the Runner, type-checks, then prunes both", () => {
-      const stageLines = build.instructions;
-      const commonInstall = indexOf(
-        stageLines,
-        "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline",
-      );
-      expect(stageLines[commonInstall - 2]).toBe("WORKDIR /usr/src/Common");
-      const runnerInstall = stageLines.indexOf(
-        "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline",
-        commonInstall + 1,
-      );
-      expect(runnerInstall).toBeGreaterThan(commonInstall);
-      expect(stageLines.slice(commonInstall, runnerInstall)).toContain(
-        "COPY ./packages/Common /usr/src/Common",
-      );
-      const typeCheck = indexOf(stageLines, "RUN npm run compile");
-      const compile = indexOf(stageLines, PRECOMPILE);
-      const copy = indexOf(stageLines, PRUNE_COPY);
-      const prune = indexOf(stageLines, PRUNE_RUN);
-      expect(runnerInstall).toBeLessThan(typeCheck);
-      // The source is the node user's, as it was when this stage shipped.
-      expect(stageLines.slice(runnerInstall, typeCheck)).toContain(
-        "COPY --chown=1000:1000 ./packages/Runner /usr/src/app",
-      );
-      // The JavaScript is compiled once the types are checked, with the
-      // TypeScript and ts-node the prune then takes away.
-      expect(typeCheck).toBeLessThan(compile);
-      // The prune comes last: the development packages the type-check
-      // read (@types, typescript's peers) go with it.
-      expect(compile).toBeLessThan(copy);
-      expect(prune).toBe(copy + 1);
-      expect(prune).toBe(stageLines.length - 1);
-    });
-
-    test("the prune walks the TypeScript of the file the Runner's start command runs, from the folder it is copied to", () => {
-      const runnerPackage = readJson("packages/Runner/package.json");
-      expect(runnerPackage.scripts.start).toMatch(
-        /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
-      );
-      expect(
-        fs.existsSync(path.join(REPO_ROOT, "packages/Runner/Index.ts")),
-      ).toBe(true);
-      expect(runnerPackage.dependencies.Common).toBe("file:../Common");
-      // The image runs JavaScript: ts-node is a development package, and
-      // goes with the prune.
-      expect(runnerPackage.dependencies["ts-node"]).toBeUndefined();
-      expect(runnerPackage.devDependencies["ts-node"]).toBeDefined();
-      expect(final.instructions).toContain("WORKDIR /usr/src/app");
-      expect(final.instructions).toContain("USER node");
-      expect(final.instructions[final.instructions.length - 1]).toMatch(
-        /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js"\s*\]$/,
-      );
-    });
-
-    test("the development image is the base stage with everything installed where it runs", () => {
-      const development = stagesOf(
-        "packages/Runner/Dockerfile.tpl",
-        "development",
-      );
-      expect(development).toHaveLength(1);
-      expect(development[0].name).toBe("base");
-      const developmentLines = development[0].instructions;
-      expect(
-        developmentLines.filter((line) => {
-          return NPM_INSTALLS.test(line);
-        }),
-      ).toHaveLength(2);
-      expect(developmentLines[developmentLines.length - 1]).toBe(
-        'CMD [ "npm", "run", "dev" ]',
-      );
-    });
-  });
-
-  test("installs the command-line tools the full node image used to provide", () => {
-    const installed = lines.flatMap(installedPackagesIn);
-    for (const tool of [
-      "bash",
-      "ca-certificates",
-      "curl",
-      "git",
-      "tini",
-      "wget",
-      "openssh-client",
-      "procps",
-      "unzip",
-      "xz-utils",
-      "bzip2",
-    ]) {
-      expect(installed).toContain(tool);
-    }
-  });
-
-  test("updates the CA store only once ca-certificates is installed", () => {
-    const install = lines.findIndex((line) => {
-      return installedPackagesIn(line).includes("ca-certificates");
-    });
-    const update = lines.findIndex((line) => {
-      return /\bupdate-ca-certificates\b/.test(line);
-    });
-    expect(install).toBeGreaterThanOrEqual(0);
-    expect(update).toBeGreaterThanOrEqual(install);
-    // The slim image has no update-ca-certificates until then.
-    expect(
-      lines.slice(0, install).some((line) => {
-        return /\bupdate-ca-certificates\b/.test(line);
-      }),
-    ).toBe(false);
-  });
-});
-
-/*
- * The probe installed Common in the image that ships, so it carried every
- * package any part of OneUptime needs, its own development packages
- * (TypeScript, jest, ts-node), the type-check's output and, in the layer that
- * installed it, the build toolchain it purged later: 4.8 GB unpacked and a
- * 1,023 MiB download at 18.3.0. As for the Runner, the build stage installs,
- * type-checks, compiles and prunes, and the image copies /usr/src and the
- * synthetic monitors' helpers out of it. Unlike the Runner's, the image then
- * installs Playwright's browsers, with the probe's own Playwright.
- */
-describe("Probe", () => {
-  const TEMPLATE = "packages/Probe/Dockerfile.tpl";
-  const stages = stagesOf(TEMPLATE, "production");
-  const final = stages[stages.length - 1];
-  const base = stages.find((stage) => {
-    return stage.name === "base";
-  });
-  const build = stages.find((stage) => {
-    return stage.name === "build";
-  });
-
-  const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
-  const SYNTHETIC = "/usr/src/app/Utils/Monitors/SyntheticRuntime";
-  const PRUNE_COPY =
-    "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
-  /*
-   * The walk starts from what the probe runs: its entry, the synthetic-check
-   * worker ProcessRunner forks by a path SyntheticMonitor computes, the
-   * names-and-addresses model's worker thread and the stack-trace support
-   * every start command requires first. The files that start or load them by
-   * a computed name are entry loaders, and so is SqlMonitor, which loads the
-   * SQL Server driver with createRequire() from the probe's own packages.
-   * --source takes out of Common the modules the probe never loads.
-   */
-  const PRUNE_RUN = `RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry ${SYNTHETIC}/SyntheticMonitorWorker.ts --entry ${MODEL}/NameAddressModelWorker.cjs --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --entry-loader ${SYNTHETIC}/ProcessRunner.ts --entry-loader /usr/src/app/Utils/Monitors/MonitorTypes/SqlMonitor.ts --entry-loader ${MODEL}/NameAddressModelThread.ts --package /usr/src/Common --source /usr/src/Common && npm prune --omit=dev --offline --no-audit --no-fund && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/app/build && chmod -R a+rX /usr/src/Common /usr/src/app`;
-  const PRECOMPILE =
-    "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common";
-  const INSTALL =
-    "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline";
-  const BROWSERS =
-    "RUN apt-get update && npx playwright install --with-deps chromium firefox && apt-get purge -y --auto-remove libavcodec59 xvfb xserver-common && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /ms-playwright-browsers";
-  const NATIVE_CHECK = `RUN node -e "require('mssql/msnodesqlv8')" && odbcinst -q -d -n "ODBC Driver 18 for SQL Server" && node -e "require('/usr/src/Common/node_modules/isolated-vm')" && { /usr/lib/oneuptime-probe/synthetic-process-memory 2>/dev/null; test $? -eq 2; }`;
-
-  function indexOf(lines, line, from = 0) {
-    const index = lines.indexOf(line, from);
-    expect({ line, found: index !== -1 }).toEqual({ line, found: true });
-    return index;
-  }
-
-  function installsToolchain(stage) {
-    return stage.instructions.some((line) => {
-      return installedPackagesIn(line).some((name) => {
-        return COMPILERS.includes(name);
-      });
-    });
-  }
-
-  test("has a base stage, a build stage, and an image that starts from the base", () => {
-    expect(base).toBeDefined();
-    expect(build).toBeDefined();
-    expect(stages).toHaveLength(3);
-    expect(build.from).toBe("base");
-    expect(final.from).toBe("base");
-    expect(final.name).toBeNull();
-  });
-
-  test("the toolchain for native modules and the helpers is installed in the build stage only, before its first npm install", () => {
-    expect(installsToolchain(build)).toBe(true);
-    expect(installsToolchain(base)).toBe(false);
-    expect(installsToolchain(final)).toBe(false);
-    const install = build.instructions.findIndex((line) => {
-      return installedPackagesIn(line).includes("g++");
-    });
-    expect(installedPackagesIn(build.instructions[install])).toEqual([
-      "python3",
-      "make",
-      "g++",
-      "unixodbc-dev",
-    ]);
-    const firstNpm = build.instructions.findIndex((line) => {
-      return NPM_INSTALLS.test(line);
-    });
-    expect(install).toBeGreaterThanOrEqual(0);
-    expect(install).toBeLessThan(firstNpm);
-    // Nothing purges it: no stage that ships ever had it.
-    expect(
-      stages
-        .flatMap((stage) => {
-          return stage.instructions;
-        })
-        .filter((line) => {
-          return /\bapt-get (purge|remove)\b[^&|;]*\s(g\+\+|python3|make|unixodbc-dev)(\s|$)/.test(
-            line,
-          );
-        }),
-    ).toEqual([]);
-  });
-
-  test("the base installs what the running probe needs: the monitors' tools, the Kerberos client and the ODBC driver", () => {
-    const installed = base.instructions.flatMap(installedPackagesIn);
-    for (const runtimePackage of [
-      "iputils-ping",
-      "fping",
-      "traceroute",
-      "dnsutils",
-      "tcpdump",
-      "tini",
-      "krb5-user",
-      "msodbcsql18",
-    ]) {
-      expect(installed).toContain(runtimePackage);
-    }
-  });
-
-  test("the image copies only /usr/src and the synthetic monitors' helpers out of the build stage, and installs with npm only Playwright's browsers", () => {
-    expect(
-      final.instructions.filter((line) => {
-        return /^COPY/.test(line);
-      }),
-    ).toEqual([
-      "COPY --from=build /usr/src /usr/src",
-      "COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe",
-    ]);
-    expect(
-      final.instructions.filter((line) => {
-        return NPM_INSTALLS.test(line);
-      }),
-    ).toEqual([BROWSERS]);
-    // With the probe's own Playwright, which the browsers must match.
-    expect(final.instructions.indexOf("WORKDIR /usr/src/app")).toBeLessThan(
-      final.instructions.indexOf(BROWSERS),
-    );
-    expect(final.instructions.indexOf(BROWSERS)).toBeGreaterThan(
-      final.instructions.indexOf("COPY --from=build /usr/src /usr/src"),
-    );
-  });
-
-  test("the build stage compiles the helpers; the image loads every native piece once more, after its last install", () => {
-    for (const helper of [
-      "-o /usr/lib/oneuptime-probe/libsynthetic-no-sync.so /tmp/synthetic-no-sync.c",
-      "-o /usr/lib/oneuptime-probe/synthetic-process-memory /tmp/synthetic-process-memory.c",
-    ]) {
-      expect({
-        helper,
-        compiled: build.instructions.some((line) => {
-          return line.includes(helper);
-        }),
-      }).toEqual({ helper, compiled: true });
-    }
-    const check = indexOf(final.instructions, NATIVE_CHECK);
-    expect(check).toBeGreaterThan(indexOf(final.instructions, BROWSERS));
-  });
-
-  test("the build stage installs Common and the probe, type-checks, compiles, then prunes both", () => {
-    const lines = build.instructions;
-    const commonInstall = indexOf(lines, INSTALL);
-    expect(lines[commonInstall - 3]).toBe("WORKDIR /usr/src/Common");
-    const probeInstall = indexOf(lines, INSTALL, commonInstall + 1);
-    expect(lines.slice(commonInstall, probeInstall)).toContain(
-      "COPY --exclude=Tests ./packages/Common /usr/src/Common",
-    );
-    expect(lines.slice(commonInstall, probeInstall)).toContain(
-      "WORKDIR /usr/src/app",
-    );
-    const typeCheck = indexOf(lines, "RUN npm run compile");
-    const compile = indexOf(lines, PRECOMPILE);
-    const copy = indexOf(lines, PRUNE_COPY);
-    const prune = indexOf(lines, PRUNE_RUN);
-    expect(probeInstall).toBeLessThan(typeCheck);
-    expect(lines.slice(probeInstall, typeCheck)).toContain(
-      "COPY --exclude=Tests ./packages/Probe /usr/src/app",
-    );
-    // The JavaScript is compiled once the types are checked, with the
-    // TypeScript and ts-node the prune then takes away.
-    expect(typeCheck).toBeLessThan(compile);
-    // The prune comes last: the development packages the type-check read
-    // go with it, and so does the type-check's output (build/).
-    expect(compile).toBeLessThan(copy);
-    expect(prune).toBe(copy + 1);
-    expect(prune).toBe(lines.length - 1);
-  });
-
-  test("every file the prune walks or lets load is where the build stage copies it", () => {
-    const inImage = [
-      ["/usr/src/app/", "packages/Probe/"],
-      ["/usr/src/Common/", "packages/Common/"],
-    ];
-    const prune = build.instructions.find((line) => {
-      return line.startsWith("RUN node /tmp/PruneUnreachablePackages.js");
-    });
-    const files = [...prune.matchAll(/--(?:entry|entry-loader) (\S+)/g)].map(
-      (match) => {
-        return match[1];
-      },
-    );
-
-    expect(files).toHaveLength(7);
-    for (const file of files) {
-      const [prefix, repository] = inImage.find(([candidate]) => {
-        return file.startsWith(candidate);
-      });
-      expect({
-        file,
-        exists: fs.existsSync(
-          path.join(REPO_ROOT, repository, file.slice(prefix.length)),
-        ),
-      }).toEqual({ file, exists: true });
-    }
-  });
-
-  /*
-   * ProcessRunner forks the worker by the path SyntheticMonitor builds beside
-   * its own file, so the walk from Index.ts never reads it: it is an entry
-   * of its own. If the worker moves, this fails before the image's prune
-   * does.
-   */
-  test("the prune walks the worker SyntheticMonitor has ProcessRunner fork for each synthetic check", () => {
-    const monitor = read(
-      "packages/Probe/Utils/Monitors/MonitorTypes/SyntheticMonitor.ts",
-    );
-    expect(monitor).toMatch(
-      /workerEntryPath: path\.join\(\s*__dirname,\s*"\.\.\/SyntheticRuntime",\s*`SyntheticMonitorWorker\$\{path\.extname\(__filename\)\}`,?\s*\)/,
-    );
-    expect(PRUNE_RUN).toContain(
-      `--entry ${SYNTHETIC}/SyntheticMonitorWorker.ts `,
-    );
-  });
-
-  test("the prune walks the TypeScript of the file the probe's start command runs, from the folder it is copied to", () => {
-    const probePackage = readJson("packages/Probe/package.json");
-    expect(probePackage.scripts.start).toMatch(
-      /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
-    );
-    expect(fs.existsSync(path.join(REPO_ROOT, "packages/Probe/Index.ts"))).toBe(
-      true,
-    );
-    expect(probePackage.dependencies.Common).toBe("file:../Common");
-    // The image runs JavaScript: ts-node and TypeScript are development
-    // packages, and go with the prune.
-    for (const name of ["ts-node", "typescript"]) {
-      expect(probePackage.dependencies[name]).toBeUndefined();
-      expect(probePackage.devDependencies[name]).toBeDefined();
-    }
-    // Playwright runs the browsers the image installs with it, so it is one
-    // of the probe's own packages, which the prune keeps.
-    expect(probePackage.dependencies.playwright).toBeDefined();
-    expect(final.instructions).toContain("WORKDIR /usr/src/app");
-    expect(final.instructions[final.instructions.length - 1]).toMatch(
-      /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js"\s*\]$/,
-    );
-  });
-
-  test("the development image is the build stage with the browsers, everything installed where it runs", () => {
-    const development = stagesOf(TEMPLATE, "development");
-    expect(
-      development.map((stage) => {
-        return stage.name;
-      }),
-    ).toEqual(["base", "build"]);
-    const developmentLines = development[1].instructions;
-    expect(
-      developmentLines.filter((line) => {
-        return NPM_INSTALLS.test(line);
-      }),
-    ).toEqual([
-      INSTALL,
-      INSTALL,
-      `${BROWSERS} && chmod -R a+rX /usr/src/Common /usr/src/app`,
-    ]);
-    expect(installsToolchain(development[1])).toBe(true);
-    expect(developmentLines[developmentLines.length - 1]).toBe(
-      'CMD [ "bash", "/usr/src/app/Start.dev.sh" ]',
     );
   });
 });
@@ -1405,400 +850,6 @@ describe("Browser runner", () => {
     expect(final.instructions[final.instructions.length - 1]).toBe(
       'CMD [ "node", "--no-node-snapshot", "--enable-source-maps", "build/dist/src/Index.js" ]',
     );
-  });
-});
-
-/*
- * The Kubernetes AI agent runs in every cluster that installs the
- * kubernetes-agent chart, by default, with a ServiceAccount that can read the
- * whole cluster. So it ships as little as it can: node, tini, the CA store and
- * one kubectl binary that was checked against a pinned digest in a stage of
- * its own. (KubernetesAiAccessDocsKubectlPin.test.ts holds that pin equal to
- * the Runner's.)
- */
-describe("Kubernetes AI agent", () => {
-  const template = "agents/KubernetesAIAgent/Dockerfile.tpl";
-  const KUBECTL_COPY =
-    /^COPY --from=(\S+) \/usr\/local\/bin\/kubectl \/usr\/local\/bin\/kubectl$/;
-
-  function shippedLines(environment) {
-    const stages = stagesOf(template, environment);
-    const [chain] = shippedStages(stages);
-    return {
-      stages,
-      chain,
-      lines: [...chain].reverse().flatMap((stage) => {
-        return stage.instructions;
-      }),
-    };
-  }
-
-  test("is a template the repository builds", () => {
-    expect(TEMPLATES).toContain(template);
-  });
-
-  test("copies kubectl in from a stage that does not ship", () => {
-    const { stages, chain, lines } = shippedLines("production");
-    const copies = lines.filter((line) => {
-      return KUBECTL_COPY.test(line);
-    });
-    expect(copies).toHaveLength(1);
-
-    const donorName = KUBECTL_COPY.exec(copies[0])[1].toLowerCase();
-    const donor = stages.find((stage) => {
-      return stage.name === donorName;
-    });
-    expect(donor).toBeDefined();
-    expect(
-      chain.map((stage) => {
-        return stage.name;
-      }),
-    ).not.toContain(donorName);
-  });
-
-  test("the download stage checks the binary against its pinned sha256 before installing it", () => {
-    const { stages, lines } = shippedLines("production");
-    const donorName = KUBECTL_COPY.exec(
-      lines.find((line) => {
-        return KUBECTL_COPY.test(line);
-      }),
-    )[1].toLowerCase();
-    const donor = stages.find((stage) => {
-      return stage.name === donorName;
-    });
-
-    // One instruction downloads, verifies and installs, so a failed check
-    // fails the build before anything reaches /usr/local/bin.
-    const download = donor.instructions.filter((line) => {
-      return /https:\/\/dl\.k8s\.io\/release\//.test(line);
-    });
-    expect(download).toHaveLength(1);
-    const verify = download[0].search(/\bsha256sum -c\b/);
-    const install = download[0].search(
-      /\binstall\b[^&|;]*\s\/usr\/local\/bin\/kubectl\b/,
-    );
-    expect(verify).toBeGreaterThan(-1);
-    expect(install).toBeGreaterThan(verify);
-
-    // Both architectures are pinned, in this stage, to a full digest.
-    for (const arch of ["AMD64", "ARM64"]) {
-      expect(donor.instructions).toEqual(
-        expect.arrayContaining([
-          expect.stringMatching(
-            new RegExp(`^ARG KUBECTL_SHA256_${arch}=[0-9a-f]{64}$`),
-          ),
-        ]),
-      );
-    }
-  });
-
-  test.each(ENVIRONMENTS)(
-    "%s: installs nothing from the OS beyond the CA store and tini (no download tool ships)",
-    (environment) => {
-      const { lines } = shippedLines(environment);
-      expect(lines.flatMap(installedPackagesIn).sort()).toEqual([
-        "ca-certificates",
-        "tini",
-      ]);
-    },
-  );
-
-  test.each(ENVIRONMENTS)(
-    "%s: runs as the image's non-root node user (UID 1000, what the chart's securityContext asks for)",
-    (environment) => {
-      const users = shippedLines(environment).lines.filter((line) => {
-        return /^USER /.test(line);
-      });
-      expect(users[users.length - 1]).toBe("USER node");
-    },
-  );
-
-  test("production starts the compiled agent under tini, not ts-node", () => {
-    const { lines } = shippedLines("production");
-    const commands = lines.filter((line) => {
-      return /^CMD /.test(line);
-    });
-    expect(commands[commands.length - 1]).toMatch(
-      /^CMD \[ ?"node", "build\/dist\/Index\.js" ?\]$/,
-    );
-    expect(lines).toContain('ENTRYPOINT ["/sbin/tini", "--"]');
-    expect(lines).toContain("RUN npm run compile");
-  });
-});
-
-/*
- * The resource AI agent runs next to the collector of every Docker, Podman,
- * Swarm, Proxmox, VMware, Ceph, database and host agent, and for the socket
- * and host kinds as root, with the engine socket or the host's namespaces.
- * So it ships only node, tini, the CA store and the programs its executors
- * spawn: the ceph CLI and nsenter from Alpine's own signed packages, and the
- * docker CLI and govc from their own releases, each checked against a digest
- * pinned per architecture in a stage that does not ship. Alpine's builds of
- * those two had high vulnerabilities their upstream releases did not: govc's
- * x/text (#9830), and the Go that built docker-cli (#10383). No download
- * tool ships; Proxmox and the databases are reached from Node itself.
- */
-describe("Resource AI agent", () => {
-  const template = "agents/ResourceAIAgent/Dockerfile.tpl";
-  const DOCKER_COPY =
-    /^COPY --from=(\S+) \/usr\/bin\/docker \/usr\/bin\/docker$/;
-  const GOVC_COPY = /^COPY --from=(\S+) \/usr\/bin\/govc \/usr\/bin\/govc$/;
-
-  /*
-   * The first Docker release built with a Go that fixes CVE-2026-97033 to
-   * CVE-2026-97043 (Go 1.26.11 and 1.27.4, 2026-11-10): 29.10.0, built with
-   * 1.27.4 (read with go version -m). Alpine 3.24's docker-cli 29.9.3-r1,
-   * and Docker's own 29.9.3, are built before it. So that a revert, a merge
-   * or a "pin what worked" cannot take the image back to one of them.
-   */
-  const FIRST_FIXED_DOCKER = "29.10.0";
-
-  function shippedLines(environment) {
-    const stages = stagesOf(template, environment);
-    const [chain] = shippedStages(stages);
-    return {
-      stages,
-      chain,
-      lines: [...chain].reverse().flatMap((stage) => {
-        return stage.instructions;
-      }),
-    };
-  }
-
-  // The stage a binary is copied in from, by the COPY that names it.
-  function donorStage(environment, copyPattern) {
-    const { stages, lines } = shippedLines(environment);
-    const copy = lines.find((line) => {
-      return copyPattern.test(line);
-    });
-    expect(copy).toBeDefined();
-    const donorName = copyPattern.exec(copy)[1].toLowerCase();
-    return stages.find((stage) => {
-      return stage.name === donorName;
-    });
-  }
-
-  // Compares two major.minor.patch releases part by part, as numbers.
-  function compareReleases(left, right) {
-    const a = left.split(".").map(Number);
-    const b = right.split(".").map(Number);
-    for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
-      const difference = (a[index] || 0) - (b[index] || 0);
-      if (difference !== 0) {
-        return difference;
-      }
-    }
-    return 0;
-  }
-
-  // The value of an ARG a stage declares with a default.
-  function argOf(stage, name) {
-    const pattern = new RegExp(`^ARG ${name}=(\\S+)$`);
-    const line = stage.instructions.find((instruction) => {
-      return pattern.test(instruction);
-    });
-    return line ? pattern.exec(line)[1] : undefined;
-  }
-
-  // Where an executor runs its program: its exported *_BINARY constant.
-  function executorBinary(file, constant) {
-    const match = new RegExp(
-      `^export const ${constant}: string = "([^"]+)";$`,
-      "m",
-    ).exec(read(file));
-    expect(match).not.toBeNull();
-    return match[1];
-  }
-
-  test("is a template the repository builds", () => {
-    expect(TEMPLATES).toContain(template);
-  });
-
-  test.each(ENVIRONMENTS)(
-    "%s: installs nothing from the OS beyond the CA store, tini and the two programs its executors run from Alpine",
-    (environment) => {
-      const { lines } = shippedLines(environment);
-      expect(lines.flatMap(installedPackagesIn).sort()).toEqual([
-        "ca-certificates",
-        "ceph19-common",
-        "tini",
-        "util-linux-misc",
-      ]);
-    },
-  );
-
-  test.each(ENVIRONMENTS)(
-    "%s: copies in the docker CLI and govc alone, each from a stage that does not ship",
-    (environment) => {
-      const { stages, chain, lines } = shippedLines(environment);
-      const copies = lines.filter((line) => {
-        return /^COPY --from=/.test(line);
-      });
-      expect(copies).toHaveLength(2);
-      expect(copies).toEqual([
-        expect.stringMatching(DOCKER_COPY),
-        expect.stringMatching(GOVC_COPY),
-      ]);
-
-      const donorNames = [
-        DOCKER_COPY.exec(copies[0])[1].toLowerCase(),
-        GOVC_COPY.exec(copies[1])[1].toLowerCase(),
-      ];
-      // Two stages of their own: neither download rides on the other's.
-      expect(new Set(donorNames).size).toBe(2);
-      for (const donorName of donorNames) {
-        expect(
-          stages.map((stage) => {
-            return stage.name;
-          }),
-        ).toContain(donorName);
-        expect(
-          chain.map((stage) => {
-            return stage.name;
-          }),
-        ).not.toContain(donorName);
-      }
-    },
-  );
-
-  test.each(ENVIRONMENTS)(
-    "%s: puts the docker CLI and govc where DockerExecutor and GovcExecutor run them",
-    (environment) => {
-      const { lines } = shippedLines(environment);
-      const destinations = lines
-        .filter((line) => {
-          return /^COPY --from=/.test(line);
-        })
-        .map((line) => {
-          return line.split(/\s+/).pop();
-        });
-
-      expect(destinations).toEqual([
-        executorBinary(
-          "agents/ResourceAIAgent/Executors/DockerExecutor.ts",
-          "DOCKER_BINARY",
-        ),
-        executorBinary(
-          "agents/ResourceAIAgent/Executors/GovcExecutor.ts",
-          "GOVC_BINARY",
-        ),
-      ]);
-    },
-  );
-
-  test("the govc stage checks VMware's release against its pinned sha256 before installing it", () => {
-    const donor = donorStage("production", GOVC_COPY);
-
-    // One instruction downloads, verifies and installs, so a failed check
-    // fails the build before anything reaches /usr/bin.
-    const download = donor.instructions.filter((line) => {
-      return /https:\/\/github\.com\/vmware\/govmomi\/releases\/download\//.test(
-        line,
-      );
-    });
-    expect(download).toHaveLength(1);
-    const verify = download[0].search(/\bsha256sum -c\b/);
-    const install = download[0].search(
-      /\binstall\b[^&|;]*\s\/usr\/bin\/govc\b/,
-    );
-    expect(verify).toBeGreaterThan(-1);
-    expect(install).toBeGreaterThan(verify);
-
-    // A release, and both architectures pinned to a full digest.
-    expect(donor.instructions).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/^ARG GOVC_VERSION=v\d+\.\d+\.\d+$/),
-        expect.stringMatching(/^ARG GOVC_SHA256_AMD64=[0-9a-f]{64}$/),
-        expect.stringMatching(/^ARG GOVC_SHA256_ARM64=[0-9a-f]{64}$/),
-      ]),
-    );
-  });
-
-  test("the docker stage checks Docker's static release against its pinned sha256 before installing the CLI out of it", () => {
-    const donor = donorStage("production", DOCKER_COPY);
-
-    // One instruction downloads, verifies, unpacks and installs, so a failed
-    // check fails the build before anything is unpacked or reaches /usr/bin.
-    const download = donor.instructions.filter((line) => {
-      return /https:\/\/download\.docker\.com\/linux\/static\/stable\//.test(
-        line,
-      );
-    });
-    expect(download).toHaveLength(1);
-    const verify = download[0].search(/\bsha256sum -c\b/);
-    const unpack = download[0].search(/\btar\b/);
-    const install = download[0].search(
-      /\binstall\b[^&|;]*\s\/usr\/bin\/docker\b/,
-    );
-    expect(verify).toBeGreaterThan(-1);
-    expect(unpack).toBeGreaterThan(verify);
-    expect(install).toBeGreaterThan(unpack);
-
-    // Only the CLI comes out of the archive: not dockerd, containerd or runc.
-    expect(download[0]).toMatch(/\btar -xzf \S+ -C \S+ docker\/docker &&/);
-
-    // Docker's names for the two architectures the image is built for.
-    expect(download[0]).toMatch(
-      /\bamd64\) platform=x86_64; sha256="\$\{DOCKER_SHA256_AMD64\}"/,
-    );
-    expect(download[0]).toMatch(
-      /\barm64\) platform=aarch64; sha256="\$\{DOCKER_SHA256_ARM64\}"/,
-    );
-
-    // A release, and both architectures pinned to a full digest.
-    expect(donor.instructions).toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/^ARG DOCKER_VERSION=\d+\.\d+\.\d+$/),
-        expect.stringMatching(/^ARG DOCKER_SHA256_AMD64=[0-9a-f]{64}$/),
-        expect.stringMatching(/^ARG DOCKER_SHA256_ARM64=[0-9a-f]{64}$/),
-      ]),
-    );
-    expect(argOf(donor, "DOCKER_SHA256_AMD64")).not.toBe(
-      argOf(donor, "DOCKER_SHA256_ARM64"),
-    );
-  });
-
-  test("releases compare part by part, as numbers (29.10.0 is newer than 29.9.3)", () => {
-    expect(compareReleases("29.9.3", "29.10.0")).toBeLessThan(0);
-    expect(compareReleases("29.10.0", "29.10.0")).toBe(0);
-    expect(compareReleases("29.10.1", "29.10.0")).toBeGreaterThan(0);
-    expect(compareReleases("30.0.0", "29.10.0")).toBeGreaterThan(0);
-    expect(compareReleases("28.99.99", "29.10.0")).toBeLessThan(0);
-  });
-
-  test(`the docker CLI is ${FIRST_FIXED_DOCKER} or later, the first Docker release built with a Go that fixes CVE-2026-97033 to CVE-2026-97043`, () => {
-    const version = argOf(
-      donorStage("production", DOCKER_COPY),
-      "DOCKER_VERSION",
-    );
-    expect(version).toMatch(/^\d+\.\d+\.\d+$/);
-    if (compareReleases(version, FIRST_FIXED_DOCKER) < 0) {
-      throw new Error(
-        `${template} pins DOCKER_VERSION=${version}, a Docker release built with a Go that has CVE-2026-97033 to CVE-2026-97043. Move it, and both digests, to ${FIRST_FIXED_DOCKER} or later.`,
-      );
-    }
-  });
-
-  test.each(ENVIRONMENTS)(
-    "%s: runs as the image's non-root node user by default (UID 1000; the compose files run the socket and host kinds as root)",
-    (environment) => {
-      const users = shippedLines(environment).lines.filter((line) => {
-        return /^USER /.test(line);
-      });
-      expect(users[users.length - 1]).toBe("USER node");
-    },
-  );
-
-  test("production starts the compiled agent under tini, not ts-node", () => {
-    const { lines } = shippedLines("production");
-    const commands = lines.filter((line) => {
-      return /^CMD /.test(line);
-    });
-    expect(commands[commands.length - 1]).toMatch(
-      /^CMD \[ ?"node", "build\/dist\/Index\.js" ?\]$/,
-    );
-    expect(lines).toContain('ENTRYPOINT ["/sbin/tini", "--"]');
-    expect(lines).toContain("RUN npm run compile");
   });
 });
 
@@ -2000,408 +1051,74 @@ function configsRunOnlyInPlaywrightImage(scripts) {
   );
 }
 
-describe("App", () => {
-  const lines = stagesOf("packages/App/Dockerfile.tpl", "production").flatMap(
-    (stage) => {
-      return stage.instructions;
-    },
-  );
-
-  test("drops aedes' examples in the same layer that installs them", () => {
-    const appInstall = lines.filter((line) => {
-      return (
-        /\bnpm ci\b/.test(line) && /node_modules\/aedes\/examples/.test(line)
-      );
-    });
-    expect(appInstall).toEqual([
-      "RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline && rm -rf node_modules/aedes/examples",
-    ]);
+describe("App (rust/Dockerfile.app)", () => {
+  const stages = parseStages(read("rust/Dockerfile.app")).map((stage) => {
+    return { ...stage, instructions: instructions(stage.body) };
   });
+  const byName = (name) => {
+    return stages.find((stage) => {
+      return stage.name === name;
+    });
+  };
+  const frontends = byName("frontends");
+  const runtime = byName("runtime");
 
-  test("the prune still has something to remove: the App depends on aedes", () => {
-    // If aedes ever leaves the App, drop the rm too.
+  test("App no longer depends on aedes (replaced by pure-Rust MQTT broker)", () => {
     expect(
       readJson("packages/App/package.json").dependencies.aedes,
-    ).toBeDefined();
-    expect(
-      readJson("packages/App/package-lock.json").packages["node_modules/aedes"],
-    ).toBeDefined();
+    ).toBeUndefined();
+    expect(read("rust/Dockerfile.app")).not.toContain("aedes");
   });
 
-  /*
-   * Each edition's image used to be its build stage: the six frontends' own
-   * installs (500 MB, there only to bundle them), every package Common lists
-   * (810 MB, of which the App reaches a part), Common's and the App's tests,
-   * the type-check's output and the build toolchain's layers. Now both
-   * start from a runtime stage that installs nothing and copy /usr/src out of
-   * a pruned build (PruneUnreachablePackages.test.js covers the prune and the
-   * App's walk; EnterpriseEditionBuild.test.js the stage graph).
-   */
-  describe("ships only what the App runs", () => {
-    const stages = stagesOf("packages/App/Dockerfile.tpl", "production");
-    const byName = (name) => {
-      return stages.find((stage) => {
-        return stage.name === name;
-      });
-    };
-    const runtime = byName("runtime");
-    const PRUNE_COPY =
-      "COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js";
-    const CALENDAR =
-      "/usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar";
-    // Data Security's names-and-addresses model, whose worker thread alone requires ONNX Runtime.
-    const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
-    // The compatible endpoints' translation threads (#12278), which the App's pool starts.
-    const COMPATIBLE = "/usr/src/app/FeatureSet/Telemetry/Utils/Compatible";
-    // The thread a dSYM upload is read in, off the event loop (#12289).
-    const DSYM = "/usr/src/app/FeatureSet/Telemetry/Utils/Dsym";
-    // The worker thread the OpenAPI spec is built in, off the event loop (#12168).
-    const UTILS = "/usr/src/Common/Server/Utils";
-    /*
-     * Each frontend keeps only what the App serves of it once it is built,
-     * its bundle (public/) and its page (views/), and the browser recorder its
-     * bundle and the Manifest the App reads it through (#12137).
-     */
-    const FRONTENDS_REMOVAL = `for frontend in ${WEB_FRONTENDS.join(" ")}; do find /usr/src/app/FeatureSet/$frontend -mindepth 1 -maxdepth 1 ! -name public ! -name views -exec rm -rf {} +; done`;
-    const BROWSER_RECORDER_REMOVAL =
-      "find /usr/src/app/FeatureSet/BrowserRecorder -mindepth 1 -maxdepth 1 ! -name public ! -name 'Manifest.*' -exec rm -rf {} +";
-    const pruneLine = (extraEntries) => {
-      return [
-        "RUN node /tmp/PruneUnreachablePackages.js",
-        "--entry /usr/src/app/Index.ts",
-        "--entry /usr/src/app/Migrate.ts",
-        "--entry /usr/src/app/RotateEncryptionSecret.ts",
-        "--entry /usr/src/app/AdoptEncryptionSecret.ts",
-        `--entry ${CALENDAR}/ExternalCalendarExpansionWorker.cjs`,
-        `--entry ${MODEL}/NameAddressModelWorker.cjs`,
-        `--entry ${COMPATIBLE}/CompatibleTranslationWorker.cjs`,
-        `--entry ${DSYM}/DsymUploadWorker.cjs`,
-        `--entry ${UTILS}/OpenAPISpecWorker.cjs`,
-        "--entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
-        ...extraEntries.map((entry) => {
-          return `--entry ${entry}`;
-        }),
-        "--entry-loader /usr/src/app/Utils/EnterpriseLoader.ts",
-        `--entry-loader ${CALENDAR}/ExternalCalendarExpansion.ts`,
-        `--entry-loader ${MODEL}/NameAddressModelThread.ts`,
-        `--entry-loader ${COMPATIBLE}/CompatibleTranslationPool.ts`,
-        `--entry-loader ${DSYM}/DsymUploadThread.ts`,
-        `--entry-loader ${UTILS}/OpenAPISpecThread.ts`,
-        "--package /usr/src/Common",
-        "&& npm prune --omit=dev --offline --no-audit --no-fund",
-        "&& node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\"",
-        "&& rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests /usr/src/app/FeatureSet/BrowserRecorder/Tests /usr/src/app/FeatureSet/MCP/Tests /usr/src/app/FeatureSet/MobileRecorder /usr/src/app/FeatureSet/*/node_modules",
-        `&& ${FRONTENDS_REMOVAL}`,
-        `&& ${BROWSER_RECORDER_REMOVAL}`,
-      ].join(" ");
-    };
+  test("the frontends stage updates npm via UpdateNpmCli.js and removes its build toolchain", () => {
+    expect(frontends.instructions).toContain(UPDATE_COPY);
+    expect(frontends.instructions).toContain(UPDATE_RUN);
+    expect(frontends.instructions).toContain("RUN apk del .gyp");
+  });
 
-    test("the runtime stage starts from the same Node.js image as the build, updates npm, and installs neither a package nor a compiler", () => {
-      expect(runtime).toBeDefined();
-      expect(runtime.from).toBe(byName("base").from);
-      expect(runtime.instructions).toContain(UPDATE_RUN);
-      expect(
-        runtime.instructions.filter((line) => {
-          return NPM_INSTALLS.test(line);
-        }),
-      ).toEqual([]);
-      expect(
-        runtime.instructions.flatMap(installedPackagesIn).filter((name) => {
-          return COMPILERS.includes(name) || name === "python3";
-        }),
-      ).toEqual([]);
-      // The tools the build stage's image had, for what runs in the container.
-      expect(runtime.instructions.flatMap(installedPackagesIn)).toEqual(
-        expect.arrayContaining(["bash", "curl"]),
-      );
-      expect(runtime.instructions).toContain("ENV PRODUCTION=true");
-      expect(runtime.instructions).toContain("WORKDIR /usr/src/app");
-    });
-
-    const precompileLine = (extraRoots) => {
-      return [
-        "RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common",
-        ...extraRoots.map((root) => {
-          return `--root ${root}`;
-        }),
-      ].join(" ");
-    };
-    /*
-     * The whole OpenAPI spec, built once from the JavaScript just compiled,
-     * so no API pod builds it at its start (#12497).
-     */
-    const PREBUILD_SPEC =
-      "RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js";
-    /*
-     * The schema migrations' names, written once from the same JavaScript,
-     * so a process that never applies them waits on their names instead of
-     * loading over 1,300 migrations (#12145).
-     */
-    const PREBUILD_MIGRATION_NAMES =
-      "RUN node /usr/src/Common/Server/Infrastructure/Postgres/SchemaMigrationNamesPrebuild.js";
-    /*
-     * A pruned stage's prune, found by what it runs rather than where it
-     * stands: a step added before it moves it, and #12497's did.
-     */
-    const pruneOf = (stageName) => {
-      const prunes = byName(stageName).instructions.filter((line) => {
-        return line.startsWith("RUN node /tmp/PruneUnreachablePackages.js ");
-      });
-      expect(prunes).toHaveLength(1);
-      return prunes[0];
-    };
-
-    test.each([
-      ["community", "community-build", [], []],
-      [
-        "enterprise",
-        "enterprise-build",
-        ["/usr/src/ee/Server/Index.ts"],
-        ["/usr/src/ee"],
-      ],
-    ])(
-      "the %s image copies only /usr/src out of a build compiled and pruned from %s",
-      (edition, build, extraEntries, extraRoots) => {
-        const image = byName(edition);
-        const pruned = byName(`${edition}-pruned`);
-
-        expect(image.from).toBe("runtime");
-        expect(pruned.from).toBe(build);
-        expect(
-          image.instructions.filter((line) => {
-            return /^COPY\b/.test(line) || NPM_INSTALLS.test(line);
-          }),
-        ).toEqual([`COPY --from=${edition}-pruned /usr/src /usr/src`]);
-        expect(pruned.instructions).toEqual([
-          precompileLine(extraRoots),
-          PREBUILD_SPEC,
-          PREBUILD_MIGRATION_NAMES,
-          PRUNE_COPY,
-          pruneLine(extraEntries),
-        ]);
-      },
-    );
-
-    test("every file the prune walks or lets load is where the build stage copies it", () => {
-      const inImage = [
-        ["/usr/src/app/", "packages/App/"],
-        ["/usr/src/Common/", "packages/Common/"],
-        ["/usr/src/ee/", "ee/"],
-      ];
-      const files = [
-        ...pruneOf("enterprise-pruned").matchAll(
-          /--(?:entry|entry-loader) (\S+)/g,
-        ),
-      ].map((match) => {
-        return match[1];
-      });
-
-      // Adopting ENCRYPTION_SECRET's command is one of them (#13026).
-      expect(files).toHaveLength(17);
-      for (const file of files) {
-        const [prefix, repository] = inImage.find(([candidate]) => {
-          return file.startsWith(candidate);
-        });
-        expect({
-          file,
-          exists: fs.existsSync(
-            path.join(REPO_ROOT, repository, file.slice(prefix.length)),
-          ),
-        }).toEqual({ file, exists: true });
-      }
-    });
-
-    test("the App's start command and its migrate command run the JavaScript of the two entries the prune starts from", () => {
-      const appPackage = readJson("packages/App/package.json");
-      expect(appPackage.scripts.start).toMatch(
-        /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
-      );
-      // npm run migrate, this image's migrate command.
-      expect(appPackage.scripts.migrate).toMatch(
-        /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Migrate\.js$/,
-      );
-      // The image runs JavaScript: ts-node is a development package, and
-      // goes with the prune.
-      expect(appPackage.dependencies["ts-node"]).toBeUndefined();
-      expect(appPackage.devDependencies["ts-node"]).toBeDefined();
-    });
-
-    test("the build's other files under /usr/src stay: the licence files, the agents, the mermaid build and the features whose tests go", () => {
-      const removed = pruneOf("community-pruned")
-        .split("rm -rf ")[1]
-        .split(" && ")[0]
-        .split(" ");
-      expect(removed).toEqual([
-        "/tmp/PruneUnreachablePackages.js",
-        "/usr/src/Common/Tests",
-        "/usr/src/app/build",
-        "/usr/src/app/Tests",
-        "/usr/src/app/FeatureSet/BrowserRecorder/Tests",
-        "/usr/src/app/FeatureSet/MCP/Tests",
-        "/usr/src/app/FeatureSet/MobileRecorder",
-        "/usr/src/app/FeatureSet/*/node_modules",
-      ]);
-      for (const kept of [
-        "/usr/src/LICENSE",
-        "/usr/src/agents",
-        "/usr/src/Common/build",
-        "/usr/src/app/FeatureSet/Dashboard/public",
-        "/usr/src/app/FeatureSet/BrowserRecorder",
-        "/usr/src/app/FeatureSet/MCP",
-      ]) {
-        expect(
-          removed.some((removedPath) => {
-            return kept === removedPath || kept.startsWith(`${removedPath}/`);
-          }),
-        ).toBe(false);
-      }
-    });
-
-    /*
-     * The frontends were shipped whole: every image carried their sources,
-     * translations and build configuration, 292 MiB that only the bundler
-     * read - the Dashboard's src/ alone 273 MiB, its locales most of that.
-     * Now each frontend keeps what the App serves of it (#12137).
-     */
-    describe("each frontend keeps only what the App serves of it", () => {
-      const FEATURE_SET = "packages/App/FeatureSet";
-
-      test.each(["community-pruned", "enterprise-pruned"])(
-        "%s removes each web frontend's all but its bundle and page, the browser recorder's all but its bundle and Manifest, and the React Native recorder",
-        (stageName) => {
-          const prune = pruneOf(stageName);
-
-          expect(prune).toContain(` && ${FRONTENDS_REMOVAL}`);
-          expect(prune).toContain(` && ${BROWSER_RECORDER_REMOVAL}`);
-          expect(prune.split("rm -rf ")[1].split(" ")).toContain(
-            "/usr/src/app/FeatureSet/MobileRecorder",
-          );
-          // After the prune: nothing reads a frontend's sources after that.
-          expect(prune.indexOf(FRONTENDS_REMOVAL)).toBeGreaterThan(
-            prune.indexOf("npm prune"),
-          );
-        },
-      );
-
-      test("the web frontends whose sources go are the ones the build bundles", () => {
-        const check = byName("community-build").instructions.find((line) => {
-          return line.startsWith(
-            "RUN node /usr/src/Common/UI/esbuild-precompress.js --check",
-          );
-        });
-
-        expect(check).toBeDefined();
-        expect(
-          [...check.matchAll(/FeatureSet\/(\w+)\/public\/dist/g)].map(
-            (match) => {
-              return match[1];
-            },
-          ),
-        ).toEqual(WEB_FRONTENDS);
-        // And every frontend folder with a page is one of them.
-        expect(
-          fs
-            .readdirSync(path.join(REPO_ROOT, FEATURE_SET))
-            .filter((name) => {
-              return fs.existsSync(
-                path.join(REPO_ROOT, FEATURE_SET, name, "views", "index.ejs"),
-              );
-            })
-            .sort(),
-        ).toEqual([...WEB_FRONTENDS].sort());
-      });
-
-      test("every file the App serves of a web frontend is in its bundle or its page", () => {
-        const frontendIndex = read(`${FEATURE_SET}/Frontend/Index.ts`);
-        const served = [
-          ...frontendIndex.matchAll(
-            /"\/usr\/src\/app\/FeatureSet\/(\w+)\/([^"]*)"/g,
-          ),
-        ].map((match) => {
-          return { frontend: match[1], path: match[2] };
-        });
-
-        expect(
-          [
-            ...new Set(
-              served.map((file) => {
-                return file.frontend;
-              }),
-            ),
-          ].sort(),
-        ).toEqual([...WEB_FRONTENDS].sort());
-        for (const file of served) {
-          expect({
-            ...file,
-            kept:
-              file.path === "public" ||
-              file.path.startsWith("public/") ||
-              file.path.startsWith("views/"),
-          }).toEqual({ ...file, kept: true });
-        }
-      });
-
-      test("the server imports nothing from a frontend's folder but the browser recorder's Manifest, which reads the bundle it keeps", () => {
-        const frontends = [
-          ...WEB_FRONTENDS,
-          "BrowserRecorder",
-          "MobileRecorder",
-        ];
-        const roots = [
-          path.join(REPO_ROOT, "packages", "App"),
-          path.join(REPO_ROOT, "packages", "Common", "Server"),
-        ];
-        const skipped = new Set(["node_modules", "build", "Tests"]);
-        const IMPORTED =
-          /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm;
-        const reached = new Set();
-        const files = [];
-        const walk = (directory) => {
-          for (const entry of fs.readdirSync(directory, {
-            withFileTypes: true,
-          })) {
-            const full = path.join(directory, entry.name);
-            if (entry.isDirectory()) {
-              const inFrontend =
-                path.dirname(full) === path.join(REPO_ROOT, FEATURE_SET) &&
-                frontends.includes(entry.name);
-              if (!skipped.has(entry.name) && !inFrontend) {
-                walk(full);
-              }
-            } else if (/\.(ts|js|cjs)$/.test(entry.name)) {
-              files.push(full);
-            }
-          }
-        };
-        roots.forEach(walk);
-
-        for (const file of files) {
-          for (const match of fs
-            .readFileSync(file, "utf8")
-            .matchAll(IMPORTED)) {
-            if (!match[1].startsWith(".")) {
-              continue;
-            }
-            const target = path
-              .relative(
-                path.join(REPO_ROOT, FEATURE_SET),
-                path.resolve(path.dirname(file), match[1]),
-              )
-              .split(path.sep);
-            if (frontends.includes(target[0])) {
-              reached.add(target.join("/"));
-            }
-          }
-        }
-
-        // Read in enough files that a broken walk could not pass.
-        expect(files.length).toBeGreaterThan(1000);
-        expect([...reached].sort()).toEqual(["BrowserRecorder/Manifest"]);
-        expect(read(`${FEATURE_SET}/BrowserRecorder/Manifest.ts`)).toContain(
-          'nodePath.join(__dirname, "public", "dist")',
+  test("the distroless runtime ships neither Node.js, npm, compilers, nor frontend sources", () => {
+    expect(runtime.from).toBe("${distroless_image}");
+    expect(
+      runtime.instructions.filter((line) => {
+        return NPM_INSTALLS.test(line);
+      }),
+    ).toEqual([]);
+    expect(
+      runtime.instructions.filter((line) => {
+        return (
+          /^COPY\b/.test(line) &&
+          /FeatureSet\/[^/]+\/src\b|node_modules|Tests/.test(line)
         );
-      });
+      }),
+    ).toEqual([]);
+
+    const check = frontends.instructions.find((line) => {
+      return line.startsWith(
+        "RUN node /usr/src/Common/UI/esbuild-precompress.js --check",
+      );
     });
+    expect(check).toBeDefined();
+    expect(
+      [...check.matchAll(/FeatureSet\/(\w+)\/public\/dist/g)].map((match) => {
+        return match[1];
+      }),
+    ).toEqual(WEB_FRONTENDS);
+    expect(
+      fs
+        .readdirSync(path.join(REPO_ROOT, "packages/App/FeatureSet"))
+        .filter((name) => {
+          return fs.existsSync(
+            path.join(
+              REPO_ROOT,
+              "packages/App/FeatureSet",
+              name,
+              "views",
+              "index.ejs",
+            ),
+          );
+        })
+        .sort(),
+    ).toEqual([...WEB_FRONTENDS].sort());
   });
 });
 
@@ -2679,8 +1396,8 @@ describe("Home", () => {
         "COPY --from=build --chown=1000:1000 /usr/src/app/Static /usr/src/app/Static",
         "COPY --from=build --chown=1000:1000 /usr/src/app/build/tailwind /usr/src/app/build/tailwind",
         "COPY --from=build --chown=1000:1000 /usr/src/app/Scripts/Install.sh /usr/src/app/Scripts/Install.sh",
-        "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Vendor /usr/src/Common/Server/Static/Vendor",
-        "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Brand /usr/src/Common/Server/Static/Brand",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Vendor /usr/src/Common/Static/Vendor",
+        "COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Brand /usr/src/Common/Static/Brand",
         "COPY --from=build --chown=1000:1000 /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser",
         "COPY --from=build --chown=1000:1000 /usr/src/compose.quickstart.yml /usr/src/compose.quickstart.yml",
         "COPY --from=build --chown=1000:1000 /usr/src/compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json",
@@ -2925,7 +1642,6 @@ describe("the images that ship carry no tests", () => {
   // Deeper in the App than its own, so removing that one leaves them.
   const APP_FEATURE_TESTS = [
     "/usr/src/app/FeatureSet/BrowserRecorder/Tests",
-    "/usr/src/app/FeatureSet/MCP/Tests",
     "/usr/src/app/FeatureSet/MobileRecorder/Tests",
   ];
 
@@ -2957,33 +1673,15 @@ describe("the images that ship carry no tests", () => {
     }
   });
 
-  test.each([
-    ["packages/Runner/Dockerfile.tpl", "build", [COMMON_TESTS, OWN_TESTS]],
-    [
-      "packages/App/Dockerfile.tpl",
-      "community-pruned",
-      [COMMON_TESTS, OWN_TESTS, ...APP_FEATURE_TESTS],
-    ],
-    [
-      "packages/App/Dockerfile.tpl",
-      "enterprise-pruned",
-      [COMMON_TESTS, OWN_TESTS, ...APP_FEATURE_TESTS],
-    ],
-  ])(
-    "%s's %s stage brings tests in, and has removed them all when the image copies out of it",
-    (template, stageName, broughtIn) => {
-      const stages = stagesOf(template, "production");
-      const { end, layers } = followTestFolders(
-        stages,
-        stages.find((stage) => {
-          return stage.name === stageName;
-        }),
-      );
-
-      expect(sorted(layers)).toEqual(expect.arrayContaining(broughtIn));
-      expect(sorted(end)).toEqual([]);
-    },
-  );
+  test("rust/Dockerfile.app ships no Tests folder in either edition", () => {
+    const stages = parseStages(read("rust/Dockerfile.app")).map((stage) => {
+      return { ...stage, instructions: instructions(stage.body) };
+    });
+    for (const target of ["community", "enterprise"]) {
+      const stage = stages.find((candidate) => candidate.name === target);
+      expect(sorted(followTestFolders(stages, stage).layers)).toEqual([]);
+    }
+  });
 
   /*
    * The E2E image is the exception that keeps this per image. If its fixtures
@@ -3026,12 +1724,7 @@ describe("the images that ship carry no tests", () => {
 
     expect(using).toEqual(
       expect.arrayContaining([
-        "agents/KubernetesAIAgent/Dockerfile.tpl",
-        "agents/KubernetesCostAgent/Dockerfile.tpl",
-        "agents/KubernetesLogTailer/Dockerfile.tpl",
-        "agents/ResourceAIAgent/Dockerfile.tpl",
         "packages/Home/Dockerfile.tpl",
-        "packages/Probe/Dockerfile.tpl",
         "packages/TestServer/Dockerfile.tpl",
       ]),
     );
@@ -3112,11 +1805,6 @@ describe("the images that ship carry no tests", () => {
         `FROM x AS build\nCOPY ./packages/App /usr/src/app\nRUN rm -rf ${OWN_TESTS}\nFROM x\nCOPY --from=build /usr/src /usr/src\n`,
         APP_FEATURE_TESTS,
       ],
-      [
-        "an agent's copy, with other flags and no --exclude",
-        "FROM x\nCOPY --chown=node:node ./agents/KubernetesAIAgent /usr/src/app\n",
-        [OWN_TESTS],
-      ],
     ])("counts %s", (_name, dockerfile, expected) => {
       expect(layersOf(dockerfile)).toEqual(expected);
     });
@@ -3181,9 +1869,9 @@ function hasBuildx() {
 }
 
 (hasBuildx() ? describe : describe.skip)(
-  "the Probe's copies, built with BuildKit",
+  "Home's copies, built with BuildKit",
   () => {
-    const TEMPLATE = "packages/Probe/Dockerfile.tpl";
+    const TEMPLATE = "packages/Home/Dockerfile.tpl";
     const FIXTURE = "Tests/Utils/Markdown/InlineImageDataUri.test.ts";
     let work = "";
     let output = "";
@@ -3253,9 +1941,6 @@ function hasBuildx() {
       expect(
         fs.existsSync(path.join(REPO_ROOT, "packages/Common", FIXTURE)),
       ).toBe(true);
-      expect(fs.existsSync(path.join(REPO_ROOT, "packages/Probe/Tests"))).toBe(
-        true,
-      );
       expect(
         foldersNamed(path.join(output, "usr/src"), TEST_FOLDER_NAME),
       ).toEqual([]);
@@ -3287,7 +1972,6 @@ function hasBuildx() {
       for (const kept of [
         "usr/src/Common/package.json",
         "usr/src/Common/Utils/Markdown/InlineImageDataUri.ts",
-        "usr/src/app/Index.ts",
         "usr/src/app/package.json",
       ]) {
         expect({ kept, there: fs.existsSync(path.join(output, kept)) }).toEqual(

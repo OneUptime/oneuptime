@@ -1,13 +1,10 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity, Index } from "typeorm";
 
 @TableAccessControl({
   create: [],
@@ -21,9 +18,6 @@ import { Column, Entity, Index } from "typeorm";
   pluralName: "Acme Certificate",
   icon: IconProp.Lock,
   tableDescription: "Lets Encrypt Certificates",
-})
-@Entity({
-  name: "AcmeCertificate",
 })
 export default class AcmeCertificate extends BaseModel {
   /*
@@ -44,19 +38,12 @@ export default class AcmeCertificate extends BaseModel {
     );
   }
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [],
     update: [],
   })
   @TableColumn({ type: TableColumnType.LongText })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public domain?: string = undefined;
 
   @ColumnAccessControl({
@@ -65,11 +52,6 @@ export default class AcmeCertificate extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.VeryLongText })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: false,
-    unique: false,
-  })
   public certificate?: string = undefined;
 
   /*
@@ -96,11 +78,6 @@ export default class AcmeCertificate extends BaseModel {
     encrypted: true,
     type: TableColumnType.VeryLongText,
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: false,
-    unique: false,
-  })
   public certificateKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -109,11 +86,6 @@ export default class AcmeCertificate extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-    unique: false,
-  })
   public issuedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -122,10 +94,5 @@ export default class AcmeCertificate extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Date })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-    unique: false,
-  })
   public expiresAt?: Date = undefined;
 }

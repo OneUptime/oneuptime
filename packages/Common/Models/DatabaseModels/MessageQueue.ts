@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -21,15 +19,6 @@ import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { translationKey } from "../../Types/Translator";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * Where a queue's evidence comes from: the messaging spans of instrumented
@@ -154,22 +143,12 @@ export function getMessageQueueDiscoverySourceLabel(source: unknown): string {
  * reason as IDX_message_queue_slug. The display name is deliberately NOT
  * unique: "orders" in Kafka and "orders" in RabbitMQ are two queues.
  */
-@Index("IDX_message_queue_identifier", ["projectId", "queueIdentifier"], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
-@Index(["projectId", "isArchived"])
-@Index(["projectId", "messagingSystem"])
 /*
  * Named for the same reason as IDX_database_server_slug: TypeORM's schema
  * builder matches database indexes to entity metadata by name and drops every
  * one it cannot find, so a partial unique index must be declared here, by
  * name, to survive the next generated migration.
  */
-@Index("IDX_message_queue_slug", ["slug"], {
-  unique: true,
-  where: '"deletedAt" IS NULL',
-})
 @TableMetadata({
   tableName: "MessageQueue",
   singularName: "Queue",
@@ -177,9 +156,6 @@ export function getMessageQueueDiscoverySourceLabel(source: unknown): string {
   icon: IconProp.QueueList,
   tableDescription:
     "Message queues, topics and subscriptions this project's applications publish to and consume from. Each queue is discovered from the OpenTelemetry messaging spans of instrumented applications and from broker metrics sent by an OpenTelemetry Collector, or added manually.",
-})
-@Entity({
-  name: "MessageQueue",
 })
 export default class MessageQueue extends BaseModel {
   @ColumnAccessControl({
@@ -210,18 +186,6 @@ export default class MessageQueue extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -251,11 +215,6 @@ export default class MessageQueue extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -294,7 +253,6 @@ export default class MessageQueue extends BaseModel {
       Permission.EditMessageQueue,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -303,11 +261,6 @@ export default class MessageQueue extends BaseModel {
     description:
       "Name of this queue. Discovered queues are named after their destination, e.g. orders.created. Not unique - two brokers may each have a queue of the same name. Rename freely.",
     example: "orders.created",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -332,11 +285,6 @@ export default class MessageQueue extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -376,11 +324,6 @@ export default class MessageQueue extends BaseModel {
     description: "Friendly description for this queue",
     example: "Order events from checkout to fulfilment",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   /*
@@ -411,7 +354,6 @@ export default class MessageQueue extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.LongText,
@@ -421,11 +363,6 @@ export default class MessageQueue extends BaseModel {
       "Stable identity of this queue within the project: the messaging system's identity family, the broker scope (the Azure Service Bus / Event Hubs namespace, empty for every other system) and the destination, canonicalized and joined with '|' (e.g. kafka||orders.created, servicebus|orders-prod|orders). An ActiveMQ queue keys as jms, like the JMS clients that use it, so both are one queue. Computed by the server for manually added queues.",
     example: "kafka||orders.created",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public queueIdentifier?: string = undefined;
 
@@ -466,11 +403,6 @@ export default class MessageQueue extends BaseModel {
     example: "kafka",
     serverOwned: ServerOwned.AfterCreate,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public messagingSystem?: string = undefined;
 
   @ColumnAccessControl({
@@ -502,11 +434,6 @@ export default class MessageQueue extends BaseModel {
     description:
       "The queue, topic or subscription name as applications and the broker name it (the OpenTelemetry messaging.destination.name value), normalized the way discovery normalizes it: an SQS queue URL or an SNS topic ARN becomes its name, a Pub/Sub resource path its id, a Pulsar short name its persistent://public/default/ topic, and each UUID {uuid}.",
     example: "orders.created",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public destinationName?: string = undefined;
 
@@ -540,11 +467,6 @@ export default class MessageQueue extends BaseModel {
       "The Azure Service Bus or Event Hubs namespace this queue lives in, lowercased (the first part of <namespace>.servicebus.windows.net). Part of the queue's identity, because two namespaces can each hold a queue of the same name. Empty for every other messaging system.",
     example: "orders-prod",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public brokerScope?: string = undefined;
 
   // Display only - never identity (a Kafka topic is reached at many brokers).
@@ -569,11 +491,6 @@ export default class MessageQueue extends BaseModel {
     description:
       "The broker address (host[:port]) last reported for this queue by its telemetry, with any credentials removed. Display only - it is not part of the queue's identity.",
     example: "kafka-1.internal:9092",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public brokerAddress?: string = undefined;
 
@@ -613,11 +530,6 @@ export default class MessageQueue extends BaseModel {
     example: "traces",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public discoverySource?: string = undefined;
 
   @ColumnAccessControl({
@@ -642,10 +554,6 @@ export default class MessageQueue extends BaseModel {
     title: "Last Seen At",
     description:
       "When this queue was last seen by any discovery source - application messaging spans or broker metrics.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -675,10 +583,6 @@ export default class MessageQueue extends BaseModel {
     description:
       "When the broker's own metrics for this queue (backlog, lag, dead letters, ...) were last received. Empty when they never were.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public brokerMetricsLastSeenAt?: Date = undefined;
 
   /*
@@ -706,10 +610,6 @@ export default class MessageQueue extends BaseModel {
     title: "Auto Archived At",
     description:
       "When this queue was archived automatically because no discovery source had seen it for a while. Empty when it was archived by a person or is not archived.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public autoArchivedAt?: Date = undefined;
 
@@ -740,10 +640,6 @@ export default class MessageQueue extends BaseModel {
     title: "Manually Restored At",
     description:
       "When a person last restored this queue from the archive. Automatic archiving leaves it alone until it is seen again or a grace period passes.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public manuallyRestoredAt?: Date = undefined;
 
@@ -776,10 +672,6 @@ export default class MessageQueue extends BaseModel {
     description:
       "Label and owner ids that label rules or owner rules attached automatically. Maintained by OneUptime.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public automaticAssignments?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -811,17 +703,6 @@ export default class MessageQueue extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -850,11 +731,6 @@ export default class MessageQueue extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -896,11 +772,6 @@ export default class MessageQueue extends BaseModel {
     defaultValue: false,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -922,10 +793,6 @@ export default class MessageQueue extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this queue archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -951,17 +818,6 @@ export default class MessageQueue extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -983,11 +839,6 @@ export default class MessageQueue extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -1026,23 +877,6 @@ export default class MessageQueue extends BaseModel {
     title: "Labels",
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "MessageQueueLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "messageQueueId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 }

@@ -3074,6 +3074,7 @@ dependencies = [
  "ou-config",
  "ou-db-ch",
  "ou-db-pg",
+ "ou-http-kit",
  "ou-jobs",
  "ou-schema-ir",
  "ou-wire",

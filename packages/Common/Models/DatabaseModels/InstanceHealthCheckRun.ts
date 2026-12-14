@@ -1,13 +1,11 @@
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import IconProp from "../../Types/Icon/IconProp";
-import { Column, Entity, Index } from "typeorm";
 
 /*
  * ONE CHECK OF ONEUPTIME HEALTH BY THE WORKERS (#12786).
@@ -39,9 +37,6 @@ import { Column, Entity, Index } from "typeorm";
     "Internal record of each check of OneUptime Health the Workers ran: when, and how many findings of each level it had.",
 })
 @TimeOrderedIds()
-@Entity({
-  name: "InstanceHealthCheckRun",
-})
 export default class InstanceHealthCheckRun extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -53,11 +48,6 @@ export default class InstanceHealthCheckRun extends BaseModel {
     type: TableColumnType.Date,
     title: "Checked At",
     description: "When the check ran.",
-  })
-  @Index()
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public checkedAt?: Date = undefined;
 
@@ -74,11 +64,6 @@ export default class InstanceHealthCheckRun extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public fixCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -93,11 +78,6 @@ export default class InstanceHealthCheckRun extends BaseModel {
     description: "How many findings of the check are warnings.",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 0,
   })
   public warnCount?: number = undefined;
 
@@ -114,11 +94,6 @@ export default class InstanceHealthCheckRun extends BaseModel {
       "Every check could run: no datastore went unanswered. A check that is not complete closes no period.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isComplete?: boolean = undefined;
 }

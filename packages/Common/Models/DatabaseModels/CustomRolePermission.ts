@@ -10,8 +10,6 @@ import PermissionScope from "../../Types/Database/AccessControl/PermissionScope"
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import TableEditionAccessControl from "../../Types/Database/AccessControl/TableEditionAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -22,15 +20,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * ONE PERMISSION OF A CUSTOM ROLE, in the shape of a team's own permission:
@@ -82,9 +71,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/custom-role-permission"))
-@Entity({
-  name: "CustomRolePermission",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -127,18 +113,6 @@ export default class CustomRolePermission extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "My Production Project",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -160,7 +134,6 @@ export default class CustomRolePermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -168,11 +141,6 @@ export default class CustomRolePermission extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "a3f9c8e2-d4b6-4a7c-9e5f-1a2b3c4d5e6f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -203,18 +171,6 @@ export default class CustomRolePermission extends BaseModel {
     description: "The custom role this permission is part of.",
     example: "Incident Responder",
   })
-  @ManyToOne(
-    () => {
-      return CustomRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "customRoleId" })
   public customRole?: CustomRole = undefined;
 
   @ColumnAccessControl({
@@ -236,18 +192,12 @@ export default class CustomRolePermission extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Custom Role ID",
     description: "ID of the custom role this permission is part of.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public customRoleId?: ObjectID = undefined;
 
@@ -282,11 +232,6 @@ export default class CustomRolePermission extends BaseModel {
       "A built-in role, such as IncidentMember, or a single permission, such as ReadProjectIncident. You can find the list of permissions in the Permission Reference. ProjectOwner cannot be part of a custom role.",
     example: "IncidentMember",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public permission?: Permission = undefined;
 
   @ColumnAccessControl({
@@ -320,23 +265,6 @@ export default class CustomRolePermission extends BaseModel {
     description:
       "With the scope Labels: the labels this permission is limited to. A resource carrying at least one of them is reached.",
     example: [{ name: "Production" }, { name: "Critical" }],
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "CustomRolePermissionLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "customRolePermissionId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 
@@ -373,12 +301,6 @@ export default class CustomRolePermission extends BaseModel {
     defaultValue: "All",
     example: "All",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: PermissionScope.All,
-  })
   public scope?: PermissionScope = undefined;
 
   @ColumnAccessControl({
@@ -409,17 +331,6 @@ export default class CustomRolePermission extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "admin@company.com",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -447,11 +358,6 @@ export default class CustomRolePermission extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c8f5e0a2-d4b7-4a8d-9e3f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

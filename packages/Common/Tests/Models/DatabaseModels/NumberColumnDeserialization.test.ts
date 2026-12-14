@@ -234,7 +234,7 @@ describe("BaseModel.fromJSON on number columns", () => {
     ) as GlobalConfig;
 
     expect(config.smtpPort).toBe(587 as unknown as Port);
-    expect(Port.getDatabaseTransformer().to(config.smtpPort)).toBe(587);
+    expect(Port.toDatabase(config.smtpPort as unknown as Port)).toBe(587);
   });
 });
 

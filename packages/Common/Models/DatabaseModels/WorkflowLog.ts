@@ -7,8 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,7 +20,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import WorkflowStatus from "../../Types/Workflow/WorkflowStatus";
 import { WorkflowRunAs } from "../../Types/Workflow/WorkflowRunAs";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("workflow")
@@ -57,9 +54,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @CrudApiEndpoint(new Route("/workflow-log"))
 @OwnedThrough("workflowId", Workflow)
 @TimeOrderedIds()
-@Entity({
-  name: "WorkflowLog",
-})
 @TableMetadata({
   tableName: "WorkflowLog",
   singularName: "Workflow Log",
@@ -67,15 +61,16 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Logs,
   tableDescription: "Logs of the workflows executed",
 })
-@Index(["workflowStatus", "createdAt"]) // Worker sweep for scheduled/timed-out runs
-@Index(["projectId", "createdAt"]) // Per-project workflow logs list, newest first (#11747)
+/*
+ * Worker sweep for scheduled/timed-out runs
+ * Per-project workflow logs list, newest first (#11747)
+ */
 /*
  * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
  * every project's rows written before its cutoff. A B-tree, not BRIN: once
  * purged pages are written again, a BRIN range keeps its oldest minimum and
  * the read visits it anyway (#12736).
  */
-@Index(["createdAt"])
 export default class WorkflowLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -98,18 +93,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -132,11 +115,6 @@ export default class WorkflowLog extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -161,18 +139,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Workflow",
     description: "Workflow this logs belong to",
   })
-  @ManyToOne(
-    () => {
-      return Workflow;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "workflowId" })
   public workflow?: Workflow = undefined;
 
   @ColumnAccessControl({
@@ -189,18 +155,12 @@ export default class WorkflowLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Workflow ID",
     description: "ID of Workflow this logs belong to",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public workflowId?: ObjectID = undefined;
 
@@ -224,10 +184,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Logs",
     description: "Logs",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public logs?: string = undefined;
 
   @ColumnAccessControl({
@@ -250,10 +206,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Workflow Status",
     description: "Status of this workflow",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-  })
   public workflowStatus?: WorkflowStatus = undefined;
 
   @ColumnAccessControl({
@@ -275,11 +227,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Started At",
     description: "When did this workflow start",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public startedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -300,11 +247,6 @@ export default class WorkflowLog extends BaseModel {
     type: TableColumnType.Date,
     title: "Completed At",
     description: "When did this workflow complete",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
   })
   public completedAt?: Date = undefined;
 
@@ -328,11 +270,6 @@ export default class WorkflowLog extends BaseModel {
     description:
       "When this workflow run is scheduled to resume after a Sleep step (only set while the run is Waiting).",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public resumeAt?: Date = undefined;
 
   /*
@@ -352,10 +289,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Resume Data",
     description:
       "Internal serialized execution state used to resume a workflow run after a Sleep step.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public resumeData?: JSONObject = undefined;
 
@@ -391,10 +324,6 @@ export default class WorkflowLog extends BaseModel {
     description:
       "Structured per-step record of this run: arguments, return values, the port taken and timing.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public stepTrace?: JSONObject = undefined;
 
   /*
@@ -429,11 +358,6 @@ export default class WorkflowLog extends BaseModel {
       "True for a run a person started by hand from the Builder while the workflow was turned off. Its steps ran for real; the workflow's trigger stayed paused.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isTestRun?: boolean = undefined;
 
   /*
@@ -458,10 +382,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Trigger Values",
     description:
       "Internal copy of what the run's trigger started with, used to run it again. Encrypted at rest and never returned by the API.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public triggerValues?: string = undefined;
 
@@ -491,11 +411,6 @@ export default class WorkflowLog extends BaseModel {
     description:
       "True when OneUptime kept what this run started with, so a person can run the workflow again with the same values.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public canRunAgain?: boolean = undefined;
 
@@ -527,17 +442,6 @@ export default class WorkflowLog extends BaseModel {
     description:
       "The person who started this run by hand from the Builder, with Run Workflow or Run just this step. Empty for a run its trigger or another workflow started.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "startedByUserId" })
   public startedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -559,11 +463,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Started by User ID",
     description:
       "ID of the person who started this run by hand from the Builder. Empty for a run its trigger or another workflow started.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public startedByUserId?: ObjectID = undefined;
 
@@ -598,11 +497,6 @@ export default class WorkflowLog extends BaseModel {
       "What the run's steps could do in the project: Default, ProjectOwner or CustomRole (runAsCustomRoleName names the role). Set by OneUptime as the run starts.",
     example: WorkflowRunAs.Default,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public runAs?: WorkflowRunAs = undefined;
 
   /*
@@ -631,11 +525,6 @@ export default class WorkflowLog extends BaseModel {
     description:
       "The name of the custom role the run's steps acted as, as it was when the run started. Empty unless the run ran as a custom role.",
     example: "Team Provisioner",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public runAsCustomRoleName?: string = undefined;
 
@@ -666,17 +555,6 @@ export default class WorkflowLog extends BaseModel {
     description:
       "The person whose permissions the run ran with, when it ran as more than Default.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "runAsGivenByUserId" })
   public runAsGivenByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -698,11 +576,6 @@ export default class WorkflowLog extends BaseModel {
     title: "Ran As Given by User ID",
     description:
       "ID of the person whose permissions the run ran with, when it ran as more than Default.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public runAsGivenByUserId?: ObjectID = undefined;
 
@@ -735,11 +608,6 @@ export default class WorkflowLog extends BaseModel {
     description:
       "ID of the project API key whose permissions the run ran with, when it ran as more than Default and a key gave them.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public runAsGivenByApiKeyId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -764,11 +632,6 @@ export default class WorkflowLog extends BaseModel {
     description:
       "The name of the project API key whose permissions the run ran with, as it was when the run started. Empty unless a key gave them.",
     example: "Terraform",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public runAsGivenByApiKeyName?: string = undefined;
 }

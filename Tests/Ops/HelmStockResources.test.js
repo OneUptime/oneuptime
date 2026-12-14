@@ -49,9 +49,9 @@ const WORKLOADS = new Set([
  * sidecar, `oneuptime-ingress`: neither is a Node.js image.
  */
 const NODE_IMAGES = new Set(["app", "probe", "runner", "test-server"]);
-// Packages whose start script holds the rule (Nginx's has none since its
-// sidecar left Node.js).
-const NODE_PACKAGES = ["App", "Home", "Probe", "Runner", "TestServer"];
+// Node.js server packages whose start script still holds the cgroup heap rule
+// (App, Home, Probe, Runner, and Nginx sidecar are all native Rust binaries now).
+const NODE_PACKAGES = ["TestServer"];
 
 // What a stock install can turn on without a profile.
 const OPT_INS = {

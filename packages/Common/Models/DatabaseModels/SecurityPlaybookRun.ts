@@ -10,8 +10,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -27,7 +25,6 @@ import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import SecurityPlaybookRunStatus from "../../Types/SecurityPlaybook/SecurityPlaybookRunStatus";
 import SecurityPlaybookTrigger from "../../Types/SecurityPlaybook/SecurityPlaybookTrigger";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One run of a playbook on one case, and the record of it: the steps as they
@@ -107,9 +104,6 @@ const engineColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/security-playbook-run"))
 @OwnedThrough("securityCaseId", SecurityCase)
-@Entity({
-  name: "SecurityPlaybookRun",
-})
 @TableMetadata({
   tableName: "SecurityPlaybookRun",
   singularName: "Security Playbook Run",
@@ -123,8 +117,6 @@ const engineColumnAccess: {
     delete: false,
   },
 })
-@Index(["securityCaseId", "createdAt"])
-@Index(["status"])
 export default class SecurityPlaybookRun extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -138,18 +130,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     title: "Project",
     description: "Relation to the project this run belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -157,18 +137,12 @@ export default class SecurityPlaybookRun extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this run belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -184,18 +158,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     title: "Security Case",
     description: "The case the playbook runs on.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl({
@@ -211,11 +173,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     title: "Security Case ID",
     description: "ID of the case the playbook runs on.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public securityCaseId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -230,18 +187,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     title: "Security Playbook",
     description: "The playbook being run.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityPlaybook;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityPlaybookId" })
   public securityPlaybook?: SecurityPlaybook = undefined;
 
   @ColumnAccessControl({
@@ -249,7 +194,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -257,11 +201,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Security Playbook ID",
     description: "ID of the playbook being run.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityPlaybookId?: ObjectID = undefined;
 
@@ -274,11 +213,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     title: "Playbook Name",
     description:
       "The playbook's name when the run started, kept if the playbook is renamed or deleted.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public playbookName?: string = undefined;
 
@@ -293,11 +227,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     description:
       "What started the run: Case Opened, Detection Added, Manual for a person, or Automatic Response for an automatic response policy's block.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public trigger?: SecurityPlaybookTrigger = undefined;
 
   @ColumnAccessControl(engineColumnAccess)
@@ -309,17 +238,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     title: "Triggered By User",
     description: "The person who ran the playbook, for a run started by hand.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "triggeredByUserId" })
   public triggeredByUser?: User = undefined;
 
   @ColumnAccessControl(engineColumnAccess)
@@ -328,11 +246,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     computed: true,
     title: "Triggered By User ID",
     description: "ID of the person who ran the playbook.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public triggeredByUserId?: ObjectID = undefined;
 
@@ -352,18 +265,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     description:
       "The automatic response policy that started the run, for a block a policy made.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityAutomaticResponsePolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityAutomaticResponsePolicyId" })
   public securityAutomaticResponsePolicy?: SecurityAutomaticResponsePolicy =
     undefined;
 
@@ -375,11 +276,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Automatic Response Policy ID",
     description: "ID of the automatic response policy that started the run.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityAutomaticResponsePolicyId?: ObjectID = undefined;
 
@@ -400,12 +296,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     defaultValue: SecurityPlaybookRunStatus.Queued,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityPlaybookRunStatus.Queued,
-  })
   public status?: SecurityPlaybookRunStatus = undefined;
 
   @ColumnAccessControl(engineColumnAccess)
@@ -414,10 +304,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     computed: true,
     title: "Steps",
     description: "The playbook's steps as they were when the run started.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public steps?: JSONArray = undefined;
 
@@ -429,10 +315,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     description:
       "What each step did: its status, when it started and finished, what it reported, and who decided on its approval.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public stepResults?: JSONArray = undefined;
 
   @ColumnAccessControl(engineColumnAccess)
@@ -443,11 +325,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     description: "The step the run is on, counting from 0.",
     defaultValue: 0,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public currentStepIndex?: number = undefined;
 
@@ -461,11 +338,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public threatIntelMatched?: boolean = undefined;
 
   @ColumnAccessControl(engineColumnAccess)
@@ -476,10 +348,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     relationReaders: RelationReaders.ColumnReaders,
     title: "Started At",
     description: "When the run started its first step.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public startedAt?: Date = undefined;
 
@@ -492,10 +360,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     title: "Completed At",
     description: "When the run finished, failed or was cancelled.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public completedAt?: Date = undefined;
 
   @ColumnAccessControl(engineColumnAccess)
@@ -504,10 +368,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     computed: true,
     title: "Error Message",
     description: "Why the run failed, when it did.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public errorMessage?: string = undefined;
 
@@ -523,17 +383,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     title: "Created By User",
     description: "The person who started the run.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -545,11 +394,6 @@ export default class SecurityPlaybookRun extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who started the run.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

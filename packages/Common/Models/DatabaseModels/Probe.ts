@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import File from "./File";
 import Project from "./Project";
 import User from "./User";
@@ -10,8 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import RelationReaders from "../../Types/Database/RelationReaders";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -26,15 +23,6 @@ import { PacketCaptureCapability } from "../../Types/PacketCapture/PacketCapture
 import { SnmpTrapReceiverReport } from "../../Types/Probe/SnmpTrapReceiver";
 import Permission from "../../Types/Permission";
 import Version from "../../Types/Version";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import Label from "./Label";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -121,14 +109,6 @@ export enum ProbeConnectionStatus {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_PROBE_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "Probe",
-})
 @TableMetadata({
   tableName: "Probe",
   singularName: "Probe",
@@ -199,11 +179,6 @@ export default class Probe extends BaseModel {
     description:
       "The secret the probe connects with, its PROBE_KEY. Leave it out and OneUptime generates one.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    unique: true,
-  })
   public key?: string = undefined;
 
   @ColumnAccessControl({
@@ -233,11 +208,6 @@ export default class Probe extends BaseModel {
     example: "US East Coast Probe",
     description: "Any friendly name of this object",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -265,11 +235,6 @@ export default class Probe extends BaseModel {
     example: "Monitors services from the US East Coast region",
     description: "Friendly description that will help you remember",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -285,11 +250,6 @@ export default class Probe extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for your object",
     example: "us-east-coast-probe",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -317,12 +277,6 @@ export default class Probe extends BaseModel {
     type: TableColumnType.Version,
     description: "A version label for the probe. Leave it out and it is 1.0.0.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Version,
-    length: ColumnLength.Version,
-    transformer: Version.getDatabaseTransformer(),
-  })
   public probeVersion?: Version = undefined;
 
   /*
@@ -348,11 +302,6 @@ export default class Probe extends BaseModel {
     description:
       "The OneUptime release this probe last said it runs. Set by OneUptime from the probe's own requests. Empty until the probe connects, and for a probe older than 17.1.0, which does not say.",
     example: "17.1.0",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public reportedVersion?: string = undefined;
 
@@ -382,10 +331,6 @@ export default class Probe extends BaseModel {
       "The major release of OneUptime this probe's owners were last told the probe is behind. Set by OneUptime once a day; empty while the probe runs OneUptime's major release.",
     example: 18,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public majorVersionBehindNotifiedFor?: number = undefined;
 
   /*
@@ -412,11 +357,6 @@ export default class Probe extends BaseModel {
     description:
       "The IP address this probe last checked in from, as OneUptime saw it. Set by OneUptime from the probe's own requests; the blocklist never blocks it.",
     example: "203.0.113.7",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public egressIpAddress?: string = undefined;
 
@@ -448,10 +388,6 @@ export default class Probe extends BaseModel {
       "The IP addresses on this probe's own network interfaces, as the probe last listed them when it checked in, separated by commas. Set by OneUptime from the probe's own requests; Security Events knows the probe's own polls and checks by them, and the blocklist never blocks them.",
     example: "10.0.0.5, 2001:db8::5",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public interfaceIpAddresses?: string = undefined;
 
   @ColumnAccessControl({
@@ -474,10 +410,6 @@ export default class Probe extends BaseModel {
     canReadOnRelationQuery: true,
     description: "When the probe last checked in. Set by OneUptime.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastAlive?: Date = undefined;
 
@@ -507,22 +439,6 @@ export default class Probe extends BaseModel {
     title: "Icon",
     description: "Probe Icon",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the icon's file keeps the probe, without its
-       * icon (issue #9069).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "iconFileId" })
   public iconFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -551,11 +467,6 @@ export default class Probe extends BaseModel {
     canReadOnRelationQuery: true,
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public iconFileId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -575,19 +486,6 @@ export default class Probe extends BaseModel {
     required: false,
     modelType: Project,
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -610,11 +508,6 @@ export default class Probe extends BaseModel {
     description:
       "ID of the project the probe belongs to. A global probe belongs to none.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -630,17 +523,6 @@ export default class Probe extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Entity, modelType: User })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -662,11 +544,6 @@ export default class Probe extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "e5f6a7b8-c9d0-1234-ef12-345678901234",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -680,12 +557,6 @@ export default class Probe extends BaseModel {
     type: TableColumnType.Boolean,
     canReadOnRelationQuery: true,
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isGlobalProbe?: boolean = undefined;
 
@@ -715,12 +586,6 @@ export default class Probe extends BaseModel {
     description: "Auto Enable Probe on New Monitors",
     type: TableColumnType.Boolean,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public shouldAutoEnableProbeOnNewMonitors?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -737,11 +602,6 @@ export default class Probe extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(ProbeConnectionStatus),
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    unique: false,
   })
   public connectionStatus?: ProbeConnectionStatus = undefined;
 
@@ -768,10 +628,6 @@ export default class Probe extends BaseModel {
       "When this probe's monitors started waiting more than a minute past their check time. Set by OneUptime; empty while they are checked on time.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public checksLateSince?: Date = undefined;
 
   @ColumnAccessControl({
@@ -788,10 +644,6 @@ export default class Probe extends BaseModel {
     description:
       "When OneUptime last found one of this probe's monitors waiting more than a minute past its check time. Set by OneUptime.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public checksLastLateAt?: Date = undefined;
 
@@ -816,10 +668,6 @@ export default class Probe extends BaseModel {
       "When the longest-waiting of this probe's monitor checks was due, at the latest reading that found one waiting more than a minute past its check time: how far behind the probe is. Set by OneUptime.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public checksLastLateDueAt?: Date = undefined;
 
   /*
@@ -843,10 +691,6 @@ export default class Probe extends BaseModel {
       "When the network devices this probe polls started waiting more than a minute past their poll time. Set by OneUptime; empty while they are polled on time.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public devicePollsLateSince?: Date = undefined;
 
   @ColumnAccessControl({
@@ -863,10 +707,6 @@ export default class Probe extends BaseModel {
     description:
       "When OneUptime last found one of the network devices this probe polls waiting more than a minute past its poll time. Set by OneUptime.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public devicePollsLastLateAt?: Date = undefined;
 
@@ -885,10 +725,6 @@ export default class Probe extends BaseModel {
     description:
       "When the longest-waiting of the network device polls this probe does was due, at the latest reading that found one waiting more than a minute past its poll time: how far behind the probe is. Set by OneUptime.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public devicePollsLastLateDueAt?: Date = undefined;
 
@@ -916,10 +752,6 @@ export default class Probe extends BaseModel {
      * device (NetworkDevice.probe), held to the read list above.
      */
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public packetCaptureCapability?: PacketCaptureCapability = undefined;
 
@@ -956,10 +788,6 @@ export default class Probe extends BaseModel {
     canReadOnRelationQuery: true,
     relationReaders: RelationReaders.ColumnReaders,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public snmpTrapReceiver?: SnmpTrapReceiverReport = undefined;
 
   @ColumnAccessControl({
@@ -987,23 +815,6 @@ export default class Probe extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
-  })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "ProbeLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "probeId",
-      referencedColumnName: "_id",
-    },
   })
   public labels?: Array<Label> = undefined;
 }

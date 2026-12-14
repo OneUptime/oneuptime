@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -15,7 +13,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ------------------------------------------------------------------
@@ -73,12 +70,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Snapshot of an IoT device (sensor, gateway, etc.) as last reported by the IoT fleet. Populated by the telemetry ingest pipeline; not user-editable.",
 })
-@Index(["projectId", "iotFleetId", "kind", "externalId"], {
-  unique: true,
-})
-@Entity({
-  name: "IoTDevice",
-})
 export default class IoTDevice extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -92,18 +83,6 @@ export default class IoTDevice extends BaseModel {
     title: "Project",
     description: "Relation to Project this device belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -117,11 +96,6 @@ export default class IoTDevice extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this device belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -137,18 +111,6 @@ export default class IoTDevice extends BaseModel {
     title: "IoT Fleet",
     description: "Fleet this device lives in.",
   })
-  @ManyToOne(
-    () => {
-      return IoTFleet;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "iotFleetId" })
   public iotFleet?: IoTFleet = undefined;
 
   @ColumnAccessControl({
@@ -156,18 +118,12 @@ export default class IoTDevice extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "IoT Fleet ID",
     description: "ID of the IoT Fleet this device lives in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public iotFleetId?: ObjectID = undefined;
 
@@ -184,11 +140,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "IoT device class in singular PascalCase: Device, Sensor or Gateway.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: string = undefined;
 
   @ColumnAccessControl({
@@ -203,11 +154,6 @@ export default class IoTDevice extends BaseModel {
     title: "External ID",
     description:
       "The `device.id` datapoint label verbatim. Immutable and collision-free within a fleet; also the detail-route param.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public externalId?: string = undefined;
 
@@ -224,11 +170,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "Human-friendly name from the iot_device_info `name` label. Null until the matching info series is scraped.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -243,11 +184,6 @@ export default class IoTDevice extends BaseModel {
     title: "Device Type",
     description:
       "Device type from the `iot.device.type` attribute (e.g. thermostat, camera, meter). Null until reported.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public deviceType?: string = undefined;
 
@@ -264,11 +200,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "Firmware version from the `iot.device.firmware` attribute. Null until reported.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public firmwareVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -283,10 +214,6 @@ export default class IoTDevice extends BaseModel {
     title: "Is Up",
     description:
       "True when the latest iot_device_up value for this device is 1 (device online).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
   })
   public isUp?: boolean = undefined;
 
@@ -303,10 +230,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "Latest iot_uptime_seconds value for this device. Null until the first metric arrives.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public uptimeSeconds?: number = undefined;
 
   @ColumnAccessControl({
@@ -321,28 +244,6 @@ export default class IoTDevice extends BaseModel {
     title: "Latest CPU Percent",
     description:
       "Most recent CPU utilization percent (iot_cpu_usage_ratio * 100 — already a true ratio; no allocatable-denominator cache needed). Stored as decimal so sub-percent precision survives the round trip. Null until the first metric arrives.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestCpuPercent?: number = undefined;
 
@@ -359,25 +260,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "Most recent memory usage (iot_memory_usage_bytes). Stored as bigint so values past 2 GiB don't overflow.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestMemoryBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -392,25 +274,6 @@ export default class IoTDevice extends BaseModel {
     title: "Max Memory Bytes",
     description:
       "Total memory available to this device (iot_memory_size_bytes). The denominator for the memory usage bar.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public maxMemoryBytes?: number = undefined;
 
@@ -427,28 +290,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "Most recent memory usage as a percent of maxMemoryBytes. Stored as decimal — mirrors latestCpuPercent — so list views can sort/filter without dividing bigints client-side.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestMemoryPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -463,28 +304,6 @@ export default class IoTDevice extends BaseModel {
     title: "Latest Battery Percent",
     description:
       "Most recent battery level percent (iot_battery_percent). Stored as decimal so sub-percent precision survives the round trip. Null until the first metric arrives.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestBatteryPercent?: number = undefined;
 
@@ -501,28 +320,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "Most recent signal strength in dBm (iot_signal_strength_dbm). Stored as decimal so sub-unit precision survives the round trip. Null until the first metric arrives.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestSignalStrengthDbm?: number = undefined;
 
   @ColumnAccessControl({
@@ -537,28 +334,6 @@ export default class IoTDevice extends BaseModel {
     title: "Latest Temperature Celsius",
     description:
       "Most recent temperature reading in degrees Celsius (iot_temperature_celsius). Stored as decimal so sub-degree precision survives the round trip. Null until the first metric arrives.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestTemperatureCelsius?: number = undefined;
 
@@ -575,10 +350,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "Observed timestamp of the latest metric point. Acts as the monotonic guard for metric updates and the cutoff for staleness rendering.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public metricsUpdatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -593,10 +364,6 @@ export default class IoTDevice extends BaseModel {
     title: "Last Seen At",
     description:
       "Agent-observed timestamp of the most recent scrape containing this device. Also acts as the monotonic guard for upserts.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -613,17 +380,6 @@ export default class IoTDevice extends BaseModel {
     description:
       "Not user-facing; ingest writes as isRoot so this stays null in practice.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -635,11 +391,6 @@ export default class IoTDevice extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

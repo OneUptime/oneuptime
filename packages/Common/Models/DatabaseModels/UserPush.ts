@@ -6,8 +6,6 @@ import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessContro
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import OwnerOnlyColumn from "../../Types/Database/AccessControl/OwnerOnlyColumn";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import Permission from "../../Types/Permission";
 import PushDeviceType from "../../Types/PushNotification/PushDeviceType";
 import CriticalAlertSound from "../../Types/PushNotification/CriticalAlertSound";
 import { DEFAULT_CRITICAL_ALERT_VOLUME_PERCENT } from "../../Types/PushNotification/CriticalAlertVolume";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * `read` names Permission.CurrentUser and nothing else. That single entry is
@@ -71,9 +68,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [Permission.CurrentUser],
 })
 @CrudApiEndpoint(new Route("/user-push"))
-@Entity({
-  name: "UserPush",
-})
 @TableMetadata({
   tableName: "UserPush",
   singularName: "Device for Push Notifications",
@@ -95,18 +89,6 @@ class UserPush extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -114,18 +96,12 @@ class UserPush extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -150,11 +126,6 @@ class UserPush extends BaseModel {
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: false,
-  })
   public deviceToken?: string = undefined;
 
   @ColumnAccessControl({
@@ -170,12 +141,6 @@ class UserPush extends BaseModel {
     allowedValues: Object.values(PushDeviceType),
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: false,
-  })
   public deviceType?: PushDeviceType = undefined;
 
   @ColumnAccessControl({
@@ -189,12 +154,6 @@ class UserPush extends BaseModel {
     unique: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
   })
   public deviceName?: string = undefined;
 
@@ -210,18 +169,6 @@ class UserPush extends BaseModel {
     title: "User",
     description: "Relation to User who this device belongs to",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -234,12 +181,6 @@ class UserPush extends BaseModel {
     title: "User ID",
     description: "User ID who this device belongs to",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  @Index()
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -255,17 +196,6 @@ class UserPush extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -278,11 +208,6 @@ class UserPush extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -297,10 +222,6 @@ class UserPush extends BaseModel {
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isVerified?: boolean = undefined;
 
@@ -343,10 +264,6 @@ class UserPush extends BaseModel {
     type: TableColumnType.Boolean,
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isCriticalAlertEnabled?: boolean = undefined;
 
   /*
@@ -380,12 +297,6 @@ class UserPush extends BaseModel {
     defaultValue: CriticalAlertSound.Default,
     example: CriticalAlertSound.Klaxon,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: CriticalAlertSound.Default,
-  })
   public criticalAlertSound?: CriticalAlertSound = undefined;
 
   @ColumnAccessControl({
@@ -401,11 +312,6 @@ class UserPush extends BaseModel {
     type: TableColumnType.Number,
     defaultValue: DEFAULT_CRITICAL_ALERT_VOLUME_PERCENT,
     example: 75,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: DEFAULT_CRITICAL_ALERT_VOLUME_PERCENT,
   })
   public criticalAlertVolume?: number = undefined;
 }

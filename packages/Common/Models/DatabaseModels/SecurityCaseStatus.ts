@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import ColorField from "../../Types/Database/ColorField";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,7 +23,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * WHERE A SECURITY CASE STANDS.
@@ -153,10 +150,6 @@ const serverWrittenColumnAccess: {
   tableDescription:
     "The statuses a security case moves through (New, Investigating, Contained, Closed and your own). Add, rename, reorder or archive them.",
 })
-@Entity({
-  name: "SecurityCaseStatus",
-})
-@Index(["projectId", "order"])
 export default class SecurityCaseStatus extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -166,18 +159,6 @@ export default class SecurityCaseStatus extends BaseModel {
     title: "Project",
     description: "Relation to the project this status belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -189,11 +170,6 @@ export default class SecurityCaseStatus extends BaseModel {
     description: "ID of the project this status belongs to.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -204,11 +180,6 @@ export default class SecurityCaseStatus extends BaseModel {
     title: "Name",
     description: "What the status is called, like Investigating or Triage.",
     example: "Triage",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
@@ -222,11 +193,6 @@ export default class SecurityCaseStatus extends BaseModel {
     title: "Slug",
     description: "Friendly globally unique name for the status.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-  })
   public slug?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -236,11 +202,6 @@ export default class SecurityCaseStatus extends BaseModel {
     title: "Description",
     description: "What a case in this status is waiting for, in a sentence.",
     example: "Someone is checking whether the detection is real.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -254,13 +215,6 @@ export default class SecurityCaseStatus extends BaseModel {
     canReadOnRelationQuery: true,
     description: "The status's colour, in hex (#32a852 for example).",
   })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    unique: false,
-    nullable: false,
-    transformer: Color.getDatabaseTransformer(),
-  })
   public color?: Color = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -271,10 +225,6 @@ export default class SecurityCaseStatus extends BaseModel {
     title: "Is New Status",
     description:
       "Is it the status every new case starts in? A project has one, and it can't be deleted or archived.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isNewStatus?: boolean = undefined;
 
@@ -287,10 +237,6 @@ export default class SecurityCaseStatus extends BaseModel {
     description:
       "Is it the status a reopened case moves to? From it down, a case counts as taken on. A project has one, and it can't be deleted or archived.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isAcknowledgedStatus?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -301,10 +247,6 @@ export default class SecurityCaseStatus extends BaseModel {
     title: "Is Contained Status",
     description:
       "Is it the status the time to contain is measured to? From it down, a case counts as contained. A project has one.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isContainedStatus?: boolean = undefined;
 
@@ -317,10 +259,6 @@ export default class SecurityCaseStatus extends BaseModel {
     description:
       "Is it the status Close Case moves a case to? From it down, a case counts as closed and carries a verdict. A project has one.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isClosedStatus?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -332,9 +270,6 @@ export default class SecurityCaseStatus extends BaseModel {
     required: false,
     description:
       "Where this status sits in the project's list of security case statuses: 1 is the top. A case in a status at or below the acknowledged (contained, closed) status counts as acknowledged (contained, closed), so the new, acknowledged, contained and closed statuses have to stay in that order. A new status without a number goes just above the closed status. Setting a number places the status there and moves no other: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
-  })
-  @Column({
-    type: ColumnType.SmallNumber,
   })
   public order?: number = undefined;
 
@@ -356,11 +291,6 @@ export default class SecurityCaseStatus extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -376,10 +306,6 @@ export default class SecurityCaseStatus extends BaseModel {
     description:
       "When this status was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -390,17 +316,6 @@ export default class SecurityCaseStatus extends BaseModel {
     title: "Archived by User",
     description: "The person who archived this status.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -408,11 +323,6 @@ export default class SecurityCaseStatus extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Archived by User ID",
     description: "ID of the person who archived this status.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -424,17 +334,6 @@ export default class SecurityCaseStatus extends BaseModel {
     title: "Created by User",
     description: "The person who added this status.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -442,11 +341,6 @@ export default class SecurityCaseStatus extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created by User ID",
     description: "ID of the person who added this status.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

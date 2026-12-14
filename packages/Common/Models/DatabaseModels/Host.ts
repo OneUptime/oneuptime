@@ -16,8 +16,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -28,7 +26,6 @@ import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import { HostCollectorConfigStatus } from "../../Types/HostCollector/HostCollector";
 import HostCollectionErrorCode from "../../Types/HostCollection/HostCollectionErrorCode";
 import HostCollectionMethod from "../../Types/HostCollection/HostCollectionMethod";
@@ -45,15 +42,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { ResourceAiRemediationMode } from "../../Types/ResourceAiAgent/ResourceAiAccess";
 import TelemetryRetentionConfig from "../../Types/Telemetry/TelemetryRetentionConfig";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @AccessControlColumn("labels")
 @EnableDocumentation()
@@ -97,8 +85,6 @@ import {
 })
 @CrudApiEndpoint(new Route("/host"))
 @SlugifyColumn("name", "slug")
-@Index(["projectId", "isArchived"])
-@Index(["collectionProbeId", "nextCollectionAt"])
 /*
  * One host per host name in a project, however many ingest workers meet a
  * new one at once (issue #5214: a re-installed agent's first batches made
@@ -112,11 +98,6 @@ import {
  * nor tries to create it. A create that loses the race is refused by it, and
  * the service reads the row that won.
  */
-@Index(
-  "IDX_host_project_lower_host_identifier",
-  ["projectId", "hostIdentifier"],
-  UNSYNCHRONIZED_INDEX,
-)
 @TableMetadata({
   tableName: "Host",
   singularName: "Host",
@@ -124,9 +105,6 @@ import {
   icon: IconProp.Server,
   tableDescription:
     "Hosts that are being monitored in this project. Each host is auto-discovered when an OTel Collector reports the host.name resource attribute, or can be manually registered.",
-})
-@Entity({
-  name: "Host",
 })
 export default class Host extends BaseModel {
   @ColumnAccessControl({
@@ -157,18 +135,6 @@ export default class Host extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -198,11 +164,6 @@ export default class Host extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -242,11 +203,6 @@ export default class Host extends BaseModel {
     description: "Friendly name for this host",
     example: "production-host-1",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -271,11 +227,6 @@ export default class Host extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -315,11 +266,6 @@ export default class Host extends BaseModel {
     description: "Friendly description for this host",
     example: "Production host running in US East region",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -350,7 +296,6 @@ export default class Host extends BaseModel {
       Permission.EditHost,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -360,11 +305,6 @@ export default class Host extends BaseModel {
       "Unique identifier for this host, sourced from the host.name OTel resource attribute",
     example: "host-prod-1",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
   public hostIdentifier?: string = undefined;
@@ -398,12 +338,6 @@ export default class Host extends BaseModel {
     example: "connected",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: "disconnected",
-  })
   public otelCollectorStatus?: string = undefined;
 
   @ColumnAccessControl({
@@ -434,11 +368,6 @@ export default class Host extends BaseModel {
     example: "1.0.0",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public agentVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -467,10 +396,6 @@ export default class Host extends BaseModel {
     title: "Last Seen At",
     description: "When telemetry was last received from this host",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -501,11 +426,6 @@ export default class Host extends BaseModel {
     example: "linux",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public osType?: string = undefined;
 
   @ColumnAccessControl({
@@ -534,11 +454,6 @@ export default class Host extends BaseModel {
     description: "Operating system version of the host",
     example: "Ubuntu 22.04",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public osVersion?: string = undefined;
 
@@ -570,11 +485,6 @@ export default class Host extends BaseModel {
     example: "ec2-instance-id-or-machine-id",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public hostId?: string = undefined;
 
   @ColumnAccessControl({
@@ -603,11 +513,6 @@ export default class Host extends BaseModel {
     description: "CPU architecture from the OTel host.arch resource attribute",
     example: "amd64",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public hostArch?: string = undefined;
 
@@ -638,11 +543,6 @@ export default class Host extends BaseModel {
       "Cloud-instance class reported by the OTel host.type resource attribute",
     example: "t3.medium",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public hostType?: string = undefined;
 
@@ -683,10 +583,6 @@ export default class Host extends BaseModel {
     example: "192.168.1.42, 10.0.0.5",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public hostIpAddresses?: string = undefined;
 
   @ColumnAccessControl({
@@ -715,10 +611,6 @@ export default class Host extends BaseModel {
     description:
       "Logical CPU core count, sourced from system.cpu.logical.count metric",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public cpuCores?: number = undefined;
 
@@ -749,24 +641,6 @@ export default class Host extends BaseModel {
       "Total physical memory in bytes, sourced from system.memory.usage metric (sum of all states).",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.BigNumber,
-    nullable: true,
-    transformer: {
-      to: (value: number | undefined): string | undefined => {
-        if (value === undefined || value === null) {
-          return undefined;
-        }
-        return value.toString();
-      },
-      from: (value: string | undefined): number | undefined => {
-        if (value === undefined || value === null) {
-          return undefined;
-        }
-        return Number(value);
-      },
-    },
-  })
   public totalMemoryBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -795,10 +669,6 @@ export default class Host extends BaseModel {
     title: "Process Count",
     description: "Most recent process count from system.processes.count metric",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public processCount?: number = undefined;
 
@@ -830,11 +700,6 @@ export default class Host extends BaseModel {
     example: "docker",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public containerRuntime?: string = undefined;
 
   @ColumnAccessControl({
@@ -859,18 +724,6 @@ export default class Host extends BaseModel {
     description:
       "Optional link to the DockerHost record for this same host when it is also running the Docker runtime",
   })
-  @ManyToOne(
-    () => {
-      return DockerHost;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dockerHostId" })
   public dockerHost?: DockerHost = undefined;
 
   @ColumnAccessControl({
@@ -892,11 +745,6 @@ export default class Host extends BaseModel {
     title: "Docker Host ID",
     description:
       "Optional FK to the DockerHost record for this same host when it is also running the Docker runtime",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dockerHostId?: ObjectID = undefined;
 
@@ -922,18 +770,6 @@ export default class Host extends BaseModel {
     description:
       "Optional link to the KubernetesCluster this host belongs to (typically a node) when k8s.cluster.name is reported",
   })
-  @ManyToOne(
-    () => {
-      return KubernetesCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "kubernetesClusterId" })
   public kubernetesCluster?: KubernetesCluster = undefined;
 
   @ColumnAccessControl({
@@ -955,11 +791,6 @@ export default class Host extends BaseModel {
     title: "Kubernetes Cluster ID",
     description:
       "Optional FK to the KubernetesCluster this host belongs to when k8s.cluster.name is reported",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public kubernetesClusterId?: ObjectID = undefined;
 
@@ -985,18 +816,6 @@ export default class Host extends BaseModel {
     description:
       "Optional link to the ProxmoxCluster this host runs inside (as a guest VM). Auto-linked at ingest when the host identifier matches a Proxmox guest name in the same project; best-effort and never overwrites a non-null value.",
   })
-  @ManyToOne(
-    () => {
-      return ProxmoxCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "proxmoxClusterId" })
   public proxmoxCluster?: ProxmoxCluster = undefined;
 
   @ColumnAccessControl({
@@ -1018,11 +837,6 @@ export default class Host extends BaseModel {
     title: "Proxmox Cluster ID",
     description:
       "Optional FK to the ProxmoxCluster this host runs inside (as a guest VM)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public proxmoxClusterId?: ObjectID = undefined;
 
@@ -1055,18 +869,6 @@ export default class Host extends BaseModel {
     description:
       "The OpenStack cloud this host belongs to, as one of its hypervisors or inside one of its instances. Linked at ingest when exactly one part matches.",
   })
-  @ManyToOne(
-    () => {
-      return OpenStackCloud;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "openStackCloudId" })
   public openStackCloud?: OpenStackCloud = undefined;
 
   @ColumnAccessControl({
@@ -1091,18 +893,12 @@ export default class Host extends BaseModel {
     ],
   })
   // A hypervisor's blast radius reads hosts by this.
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "OpenStack Cloud ID",
     description:
       "Optional FK to the OpenStack cloud this host belongs to, as a hypervisor or as a guest.",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public openStackCloudId?: ObjectID = undefined;
 
@@ -1135,17 +931,6 @@ export default class Host extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1174,11 +959,6 @@ export default class Host extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -1219,11 +999,6 @@ export default class Host extends BaseModel {
       "Is this host archived? Archived hosts are hidden from lists but keep collecting telemetry.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1245,10 +1020,6 @@ export default class Host extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this host archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -1274,17 +1045,6 @@ export default class Host extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1306,11 +1066,6 @@ export default class Host extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -1350,23 +1105,6 @@ export default class Host extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "HostLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "hostId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -1402,11 +1140,6 @@ export default class Host extends BaseModel {
     title: "Retain Telemetry Data For Days",
     description:
       "Number of days to retain telemetry data for this host. Leave blank to use the project-wide default.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1450,10 +1183,6 @@ export default class Host extends BaseModel {
     description:
       "Per-pillar retention overrides for this host (logs by severity, traces by status, metrics, profiles). Unset fields fall back to the host default, then the project's retention settings.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Scale,
@@ -1489,11 +1218,6 @@ export default class Host extends BaseModel {
     description:
       "Last-seen value of the deployment.environment.name (or deployment.environment) OpenTelemetry resource attribute, e.g. production, staging.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public deploymentEnvironment?: string = undefined;
 
   @ColumnAccessControl({
@@ -1517,11 +1241,6 @@ export default class Host extends BaseModel {
     title: "Runtime Name",
     description:
       "Last-seen value of the process.runtime.name OpenTelemetry resource attribute.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public runtimeName?: string = undefined;
 
@@ -1547,11 +1266,6 @@ export default class Host extends BaseModel {
     description:
       "Last-seen value of the process.runtime.version OpenTelemetry resource attribute.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public runtimeVersion?: string = undefined;
 
   @ColumnAccessControl({
@@ -1575,11 +1289,6 @@ export default class Host extends BaseModel {
     title: "Cloud Provider",
     description:
       "Last-seen value of the cloud.provider OpenTelemetry resource attribute, e.g. aws, gcp, azure.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cloudProvider?: string = undefined;
 
@@ -1605,11 +1314,6 @@ export default class Host extends BaseModel {
     description:
       "Last-seen value of the cloud.platform OpenTelemetry resource attribute, e.g. aws_ec2, gcp_compute_engine.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public cloudPlatform?: string = undefined;
 
   @ColumnAccessControl({
@@ -1634,11 +1338,6 @@ export default class Host extends BaseModel {
     description:
       "Last-seen value of the cloud.region OpenTelemetry resource attribute, e.g. us-east-1.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public cloudRegion?: string = undefined;
 
   @ColumnAccessControl({
@@ -1662,11 +1361,6 @@ export default class Host extends BaseModel {
     title: "Cloud Account ID",
     description:
       "Last-seen value of the cloud.account.id OpenTelemetry resource attribute.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public cloudAccountId?: string = undefined;
 
@@ -1710,11 +1404,6 @@ export default class Host extends BaseModel {
     defaultValue: true,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isAiInvestigationEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1755,12 +1444,6 @@ export default class Host extends BaseModel {
     example: ResourceAiRemediationMode.RequireApproval,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: ResourceAiRemediationMode.Disabled,
-  })
   public aiRemediationMode?: ResourceAiRemediationMode = undefined;
 
   @ColumnAccessControl({
@@ -1791,10 +1474,6 @@ export default class Host extends BaseModel {
     description:
       "Optional JSON array of command patterns that Automatic mode may run on this host without approval even though they are riskier changes. Each pattern is one command line for this host's agent (systemctl, journalctl and the other host programs it may run) and is compared with the command word by word: * stands for exactly one word (a name, an id), never for extra words or flags, and every flag the command uses must be written out in the pattern. At most 50 patterns of at most 500 characters each; a pattern that is not one valid write command for this host is refused. Destructive commands (Denied tier) never run regardless, and a command that always needs a human still asks. Adding a pattern needs Project Owner, Project Admin or Edit AI Rule; anyone who may edit the host can remove patterns or clear the list.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public aiCommandAllowlist?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1819,10 +1498,6 @@ export default class Host extends BaseModel {
     description:
       "When a command from OneUptime AI last succeeded on this host through its Host AI agent. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAccessLastVerifiedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1846,10 +1521,6 @@ export default class Host extends BaseModel {
     title: "AI Access Last Error",
     description:
       "The most recent failure OneUptime AI hit while running a command on this host, kept until the next successful command. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
   })
   public aiAccessLastError?: string = undefined;
 
@@ -1880,10 +1551,6 @@ export default class Host extends BaseModel {
     title: "AI Access Configured At",
     description:
       "When OneUptime AI access to this host was first configured by anyone saving an AI access setting. Set by the server; never cleared, so a Host AI agent that registers later never overwrites a setting an operator chose.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public aiAccessConfiguredAt?: Date = undefined;
 
@@ -1916,10 +1583,6 @@ export default class Host extends BaseModel {
     description:
       "When this host's AI agent was last reset: its key stopped working at once, and it registers again by itself. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public aiAgentResetAt?: Date = undefined;
 
   /*
@@ -1944,18 +1607,12 @@ export default class Host extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
     title: "Collector Instance ID",
     description:
       "The OpAMP instance ID of the collector OneUptime manages on this host. Empty when the host's collector was installed by hand. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public collectorInstanceUid?: string = undefined;
 
@@ -1981,10 +1638,6 @@ export default class Host extends BaseModel {
     description:
       "When the collector OneUptime manages on this host last reported to OneUptime. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public collectorLastContactAt?: Date = undefined;
 
   /*
@@ -2007,17 +1660,12 @@ export default class Host extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Date,
     title: "Collector Installed At",
     description:
       "When the collector OneUptime manages on this host was installed, or installed again: when it first reported to OneUptime. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public collectorRegisteredAt?: Date = undefined;
 
@@ -2056,18 +1704,6 @@ export default class Host extends BaseModel {
     description:
       "The Collector Config OneUptime sends to this host. Empty when the host runs OneUptime's default for its system.",
   })
-  @ManyToOne(
-    () => {
-      return HostCollectorConfig;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "collectorConfigId" })
   public collectorConfig?: HostCollectorConfig = undefined;
 
   @ColumnAccessControl({
@@ -2091,7 +1727,6 @@ export default class Host extends BaseModel {
       Permission.EditHost,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -2099,11 +1734,6 @@ export default class Host extends BaseModel {
     description:
       "ID of the Collector Config OneUptime sends to this host. Empty when the host runs OneUptime's default for its system.",
     serverOwned: ServerOwned.Shared,
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public collectorConfigId?: ObjectID = undefined;
 
@@ -2137,11 +1767,6 @@ export default class Host extends BaseModel {
     isDefaultValueColumn: true,
     serverOwned: ServerOwned.Shared,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isCollectorConfigPinned?: boolean = undefined;
 
   // The version the host reports it runs. Empty for OneUptime's default.
@@ -2167,18 +1792,6 @@ export default class Host extends BaseModel {
     description:
       "The version of a Collector Config this host reports it runs. Empty while it runs OneUptime's default. Set by the server.",
   })
-  @ManyToOne(
-    () => {
-      return HostCollectorConfigVersion;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "collectorConfigVersionId" })
   public collectorConfigVersion?: HostCollectorConfigVersion = undefined;
 
   @ColumnAccessControl({
@@ -2202,11 +1815,6 @@ export default class Host extends BaseModel {
     description:
       "ID of the Collector Config version this host reports it runs. Set by the server.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public collectorConfigVersionId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -2229,11 +1837,6 @@ export default class Host extends BaseModel {
     title: "Running Collector Config Hash",
     description:
       "The SHA-256 of the config this host reports it runs. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public collectorConfigHash?: string = undefined;
 
@@ -2260,11 +1863,6 @@ export default class Host extends BaseModel {
     description:
       "Where this host stands with the config OneUptime sends it: waiting, applying, applied or failed. Set by the server.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public collectorConfigStatus?: HostCollectorConfigStatus = undefined;
 
   @ColumnAccessControl({
@@ -2288,10 +1886,6 @@ export default class Host extends BaseModel {
     title: "Collector Config Error",
     description:
       "Why the last config OneUptime sent this host did not start there, as the host reported it. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public collectorConfigError?: string = undefined;
 
@@ -2330,11 +1924,6 @@ export default class Host extends BaseModel {
       "The SHA-256 of a config that did not start on this host, which OneUptime does not send it again until the config changes. Clear it to try that config again.",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public collectorFailedConfigHash?: string = undefined;
 
   @ColumnAccessControl({
@@ -2359,10 +1948,6 @@ export default class Host extends BaseModel {
     description:
       "Whether the collector OneUptime manages on this host last reported itself healthy. Set by the server.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-  })
   public isCollectorHealthy?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2386,10 +1971,6 @@ export default class Host extends BaseModel {
     title: "Collector Health Error",
     description:
       "The error the collector OneUptime manages on this host last reported, while it is not healthy. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public collectorHealthError?: string = undefined;
 
@@ -2419,11 +2000,6 @@ export default class Host extends BaseModel {
     title: "Collector Host Features",
     description:
       "What the OneUptime installer found on this host for its default config to read: journald, systemd. Set by the server.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public collectorHostFeatures?: string = undefined;
 
@@ -2461,28 +2037,6 @@ export default class Host extends BaseModel {
     description:
       "CPU busy time (user and system) across all of the host's cores in its last report, as a percent. Set by the server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestCpuPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -2507,28 +2061,6 @@ export default class Host extends BaseModel {
     title: "Latest Memory Percent",
     description:
       "Memory in use in the host's last report, buffers and page cache not counted, as a percent. Set by the server.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestMemoryPercent?: number = undefined;
 
@@ -2555,28 +2087,6 @@ export default class Host extends BaseModel {
     description:
       "Swap space in use in the host's last report, as a percent. Empty on a host without swap. Set by the server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestSwapPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -2601,28 +2111,6 @@ export default class Host extends BaseModel {
     title: "Latest Disk Percent",
     description:
       "How full the host's fullest filesystem was in its last report, as a percent. Set by the server.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestDiskPercent?: number = undefined;
 
@@ -2649,11 +2137,6 @@ export default class Host extends BaseModel {
       "The mount point of the host's fullest filesystem in its last report. Set by the server.",
     example: "/var",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public latestDiskMountpoint?: string = undefined;
 
   @ColumnAccessControl({
@@ -2678,28 +2161,6 @@ export default class Host extends BaseModel {
     title: "Latest Inodes Percent",
     description:
       "The share of inodes in use on the filesystem that used the most of them in the host's last report. Set by the server.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestInodesPercent?: number = undefined;
 
@@ -2726,11 +2187,6 @@ export default class Host extends BaseModel {
       "The mount point of the filesystem that used the most of its inodes in the host's last report. Set by the server.",
     example: "/var",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public latestInodesMountpoint?: string = undefined;
 
   @ColumnAccessControl({
@@ -2755,28 +2211,6 @@ export default class Host extends BaseModel {
     description:
       "The host's 15-minute load average in its last report. Set by the server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestLoadAverage15m?: number = undefined;
 
   @ColumnAccessControl({
@@ -2800,10 +2234,6 @@ export default class Host extends BaseModel {
     title: "Booted At",
     description:
       "When the host last started, from the system.uptime metric its collector reports. Set by the server.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public bootedAt?: Date = undefined;
 
@@ -2830,10 +2260,6 @@ export default class Host extends BaseModel {
     description:
       "How many systemd units were in the failed state in the host's last report. Linux only. Set by the server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public failedSystemdUnitCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -2858,10 +2284,6 @@ export default class Host extends BaseModel {
     description:
       "The names of the first systemd units that were in the failed state in the host's last report. Set by the server.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public failedSystemdUnits?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -2885,10 +2307,6 @@ export default class Host extends BaseModel {
     title: "Readings Updated At",
     description:
       "When OneUptime last stored the readings the host reported. Set by the server.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public readingsUpdatedAt?: Date = undefined;
 
@@ -2934,12 +2352,6 @@ export default class Host extends BaseModel {
     defaultValue: HostCollectionMethod.Collector,
     example: HostCollectionMethod.Collector,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: HostCollectionMethod.Collector,
-  })
   public collectionMethod?: HostCollectionMethod = undefined;
 
   @ColumnAccessControl({
@@ -2979,11 +2391,6 @@ export default class Host extends BaseModel {
       "Protocol used when collecting this host without an agent: SSH, WinRM, SNMP, or Redfish.",
     example: HostCollectionProtocol.SSH,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public collectionProtocol?: HostCollectionProtocol = undefined;
 
   @ColumnAccessControl({
@@ -3021,11 +2428,6 @@ export default class Host extends BaseModel {
     description:
       "Hostname or IP address the probe connects to for agentless host collection.",
     example: "10.0.1.25",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public collectionAddress?: string = undefined;
 
@@ -3065,10 +2467,6 @@ export default class Host extends BaseModel {
       "TCP/UDP port used for agentless host collection (defaults to 22 for SSH, 5986 for WinRM HTTPS, 161 for SNMP, 443 for Redfish).",
     example: 22,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public collectionPort?: number = undefined;
 
   @ColumnAccessControl({
@@ -3105,10 +2503,6 @@ export default class Host extends BaseModel {
     title: "Collection Use TLS",
     description:
       "Whether agentless collection uses TLS/HTTPS (default true for WinRM and Redfish).",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
   })
   public collectionUseTls?: boolean = undefined;
 
@@ -3148,18 +2542,6 @@ export default class Host extends BaseModel {
     description:
       "The OneUptime probe that polls this host when Collection Method is Probe.",
   })
-  @ManyToOne(
-    () => {
-      return Probe;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "collectionProbeId" })
   public collectionProbe?: Probe = undefined;
 
   @ColumnAccessControl({
@@ -3196,11 +2578,6 @@ export default class Host extends BaseModel {
     title: "Collection Probe ID",
     description:
       "ID of the OneUptime probe that polls this host when Collection Method is Probe.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public collectionProbeId?: ObjectID = undefined;
 
@@ -3240,18 +2617,6 @@ export default class Host extends BaseModel {
     description:
       "Reusable encrypted credential profile used by the probe to poll this host.",
   })
-  @ManyToOne(
-    () => {
-      return HostCredentialProfile;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "hostCredentialProfileId" })
   public hostCredentialProfile?: HostCredentialProfile = undefined;
 
   @ColumnAccessControl({
@@ -3288,11 +2653,6 @@ export default class Host extends BaseModel {
     title: "Host Credential Profile ID",
     description:
       "ID of the Host Credential Profile used by the probe to poll this host.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public hostCredentialProfileId?: ObjectID = undefined;
 
@@ -3331,11 +2691,6 @@ export default class Host extends BaseModel {
     description:
       "Pinned SHA-256 fingerprint of the SSH host key or TLS certificate accepted for this host.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public trustedIdentityFingerprint?: string = undefined;
 
   @ColumnAccessControl({
@@ -3358,10 +2713,6 @@ export default class Host extends BaseModel {
     title: "Presented Identity",
     description:
       "The SSH host key or TLS certificate last presented by this host when untrusted or rotated. Written by the server from the probe report.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public presentedIdentity?: HostPresentedIdentity = undefined;
 
@@ -3403,11 +2754,6 @@ export default class Host extends BaseModel {
     defaultValue: DEFAULT_HOST_COLLECTION_INTERVAL_IN_MINUTES,
     example: DEFAULT_HOST_COLLECTION_INTERVAL_IN_MINUTES,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: DEFAULT_HOST_COLLECTION_INTERVAL_IN_MINUTES,
-  })
   public collectionIntervalInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -3445,10 +2791,6 @@ export default class Host extends BaseModel {
     description:
       "Optional fine-tuning for agentless host collection (processes, services, mountpoint filters).",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public collectionOptions?: HostCollectionOptions = undefined;
 
   @ColumnAccessControl({
@@ -3474,11 +2816,6 @@ export default class Host extends BaseModel {
     description:
       "Where agentless probe collection stands for this host. Written by the server and the probe.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public collectionStatus?: HostCollectionStatus = undefined;
 
   @ColumnAccessControl({
@@ -3503,11 +2840,6 @@ export default class Host extends BaseModel {
     description:
       "Structured error code from the last failed agentless host collection. Written by the server from the probe report.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public collectionErrorCode?: HostCollectionErrorCode = undefined;
 
   @ColumnAccessControl({
@@ -3531,11 +2863,6 @@ export default class Host extends BaseModel {
     description:
       "Human-readable explanation from the last failed agentless host collection. Written by the server from the probe report.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
-  })
   public collectionErrorMessage?: string = undefined;
 
   @ColumnAccessControl({
@@ -3558,10 +2885,6 @@ export default class Host extends BaseModel {
     title: "Collection Summary",
     description:
       "Summary of what the probe last observed on this host. Written by the server.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public collectionSummary?: HostCollectionSummary = undefined;
 
@@ -3588,11 +2911,6 @@ export default class Host extends BaseModel {
       "Monotonic counter incremented whenever probe collection settings change so stale reports never overwrite newer state. Written by the server.",
     defaultValue: 0,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public collectionSettingsVersion?: number = undefined;
 
   @ColumnAccessControl({
@@ -3616,10 +2934,6 @@ export default class Host extends BaseModel {
     title: "Next Collection At",
     description:
       "When the probe is next scheduled to poll this host. Written by the server.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextCollectionAt?: Date = undefined;
 
@@ -3645,10 +2959,6 @@ export default class Host extends BaseModel {
     description:
       "When a probe last attempted an agentless collection on this host. Written by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastCollectionAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -3673,10 +2983,6 @@ export default class Host extends BaseModel {
     description:
       "When a probe last successfully collected telemetry from this host. Written by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastSuccessfulCollectionAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -3691,10 +2997,6 @@ export default class Host extends BaseModel {
     description:
       "When a probe last claimed this host for an in-flight collection. Written by the server.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public collectionClaimedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -3708,11 +3010,6 @@ export default class Host extends BaseModel {
     title: "Collection Claimed By Probe ID",
     description:
       "Probe ID currently executing an in-flight agentless collection for this host. Written by the server.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public collectionClaimedByProbeId?: ObjectID = undefined;
 }

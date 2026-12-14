@@ -47,9 +47,6 @@ const STATUS_FUNCTION = /\b(success|failure|cancelled|always)\(\)/;
 const PUBLISHERS_AFTER_THE_RELEASE = [
   "publish-mcp-registry",
   "publish-coding-agent-plugin",
-  "publish-infrastructure-agent-apt-yum",
-  "publish-infrastructure-agent-homebrew",
-  "publish-infrastructure-agent-winget",
   "publish-android-agent-to-google-play",
 ];
 

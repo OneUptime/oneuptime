@@ -33,7 +33,7 @@ import ProcessHealthUtil, {
   ProcessSample,
   ProcessView,
 } from "../../../Types/InstallationHealth/ProcessHealth";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 

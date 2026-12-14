@@ -2651,7 +2651,7 @@ pub const INSTALL_SCRIPTS: &[InstallScriptEntry] = &[
     InstallScriptEntry {
         name: "cli",
         title: "CLI",
-        source_directory: "packages/CLI/Install",
+        source_directory: "Install/CLI",
         script: Some(INSTALL_SCRIPT_FILE),
         files: &[INSTALL_SCRIPT_FILE],
     },
@@ -2773,7 +2773,7 @@ pub const INSTALL_SCRIPTS: &[InstallScriptEntry] = &[
     InstallScriptEntry {
         name: "probe",
         title: "Custom probe",
-        source_directory: "packages/Probe/Install",
+        source_directory: "Install/Probe",
         script: Some(INSTALL_SCRIPT_FILE),
         files: &[INSTALL_SCRIPT_FILE],
     },
@@ -2793,7 +2793,7 @@ pub const INSTALL_SCRIPTS: &[InstallScriptEntry] = &[
     InstallScriptEntry {
         name: "runner",
         title: "Self-hosted runner",
-        source_directory: "packages/Runner/Install",
+        source_directory: "Install/Runner",
         script: Some(INSTALL_SCRIPT_FILE),
         files: &[INSTALL_SCRIPT_FILE],
     },

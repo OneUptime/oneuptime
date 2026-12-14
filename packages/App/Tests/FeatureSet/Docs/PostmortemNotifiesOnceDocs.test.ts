@@ -1,5 +1,5 @@
 import Incident from "Common/Models/DatabaseModels/Incident";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import Permission from "Common/Types/Permission";
 import IncidentPostmortemPublication, {
   PostmortemNotificationAction,

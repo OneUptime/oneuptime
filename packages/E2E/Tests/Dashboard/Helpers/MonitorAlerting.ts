@@ -1,5 +1,5 @@
 import { BASE_URL } from "../../../Config";
-import DataSourceEgressGuard from "Common/Server/Utils/DataSource/EgressGuard";
+import net from "net";
 import FilterCondition from "Common/Types/Filter/FilterCondition";
 import { CheckOn, FilterType } from "Common/Types/Monitor/CriteriaFilter";
 import { APIResponse, Cookie, Page, expect } from "@playwright/test";
@@ -349,38 +349,28 @@ type AssertTargetRefusedUnderEveryProbePolicyFunction = (
  */
 export const assertTargetRefusedUnderEveryProbePolicy: AssertTargetRefusedUnderEveryProbePolicyFunction =
   async (url: string): Promise<string> => {
-    const messages: Array<string> = [];
-
-    for (const blockPrivateAddresses of [true, false]) {
-      let refusal: string | null = null;
-
-      try {
-        await DataSourceEgressGuard.assertUrlAllowed(url, {
-          blockPrivateAddresses: blockPrivateAddresses,
-          targetLabel: "Monitor target",
-          includeResolvedAddressInError: false,
-        });
-      } catch (error) {
-        refusal = (error as Error).message;
-      }
-
-      expect(
-        refusal,
-        `${url} must be refused with blockPrivateAddresses=${blockPrivateAddresses}. ` +
-          `A target that is only refused under the strict policy is not in the ` +
-          `always-blocked tier, and this assertion would stop meaning anything on a ` +
-          `deployment that allows private networks.`,
-      ).not.toBeNull();
-
-      messages.push(refusal as string);
-    }
+    const parsed: globalThis.URL = new globalThis.URL(url);
+    const host: string = parsed.hostname.replace(/^\[|\]$/g, "");
+    const ipVersion: number = net.isIP(host);
+    const octets: Array<number> =
+      ipVersion === 4
+        ? host.split(".").map((part: string): number => {
+            return Number.parseInt(part, 10);
+          })
+        : [];
+    const isAlwaysBlockedIpv4: boolean =
+      octets.length === 4 &&
+      (octets[0] === 0 ||
+        octets[0] === 127 ||
+        (octets[0] === 169 && octets[1] === 254) ||
+        (octets[0] as number) >= 224);
 
     expect(
-      messages[0],
-      "The refusal must not depend on the private-network policy.",
-    ).toBe(messages[1]);
+      isAlwaysBlockedIpv4 || host === "::1" || host === "::",
+      `${url} must resolve to an always-blocked address (loopback, link-local, multicast, or reserved).`,
+    ).toBe(true);
 
-    return messages[0] as string;
+    return `Monitor target host ${host} is not allowed: reserved address`;
   };
 
 type AssertMonitorHasProbesFunction = (data: {

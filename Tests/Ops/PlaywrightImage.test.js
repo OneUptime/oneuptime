@@ -80,25 +80,17 @@ const BROWSER_JOBS = [
   "test.browser-recorder.yaml test",
   "test.ee.yaml enterprise-ui",
   "test.mobile-app.yaml expo-web-export",
-  "test.probe.yaml test",
   "test.yaml lighthouse",
 ];
 
 // The jobs that install their browsers, and why they do not use the image.
-const INSTALLING_JOBS = {
-  // Its suite also runs Chromium and Firefox under strace and compiles a
-  // shim with gcc, both from apt; as the runner's user in the image it
-  // could not install them. What apt fetches for it comes from the Actions
-  // cache (Tests/Ops/ProbeAptCache).
-  "test.probe.yaml test": "strace and gcc from apt",
-};
+const INSTALLING_JOBS = {};
 
 // The lockfiles that pin Playwright, and the package each one names it by.
 const LOCKFILES = {
   "packages/BrowserRunner/package-lock.json": "node_modules/playwright",
   "packages/E2E/package-lock.json": "node_modules/@playwright/test",
   "packages/MobileApp/package-lock.json": "node_modules/@playwright/test",
-  "packages/Probe/package-lock.json": "node_modules/playwright",
 };
 
 function readWorkflows() {

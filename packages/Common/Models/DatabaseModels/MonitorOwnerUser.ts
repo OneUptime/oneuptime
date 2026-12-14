@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,7 +19,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @CanAccessIfCanReadOn("monitor")
 @EnableDocumentation()
@@ -81,10 +79,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Signal,
   tableDescription: "Add users as owners to your monitors.",
 })
-@Entity({
-  name: "MonitorOwnerUser",
-})
-@Index(["monitorId", "userId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["monitorId", "userId", "projectId"],
   "This user is already an owner of this monitor.",
@@ -119,18 +113,6 @@ export default class MonitorOwnerUser extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "project-id-5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -154,7 +136,6 @@ export default class MonitorOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -162,11 +143,6 @@ export default class MonitorOwnerUser extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -200,18 +176,6 @@ export default class MonitorOwnerUser extends BaseModel {
       "User that is the owner. This user will receive notifications. ",
     example: "user-id-8c1d3e5f-a7b9-4c2e-9d6f-1a2b3c4d5e6f",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -235,7 +199,6 @@ export default class MonitorOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -243,11 +206,6 @@ export default class MonitorOwnerUser extends BaseModel {
     title: "User ID",
     description: "ID of the user who owns the monitor",
     example: "8c1d3e5f-a7b9-4c2e-9d6f-1a2b3c4d5e6f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -280,18 +238,6 @@ export default class MonitorOwnerUser extends BaseModel {
     description: "Relation to Monitor Resource in which this object belongs",
     example: "monitor-id-3c5e7f9a-d1b2-4e6a-8f9c-0d1e2f3a4b5c",
   })
-  @ManyToOne(
-    () => {
-      return Monitor;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "monitorId" })
   public monitor?: Monitor = undefined;
 
   @ColumnAccessControl({
@@ -322,11 +268,6 @@ export default class MonitorOwnerUser extends BaseModel {
     title: "Monitor ID",
     description: "ID of the monitor the user owns",
     example: "3c5e7f9a-d1b2-4e6a-8f9c-0d1e2f3a4b5c",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorId?: ObjectID = undefined;
 
@@ -360,17 +301,6 @@ export default class MonitorOwnerUser extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "user-id-9b1c3d5e-f7a9-4c2e-8d6f-0a1b2c3d4e5f",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -401,11 +331,6 @@ export default class MonitorOwnerUser extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "9b1c3d5e-f7a9-4c2e-8d6f-0a1b2c3d4e5f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -429,7 +354,6 @@ export default class MonitorOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     required: true,
@@ -438,11 +362,6 @@ export default class MonitorOwnerUser extends BaseModel {
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 }

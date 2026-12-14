@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import Service from "./Service";
 import User from "./User";
@@ -8,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -23,7 +20,6 @@ import LlmConversationReaders from "../../Types/LlmObservability/LlmConversation
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A connection holds a credential that reads a whole AI provider account
@@ -81,14 +77,6 @@ const readPermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_LLMOBSERVABILITYCONNECTION_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "LlmObservabilityConnection",
-})
 @TableMetadata({
   tableName: "LlmObservabilityConnection",
   singularName: "AI Connection",
@@ -116,18 +104,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     title: "Project",
     description: "Relation to the project this connection belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -135,18 +111,12 @@ export default class LlmObservabilityConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this connection belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -163,11 +133,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     title: "Name",
     description: "Friendly name for this connection.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -175,7 +140,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -184,11 +148,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     title: "Provider",
     description:
       "What this connection reads, such as 'openai', 'anthropic' or 'claude-enterprise'. Fixed once created.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public provider?: LlmConnectionProvider = undefined;
 
@@ -203,10 +162,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     title: "Settings",
     description:
       "The provider's settings that are not secret, such as a tenant, a subscription or a Region. Keys are defined by the provider.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public config?: JSONObject = undefined;
 
@@ -223,10 +178,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     description:
       "The provider's secrets (an admin key, a client secret, a service account key) as a JSON object. Encrypted at rest and never returned by the API.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public secrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -234,7 +185,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     read: readPermissions,
     update: adminPermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -243,11 +193,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     description: "Whether this connection is read on its schedule.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -270,11 +215,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public storeConversationText?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -292,12 +232,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     defaultValue: LlmConversationReaders.Admins,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: LlmConversationReaders.Admins,
-  })
   public conversationReaders?: LlmConversationReaders = undefined;
 
   @ColumnAccessControl({
@@ -313,18 +247,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     description:
       "The telemetry service everything this connection brings in belongs to. Created with the connection.",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl({
@@ -332,7 +254,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -341,15 +262,9 @@ export default class LlmObservabilityConnection extends BaseModel {
     description:
       "ID of the telemetry service everything this connection brings in belongs to.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public serviceId?: ObjectID = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -358,7 +273,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     description:
       "When the connection is read next. Empty means as soon as possible.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public nextPullAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -370,7 +284,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     description: "When the connection was last read. Empty means never.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastPulledAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -382,7 +295,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     description: "When a read last finished without an error.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSuccessfulPullAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -394,7 +306,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     description:
       "What the last read found: how many days, records and conversations, and how long it took.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public lastPullResult?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -407,7 +318,6 @@ export default class LlmObservabilityConnection extends BaseModel {
       "Why the last read failed, with credentials removed. Cleared by the next read that works.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.VeryLongText, nullable: true })
   public lastError?: string = undefined;
 
   /*
@@ -421,7 +331,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     title: "Read State",
     description: "Where the last read got to, so the next one resumes there.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public pullState?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -436,17 +345,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this connection.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -458,11 +356,6 @@ export default class LlmObservabilityConnection extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this connection.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -47,8 +47,10 @@ fn node_rules() -> Result<BTreeMap<String, (String, bool)>, Box<dyn std::error::
             .nth(1)
             .and_then(|rest| rest.split(')').next())
             .ok_or("the declaration")?;
-        let entity = source.find("\n@Entity({").ok_or("the entity")?;
-        let table = quoted_after(&source[entity..], "name: \"").ok_or("the table name")?;
+        let table_meta = source
+            .find("@TableMetadata({")
+            .ok_or("the table metadata")?;
+        let table = quoted_after(&source[table_meta..], "tableName: \"").ok_or("the table name")?;
         rules.insert(
             table.to_string(),
             (

@@ -67,7 +67,7 @@ jest.setTimeout(MONITORS_TIMEOUT_MS + 60 * 1000);
 const SECCOMP_PROFILE = path.join(
   REPO_ROOT,
   "packages",
-  "Probe",
+  "BrowserRunner",
   "seccomp_profile.json",
 );
 // The capabilities docker-compose.base.yml leaves a probe (checked below).
@@ -150,7 +150,7 @@ describe("the Build workflow runs these checks, on the probe as Docker Compose r
         name,
         securityOpt: [
           "no-new-privileges:true",
-          "seccomp=./packages/Probe/seccomp_profile.json",
+          "seccomp=./packages/BrowserRunner/seccomp_profile.json",
         ],
       });
       expect(

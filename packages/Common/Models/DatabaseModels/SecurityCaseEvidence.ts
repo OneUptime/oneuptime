@@ -10,8 +10,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -27,7 +25,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import SecurityCaseEvidenceKind from "../../Types/SecurityCase/SecurityCaseEvidenceKind";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Evidence kept on a security case: a file uploaded to OneUptime - a log
@@ -141,9 +138,6 @@ const serverWrittenColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/security-case-evidence"))
 @OwnedThrough("securityCaseId", SecurityCase)
-@Entity({
-  name: "SecurityCaseEvidence",
-})
 @TableMetadata({
   tableName: "SecurityCaseEvidence",
   singularName: "Security Case Evidence",
@@ -152,7 +146,6 @@ const serverWrittenColumnAccess: {
   tableDescription:
     "Files, links and security events kept on a security case as evidence, each with who added it and when: a file with the SHA-256 of what was uploaded, an event as OneUptime read it when it was kept.",
 })
-@Index(["securityCaseId", "createdAt"])
 export default class SecurityCaseEvidence extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -162,33 +155,15 @@ export default class SecurityCaseEvidence extends BaseModel {
     title: "Project",
     description: "Relation to the project this evidence belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this evidence belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -200,18 +175,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     title: "Security Case",
     description: "The case this evidence is kept on.",
   })
-  @ManyToOne(
-    () => {
-      return SecurityCase;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "securityCaseId" })
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -221,11 +184,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Security Case ID",
     description: "ID of the case this evidence is kept on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public securityCaseId?: ObjectID = undefined;
 
@@ -240,11 +198,6 @@ export default class SecurityCaseEvidence extends BaseModel {
       "What the evidence is: a File uploaded to OneUptime, a Link to evidence kept somewhere else, or an Event bookmarked from Security Events. It can't be changed.",
     example: "File",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: SecurityCaseEvidenceKind = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -257,11 +210,6 @@ export default class SecurityCaseEvidence extends BaseModel {
       "What the evidence is, in a few words. A file's own name when none is given.",
     example: "Proxy log for 203.0.113.7, 13:00 to 14:00 UTC",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -271,10 +219,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     title: "Description",
     description: "What the evidence shows, and where and how it was collected.",
     example: "Exported from the web proxy by the on-call analyst.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public description?: string = undefined;
 
@@ -293,18 +237,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     title: "Evidence File",
     description: "The uploaded file, for File evidence.",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "fileId" })
   public file?: File = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -313,11 +245,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     title: "Evidence File ID",
     description:
       "ID of the uploaded file, for File evidence: upload it first, then name it here.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public fileId?: ObjectID = undefined;
 
@@ -331,11 +258,6 @@ export default class SecurityCaseEvidence extends BaseModel {
       "Where the evidence is kept, for Link evidence: an http or https address.",
     example: "https://edr.example.com/incidents/4821",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
-  })
   public url?: URL = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -345,11 +267,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     canReadOnRelationQuery: true,
     title: "File Name",
     description: "The file's name as it was uploaded, for File evidence.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public fileName?: string = undefined;
 
@@ -361,11 +278,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     title: "File Type",
     description: "The file's type as it was uploaded, like text/plain.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public fileType?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -375,10 +287,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     canReadOnRelationQuery: true,
     title: "File Size In Bytes",
     description: "The file's size as it was uploaded, in bytes.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public fileSizeInBytes?: number = undefined;
 
@@ -390,11 +298,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     title: "SHA-256",
     description:
       "The SHA-256 of the file's bytes as they were uploaded, in hex: compare it with a download's to check it is what was kept.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public sha256?: string = undefined;
 
@@ -414,11 +317,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     description:
       "For Event evidence: the security event's ID, as its source gave it.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public eventUid?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -428,10 +326,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Event Time",
     description: "For Event evidence: when the security event happened.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public eventTime?: Date = undefined;
 
@@ -443,10 +337,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     description:
       "For Event evidence: the security event as OneUptime read it when it was kept - its severity, class, message, who and where - and the hunt that found it.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public eventSnapshot?: JSONObject = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -457,17 +347,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     title: "Created By User",
     description: "The person who added the evidence.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -475,11 +354,6 @@ export default class SecurityCaseEvidence extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who added the evidence.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

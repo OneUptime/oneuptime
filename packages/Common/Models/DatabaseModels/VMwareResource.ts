@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -16,7 +14,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import { JSONObject } from "../../Types/JSON";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ------------------------------------------------------------------
@@ -95,12 +92,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Snapshot of a vSphere object (datacenter, cluster, ESXi host, virtual machine, datastore or resource pool) as last reported by the VMware agent through vCenter. Populated by the telemetry ingest pipeline; not user-editable.",
 })
-@Index(["projectId", "vmwareVCenterId", "kind", "externalId"], {
-  unique: true,
-})
-@Entity({
-  name: "VMwareResource",
-})
 export default class VMwareResource extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -114,18 +105,6 @@ export default class VMwareResource extends BaseModel {
     title: "Project",
     description: "Relation to Project this resource belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -139,11 +118,6 @@ export default class VMwareResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this resource belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -159,18 +133,6 @@ export default class VMwareResource extends BaseModel {
     title: "vCenter",
     description: "vCenter this resource is inventoried through.",
   })
-  @ManyToOne(
-    () => {
-      return VMwareVCenter;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "vmwareVCenterId" })
   public vmwareVCenter?: VMwareVCenter = undefined;
 
   @ColumnAccessControl({
@@ -178,18 +140,12 @@ export default class VMwareResource extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "vCenter ID",
     description: "ID of the vCenter this resource is inventoried through.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public vmwareVCenterId?: ObjectID = undefined;
 
@@ -206,11 +162,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "vSphere object kind in singular PascalCase: Datacenter, Cluster, Host, VirtualMachine, Datastore or ResourcePool.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: string = undefined;
 
   @ColumnAccessControl({
@@ -225,11 +176,6 @@ export default class VMwareResource extends BaseModel {
     title: "External ID",
     description:
       "Immutable, collision-free identity within a vCenter, derived from the vcenter receiver's resource attributes: datacenter/<dc>, cluster/<dc>/<cluster>, host/<dc>/<host>, vm/<instance uuid> (fallback vm/<dc>/<host>/<name>), datastore/<dc>/<datastore>, resourcepool/<inventory path>. Also the URL-encoded detail-route param. Ids longer than 100 characters are shortened by the ingest layer to an 83-character prefix plus '~' and a 16-hex sha1 suffix of the full id, so two long inventory paths never collapse to the same key; the full inventory path stays in resourcePoolPath.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public externalId?: string = undefined;
 
@@ -246,11 +192,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Display name of the object as shown in the vSphere Client — the vcenter.datacenter.name, vcenter.cluster.name, vcenter.host.name, vcenter.vm.name / vcenter.vm_template.name, vcenter.datastore.name or vcenter.resource_pool.name resource attribute.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -265,11 +206,6 @@ export default class VMwareResource extends BaseModel {
     title: "Datacenter Name",
     description:
       "The vcenter.datacenter.name resource attribute — the vSphere datacenter this object lives in. Every kind carries it.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public datacenterName?: string = undefined;
 
@@ -286,11 +222,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "The vcenter.cluster.name resource attribute — the vSphere cluster this host, virtual machine or resource pool belongs to. Null for standalone ESXi hosts and their VMs, and for Datacenter / Datastore kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public clusterName?: string = undefined;
 
   @ColumnAccessControl({
@@ -305,11 +236,6 @@ export default class VMwareResource extends BaseModel {
     title: "Host Name",
     description:
       "The vcenter.host.name resource attribute — the ESXi host a virtual machine currently runs on, or the owner host of a resource pool on a standalone host. For Host kinds this equals name.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public hostName?: string = undefined;
 
@@ -326,11 +252,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "The vcenter.resource_pool.name resource attribute — the resource pool a virtual machine is placed in. Null when the VM belongs to a vApp instead, and for non-VM kinds other than ResourcePool.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public resourcePoolName?: string = undefined;
 
   @ColumnAccessControl({
@@ -345,11 +266,6 @@ export default class VMwareResource extends BaseModel {
     title: "Resource Pool Inventory Path",
     description:
       "The vcenter.resource_pool.inventory_path resource attribute (e.g. /DC1/host/Cluster1/Resources/Prod). For VMs placed in a vApp this holds vcenter.virtual_app.inventory_path instead. Stored as long text because vSphere inventory paths regularly exceed 100 characters.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public resourcePoolPath?: string = undefined;
 
@@ -366,11 +282,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "The vcenter.virtual_app.name resource attribute — the vApp a virtual machine belongs to. Null unless the VM is a vApp member.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public virtualAppName?: string = undefined;
 
   @ColumnAccessControl({
@@ -385,11 +296,6 @@ export default class VMwareResource extends BaseModel {
     title: "VM Instance UUID",
     description:
       "The vcenter.vm.id (or vcenter.vm_template.id) resource attribute — the virtual machine's instance UUID, stable across vMotion and renames. Null for non-VM kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public vmInstanceUuid?: string = undefined;
 
@@ -406,10 +312,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "True when this VirtualMachine row is a VM template (reported under vcenter.vm_template.*). Templates only report disk usage and never have a power state. Null for non-VM kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isTemplate?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -424,10 +326,6 @@ export default class VMwareResource extends BaseModel {
     title: "Is Powered On",
     description:
       "Inferred power state for VirtualMachine rows: true when the latest collection carried any vcenter.vm.cpu.* datapoint (the receiver emits those only for powered-on VMs), false when it carried memory or disk points but no CPU point (powered off or suspended — the receiver does not distinguish). Null for templates and non-VM kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
   })
   public isPoweredOn?: boolean = undefined;
 
@@ -444,28 +342,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Most recent CPU utilization percent — vcenter.host.cpu.utilization for hosts, vcenter.vm.cpu.utilization for virtual machines (already a 0-100 percent, so no denominator cache is needed). Stored as decimal so sub-percent precision survives the round trip. Null for other kinds and until the first metric arrives.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestCpuPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -480,10 +356,6 @@ export default class VMwareResource extends BaseModel {
     title: "Latest CPU MHz",
     description:
       "Most recent CPU usage in MHz — vcenter.host.cpu.usage, vcenter.vm.cpu.usage or vcenter.resource_pool.cpu.usage. Rounded to a whole MHz by the ingest layer.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public latestCpuMhz?: number = undefined;
 
@@ -500,10 +372,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Total CPU capacity in MHz — vcenter.host.cpu.capacity for hosts, vcenter.cluster.cpu.limit for clusters, vcenter.datacenter.cpu.limit for datacenters. The denominator for the CPU usage bar.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public cpuCapacityMhz?: number = undefined;
 
   @ColumnAccessControl({
@@ -518,10 +386,6 @@ export default class VMwareResource extends BaseModel {
     title: "CPU Effective MHz",
     description:
       "vcenter.cluster.cpu.effective — CPU capacity in MHz actually available to virtual machines after vSphere HA / maintenance-mode reservations. Cluster kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public cpuEffectiveMhz?: number = undefined;
 
@@ -538,25 +402,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Most recent memory usage in bytes — vcenter.host.memory.usage, vcenter.vm.memory.usage or vcenter.resource_pool.memory.usage (guest type), converted from MiB. Stored as bigint so values past 2 GiB don't overflow.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestMemoryBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -571,25 +416,6 @@ export default class VMwareResource extends BaseModel {
     title: "Max Memory Bytes",
     description:
       "Total memory in bytes — vcenter.host.memory.capacity for hosts (falling back to usage / utilization), derived from usage and utilization for virtual machines, vcenter.cluster.memory.limit for clusters, vcenter.datacenter.memory.limit for datacenters. The denominator for the memory usage bar.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public maxMemoryBytes?: number = undefined;
 
@@ -606,25 +432,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "vcenter.cluster.memory.effective — memory in bytes actually available to virtual machines after vSphere HA / maintenance-mode reservations. Cluster kinds only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public memoryEffectiveBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -639,28 +446,6 @@ export default class VMwareResource extends BaseModel {
     title: "Latest Memory Percent",
     description:
       "Most recent memory utilization percent — vcenter.host.memory.utilization or vcenter.vm.memory.utilization. Stored as decimal — mirrors latestCpuPercent — so list views can sort/filter without dividing bigints client-side.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestMemoryPercent?: number = undefined;
 
@@ -677,25 +462,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Most recent used disk space in bytes — vcenter.vm.disk.usage{disk_state=used} for virtual machines, vcenter.datastore.disk.usage{disk_state=used} for datastores, vcenter.datacenter.disk.space{disk_state=used} for datacenters. Null for other kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestDiskBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -710,25 +476,6 @@ export default class VMwareResource extends BaseModel {
     title: "Max Disk Bytes",
     description:
       "Total disk space in bytes — the used plus available disk_state datapoints of the same metric that feeds latestDiskBytes. The denominator for the disk / datastore usage bar.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public maxDiskBytes?: number = undefined;
 
@@ -745,28 +492,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Most recent disk utilization percent — vcenter.vm.disk.utilization or vcenter.datastore.disk.utilization; derived as used / (used + available) x 100 for datacenters.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestDiskPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -781,28 +506,6 @@ export default class VMwareResource extends BaseModel {
     title: "CPU Readiness Percent",
     description:
       "vcenter.vm.cpu.readiness — percentage of time the virtual machine was ready to run but could not be scheduled on a physical CPU (CPU ready). Sustained values above 10% mean host CPU contention. VirtualMachine kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public cpuReadinessPercent?: number = undefined;
 
@@ -819,25 +522,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "vcenter.vm.memory.ballooned or vcenter.resource_pool.memory.ballooned converted from MiB — guest memory reclaimed by the balloon driver. Any non-zero value means the host is under memory pressure.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public memoryBalloonedBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -852,25 +536,6 @@ export default class VMwareResource extends BaseModel {
     title: "Memory Swapped Bytes",
     description:
       "vcenter.vm.memory.swapped or vcenter.resource_pool.memory.swapped converted from MiB — guest memory that sits in the host's swap file. ESXi leaves swapped pages there until the guest touches them, so an amount left from earlier memory pressure is no swapping by itself: the swap rates say whether the host is swapping now.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public memorySwappedBytes?: number = undefined;
 
@@ -899,28 +564,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "How fast the host swaps this VM's, ESXi host's or resource pool's memory out to disk, per second: vSphere's mem.swapoutRate where a probe reads it, else the growth of its swapped memory between its last two reports. 0 while nothing is swapped out.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public memorySwapOutBytesPerSecond?: number = undefined;
 
   @ColumnAccessControl({
@@ -935,28 +578,6 @@ export default class VMwareResource extends BaseModel {
     title: "Memory Swap In Bytes Per Second",
     description:
       "How fast swapped memory of this VM, ESXi host or resource pool is read back from the swap file, per second: vSphere's mem.swapinRate where a probe reads it, else the shrinking of its swapped memory between its last two reports. 0 while nothing is read back.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public memorySwapInBytesPerSecond?: number = undefined;
 
@@ -980,11 +601,6 @@ export default class VMwareResource extends BaseModel {
       "Where the swap rates came from: vSphere (its own mem.swapoutRate and mem.swapinRate counters, which a probe reads) or Derived (worked out from the change in swapped memory between two reports, which misses memory swapped out and read back between them).",
     example: "Derived",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public memorySwapRateSource?: string = undefined;
 
   /*
@@ -1006,10 +622,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "The part's last readings of what the VMware health rules judge, one per report for up to 45 minutes, oldest first: t (Unix seconds), cpu and mem (a host's, percent), disk (a datastore's, percent), so and si (swap out and in, bytes per second), sw and bl (swapped and ballooned memory, bytes), rd (CPU ready, percent).",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public healthReadings?: Array<JSONObject> = undefined;
 
   @ColumnAccessControl({
@@ -1024,10 +636,6 @@ export default class VMwareResource extends BaseModel {
     title: "Host Count",
     description:
       "ESXi hosts in this cluster or datacenter — the sum of vcenter.cluster.host.count over both effective values, or of vcenter.datacenter.host.count over every status and power_state. Cluster and Datacenter kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public hostCount?: number = undefined;
 
@@ -1044,10 +652,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "vcenter.cluster.host.count{effective=true} — hosts that are connected, not in maintenance mode and contributing resources to the cluster. A gap against hostCount means a host is in maintenance mode or unresponsive. Cluster kinds only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public effectiveHostCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1062,10 +666,6 @@ export default class VMwareResource extends BaseModel {
     title: "Powered On Host Count",
     description:
       "Sum of vcenter.datacenter.host.count{power_state=on} across every status. Datacenter kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public poweredOnHostCount?: number = undefined;
 
@@ -1082,10 +682,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Virtual machines in this cluster or datacenter — the sum of vcenter.cluster.vm.count over every power_state, or of vcenter.datacenter.vm.count over every status and power_state. Cluster and Datacenter kinds only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public vmCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1100,10 +696,6 @@ export default class VMwareResource extends BaseModel {
     title: "Powered On VM Count",
     description:
       "vcenter.cluster.vm.count{power_state=on}, or the sum of vcenter.datacenter.vm.count{power_state=on} across every status. Cluster and Datacenter kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public poweredOnVmCount?: number = undefined;
 
@@ -1120,10 +712,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "vcenter.cluster.vm_template.count — VM templates registered in this cluster. Cluster kinds only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public vmTemplateCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1138,10 +726,6 @@ export default class VMwareResource extends BaseModel {
     title: "Datastore Count",
     description:
       "vcenter.datacenter.datastore.count — datastores visible in this datacenter. Datacenter kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public datastoreCount?: number = undefined;
 
@@ -1158,10 +742,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Sum of vcenter.datacenter.cluster.count across every status — clusters in this datacenter. Datacenter kinds only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public clusterCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1176,10 +756,6 @@ export default class VMwareResource extends BaseModel {
     title: "Not Responding Host Count",
     description:
       "Hosts vCenter has lost contact with: vcenter.datacenter.host.count{power_state=unknown}, every status. Datacenter kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public notRespondingHostCount?: number = undefined;
 
@@ -1196,10 +772,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Hosts vSphere DPM put in standby: vcenter.datacenter.host.count{power_state=standby}, every status. Datacenter kinds only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public standbyHostCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1214,10 +786,6 @@ export default class VMwareResource extends BaseModel {
     title: "Critical Host Count",
     description:
       "Hosts with a critical (red) overall status in vCenter: vcenter.datacenter.host.count{status=red}. Datacenter kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public criticalHostCount?: number = undefined;
 
@@ -1234,10 +802,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Hosts with a warning (yellow) overall status in vCenter: vcenter.datacenter.host.count{status=yellow}. Datacenter kinds only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public warningHostCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1252,10 +816,6 @@ export default class VMwareResource extends BaseModel {
     title: "Critical VM Count",
     description:
       "Virtual machines with a critical (red) overall status: vcenter.datacenter.vm.count{status=red}. Datacenter kinds only.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public criticalVmCount?: number = undefined;
 
@@ -1272,10 +832,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Clusters with a critical (red) overall status: vcenter.datacenter.cluster.count{status=red}. Datacenter kinds only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public criticalClusterCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -1290,10 +846,6 @@ export default class VMwareResource extends BaseModel {
     title: "Metrics Updated At",
     description:
       "Observed timestamp of the latest metric point. Acts as the monotonic guard for metric updates and the cutoff for staleness rendering.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public metricsUpdatedAt?: Date = undefined;
 
@@ -1310,10 +862,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Agent-observed timestamp of the most recent collection containing this resource. Also acts as the monotonic guard for upserts and the staleness delete threshold.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
-  })
   public lastSeenAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -1329,17 +877,6 @@ export default class VMwareResource extends BaseModel {
     description:
       "Not user-facing; ingest writes as isRoot so this stays null in practice.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -1351,11 +888,6 @@ export default class VMwareResource extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

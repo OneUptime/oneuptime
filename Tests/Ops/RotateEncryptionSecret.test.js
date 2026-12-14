@@ -123,12 +123,12 @@ const composeCalls = (calls) => {
 describe("npm run rotate-encryption-secret", () => {
   test("without --apply, runs the dry run in the app image and changes nothing", async () => {
     const fake = fakeEffects({
-      answers: { "run --rm app node RotateEncryptionSecret.js": 3 },
+      answers: { "run --rm app rotate-encryption-secret --database-only": 3 },
     });
 
     await expect(run([], fake.effects)).resolves.toBe(3);
     expect(composeCalls(fake.calls)).toEqual([
-      "run --rm app node RotateEncryptionSecret.js",
+      "run --rm app rotate-encryption-secret --database-only",
     ]);
     expect(
       fake.calls.filter((call) => {
@@ -140,12 +140,12 @@ describe("npm run rotate-encryption-secret", () => {
 
   test("with --apply, stops before changing anything when the dry run does not pass", async () => {
     const fake = fakeEffects({
-      answers: { "run --rm app node RotateEncryptionSecret.js": 3 },
+      answers: { "run --rm app rotate-encryption-secret --database-only": 3 },
     });
 
     await expect(run(["--apply"], fake.effects)).resolves.toBe(3);
     expect(composeCalls(fake.calls)).toEqual([
-      "run --rm app node RotateEncryptionSecret.js",
+      "run --rm app rotate-encryption-secret --database-only",
     ]);
     expect(fake.files.get("config.env")).toBe(CONFIG);
     expect(fake.lines.join("\n")).toContain("nothing was changed");
@@ -162,7 +162,7 @@ describe("npm run rotate-encryption-secret", () => {
     ).toBe(true);
     expect(fake.files.get("config.env")).toBe(CONFIG);
     expect(composeCalls(fake.calls)).toEqual([
-      "run --rm app node RotateEncryptionSecret.js",
+      "run --rm app rotate-encryption-secret --database-only",
     ]);
   });
 
@@ -208,11 +208,11 @@ describe("npm run rotate-encryption-secret", () => {
       });
 
     expect(order).toEqual([
-      "compose run --rm app node RotateEncryptionSecret.js",
+      "compose run --rm app rotate-encryption-secret --database-only",
       `write ${backupPath}`,
       "write config.env",
       "compose up --remove-orphans -d",
-      "compose run --rm app node RotateEncryptionSecret.js --apply",
+      "compose run --rm app rotate-encryption-secret --database-only --apply",
     ]);
   });
 
@@ -248,13 +248,15 @@ describe("npm run rotate-encryption-secret", () => {
     ).toBe(false);
     expect(composeCalls(fake.calls)).toEqual([
       "up --remove-orphans -d",
-      "run --rm app node RotateEncryptionSecret.js --apply",
+      "run --rm app rotate-encryption-secret --database-only --apply",
     ]);
   });
 
   test("a rotation that does not finish says to run it again, and answers its status", async () => {
     const fake = fakeEffects({
-      answers: { "run --rm app node RotateEncryptionSecret.js --apply": 4 },
+      answers: {
+        "run --rm app rotate-encryption-secret --database-only --apply": 4,
+      },
     });
 
     await expect(run(["--apply", "--yes"], fake.effects)).resolves.toBe(4);
@@ -332,7 +334,7 @@ describe("with ENCRYPTION_SECRET read from a file, ENCRYPTION_SECRET_FILE (#1288
     ).toBe(false);
     expect(composeCalls(fake.calls)).toEqual([
       "up --remove-orphans -d",
-      "run --rm app node RotateEncryptionSecret.js --apply",
+      "run --rm app rotate-encryption-secret --database-only --apply",
     ]);
     expect(fake.lines[0]).toBe(
       `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret and ENCRYPTION_SECRET_PREVIOUS from ${previousFile}: carrying on with the rotation they began.`,
@@ -368,7 +370,7 @@ describe("with ENCRYPTION_SECRET read from a file, ENCRYPTION_SECRET_FILE (#1288
     await expect(run(["--apply"], fake.effects)).resolves.toBe(0);
     expect(composeCalls(fake.calls)).toEqual([
       "up --remove-orphans -d",
-      "run --rm app node RotateEncryptionSecret.js --apply",
+      "run --rm app rotate-encryption-secret --database-only --apply",
     ]);
     expect(fake.lines[0]).toBe(
       `config.env holds ENCRYPTION_SECRET, and ENCRYPTION_SECRET_PREVIOUS is read from ${previousFile}: carrying on with the rotation they began.`,
@@ -390,7 +392,7 @@ describe("with ENCRYPTION_SECRET read from a file, ENCRYPTION_SECRET_FILE (#1288
 
     await expect(run([], fake.effects)).resolves.toBe(0);
     expect(composeCalls(fake.calls)).toEqual([
-      "run --rm app node RotateEncryptionSecret.js",
+      "run --rm app rotate-encryption-secret --database-only",
     ]);
   });
 
@@ -407,7 +409,7 @@ describe("with ENCRYPTION_SECRET read from a file, ENCRYPTION_SECRET_FILE (#1288
     ).toBe(false);
     expect(composeCalls(fake.calls)).toEqual([
       "up --remove-orphans -d",
-      "run --rm app node RotateEncryptionSecret.js --apply",
+      "run --rm app rotate-encryption-secret --database-only --apply",
     ]);
     expect(fake.lines[0]).toBe(
       "config.env holds ENCRYPTION_SECRET_PREVIOUS, and ENCRYPTION_SECRET is read from /run/secrets/encryption_secret: carrying on with the rotation they began.",
@@ -476,25 +478,23 @@ describe("how it is run", () => {
   });
 
   test("the app image has the command it runs there, and keeps what it needs", () => {
-    expect(
-      fs.existsSync(
-        path.join(REPO_ROOT, "packages/App/RotateEncryptionSecret.ts"),
-      ),
-    ).toBe(true);
-
-    const dockerfile = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/App/Dockerfile.tpl"),
+    const encryptionSecret = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-ops/src/encryption_secret.rs"),
       "utf8",
     );
-    const entries =
-      dockerfile.match(
-        /--entry \/usr\/src\/app\/RotateEncryptionSecret\.ts/g,
-      ) || [];
-    const migrateEntries =
-      dockerfile.match(/--entry \/usr\/src\/app\/Migrate\.ts/g) || [];
+    const opsDispatch = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/bins/oneuptime/src/ops.rs"),
+      "utf8",
+    );
+    const dockerfile = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/Dockerfile.app"),
+      "utf8",
+    );
 
-    expect(entries.length).toBe(migrateEntries.length);
-    expect(entries.length).toBeGreaterThan(0);
+    expect(encryptionSecret).toContain("pub struct RotateEncryptionSecretArgs");
+    expect(encryptionSecret).toContain("pub async fn run_rotate(");
+    expect(opsDispatch).toContain("rotate-encryption-secret");
+    expect(dockerfile).toContain('ENTRYPOINT ["/usr/local/bin/oneuptime"]');
   });
 
   test("Docker Compose gives OneUptime ENCRYPTION_SECRET_PREVIOUS, empty unless set, and ENCRYPTION_SECRET_PREVIOUS_FILE by name", () => {

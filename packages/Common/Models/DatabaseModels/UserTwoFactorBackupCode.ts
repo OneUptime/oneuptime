@@ -5,8 +5,6 @@ import AllowAccessIfSubscriptionIsUnpaid from "../../Types/Database/AccessContro
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AllowUserQueryWithoutTenant from "../../Types/Database/AllowUserQueryWithoutTenant";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -16,7 +14,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One single-use recovery code, for the sign-in a user cannot otherwise
@@ -82,9 +79,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/user-two-factor-backup-code"))
-@Entity({
-  name: "UserTwoFactorBackupCode",
-})
 @TableMetadata({
   tableName: "UserTwoFactorBackupCode",
   singularName: "Two Factor Backup Code",
@@ -101,7 +95,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * out of. `userId` alone leads the index so the profile page's "how many are
  * left" count uses it too.
  */
-@Index(["userId", "codeHash"])
 class UserTwoFactorBackupCode extends BaseModel {
   /*
    * HMAC-SHA256 of the code, keyed by the instance's EncryptionSecret and
@@ -132,12 +125,6 @@ class UserTwoFactorBackupCode extends BaseModel {
     description: "Keyed hash of this single-use two factor backup code",
     hideColumnInDocumentation: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    unique: false,
-  })
   public codeHash?: string = undefined;
 
   /*
@@ -161,11 +148,6 @@ class UserTwoFactorBackupCode extends BaseModel {
     description:
       "When this backup code was used to sign in. Null while the code is still unused.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-    unique: false,
-  })
   public usedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -180,19 +162,6 @@ class UserTwoFactorBackupCode extends BaseModel {
     modelType: User,
     description: "Relation to User who owns this backup code",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -204,11 +173,6 @@ class UserTwoFactorBackupCode extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "User ID",
     description: "User ID who owns this backup code",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 }

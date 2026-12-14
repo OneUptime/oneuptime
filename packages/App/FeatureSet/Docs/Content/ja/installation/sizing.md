@@ -162,20 +162,20 @@ app:
 
 | 一日あたりのテレメトリ (圧縮前) | 保持期間 | `scale` | ClickHouse のボリューム | PostgreSQL のボリューム | Pod のリクエスト (最小) | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| 7 GB まで | 15 日 | `small` | 50Gi (プロファイルの値) | 25Gi (プロファイルの値) | 1.9 CPU、3.9 GiB | `docker-compose.yml` |
-| 7 GB まで | 30 日 | `small` | 100Gi | 25Gi (プロファイルの値) | 1.9 CPU、3.9 GiB | `docker-compose.yml` |
-| 30 GB まで | 15 日 | `medium` | 200Gi (プロファイルの値) | 100Gi (プロファイルの値) | 10.2 CPU、20.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 30 GB まで | 30 日 | `medium` | 400Gi | 100Gi (プロファイルの値) | 10.2 CPU、20.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 30 GB まで | 90 日 | `medium` | 1200Gi | 100Gi (プロファイルの値) | 10.2 CPU、20.8 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
-| 100 GB まで | 30 日 | `large` | 2 つのシャードそれぞれに 1Ti (プロファイルの値) | 500Gi (プロファイルの値) | 45.3 CPU、147.3 GiB | なし |
-| 100 GB まで | 90 日 | `large` | 2 つのシャードそれぞれに 2Ti | 500Gi (プロファイルの値) | 45.3 CPU、147.3 GiB | なし |
-| 400 GB まで | 90 日 | `petabyte` | 4 つのシャードそれぞれに 4Ti (プロファイルの値) | 2Ti (プロファイルの値) | 121.0 CPU、380.0 GiB | なし |
+| 7 GB まで | 15 日 | `small` | 50Gi (プロファイルの値) | 25Gi (プロファイルの値) | 2.0 CPU、4.1 GiB | `docker-compose.yml` |
+| 7 GB まで | 30 日 | `small` | 100Gi | 25Gi (プロファイルの値) | 2.0 CPU、4.1 GiB | `docker-compose.yml` |
+| 30 GB まで | 15 日 | `medium` | 200Gi (プロファイルの値) | 100Gi (プロファイルの値) | 10.4 CPU、21.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 30 GB まで | 30 日 | `medium` | 400Gi | 100Gi (プロファイルの値) | 10.4 CPU、21.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 30 GB まで | 90 日 | `medium` | 1200Gi | 100Gi (プロファイルの値) | 10.4 CPU、21.3 GiB | `docker-compose.yml` と `docker-compose.scale.yml` |
+| 100 GB まで | 30 日 | `large` | 2 つのシャードそれぞれに 1Ti (プロファイルの値) | 500Gi (プロファイルの値) | 45.5 CPU、148.0 GiB | なし |
+| 100 GB まで | 90 日 | `large` | 2 つのシャードそれぞれに 2Ti | 500Gi (プロファイルの値) | 45.5 CPU、148.0 GiB | なし |
+| 400 GB まで | 90 日 | `petabyte` | 4 つのシャードそれぞれに 4Ti (プロファイルの値) | 2Ti (プロファイルの値) | 121.4 CPU、381.0 GiB | なし |
 
 ClickHouse のボリュームは、測定したインストールではなく [ストレージの計算式](#ストレージの計算式) から出したものです。 [決める前に測定する](#決める前に測定する) のとおり、自分のディスクを見て調整してください。`large` と `petabyte` の行は、新しいインストールで `highAvailability: true` が必要です。これにより ClickHouse は Altinity オペレーター上で、プロファイルのシャード数と、各シャード二つのレプリカで動きます。これらのボリュームは各レプリカのもので、`clickhouseOperator.altinity.persistence.size` で設定し、PostgreSQL のものは `postgresOperator.cnpg.persistence.size` で設定します。
 
 リクエストは、オートスケーリングで増える前の最少の Pod 数での、OneUptime の Pod と組み込みデータベースのリクエストです。`highAvailability` では、オペレーターがデータベースをより多くの Pod で動かし、それぞれが独自にリクエストします。PostgreSQL のインスタンス三つ、ClickHouse の各シャードのレプリカ二つ、ClickHouse Keeper のノード三つです。Docker Compose はすべてを一台のサーバーで動かすため、`medium` までで、行に記載されたファイルを使います ([Docker Compose](/docs/installation/docker-compose) を参照)。
 
-これらは新規インストールのリクエストで、`medium` 以上ではキュー専用の Valkey (`valkey.queue`) を含みます。プロファイルへの `helm upgrade` は、`valkey.queue.enabled` で指定しない限り、それなしで動いているインストールにそれを追加しません。そのようなインストールのリクエストは、`medium` で 9.9 CPU、19.8 GiB、`large` で 44.3 CPU、131.3 GiB、`petabyte` で 119.0 CPU、348.0 GiB です。
+これらは新規インストールのリクエストで、`medium` 以上ではキュー専用の Valkey (`valkey.queue`) を含みます。プロファイルへの `helm upgrade` は、`valkey.queue.enabled` で指定しない限り、それなしで動いているインストールにそれを追加しません。そのようなインストールのリクエストは、`medium` で 10.2 CPU、20.3 GiB、`large` で 44.5 CPU、132.0 GiB、`petabyte` で 119.4 CPU、349.0 GiB です。
 
 プロファイルが大きさを決めるのは新しいボリュームだけです。すでにボリュームがあるインストールでは、大きいサイズを設定して `helm upgrade` を実行してください。ストレージクラスが許す場合、チャートは各ボリュームをその場で拡張します。
 

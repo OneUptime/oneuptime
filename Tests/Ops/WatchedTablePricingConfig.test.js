@@ -70,7 +70,8 @@ describe("the watched table rates", () => {
   const compose = read("docker-compose.base.yml");
   // OneUptime Cloud's settings are in their own template (#12851).
   const example = read("config.cloud.example.env");
-  const config = read("packages/Common/Server/EnvironmentConfig.ts");
+  const cloudSettings = read("Scripts/Settings/Config/Settings/Cloud.ts");
+  const rustIngest = read("rust/crates/ou-app/src/ingest.rs");
 
   test.each(Object.entries(VARIABLES))(
     "%s reaches every install, defaulting to the listed rate",
@@ -83,8 +84,8 @@ describe("the watched table rates", () => {
       // Compose, with the listed rate when config.env does not set it, and its example env.
       expect(compose).toContain(`${name}: \${${name}:-${codeDefault(rate)}}`);
       expect(example).toContain(`${name}=${codeDefault(rate)}`);
-      // The server reads it.
-      expect(config).toContain(`"${name}"`);
+      // The settings registry declares it.
+      expect(cloudSettings).toContain(`"${name}"`);
     },
   );
 
@@ -98,7 +99,8 @@ describe("the watched table rates", () => {
       "WATCHED_TABLE_STRIPE_PRICE_ID: ${WATCHED_TABLE_STRIPE_PRICE_ID:-}",
     );
     expect(example).toMatch(/^WATCHED_TABLE_STRIPE_PRICE_ID=$/m);
-    expect(config).toContain('"WATCHED_TABLE_STRIPE_PRICE_ID"');
+    expect(cloudSettings).toContain('"WATCHED_TABLE_STRIPE_PRICE_ID"');
+    expect(rustIngest).toContain('"WATCHED_TABLE_STRIPE_PRICE_ID"');
   });
 
   test("Home, which says them, gets them with the App, which bills them", () => {

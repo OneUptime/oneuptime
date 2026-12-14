@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -8,8 +7,6 @@ import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -19,14 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  ManyToOne,
-  VirtualColumn,
-} from "typeorm";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import LlmType from "../../Types/LLM/LlmType";
 import { JSONObject } from "../../Types/JSON";
@@ -89,14 +78,6 @@ export const getHasAdditionalParamsSql: (tableAlias: string) => string = (
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_LLMPROVIDER_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "LlmProvider",
-})
 @TableMetadata({
   tableName: "LlmProvider",
   singularName: "LLM Provider",
@@ -170,11 +151,6 @@ export default class LlmProvider extends BaseModel {
     title: "Name",
     description: "A friendly name for this LLM configuration.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -202,10 +178,6 @@ export default class LlmProvider extends BaseModel {
     title: "Description",
     description: "Description of this LLM configuration.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -220,11 +192,6 @@ export default class LlmProvider extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -255,11 +222,6 @@ export default class LlmProvider extends BaseModel {
     description:
       "The type of LLM provider (OpenAI, Azure OpenAI, Anthropic, Groq, Mistral, Ollama, OpenAICompatible, etc.)",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public llmType?: LlmType = undefined;
 
   @ColumnAccessControl({
@@ -289,10 +251,6 @@ export default class LlmProvider extends BaseModel {
       "The API key for the LLM provider. Required for OpenAI, Azure OpenAI / Microsoft Foundry (one of the resource's keys), Anthropic, Groq, and Mistral.",
     encrypted: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-  })
   public apiKey?: string = undefined;
 
   @ColumnAccessControl({
@@ -320,11 +278,6 @@ export default class LlmProvider extends BaseModel {
     title: "Model Name",
     description:
       "The model to use (e.g., gpt-5.1, claude-sonnet-5-5, llama3.1). For Azure OpenAI / Microsoft Foundry, the deployment's name. Optional: left empty, the provider's default model is used, and an OpenAI-compatible server is asked for the first model it lists.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public modelName?: string = undefined;
 
@@ -364,11 +317,6 @@ export default class LlmProvider extends BaseModel {
     description:
       "A smaller, cheaper model of the same provider for short calls, such as classifying an investigation or titling a conversation (e.g., gpt-5.1-mini, claude-haiku-5-5). Optional: left empty, those calls use the Model Name.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public fastModelName?: string = undefined;
 
   @ColumnAccessControl({
@@ -394,11 +342,6 @@ export default class LlmProvider extends BaseModel {
     title: "Base URL",
     description:
       "The base URL for the LLM API. Required for Azure OpenAI / Microsoft Foundry (the resource's endpoint, such as https://<resource>.openai.azure.com/openai/v1), Ollama and OpenAI-compatible servers, optional for others. The API key and the Additional Parameters are sent to it, so only Project Owners and Project Admins can change it. Everyone who may read the project's settings can read it, so never put a key, a token or a password in it: use the API Key.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortURL,
-    length: ColumnLength.ShortURL,
   })
   public baseUrl?: string = undefined;
 
@@ -433,10 +376,6 @@ export default class LlmProvider extends BaseModel {
     description:
       "Optional JSON object with extra parameters sent directly to the provider API. These are merged last and override any defaults. Read only by Project Owners and Project Admins, like the API key.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public additionalParams?: JSONObject = undefined;
 
   /*
@@ -458,12 +397,6 @@ export default class LlmProvider extends BaseModel {
     title: "Has Additional Parameters",
     description:
       "Whether Additional Parameters are saved. Worked out from the parameters on every read.",
-  })
-  @VirtualColumn({
-    type: ColumnType.Boolean,
-    query: (alias: string): string => {
-      return getHasAdditionalParamsSql(alias);
-    },
   })
   public hasAdditionalParams?: boolean = undefined;
 
@@ -487,19 +420,6 @@ export default class LlmProvider extends BaseModel {
     description:
       "The project this LLM belongs to. If null, it is a global LLM.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -522,11 +442,6 @@ export default class LlmProvider extends BaseModel {
     description:
       "ID of the project this LLM belongs to. If null, it is a global LLM.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public projectId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -542,17 +457,6 @@ export default class LlmProvider extends BaseModel {
     update: [],
   })
   @TableColumn({ type: TableColumnType.Entity, modelType: User })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -573,11 +477,6 @@ export default class LlmProvider extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -594,12 +493,6 @@ export default class LlmProvider extends BaseModel {
     description:
       "Is this a global LLM that is available to all projects? Only admins can create global LLMs.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   public isGlobalLlm?: boolean = undefined;
 
@@ -631,12 +524,6 @@ export default class LlmProvider extends BaseModel {
       "Is this the default LLM provider for the project? When set, the global LLM provider will not be used.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
-  })
   public isDefault?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -652,11 +539,6 @@ export default class LlmProvider extends BaseModel {
     description:
       "Cost per million tokens in USD cents. Used for billing when using global LLM providers.",
     defaultValue: 0,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public costPerMillionTokensInUSDCents?: number = undefined;
 
@@ -678,10 +560,6 @@ export default class LlmProvider extends BaseModel {
     title: "Fast Model Cost Per Million Tokens (USD Cents)",
     description:
       "Cost per million tokens of calls on the Fast Model Name, in USD cents. Used for billing on global providers. Empty: the Cost Per Million Tokens.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public fastModelCostPerMillionTokensInUSDCents?: number = undefined;
 
@@ -716,10 +594,6 @@ export default class LlmProvider extends BaseModel {
     title: "Response Timeout (Seconds)",
     description:
       "How long to wait for the provider to answer one request, in seconds (10 to 3600). Leave empty for the default: 120 seconds, or 300 for Ollama. Raise it for a slow or self-hosted model.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public requestTimeoutInSeconds?: number = undefined;
 }

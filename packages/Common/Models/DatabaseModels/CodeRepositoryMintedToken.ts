@@ -5,8 +5,6 @@ import Project from "./Project";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -14,7 +12,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import CodeRepositoryType from "../../Types/CodeRepository/CodeRepositoryType";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE ACCESS TOKEN ONEUPTIME MADE ON A REPOSITORY'S HOST FOR ONE CODE FIX
@@ -48,9 +45,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   delete: [],
   update: [],
 })
-@Entity({
-  name: "CodeRepositoryMintedToken",
-})
 @TableMetadata({
   tableName: "CodeRepositoryMintedToken",
   singularName: "Code Repository Minted Token",
@@ -64,9 +58,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * ended: the few of the runs at work at any moment, so the index holds only
  * them.
  */
-@Index(["createdAt"], {
-  where: `"revokedAt" IS NULL`,
-})
 export default class CodeRepositoryMintedToken extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -80,18 +71,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "Project",
     description: "The project of the repository the token was made for.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -99,18 +78,12 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project of the repository the token was made for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -126,18 +99,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "AI Run",
     description: "The code-fix run the token was made for.",
   })
-  @ManyToOne(
-    () => {
-      return AIRun;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "aiRunId" })
   public aiRun?: AIRun = undefined;
 
   @ColumnAccessControl({
@@ -145,7 +106,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -153,11 +113,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "AI Run ID",
     description:
       "ID of the code-fix run the token was made for. Empty once that run is deleted, which ends what the token was for.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public aiRunId?: ObjectID = undefined;
 
@@ -173,11 +128,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     description:
       "ID of the Runner or AI agent the token was handed to: the one holding the run when it was made.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public workerId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -192,18 +142,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "Code Repository",
     description: "The repository the token was made for.",
   })
-  @ManyToOne(
-    () => {
-      return CodeRepository;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "codeRepositoryId" })
   public codeRepository?: CodeRepository = undefined;
 
   @ColumnAccessControl({
@@ -211,7 +149,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -219,11 +156,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "Code Repository ID",
     description:
       "ID of the repository the token was made for. Kept empty once the repository is removed from OneUptime: the token is still revoked through its connection.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeRepositoryId?: ObjectID = undefined;
 
@@ -239,18 +171,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "Code Repository Connection",
     description: "The connection whose token made the token, and revokes it.",
   })
-  @ManyToOne(
-    () => {
-      return CodeRepositoryConnection;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "codeRepositoryConnectionId" })
   public codeRepositoryConnection?: CodeRepositoryConnection = undefined;
 
   @ColumnAccessControl({
@@ -258,7 +178,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -266,11 +185,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "Code Repository Connection ID",
     description:
       "ID of the connection whose token made the token, and revokes it. Empty once the connection is deleted: the token then ends on its own, at its expiry.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public codeRepositoryConnectionId?: ObjectID = undefined;
 
@@ -287,11 +201,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     description:
       "Where the token was made. Only GitLab makes OneUptime one today.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public provider?: CodeRepositoryType = undefined;
 
   @ColumnAccessControl({
@@ -305,11 +214,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "Host Project ID",
     description:
       "The project on the host the token was made on: a GitLab project's id, or its path.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public hostProjectId?: string = undefined;
 
@@ -325,11 +229,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     description:
       "The host's id for the token, which revokes it. Never the token itself.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public hostTokenId?: string = undefined;
 
   @ColumnAccessControl({
@@ -343,10 +242,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "Expires At",
     description:
       "When the host ends the token on its own, revoked or not: midnight UTC at the start of its expiry date.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public expiresAt?: Date = undefined;
 
@@ -362,10 +257,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     description:
       "When OneUptime revoked the token, or found it ended already. Empty while it may still be good.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public revokedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -380,10 +271,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     description:
       "When OneUptime last asked the host to revoke the token and it did not, so the sweep asks again later rather than every minute.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public revocationAttemptedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -397,11 +284,6 @@ export default class CodeRepositoryMintedToken extends BaseModel {
     title: "Revocation Error",
     description:
       "Why the host did not revoke the token when OneUptime last asked, in its own words.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public revocationError?: string = undefined;
 }

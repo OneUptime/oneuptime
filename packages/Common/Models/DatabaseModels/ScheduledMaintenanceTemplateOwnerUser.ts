@@ -5,7 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -17,7 +16,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import ScheduledMaintenanceTemplate from "./ScheduledMaintenanceTemplate";
 
 @CanAccessIfCanReadOn("scheduledMaintenanceTemplate")
@@ -74,12 +72,6 @@ import ScheduledMaintenanceTemplate from "./ScheduledMaintenanceTemplate";
   tableDescription:
     "Add users as owners to your scheduled maintenance template.",
 })
-@Entity({
-  name: "ScheduledMaintenanceTemplateOwnerUser",
-})
-@Index(["scheduledMaintenanceTemplateId", "userId", "projectId"], {
-  unique: true,
-})
 @UniqueColumnsTogether(
   ["scheduledMaintenanceTemplateId", "userId", "projectId"],
   "This user is already an owner of this scheduled maintenance template.",
@@ -113,18 +105,6 @@ export default class ScheduledMaintenanceTemplateOwnerUser extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -148,18 +128,12 @@ export default class ScheduledMaintenanceTemplateOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -192,18 +166,6 @@ export default class ScheduledMaintenanceTemplateOwnerUser extends BaseModel {
     description:
       "User that is the owner. This user will receive notifications. ",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -227,18 +189,12 @@ export default class ScheduledMaintenanceTemplateOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of the user who owns the scheduled maintenance template",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -271,18 +227,6 @@ export default class ScheduledMaintenanceTemplateOwnerUser extends BaseModel {
     description:
       "Relation to Scheduled Maintenance Template Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenanceTemplate;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceTemplateId" })
   public scheduledMaintenanceTemplate?: ScheduledMaintenanceTemplate =
     undefined;
 
@@ -313,11 +257,6 @@ export default class ScheduledMaintenanceTemplateOwnerUser extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Scheduled Maintenance Template ID",
     description: "ID of the scheduled maintenance template the user owns",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceTemplateId?: ObjectID = undefined;
 
@@ -350,17 +289,6 @@ export default class ScheduledMaintenanceTemplateOwnerUser extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -389,11 +317,6 @@ export default class ScheduledMaintenanceTemplateOwnerUser extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

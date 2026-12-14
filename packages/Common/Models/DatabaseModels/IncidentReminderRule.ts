@@ -6,8 +6,6 @@ import RelationOnlyRuleBaseModel from "./DatabaseBaseModel/RelationOnlyRuleBaseM
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,16 +19,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import ReminderStopState from "../../Types/Reminder/ReminderStopState";
 import ReminderTarget from "../../Types/Reminder/ReminderTarget";
-import {
-  Column,
-  Check,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -63,10 +51,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/incident-reminder-rule"))
-@Check(`"criteria" IS NULL OR "isEnabled" IS DISTINCT FROM true`)
-@Entity({
-  name: "IncidentReminderRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -107,18 +91,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -139,18 +111,12 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -176,18 +142,12 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
       Permission.EditIncidentReminderRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this reminder rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -220,11 +180,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     description: "Description of this reminder rule",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -249,7 +204,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
       Permission.EditIncidentReminderRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Number,
@@ -257,11 +211,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     description:
       "Where this rule sits in the list. Rules are evaluated from the top of the list down, lowest number first, and the first one that matches wins. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
   })
   public order?: number = undefined;
 
@@ -287,7 +236,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
       Permission.EditIncidentReminderRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -295,11 +243,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     description: "Whether this reminder rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: true,
-    default: true,
   })
   public isEnabled?: boolean | null = undefined;
 
@@ -332,10 +275,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     description:
       "How often (in minutes) to remind incident owners while the incident is still open. For example, set to 30 to remind owners every 30 minutes.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
   })
   public reminderIntervalInMinutes?: number = undefined;
 
@@ -372,11 +311,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     isDefaultValueColumn: true,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    default: ReminderStopState.Resolved,
-  })
   public stopRemindersOnState?: ReminderStopState = undefined;
 
   @ColumnAccessControl({
@@ -412,11 +346,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     isDefaultValueColumn: true,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    default: ReminderTarget.OwnersAndWorkspaceChannels,
-  })
   public reminderTarget?: ReminderTarget = undefined;
 
   @ColumnAccessControl({
@@ -448,11 +377,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     description:
       "Optional message included in each reminder posted to workspace channels, such as asking teams to join the incident bridge and share their latest update.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public reminderMessage?: string = undefined;
 
@@ -488,23 +412,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     description:
       "Only apply this reminder rule to incidents with these severities. Leave empty to match incidents of any severity.",
   })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentReminderRuleIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentReminderRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
   // Match Criteria - Labels
@@ -539,23 +446,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     description:
       "Only apply this reminder rule to incidents with these labels. Leave empty to match incidents with any labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentReminderRuleLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentReminderRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   // Created By / Deleted By User Relations
@@ -586,17 +476,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -622,11 +501,6 @@ export default class IncidentReminderRule extends RelationOnlyRuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

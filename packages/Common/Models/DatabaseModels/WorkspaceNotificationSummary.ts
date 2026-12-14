@@ -1,13 +1,10 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -16,7 +13,6 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import WorkspaceType from "../../Types/Workspace/WorkspaceType";
 import WorkspaceNotificationSummaryType from "../../Types/Workspace/NotificationSummary/WorkspaceNotificationSummaryType";
 import WorkspaceNotificationSummaryItem from "../../Types/Workspace/NotificationSummary/WorkspaceNotificationSummaryItem";
@@ -83,14 +79,6 @@ import FilterCondition from "../../Types/Filter/FilterCondition";
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_WORKSPACENOTIFICATIONSUMMARY_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "WorkspaceNotificationSummary",
-})
 @TableMetadata({
   tableName: "WorkspaceNotificationSummary",
   singularName: "Workspace Notification Summary",
@@ -128,18 +116,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -163,18 +139,12 @@ class WorkspaceNotificationSummary extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -215,12 +185,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -258,12 +222,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     unique: false,
     type: TableColumnType.LongText,
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -303,12 +261,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     type: TableColumnType.LongText,
     allowedValues: Object.values(WorkspaceType),
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: false,
   })
   public workspaceType?: WorkspaceType = undefined;
 
@@ -350,11 +302,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     allowedValues: Object.values(WorkspaceNotificationSummaryType),
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    unique: false,
-    nullable: false,
-  })
   public summaryType?: WorkspaceNotificationSummaryType = undefined;
 
   @ColumnAccessControl({
@@ -391,11 +338,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     description: "How often should the summary be sent?",
     required: true,
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    transformer: Recurring.getDatabaseTransformer(),
-  })
   public recurringInterval?: Recurring = undefined;
 
   @ColumnAccessControl({
@@ -431,11 +373,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     title: "Number of Days of Data",
     description: "How many days of data to include in the summary",
     required: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 7,
   })
   public numberOfDaysOfData?: number = undefined;
 
@@ -474,10 +411,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     required: false,
     unique: false,
     type: TableColumnType.Date,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public sendFirstReportAt?: Date = undefined;
 
@@ -525,12 +458,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     type: TableColumnType.ShortText,
     example: "Europe/Berlin",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
-  })
   public timezone?: Timezone = undefined;
 
   @ColumnAccessControl({
@@ -566,10 +493,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     title: "Channel Names",
     description: "List of channel names to post the summary to",
     required: true,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
   })
   public channelNames?: Array<string> = undefined;
 
@@ -609,12 +532,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     unique: false,
     type: TableColumnType.LongText,
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: true,
-  })
   public teamName?: string = undefined;
 
   @ColumnAccessControl({
@@ -650,10 +567,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     title: "Summary Items",
     description: "Checklist of items to include in the summary",
     required: true,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
   })
   public summaryItems?: Array<WorkspaceNotificationSummaryItem> = undefined;
 
@@ -691,10 +604,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     description:
       "Which items the summary includes. An owner condition, such as Incident Owner, names people and teams of this project by ID.",
     required: false,
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public filters?: Array<NotificationRuleCondition> = undefined;
 
@@ -734,11 +643,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     type: TableColumnType.ShortText,
     allowedValues: Object.values(FilterCondition),
   })
-  @Column({
-    type: ColumnType.ShortText,
-    unique: false,
-    nullable: true,
-  })
   public filterCondition?: FilterCondition = undefined;
 
   @ColumnAccessControl({
@@ -775,11 +679,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     title: "Next Send At",
     description: "When the next summary should be sent",
     serverOwned: ServerOwned.Always,
-  })
-  @Index()
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextSendAt?: Date = undefined;
 
@@ -818,10 +717,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     description: "When the last summary was sent",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastSentAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -857,11 +752,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     title: "Enabled",
     description: "Is this summary rule enabled?",
     required: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -901,17 +791,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -947,11 +826,6 @@ class WorkspaceNotificationSummary extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

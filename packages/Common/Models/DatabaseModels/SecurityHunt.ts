@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import Team from "./Team";
 import User from "./User";
@@ -8,8 +7,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -27,15 +24,6 @@ import {
   SecurityHuntSchedule,
 } from "../../Types/SecurityEvent/SecurityHunt";
 import TimeRange from "../../Types/Time/TimeRange";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A hunt: a search over the project's security events, saved with a name
@@ -146,14 +134,6 @@ const runColumnAccess: {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SECURITYHUNT_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "SecurityHunt",
-})
 @TableMetadata({
   tableName: "SecurityHunt",
   singularName: "Hunt",
@@ -162,7 +142,6 @@ const runColumnAccess: {
   tableDescription:
     "Searches over security events saved with a name, to open again or to run on a schedule that tells people when it finds something.",
 })
-@Index(["nextRunAt"])
 export default class SecurityHunt extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -176,18 +155,6 @@ export default class SecurityHunt extends BaseModel {
     title: "Project",
     description: "Relation to the project this hunt belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -195,18 +162,12 @@ export default class SecurityHunt extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this hunt belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -221,11 +182,6 @@ export default class SecurityHunt extends BaseModel {
       "What the hunt looks for, in a few words. At most 100 characters.",
     example: "Encoded PowerShell",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -235,10 +191,6 @@ export default class SecurityHunt extends BaseModel {
     title: "Description",
     description:
       "Why the hunt matters and what to do when it finds something, for whoever opens it later.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public description?: string = undefined;
 
@@ -251,10 +203,6 @@ export default class SecurityHunt extends BaseModel {
     description:
       "What the hunt searches for, in the Events search bar's language: words a message contains, fields such as severity:High or user:alice, and source attributes such as @threat.matched:true. At most 2,000 characters.",
     example: "processname:powershell.exe commandline:-enc",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public searchQuery?: string = undefined;
 
@@ -276,10 +224,6 @@ export default class SecurityHunt extends BaseModel {
       "!statusName": ["Success"],
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public filters?: JSONObject = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -294,12 +238,6 @@ export default class SecurityHunt extends BaseModel {
     defaultValue: DEFAULT_SECURITY_HUNT_TIME_RANGE,
     isDefaultValueColumn: true,
     example: TimeRange.PAST_ONE_WEEK,
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: DEFAULT_SECURITY_HUNT_TIME_RANGE,
   })
   public timeRange?: TimeRange = undefined;
 
@@ -316,12 +254,6 @@ export default class SecurityHunt extends BaseModel {
     isDefaultValueColumn: true,
     example: SecurityHuntSchedule.EveryDay,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityHuntSchedule.NotScheduled,
-  })
   public schedule?: SecurityHuntSchedule = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -333,23 +265,6 @@ export default class SecurityHunt extends BaseModel {
     description:
       "The people told when a scheduled run finds events, each as their notification settings say. Only people who can read security events are told.",
   })
-  @ManyToMany(
-    () => {
-      return User;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SecurityHuntNotifyUser",
-    inverseJoinColumn: {
-      name: "userId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "securityHuntId",
-      referencedColumnName: "_id",
-    },
-  })
   public notifyUsers?: Array<User> = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -360,23 +275,6 @@ export default class SecurityHunt extends BaseModel {
     title: "Notify Teams",
     description:
       "The teams whose members are told when a scheduled run finds events, each as their notification settings say. Only members who can read security events are told.",
-  })
-  @ManyToMany(
-    () => {
-      return Team;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "SecurityHuntNotifyTeam",
-    inverseJoinColumn: {
-      name: "teamId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "securityHuntId",
-      referencedColumnName: "_id",
-    },
   })
   public notifyTeams?: Array<Team> = undefined;
 
@@ -399,11 +297,6 @@ export default class SecurityHunt extends BaseModel {
       "The Hunt Library starter this hunt was added from, such as encoded-powershell. Empty for a hunt saved from a search of your own.",
     example: "encoded-powershell",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public libraryHuntId?: string = undefined;
 
   /*
@@ -420,17 +313,6 @@ export default class SecurityHunt extends BaseModel {
     description:
       "The person the hunt's scheduled runs run as, and read what they can read: whoever last set its schedule, changed its search or saved its schedule as it was.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "scheduledByUserId" })
   public scheduledByUser?: User = undefined;
 
   @ColumnAccessControl(runColumnAccess)
@@ -438,11 +320,6 @@ export default class SecurityHunt extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Scheduled By User ID",
     description: "ID of the person the hunt's scheduled runs run as.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledByUserId?: ObjectID = undefined;
 
@@ -452,10 +329,6 @@ export default class SecurityHunt extends BaseModel {
     title: "Searched Up To",
     description:
       "How far the scheduled runs have searched: the next run reads the events from here on. Set to the moment the schedule is set or the search changes.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public searchedUpToAt?: Date = undefined;
 
@@ -468,10 +341,6 @@ export default class SecurityHunt extends BaseModel {
     description:
       "When the hunt next runs on its schedule. Empty for a hunt that is not scheduled.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public nextRunAt?: Date = undefined;
 
   @ColumnAccessControl(runColumnAccess)
@@ -483,10 +352,6 @@ export default class SecurityHunt extends BaseModel {
     description:
       "When the hunt last ran on its schedule, whether it found anything or not.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastRunAt?: Date = undefined;
 
   @ColumnAccessControl(runColumnAccess)
@@ -497,10 +362,6 @@ export default class SecurityHunt extends BaseModel {
     title: "Last Run Event Count",
     description: "How many events the hunt's last scheduled run found.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public lastRunEventCount?: number = undefined;
 
   @ColumnAccessControl(runColumnAccess)
@@ -510,10 +371,6 @@ export default class SecurityHunt extends BaseModel {
     title: "Last Run Error",
     description:
       "Why the hunt's last scheduled run could not be made. Empty when it ran.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public lastRunError?: string = undefined;
 
@@ -526,10 +383,6 @@ export default class SecurityHunt extends BaseModel {
     description:
       "The end of the events the last run that found something searched: what it found arrived before this.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastFoundAt?: Date = undefined;
 
   @ColumnAccessControl(runColumnAccess)
@@ -540,10 +393,6 @@ export default class SecurityHunt extends BaseModel {
     description:
       "The start of the events the last run that found something searched: what it found arrived after this.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastFoundSinceAt?: Date = undefined;
 
   @ColumnAccessControl(runColumnAccess)
@@ -553,10 +402,6 @@ export default class SecurityHunt extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Found Event Count",
     description: "How many events the last run that found something found.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public lastFoundEventCount?: number = undefined;
 
@@ -572,17 +417,6 @@ export default class SecurityHunt extends BaseModel {
     title: "Created By User",
     description: "The person who saved the hunt.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -594,11 +428,6 @@ export default class SecurityHunt extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who saved the hunt.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

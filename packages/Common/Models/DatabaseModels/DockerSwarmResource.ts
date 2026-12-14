@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -16,7 +14,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ------------------------------------------------------------------
@@ -88,12 +85,6 @@ const READ_PERMISSIONS: Array<Permission> = [
   tableDescription:
     "Snapshot of a Docker Swarm object (node, service, task, stack, network, secret, config or volume) as last reported by the Docker Swarm agent. Populated by the telemetry ingest pipeline; not user-editable.",
 })
-@Index(["projectId", "dockerSwarmClusterId", "kind", "externalId"], {
-  unique: true,
-})
-@Entity({
-  name: "DockerSwarmResource",
-})
 export default class DockerSwarmResource extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -107,18 +98,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Project",
     description: "Relation to Project this resource belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -132,11 +111,6 @@ export default class DockerSwarmResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this resource belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -152,18 +126,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Docker Swarm Cluster",
     description: "Cluster this resource lives in.",
   })
-  @ManyToOne(
-    () => {
-      return DockerSwarmCluster;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dockerSwarmClusterId" })
   public dockerSwarmCluster?: DockerSwarmCluster = undefined;
 
   @ColumnAccessControl({
@@ -171,18 +133,12 @@ export default class DockerSwarmResource extends BaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Docker Swarm Cluster ID",
     description: "ID of the Docker Swarm Cluster this resource lives in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dockerSwarmClusterId?: ObjectID = undefined;
 
@@ -199,11 +155,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Docker Swarm resource kind in singular PascalCase: Node, Service, Task, Stack, Network, Secret, Config or Volume.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: string = undefined;
 
   @ColumnAccessControl({
@@ -218,11 +169,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "External ID",
     description:
       "Stable, collision-free id within a cluster (e.g. node/<id>, service/<id>, task/<id>, stack/<name>, network/<id>, volume/<name>@<nodeId>). Also the detail-route param.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public externalId?: string = undefined;
 
@@ -239,11 +185,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Human-friendly name: node hostname, service name, task name (service.slot), stack name, network/secret/config/volume name.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -259,11 +200,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Latest state word for this kind — Node: ready/down; Task: new/assigned/preparing/running/complete/failed/shutdown/rejected/orphaned; Service/Stack: derived running/replica string; null for kinds without a state.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public state?: string = undefined;
 
   @ColumnAccessControl({
@@ -277,11 +213,6 @@ export default class DockerSwarmResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Role",
     description: "Node role: manager or worker. Null for non-Node kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public role?: string = undefined;
 
@@ -298,11 +229,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Service scheduling mode: replicated or global. Null for non-Service kinds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public serviceMode?: string = undefined;
 
   @ColumnAccessControl({
@@ -317,10 +243,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Desired Replicas",
     description:
       "Desired task count for a replicated Service (null for global services and non-Service kinds).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public desiredReplicas?: number = undefined;
 
@@ -337,10 +259,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Count of running tasks for a Service. The numerator of the X/Y replicas badge.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public runningReplicas?: number = undefined;
 
   @ColumnAccessControl({
@@ -355,11 +273,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Image",
     description:
       "Container image reference for a Service or Task (e.g. nginx:1.27). Null for other kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public image?: string = undefined;
 
@@ -376,11 +289,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "The com.docker.stack.namespace this Service/Task/Stack belongs to (null for resources not deployed via a stack).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public stackName?: string = undefined;
 
   @ColumnAccessControl({
@@ -395,11 +303,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Service Name",
     description:
       "The parent service name for a Task (null for non-Task kinds).",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public serviceName?: string = undefined;
 
@@ -416,11 +319,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "The swarm node a Task is scheduled on, or the node a Volume lives on. Null for kinds without a node placement.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public nodeHostname?: string = undefined;
 
   @ColumnAccessControl({
@@ -435,11 +333,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Driver",
     description:
       "Network or Volume driver (overlay / bridge / local / …). Null for other kinds.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public driver?: string = undefined;
 
@@ -456,10 +349,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "True when this resource is in a healthy steady state — Node ready, Task running, Service fully converged (running == desired). Null for kinds without a readiness notion.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Boolean,
-  })
   public isReady?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -473,10 +362,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Attributes",
     description:
       "Kind-specific extras the list/detail pages render but do not sort on: node availability/managerStatus/engineVersion/addr/isLeader, network scope/isIngress/isAttachable, volume mountpoint, task slot/containerId/message, secret/config createdAt, stack serviceCount, etc.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public attributes?: JSONObject = undefined;
 
@@ -493,28 +378,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Most recent CPU utilization percent for a Task (docker_stats container.cpu.utilization * 100), or the aggregate for a Service. Stored as decimal so sub-percent precision survives the round trip. Null until the first metric arrives.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public latestCpuPercent?: number = undefined;
 
   @ColumnAccessControl({
@@ -529,25 +392,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Latest Memory Bytes",
     description:
       "Most recent memory usage (docker_stats container.memory.usage). Stored as bigint so values past 2 GiB don't overflow.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestMemoryBytes?: number = undefined;
 
@@ -564,25 +408,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Memory limit for this Task/Service (docker_stats container.memory.limit), the denominator for the memory usage bar. Null when unlimited.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.BigPositiveNumber,
-    transformer: {
-      to: (value: number | null | undefined): string | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return Math.trunc(value).toString();
-      },
-      from: (value: string | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        const parsed: number = parseInt(value, 10);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
-  })
   public maxMemoryBytes?: number = undefined;
 
   @ColumnAccessControl({
@@ -597,28 +422,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Latest Memory Percent",
     description:
       "Most recent memory usage as a percent of maxMemoryBytes. Stored as decimal — mirrors latestCpuPercent — so list views can sort/filter without dividing bigints client-side.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: {
-      to: (value: number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        return value;
-      },
-      from: (value: string | number | null | undefined): number | null => {
-        if (value === null || value === undefined) {
-          return null;
-        }
-        if (typeof value === "number") {
-          return value;
-        }
-        const parsed: number = parseFloat(value);
-        return isNaN(parsed) ? null : parsed;
-      },
-    },
   })
   public latestMemoryPercent?: number = undefined;
 
@@ -635,10 +438,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Observed timestamp of the latest metric point. Acts as the monotonic guard for metric updates and the cutoff for staleness rendering.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public metricsUpdatedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -653,10 +452,6 @@ export default class DockerSwarmResource extends BaseModel {
     title: "Last Seen At",
     description:
       "Agent-observed timestamp of the most recent snapshot containing this resource. Also acts as the monotonic guard for upserts.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -673,17 +468,6 @@ export default class DockerSwarmResource extends BaseModel {
     description:
       "Not user-facing; ingest writes as isRoot so this stays null in practice.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -695,11 +479,6 @@ export default class DockerSwarmResource extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

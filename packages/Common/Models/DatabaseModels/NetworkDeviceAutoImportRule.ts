@@ -6,8 +6,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A rule that turns discovery scan results into Network Devices with no
@@ -63,9 +60,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ],
 })
 @CrudApiEndpoint(new Route("/network-device-auto-import-rule"))
-@Entity({
-  name: "NetworkDeviceAutoImportRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -114,21 +108,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({
-    name: "projectId",
-    foreignKeyConstraintName: "FK_nd_auto_import_rule_projectId",
-  })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,18 +125,12 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index("IDX_network_device_auto_import_rule_projectId")
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -180,18 +153,12 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
       Permission.EditNetworkDeviceAutoImportRule,
     ],
   })
-  @Index("IDX_network_device_auto_import_rule_name")
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this network device auto import rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -220,11 +187,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this network device auto import rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -246,7 +208,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
       Permission.EditNetworkDeviceAutoImportRule,
     ],
   })
-  @Index("IDX_network_device_auto_import_rule_isEnabled")
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -254,11 +215,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -290,11 +246,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     description:
       "Only trigger for discovered hosts whose IP is inside this CIDR (192.168.1.0/24) or octet range (10.16-22.0-255.51-66) — the same notations a scan target takes. Leave empty to match any address.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public ipMatchTarget?: string = undefined;
 
   @ColumnAccessControl({
@@ -322,11 +273,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     title: "System Name Pattern",
     description:
       "Regex or * wildcard pattern (case-insensitive) matched against the discovered host's SNMP sysName. Leave empty to match any name.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public sysNamePattern?: string = undefined;
 
@@ -356,11 +302,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     description:
       "Regex or * wildcard pattern (case-insensitive) matched against the discovered host's SNMP sysDescr. Leave empty to match any description.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public sysDescrPattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -388,11 +329,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     title: "System Object ID Pattern",
     description:
       "An OID prefix (1.3.6.1.4.1.9) or a '*' wildcard OID pattern with literal dots (1.3.6.1.4.1.9.* for Cisco) matched against the discovered host's SNMP sysObjectID — the vendor's registered enterprise OID. Not regex: dots match dots, so 1.3.6.1.4.1.9.* can never match enterprise 94. Leave empty to match any vendor. Only hosts reported by probes new enough to carry sysObjectID can match.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public sysObjectIdPattern?: string = undefined;
 
@@ -424,11 +360,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public includePingOnlyHosts?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -458,10 +389,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
       "How often the scan's probe polls each device this rule imports, in minutes: 1, 2, 5, 10, 15, 30 or 60. The probe pings every device and walks the ones that answered SNMP. Leave it empty for the devices' default, every 5 minutes. The same choice as Check every when importing from Review Results.",
     example: "5",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public pollingIntervalInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -483,7 +410,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
       Permission.EditNetworkDeviceAutoImportRule,
     ],
   })
-  @Index("IDX_network_device_auto_import_rule_isExclusion")
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -492,11 +418,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
       "Invert this rule: matching hosts are NEVER auto-imported, even when another rule matches them. Use it to carve printers, phones, or other unwanted hosts out of a broader rule.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isExclusion?: boolean = undefined;
 
@@ -536,21 +457,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     description:
       "Optional monitor template each device this rule imports gets a monitor from: a Network Device template, whose monitor reads the device's polls, or a Ping, IP, Port or NTP template, whose monitor checks the device's address",
   })
-  @ManyToOne(
-    () => {
-      return MonitorTemplate;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({
-    name: "monitorTemplateId",
-    foreignKeyConstraintName: "FK_nd_auto_import_rule_monitorTemplateId",
-  })
   public monitorTemplate?: MonitorTemplate = undefined;
 
   @ColumnAccessControl({
@@ -572,7 +478,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
       Permission.EditNetworkDeviceAutoImportRule,
     ],
   })
-  @Index("IDX_network_device_auto_import_rule_monitorTemplateId")
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -580,11 +485,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     title: "Monitor Template ID",
     description:
       "ID of the optional monitor template (Network Device, Ping, IP, Port or NTP) each device this rule imports gets a monitor from",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public monitorTemplateId?: ObjectID = undefined;
 
@@ -625,20 +525,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     description:
       "Optional OID Collection Template to link to devices imported by this rule. The Monitor Template decides what those devices are ALERTED on; this decides what they COLLECT.",
   })
-  @ManyToOne(
-    () => {
-      return NetworkDeviceOidTemplate;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({
-    name: "oidTemplateId",
-  })
   public oidTemplate?: NetworkDeviceOidTemplate = undefined;
 
   @ColumnAccessControl({
@@ -668,11 +554,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     description:
       "ID of the optional OID Collection Template to link to devices imported by this rule",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public oidTemplateId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -698,17 +579,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -731,11 +601,6 @@ export default class NetworkDeviceAutoImportRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

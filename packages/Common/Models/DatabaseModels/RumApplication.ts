@@ -9,8 +9,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
@@ -28,15 +26,6 @@ import SessionReplayMaskingMode from "../../Types/Rum/SessionReplayMaskingMode";
 import { SessionReplayFrustrationSettings } from "../../Types/Rum/SessionReplayFrustrationSignals";
 import { DEFAULT_PRODUCT_ANALYTICS_RETENTION_MONTHS } from "../../Types/Rum/ProductAnalytics";
 import TelemetryRetentionConfig from "../../Types/Telemetry/TelemetryRetentionConfig";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @AccessControlColumn("labels")
 @EnableDocumentation()
@@ -84,8 +73,6 @@ import {
  * level. RUM is keyed by the application (service.name), NOT by end-user
  * device — a per-device row would be a cardinality disaster.
  */
-@Index(["projectId", "appIdentifier"], { unique: true })
-@Index(["projectId", "isArchived"])
 @TableMetadata({
   tableName: "RumApplication",
   singularName: "RUM Application",
@@ -93,9 +80,6 @@ import {
   icon: IconProp.Globe,
   tableDescription:
     "Browser & mobile applications auto-discovered from OpenTelemetry RUM telemetry (browser.* / device.* resource attributes). One row per application, aggregating all end-user clients.",
-})
-@Entity({
-  name: "RumApplication",
 })
 export default class RumApplication extends BaseModel {
   @ColumnAccessControl({
@@ -126,18 +110,6 @@ export default class RumApplication extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -167,11 +139,6 @@ export default class RumApplication extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -211,11 +178,6 @@ export default class RumApplication extends BaseModel {
     description: "Friendly name for this application",
     example: "storefront-web",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -240,11 +202,6 @@ export default class RumApplication extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -282,11 +239,6 @@ export default class RumApplication extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "Friendly description that will help you remember",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -345,11 +297,6 @@ export default class RumApplication extends BaseModel {
    * that the case-insensitive lookup resolves arbitrarily.
    */
   @UniqueColumnBy("projectId")
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public appIdentifier?: string = undefined;
 
   @ColumnAccessControl({
@@ -374,11 +321,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Whether this application's clients are browsers or mobile devices (browser / mobile), derived from browser.* / device.* attributes.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public clientType?: string = undefined;
 
   @ColumnAccessControl({
@@ -402,11 +344,6 @@ export default class RumApplication extends BaseModel {
     title: "SDK Language",
     description:
       "Last-seen telemetry.sdk.language resource attribute (e.g. webjs, swift, android). Used to scope this application's client telemetry apart from a same-named backend service.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public sdkLanguage?: string = undefined;
 
@@ -439,11 +376,6 @@ export default class RumApplication extends BaseModel {
     description:
       "connected while data has arrived in the last 15 minutes, disconnected once nothing has for 15 minutes (normal while nobody uses the app), and empty until the first data arrives. The Dashboard shows these as Receiving data, No recent traffic and Waiting for data.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public otelCollectorStatus?: string = undefined;
 
   @ColumnAccessControl({
@@ -465,11 +397,6 @@ export default class RumApplication extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Agent Version",
     description: "Version of the OpenTelemetry SDK reporting this application.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public agentVersion?: string = undefined;
 
@@ -494,10 +421,6 @@ export default class RumApplication extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When telemetry was last received for this application",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -536,10 +459,6 @@ export default class RumApplication extends BaseModel {
     description:
       "When page loads, requests or other spans last arrived from this application.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public tracesLastReceivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -562,10 +481,6 @@ export default class RumApplication extends BaseModel {
     type: TableColumnType.Date,
     title: "Logs Last Received At",
     description: "When log records last arrived from this application.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public logsLastReceivedAt?: Date = undefined;
 
@@ -590,10 +505,6 @@ export default class RumApplication extends BaseModel {
     title: "Metrics Last Received At",
     description:
       "When metrics, such as Core Web Vitals, last arrived from this application.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public metricsLastReceivedAt?: Date = undefined;
 
@@ -626,13 +537,6 @@ export default class RumApplication extends BaseModel {
     title: "Signal Arrivals Tracked Since",
     description:
       "Since when OneUptime has recorded when traces, logs and metrics last arrived from this application.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-    default: () => {
-      return "now()";
-    },
   })
   public signalArrivalsTrackedSince?: Date = undefined;
 
@@ -672,23 +576,6 @@ export default class RumApplication extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "RumApplicationLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "rumApplicationId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -724,11 +611,6 @@ export default class RumApplication extends BaseModel {
     title: "Retain Telemetry Data For Days",
     description:
       "Number of days to retain telemetry data for this application. Leave blank to use the project-wide default.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -771,10 +653,6 @@ export default class RumApplication extends BaseModel {
     title: "Telemetry Data Retention Overrides",
     description:
       "Per-pillar retention overrides for this application. Unset fields fall back to the application default, then the project's retention settings.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -844,11 +722,6 @@ export default class RumApplication extends BaseModel {
       "When enabled, the browser recorder may record and upload session replays for this application. On by default; Project.isSessionReplayAllowed must also be on. Turn it off here to stop recording for one application without affecting the rest of the project.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isSessionReplayEnabled?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -888,12 +761,6 @@ export default class RumApplication extends BaseModel {
     description:
       "How aggressively the recorder masks page content before it leaves the end user's device. MaskSensitiveInputsOnly (default) masks passwords and card / one-time-code fields and records everything else verbatim. MaskInputsOnly additionally masks every other input value. MaskAllText masks static page text too, producing a wireframe.",
     defaultValue: SessionReplayMaskingMode.MaskSensitiveInputsOnly,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: SessionReplayMaskingMode.MaskSensitiveInputsOnly,
   })
   public sessionReplayMaskingMode?: SessionReplayMaskingMode = undefined;
 
@@ -941,13 +808,6 @@ export default class RumApplication extends BaseModel {
     description:
       "CSS selectors whose text content the recorder masks, in addition to whatever the masking mode already covers.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
-  })
   public sessionReplayMaskSelectors?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -985,13 +845,6 @@ export default class RumApplication extends BaseModel {
     title: "Session Replay Block Selectors",
     description:
       "CSS selectors the recorder excludes from the DOM snapshot entirely, so the subtree is never captured rather than captured and masked.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
   })
   public sessionReplayBlockSelectors?: Array<string> = undefined;
 
@@ -1036,13 +889,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Page paths the browser recorder records, a star standing for any characters, such as /checkout*. Empty records every page. Any other page is not recorded at all.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
-  })
   public sessionReplayRecordOnlyPages?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1083,13 +929,6 @@ export default class RumApplication extends BaseModel {
     title: "Session Replay Never Record Pages",
     description:
       "Page paths the browser recorder never records, even when the record-only list names them, a star standing for any characters, such as /admin*.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
   })
   public sessionReplayNeverRecordPages?: Array<string> = undefined;
 
@@ -1134,13 +973,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Event property keys whose values stay as written under every masking mode, but only while a value is a short token (letters, digits and _ . : / -, at most 32 characters). Matched as written. Any other value is masked.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
-  })
   public sessionReplayReadableEventProperties?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1179,13 +1011,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Regex patterns matched against an uncaught error's message and source URL. Matching errors are still recorded in the session but no longer trigger an upload — the remedy for a chronically-throwing third-party tag that would otherwise convert error-triggered capture into always-on recording.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
-  })
   public sessionReplayIgnoreErrorPatterns?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1223,13 +1048,6 @@ export default class RumApplication extends BaseModel {
     title: "Session Replay Trace Propagation Origins",
     description:
       "APIs on OTHER origins than the page (for example https://api.example.com) that the recorder may inject a W3C traceparent header into, linking recordings to the backend traces of their requests without any OpenTelemetry browser setup. Requests to the page's own origin need no entry here: Same-origin trace propagation covers them. Empty (the default) injects nothing cross-origin: adding a header makes a cross-origin request preflighted, so each listed origin is an explicit statement that its API allows traceparent in Access-Control-Allow-Headers. Listed origins get traceparent only, never the session id.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
   })
   public sessionReplayTracePropagationOrigins?: Array<string> = undefined;
 
@@ -1277,11 +1095,6 @@ export default class RumApplication extends BaseModel {
       "When enabled, the recorder adds a W3C traceparent and a tracestate member carrying the replay session id (oneuptime=sid:<session id>) to the fetch and XHR requests the page makes to its own origin while a session is uploading, so the backend spans, logs and exceptions those requests cause link to the recording automatically, with no code in your frontend or backend. Nothing is added before consent, after consent is revoked, or before an on-error trigger fires, and a request that already carries a traceparent or tracestate keeps its own. A traceparent the recorder generates is marked sampled, so ParentBased samplers in your backend keep every browser-originated trace (to keep ratio sampling, set a remoteParentSampled ratio delegate only on the service(s) your pages call directly, never on the services they call: ratio decisions differ between language SDKs; for one rate across services, use tail sampling in an OpenTelemetry Collector). Your backend's OpenTelemetry forwards the tracestate, and with it the session id, to every service it calls, third parties included; the visitor id is never sent. On by default. Narrower create/update ACL than the other replay settings: it links recordings to backend telemetry that may name the user.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public sessionReplaySameOriginTracePropagation?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1320,11 +1133,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Largest Contentful Paint budget in milliseconds. A session whose LCP exceeds it uploads with the Performance trigger. 0 disables the trigger.",
     defaultValue: 0,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public sessionReplayLcpBudgetMs?: number = undefined;
 
@@ -1365,11 +1173,6 @@ export default class RumApplication extends BaseModel {
       "Main-thread long-task budget in milliseconds. A single task blocking longer than this uploads the session with the Performance trigger. 0 disables the trigger.",
     defaultValue: 0,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public sessionReplayLongTaskBudgetMs?: number = undefined;
 
   @ColumnAccessControl({
@@ -1408,11 +1211,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Request duration budget in milliseconds. An instrumented request slower than this uploads the session with the Performance trigger. 0 disables the trigger.",
     defaultValue: 0,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public sessionReplaySlowRequestBudgetMs?: number = undefined;
 
@@ -1464,10 +1262,6 @@ export default class RumApplication extends BaseModel {
     description:
       "What counts as frustration in this application's recordings: the rules for rage clicks, dead clicks, error clicks and refresh rage (each can be changed or switched off), and up to 20 signals of the application's own (a click on an element, a page, an event from track() or an error's text), each counted as frustration or shown as a marker. Empty means the built-in rules: 3 clicks within 1 second in a 30 px radius, 3 seconds with nothing happening after a click, an error within 1 second of a click, and the same page loaded 3 times within 60 seconds.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public sessionReplayFrustrationSignals?: SessionReplayFrustrationSettings =
     undefined;
 
@@ -1517,13 +1311,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Browser origins (scheme + host + port) and exact React Native app identities (app:// followed by the Android package or iOS bundle id) allowed to upload replays for this application. Empty (the default) accepts any sender. Web origins may use one leading host wildcard; app:// identities never allow wildcards. Once populated, browsers must send a listed Origin and native recorders without Origin must send a listed app identity.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
-  })
   public sessionReplayAllowedOrigins?: Array<string> = undefined;
 
   @ColumnAccessControl({
@@ -1563,12 +1350,6 @@ export default class RumApplication extends BaseModel {
     description:
       "NotRequired (default) uploads immediately, asserting a lawful basis that does not need a per-session grant. RequireExplicit buffers in memory and uploads nothing until the host page calls grantConsent(); set it if you need a per-session consent handshake, which most EU deployments will.",
     defaultValue: SessionReplayConsentMode.NotRequired,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: SessionReplayConsentMode.NotRequired,
   })
   public sessionReplayConsentMode?: SessionReplayConsentMode = undefined;
 
@@ -1610,12 +1391,6 @@ export default class RumApplication extends BaseModel {
       "Always (default) uploads every sampled session from its first event, so an ordinary session is just as watchable as a broken one. OnErrorOrFrustration keeps a rolling in-memory buffer and uploads only when something actually went wrong, which costs roughly 15x less and stores far less end-user data.",
     defaultValue: SessionReplayCaptureTrigger.Always,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: SessionReplayCaptureTrigger.Always,
-  })
   public sessionReplayCaptureTrigger?: SessionReplayCaptureTrigger = undefined;
 
   @ColumnAccessControl({
@@ -1655,12 +1430,6 @@ export default class RumApplication extends BaseModel {
       "Percentage of sessions (0 to 100) eligible for recording. 100 by default, so with the default Always trigger every session is recorded. Lower it to cut storage and end-user data at rest; the decision is made once per session from a hash of the session id, so a session is never half-recorded.",
     defaultValue: 100,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 100,
-  })
   public sessionReplaySamplePercentage?: number = undefined;
 
   @ColumnAccessControl({
@@ -1696,11 +1465,6 @@ export default class RumApplication extends BaseModel {
       "When enabled, the end-user reference supplied by the host page is stored alongside the recording - as a one-way per-project HMAC for lookup and erasure, plus the raw reference behind its own narrower column ACL - so a support engineer can find the session a named customer is complaining about. When off, the reference is never attached to a recording and neither column is stored. (It is still sent once on the policy request, which is how targeted capture matches a named user; it is not persisted.) The reference must be supplied at load time - identify() called later reaches the server only on the session's final chunk, which the header is not rebuilt from. On by default. Narrower create/update ACL than the other replay settings: this is the switch that turns a pseudonymous recording into an identified one.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public sessionReplayCaptureUserIdentity?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1735,11 +1499,6 @@ export default class RumApplication extends BaseModel {
     description:
       "When enabled, a country code is derived from the request and stored on the session. On by default. The end user's IP address is never stored either way - the country is the only geographic fact this keeps.",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public sessionReplayCaptureGeo?: boolean = undefined;
 
@@ -1779,11 +1538,6 @@ export default class RumApplication extends BaseModel {
     description:
       "When enabled, canvas contents are recorded. Off by default because canvas capture is expensive on the end user's device and canvases routinely render content the text masking cannot reach.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public sessionReplayRecordCanvas?: boolean = undefined;
 
@@ -1833,12 +1587,6 @@ export default class RumApplication extends BaseModel {
       "How long session recordings are kept for this application. Clamped to 1, 7, 14, 30 or 90 days. Defaults to 7 rather than the 15 the other telemetry pillars use, because a short retention is itself a privacy control.",
     defaultValue: 7,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: 7,
-  })
   public sessionReplayRetentionInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -1875,11 +1623,6 @@ export default class RumApplication extends BaseModel {
     title: "Session Replay Monthly Budget (GB)",
     description:
       "Optional ceiling on replay bytes ingested per calendar month for this application. Once exceeded, live recorders are told to stop. Leave blank for no application-level ceiling.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    unique: false,
   })
   public sessionReplayMonthlyBudgetInGB?: number = undefined;
 
@@ -1934,11 +1677,6 @@ export default class RumApplication extends BaseModel {
       "When enabled, the browser recorder sends product analytics events (session starts, page views and track() calls) and metric() points from every session, whether or not Session Replay records it, for the Events, Funnels and User Retention pages. On for applications created from now on; off for existing ones until it is switched on. Session Replay must be enabled for the application.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isProductAnalyticsEnabled?: boolean = undefined;
 
   /*
@@ -1979,13 +1717,6 @@ export default class RumApplication extends BaseModel {
     title: "Product Analytics User Properties",
     description:
       "The identify() trait keys product analytics keeps on each event, for breakdowns and segments (at most 20). Matched as written. Only kept while user-identity capture is on; every other trait is dropped before it leaves the page.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: false,
-    default: () => {
-      return "'[]'";
-    },
   })
   public productAnalyticsUserPropertyKeys?: Array<string> = undefined;
 
@@ -2037,12 +1768,6 @@ export default class RumApplication extends BaseModel {
       "How long product analytics keeps this application's numbers and events: 3, 6, 13 or 25 months, 13 by default. Separate from how long recordings are kept.",
     defaultValue: DEFAULT_PRODUCT_ANALYTICS_RETENTION_MONTHS,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    unique: false,
-    default: DEFAULT_PRODUCT_ANALYTICS_RETENTION_MONTHS,
-  })
   public productAnalyticsRetentionInMonths?: number = undefined;
 
   /*
@@ -2073,10 +1798,6 @@ export default class RumApplication extends BaseModel {
     description:
       "When a session replay chunk was last accepted for this application.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public sessionReplayLastChunkReceivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -2099,10 +1820,6 @@ export default class RumApplication extends BaseModel {
     title: "Session Replay Budget Exceeded At",
     description:
       "When the session replay byte budget was last hit for this application. Non-null means recorders are currently being told to stop.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public sessionReplayBudgetExceededAt?: Date = undefined;
 
@@ -2135,17 +1852,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -2174,11 +1880,6 @@ export default class RumApplication extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -2219,11 +1920,6 @@ export default class RumApplication extends BaseModel {
       "Is this RUM application archived? Archived RUM applications are hidden from lists but keep collecting telemetry.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2245,10 +1941,6 @@ export default class RumApplication extends BaseModel {
     type: TableColumnType.Date,
     title: "Archived At",
     description: "When was this RUM application archived?",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public archivedAt?: Date = undefined;
 
@@ -2274,17 +1966,6 @@ export default class RumApplication extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -2306,11 +1987,6 @@ export default class RumApplication extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 }

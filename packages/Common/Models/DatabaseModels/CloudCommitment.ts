@@ -13,8 +13,6 @@ import { CloudProvider } from "../../Types/Cloud/CloudPlatform";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -25,14 +23,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  ManyToOne,
-  ValueTransformer,
-} from "typeorm";
 
 /*
  * One commitment a connected cloud has (#11011): an AWS Savings Plan or
@@ -53,24 +43,6 @@ import {
  */
 
 // Postgres answers a decimal as text: read it back as the number it is.
-const decimalTransformer: ValueTransformer = {
-  to: (value: number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | null => {
-    if (value === null || value === undefined) {
-      return null;
-    }
-    if (typeof value === "number") {
-      return value;
-    }
-    const parsed: number = parseFloat(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  },
-};
 
 const READ_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
@@ -112,12 +84,6 @@ const READ_ONLY: {
   tableDescription:
     "The Savings Plans, Reserved Instances, Azure reservations and savings plans and Google Cloud committed use discounts of your connected clouds: their term, when they end, what they commit to, and what of them was used over the last 30 and 7 days. Written by the cloud connections; not user-editable.",
 })
-@Index(["projectId", "provider", "commitmentId"], {
-  unique: true,
-})
-@Entity({
-  name: "CloudCommitment",
-})
 export default class CloudCommitment extends BaseModel {
   @ColumnAccessControl(READ_ONLY)
   @TableColumn({
@@ -127,18 +93,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Project",
     description: "Relation to the project this commitment belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -148,11 +102,6 @@ export default class CloudCommitment extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this commitment belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -165,33 +114,15 @@ export default class CloudCommitment extends BaseModel {
     description:
       "The account the commitment was bought in, or the account its connection reads it from.",
   })
-  @ManyToOne(
-    () => {
-      return CloudAccount;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "cloudAccountId" })
   public cloudAccount?: CloudAccount = undefined;
 
   @ColumnAccessControl(READ_ONLY)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Cloud Account ID",
     description: "ID of the account the commitment is kept on.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public cloudAccountId?: ObjectID = undefined;
 
@@ -205,11 +136,6 @@ export default class CloudCommitment extends BaseModel {
     description: "Which cloud the commitment is in: 'aws', 'azure' or 'gcp'.",
     example: "aws",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public provider?: CloudProvider = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -219,11 +145,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Commitment ID",
     description:
       "The cloud's own id for the commitment: a Savings Plan's ARN, a reservation's id, a Google Cloud commitment's URL.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public commitmentId?: string = undefined;
 
@@ -238,11 +159,6 @@ export default class CloudCommitment extends BaseModel {
       "'savings-plans' (AWS Savings Plans, Azure savings plans), 'reservations' (AWS Reserved Instances, Azure reservations) or 'committed-use-discounts' (Google Cloud).",
     example: "savings-plans",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public kind?: CloudCommitmentKind = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -254,11 +170,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "What the cloud calls the commitment: an Azure reservation's display name, a Google Cloud commitment's name, an AWS one's id.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -268,11 +179,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Type",
     description:
       "The commitment's type in its cloud's words: 'Compute Savings Plans', 'Amazon Relational Database Service', 'VirtualMachines', 'GENERAL_PURPOSE_E2'.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public commitmentType?: string = undefined;
 
@@ -284,11 +190,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "What the commitment pays for, in its cloud's words: an instance type and count, a machine family, vCPUs and memory.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public covers?: string = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -297,11 +198,6 @@ export default class CloudCommitment extends BaseModel {
     type: TableColumnType.ShortText,
     title: "Region",
     description: "The Region the commitment applies in; empty for any Region.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public region?: string = undefined;
 
@@ -314,11 +210,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "Who it applies to: 'account' (the one it was bought in), 'shared' (every account of its organization or billing scope), 'management-group' or 'resource-group'.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public scope?: CloudCommitmentScope = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -329,11 +220,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "The account, management group or resource group it applies to, as its cloud names it; empty when it is shared.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public appliesTo?: string = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -342,10 +228,6 @@ export default class CloudCommitment extends BaseModel {
     type: TableColumnType.Number,
     title: "Term (Months)",
     description: "How long the commitment runs, in months: 12, 36 or 60.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
   })
   public termMonths?: number = undefined;
 
@@ -358,11 +240,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "How it is paid for: 'all-upfront', 'partial-upfront' or 'no-upfront' (paid as it runs).",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public paymentOption?: CloudCommitmentPaymentOption = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -372,11 +249,9 @@ export default class CloudCommitment extends BaseModel {
     title: "Starts At",
     description: "When the commitment started, or starts.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public startsAt?: Date = undefined;
 
   @ColumnAccessControl(READ_ONLY)
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Date,
@@ -384,7 +259,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Ends At",
     description: "When the commitment ends.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public endsAt?: Date = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -398,11 +272,6 @@ export default class CloudCommitment extends BaseModel {
       "'active', 'queued' (bought to start later), 'pending' (its payment is going through), 'expired' or 'retired'.",
     example: "active",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public state?: CloudCommitmentState = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -413,7 +282,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "Whether the cloud buys it again when it ends (Azure's and Google Cloud's auto-renew).",
   })
-  @Column({ type: ColumnType.Boolean, nullable: true })
   public isAutoRenew?: boolean = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -423,11 +291,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Hourly Commitment",
     description:
       "What a savings plan commits to spend each hour, in its currency.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public hourlyCommitment?: number = undefined;
 
@@ -439,11 +302,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "How many instances, nodes or units a reservation holds, or vCPUs a Google Cloud commitment does.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public quantity?: number = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -452,11 +310,6 @@ export default class CloudCommitment extends BaseModel {
     type: TableColumnType.Number,
     title: "Upfront Cost",
     description: "What was paid for it up front, in its currency.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public upfrontCost?: number = undefined;
 
@@ -467,11 +320,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Hourly Fee",
     description: "What it costs each hour besides its upfront payment.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public recurringHourlyCost?: number = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -481,11 +329,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Currency",
     description: "The currency its figures are in.",
     example: "USD",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public currency?: string = undefined;
 
@@ -498,11 +341,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "How much of it was used over the last 30 days, in percent; empty where its cloud does not say.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
-  })
   public utilizationPercent?: number = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -512,11 +350,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Utilization (7 Days)",
     description:
       "How much of it was used over the last 7 days, in percent: what an under-use alert judges.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Decimal,
-    transformer: decimalTransformer,
   })
   public weekUtilizationPercent?: number = undefined;
 
@@ -533,10 +366,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "What it cost, what of it was used and left unused, and what the usage it covered would have cost on demand, over the last 30 days - and what it cost and left unused over the last 7.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public figures?: JSONObject = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -548,7 +377,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Last Seen At",
     description: "When its connection last read the commitment.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSeenAt?: Date = undefined;
 
   /*
@@ -563,10 +391,6 @@ export default class CloudCommitment extends BaseModel {
     description:
       "Which of the commitment's alerts were raised. Used by OneUptime only.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public alertState?: JSONObject = undefined;
 
   @ColumnAccessControl(READ_ONLY)
@@ -575,11 +399,6 @@ export default class CloudCommitment extends BaseModel {
     title: "Created By User ID",
     description:
       "ID of the user who created this row (the connection writes as root).",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -36,14 +36,11 @@ import { lineOf, readCallArguments } from "../Helpers/CallScan";
 
 const REPOSITORY: string = path.resolve(__dirname, "..", "..", "..", "..");
 
-// The server, its workers, and the enterprise edition's when checked out.
+// Shared TypeScript utilities, types, and UI modules.
 const SCANNED_DIRECTORIES: ReadonlyArray<string> = [
-  "packages/Common/Server",
-  "packages/App/FeatureSet/Workers",
-  "packages/App/FeatureSet/Identity",
-  "packages/App/FeatureSet/Notification",
-  "packages/App/FeatureSet/BaseAPI",
-  "ee/Server",
+  "packages/Common/Types",
+  "packages/Common/Utils",
+  "packages/Common/UI",
 ];
 
 const SKIPPED_DIRECTORIES: ReadonlyArray<string> = [
@@ -70,10 +67,7 @@ const ZONE_WRITER_CALL: RegExp =
  * handed is that person's, whatever it is called there: a builder's own
  * `timezone`, `data.timezone`. Every write in them names the clock.
  */
-export const PERSONS_MESSAGE_FILES: ReadonlyArray<string> = [
-  "packages/Common/Server/Utils/SecurityCase/SecurityCaseNotifications.ts",
-  "packages/Common/Server/Utils/SecurityEvent/Hunts/SecurityHuntNotifications.ts",
-];
+export const PERSONS_MESSAGE_FILES: ReadonlyArray<string> = [];
 
 // A zone handed to a writer, by any name.
 const ANY_ZONE: RegExp = /\btimezones?\s*:/;
@@ -214,55 +208,9 @@ describe("a time written in a person's zone is written on their clock", () => {
       }
     }
 
-    // The sweep reads the server: thousands of files.
+    // The sweep reads Common's Types, Utils, and UI: over a thousand files.
     expect(scanned.length).toBeGreaterThan(1000);
     expect(found).toEqual([]);
-  });
-
-  test("the sweep reads the writes #10304 put on the person's clock", () => {
-    const expected: Array<[string, RegExp]> = [
-      // An owner's incident email.
-      [
-        "packages/App/FeatureSet/Workers/Jobs/IncidentOwners/SendCreatedResourceNotification.ts",
-        /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(user\)/,
-      ],
-      // An on-call shift's email.
-      [
-        "packages/Common/Server/Services/OnCallDutyPolicyScheduleService.ts",
-        /getTimeReaderForUser\(sendEmailToUserId\)/,
-      ],
-      // A security email's "When".
-      [
-        "packages/Common/Server/Utils/RequestOrigin/RequestOriginUtil.ts",
-        /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(data\)/,
-      ],
-      // A security case's response target email: when it is due (#11595).
-      [
-        "packages/Common/Server/Utils/SecurityCase/SecurityCaseNotifications.ts",
-        /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(data\)/,
-      ],
-      // A step that stopped holding: its line's moment, 24-hour on Automatic (#11595).
-      [
-        "packages/Common/Server/Utils/SecurityCase/SecurityCaseNotifications.ts",
-        /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(\s*recipient,\s*false,?\s*\)/,
-      ],
-      // A hunt's window (#11595).
-      [
-        "packages/Common/Server/Utils/SecurityEvent/Hunts/SecurityHuntNotifications.ts",
-        /use12HourFormat: OneUptimeDate\.getPrefers12HourFormatFor\(reader\)/,
-      ],
-    ];
-
-    for (const [file, pattern] of expected) {
-      const source: ScannedFile | undefined = scanned.find(
-        (item: ScannedFile): boolean => {
-          return item.file === file;
-        },
-      );
-
-      expect(source).toBeDefined();
-      expect(source!.text).toMatch(pattern);
-    }
   });
 
   test("every exception is still where it is listed, with its reason", () => {

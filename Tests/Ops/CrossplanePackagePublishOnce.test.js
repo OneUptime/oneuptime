@@ -54,8 +54,7 @@ const UPBOUND = "xpkg.upbound.io/oneuptime/provider-oneuptime";
 // The package extensions the Upbound job appends: the listing's icon.
 const EXTENSIONS_FOLDER = "Scripts/CrossplaneProvider/extensions";
 const EXTENSIONS = path.join(REPO_ROOT, EXTENSIONS_FOLDER);
-const BRAND_MARK =
-  "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg";
+const BRAND_MARK = "packages/Common/Static/Brand/favicons/oneuptime-up-v1.svg";
 const EXTENSIONS_ANNOTATION = { "io.crossplane.xpkg": "xpkg-extensions" };
 
 const scratchDirs = [];

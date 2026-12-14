@@ -3,7 +3,7 @@ import AlertEpisodeMember from "Common/Models/DatabaseModels/AlertEpisodeMember"
 import DatabaseBaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentEpisodeMember from "Common/Models/DatabaseModels/IncidentEpisodeMember";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import { ColumnAccessControl } from "Common/Types/BaseDatabase/AccessControl";
 import {
   getTerraformAttribute,

@@ -50,7 +50,7 @@ const PRIORITIZE = "Scripts/Release/PrioritizeReleaseRuns.sh";
 const PRODUCT_CODE_GUARD = "packages/Common/Tests/Helpers/CodeScanning.ts";
 // Where code scanning's open alerts in vendored code were (#1722, #1750-#1753).
 const VENDORED_TAILWIND =
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js";
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js";
 // Upper bound on any single JS/TS shard's share of files or lines of code.
 const MAX_SHARD_SHARE = 0.35;
 const SHARD_CONFIG_ALLOWED_KEYS = new Set(["paths", "paths-ignore"]);
@@ -758,11 +758,8 @@ describe(`${WORKFLOW}: JavaScript/TypeScript path shards`, () => {
   test("future packages, root scripts and prefix-similar paths land in the right shard without gaps or overlaps", () => {
     const syntheticFiles = [
       ["packages/Common/Server/API/UserAPI.ts", "common"],
-      [
-        "packages/Common/Tests/Server/API/UserAPI.test.ts",
-        "common-tests-server",
-      ],
-      ["packages/Common/Tests/UI/Button.test.tsx", "common-tests"],
+      ["packages/Common/Tests/Server/API/UserAPI.test.ts", "common-tests"],
+      ["packages/Common/Tests/UI/Button.test.tsx", "common-tests-ui"],
       ["packages/Common/Tests/ServerExtra/Edge.test.ts", "common-tests"],
       ["packages/Common/TestsExtra/Helper.ts", "common"],
       ["packages/App/FeatureSet/Dashboard/src/App.tsx", "app"],
@@ -855,7 +852,7 @@ describe(CONFIG_FILE, () => {
   });
 
   test("leaves out the third-party browser assets vendored for offline installs, and nothing else", () => {
-    expect(ignoredPaths).toEqual(["packages/Common/Server/Static/Vendor"]);
+    expect(ignoredPaths).toEqual(["packages/Common/Static/Vendor"]);
   });
 
   test("leaves out the vendored Tailwind build, where code scanning's open alerts in vendored code were", () => {
@@ -863,7 +860,7 @@ describe(CONFIG_FILE, () => {
       ignoredPaths.filter((ignored) => {
         return isSkipped(VENDORED_TAILWIND, [ignored]);
       }),
-    ).toEqual(["packages/Common/Server/Static/Vendor"]);
+    ).toEqual(["packages/Common/Static/Vendor"]);
     expect(fs.existsSync(path.join(REPO_ROOT, VENDORED_TAILWIND))).toBe(true);
   });
 
@@ -1098,16 +1095,14 @@ describe("the checks on the languages files hold code in", () => {
   test("files code scanning skips hold no language's code, but a path that only begins the same way does", () => {
     expect(
       languagesIn([
-        "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-        "packages/Common/Server/Static/Vendor/highlight/languages/go.min.js",
-        "packages/Common/Server/Static/VendorAssets.js",
-        "packages/Common/Server/Static/Vendor.py",
+        "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
+        "packages/Common/Static/Vendor/highlight/languages/go.min.js",
+        "packages/Common/Static/VendorAssets.js",
+        "packages/Common/Static/Vendor.py",
       ]),
     ).toEqual({
-      "javascript-typescript": [
-        "packages/Common/Server/Static/VendorAssets.js",
-      ],
-      python: ["packages/Common/Server/Static/Vendor.py"],
+      "javascript-typescript": ["packages/Common/Static/VendorAssets.js"],
+      python: ["packages/Common/Static/Vendor.py"],
     });
     // A path naming one file skips that file, and no other.
     expect(

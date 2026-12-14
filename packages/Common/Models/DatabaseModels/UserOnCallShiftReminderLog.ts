@@ -5,8 +5,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -15,7 +13,6 @@ import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * What a shift reminder log row records.
@@ -60,9 +57,6 @@ export enum UserOnCallShiftReminderLogKind {
 })
 @CrudApiEndpoint(new Route("/user-on-call-shift-reminder-log"))
 @TimeOrderedIds()
-@Entity({
-  name: "UserOnCallShiftReminderLog",
-})
 @TableMetadata({
   tableName: "UserOnCallShiftReminderLog",
   singularName: "On-Call Shift Reminder Log",
@@ -71,16 +65,6 @@ export enum UserOnCallShiftReminderLogKind {
   tableDescription:
     "Ledger of shift reminders claimed and sent, so each reminder is sent exactly once.",
 })
-@Index(
-  [
-    "userId",
-    "onCallDutyPolicyScheduleId",
-    "shiftStartsAt",
-    "minutesBeforeShift",
-    "kind",
-  ],
-  { unique: true },
-)
 export default class UserOnCallShiftReminderLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -94,18 +78,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -113,7 +85,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -121,11 +92,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -141,18 +107,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     title: "User",
     description: "Relation to the User this reminder was for",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -168,11 +122,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     description: "ID of the User this reminder was for",
     example: "7c9d8e0f-a1b2-4c3d-9e5f-8a7b9c0d1e2f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public userId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -187,18 +136,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     title: "On-Call Schedule",
     description: "Relation to the schedule the reminded shift is on.",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicySchedule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyScheduleId" })
   public onCallDutyPolicySchedule?: OnCallDutyPolicySchedule = undefined;
 
   @ColumnAccessControl({
@@ -206,7 +143,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -214,11 +150,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     title: "On-Call Schedule ID",
     description: "ID of the schedule the reminded shift is on.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyScheduleId?: ObjectID = undefined;
 
@@ -238,10 +169,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     title: "Shift Starts At",
     description: "When the reminded shift starts (minute precision)",
     example: "2024-01-15T18:00:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public shiftStartsAt?: Date = undefined;
 
@@ -264,11 +191,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
       "The lead time this reminder was sent for; 0 for change notices",
     example: 60,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
-  })
   public minutesBeforeShift?: number = undefined;
 
   @ColumnAccessControl({
@@ -283,11 +205,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     title: "Kind",
     description: "reminder, catch-up or reassigned",
     example: "reminder",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public kind?: UserOnCallShiftReminderLogKind = undefined;
 
@@ -307,11 +224,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     description: "When a worker claimed this reminder for sending",
     example: "2024-01-15T17:00:00.000Z",
   })
-  @Index()
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public claimedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -324,10 +236,6 @@ export default class UserOnCallShiftReminderLog extends BaseModel {
     title: "Sent At",
     description: "When the reminder was actually sent; NULL while claimed",
     example: "2024-01-15T17:00:02.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public sentAt?: Date = undefined;
 }

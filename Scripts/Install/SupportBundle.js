@@ -78,7 +78,6 @@ const SECRET_PATTERNS_FILE = path.join(
   "..",
   "packages",
   "Common",
-  "Server",
   "Utils",
   "SecretPatterns.json",
 );

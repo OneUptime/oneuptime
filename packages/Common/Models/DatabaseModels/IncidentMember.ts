@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,7 +18,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("incident")
@@ -82,13 +79,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * were told of before - in the job's order, so its page needs no sort
  * (#12215).
  */
-@Index(["createdAt", "_id"], {
-  where: '"isMemberNotified" = false AND "deletedAt" IS NULL',
-})
-@Entity({
-  name: "IncidentMember",
-})
-@Index(["incidentId", "userId", "projectId"])
 export default class IncidentMember extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -119,18 +109,6 @@ export default class IncidentMember extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -154,7 +132,6 @@ export default class IncidentMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -162,11 +139,6 @@ export default class IncidentMember extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -214,18 +186,6 @@ export default class IncidentMember extends BaseModel {
     description: "User assigned to the incident with a specific role.",
     example: "e5f6a7b8-c9d0-1234-efab-345678901234",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -257,7 +217,6 @@ export default class IncidentMember extends BaseModel {
       Permission.EditIncidentMember,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -265,11 +224,6 @@ export default class IncidentMember extends BaseModel {
     title: "User ID",
     description: "ID of your OneUptime User in which this object belongs",
     example: "e5f6a7b8-c9d0-1234-efab-345678901234",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -302,18 +256,6 @@ export default class IncidentMember extends BaseModel {
     description: "Relation to Incident Resource in which this object belongs",
     example: "f6a7b8c9-d0e1-2345-fabc-456789012345",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -344,11 +286,6 @@ export default class IncidentMember extends BaseModel {
     title: "Incident ID",
     description: "ID of your OneUptime Incident in which this object belongs",
     example: "f6a7b8c9-d0e1-2345-fabc-456789012345",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -388,18 +325,6 @@ export default class IncidentMember extends BaseModel {
     description: "The role assigned to the user for this incident",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
   })
-  @ManyToOne(
-    () => {
-      return IncidentRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentRoleId" })
   public incidentRole?: IncidentRole = undefined;
 
   @ColumnAccessControl({
@@ -430,7 +355,6 @@ export default class IncidentMember extends BaseModel {
       Permission.EditIncidentMember,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -438,11 +362,6 @@ export default class IncidentMember extends BaseModel {
     title: "Incident Role ID",
     description: "ID of the Incident Role assigned to this user",
     example: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentRoleId?: ObjectID = undefined;
 
@@ -481,11 +400,6 @@ export default class IncidentMember extends BaseModel {
     description: "Assignment context or notes",
     example: "Primary responder for this incident",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public notes?: string = undefined;
 
   @ColumnAccessControl({
@@ -518,17 +432,6 @@ export default class IncidentMember extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -559,11 +462,6 @@ export default class IncidentMember extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "c3d4e5f6-a7b8-9012-cdef-123456789012",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -586,11 +484,6 @@ export default class IncidentMember extends BaseModel {
     description: "Has the member been notified of this role assignment?",
     defaultValue: false,
     example: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isMemberNotified?: boolean = undefined;
 }

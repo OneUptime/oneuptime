@@ -68,12 +68,7 @@ const EE_DIR = path.join(REPO_ROOT, "ee");
 const HAS_EE = fs.existsSync(path.join(EE_DIR, "package.json"));
 const describeWhenEnterprisePresent = HAS_EE ? describe : describe.skip;
 
-const APP_TEMPLATE_PATH = path.join(
-  REPO_ROOT,
-  "packages",
-  "App",
-  "Dockerfile.tpl",
-);
+const APP_DOCKERFILE_PATH = path.join(REPO_ROOT, "rust", "Dockerfile.app");
 const DASHBOARD_SENTINEL = "ONEUPTIME_EE_DASHBOARD_PLUGIN_v1";
 const ADMIN_DASHBOARD_SENTINEL = "ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1";
 
@@ -85,11 +80,8 @@ function readYaml(relativePath) {
   return yaml.load(read(relativePath));
 }
 
-const appTemplate = fs.readFileSync(APP_TEMPLATE_PATH, "utf8");
-const productionDockerfile = render(appTemplate, "production");
-const developmentDockerfile = render(appTemplate, "development");
+const productionDockerfile = fs.readFileSync(APP_DOCKERFILE_PATH, "utf8");
 const productionStages = parseStages(productionDockerfile);
-const developmentStages = parseStages(developmentDockerfile);
 
 function stage(name) {
   const found = productionStages.find((candidate) => {
@@ -130,10 +122,19 @@ const COPIES_EE = /^(?:COPY|ADD)\s+(?:--\S+\s+)*(?:\.\/)?ee(?:\/\S*)?\s/i;
  * the development image mounts ee/ instead).
  */
 const ALL_TEMPLATES = findTemplates(REPO_ROOT);
-const APP_TEMPLATE = "packages/App/Dockerfile.tpl";
+const RUST_DOCKERFILES = fs
+  .readdirSync(path.join(REPO_ROOT, "rust"))
+  .filter((name) => {
+    return /^Dockerfile\./.test(name);
+  })
+  .map((name) => {
+    return `rust/${name}`;
+  })
+  .sort();
+const APP_DOCKERFILE = "rust/Dockerfile.app";
 const APP_ENTERPRISE_STAGES = [
-  "enterprise-build",
-  "enterprise-pruned",
+  "enterprise-frontends",
+  "enterprise-binary",
   "enterprise",
 ];
 
@@ -153,10 +154,8 @@ function renderTemplate(template, environment, optionalFilesExist) {
   );
 }
 
-function allowedEnterpriseStages(template, environment) {
-  return template === APP_TEMPLATE && environment === "production"
-    ? APP_ENTERPRISE_STAGES
-    : [];
+function allowedEnterpriseStages(dockerfile) {
+  return dockerfile === APP_DOCKERFILE ? APP_ENTERPRISE_STAGES : [];
 }
 
 /*
@@ -268,9 +267,9 @@ describe("the Dockerfile template renderer", () => {
   });
 
   test("finds every Dockerfile.tpl configure.sh renders", () => {
-    expect(ALL_TEMPLATES).toContain(APP_TEMPLATE);
-    expect(ALL_TEMPLATES).toContain("packages/Probe/Dockerfile.tpl");
-    expect(ALL_TEMPLATES.length).toBeGreaterThanOrEqual(12);
+    expect(ALL_TEMPLATES).toContain("packages/Home/Dockerfile.tpl");
+    expect(ALL_TEMPLATES).toContain("packages/BrowserRunner/Dockerfile.tpl");
+    expect(ALL_TEMPLATES.length).toBeGreaterThanOrEqual(8);
     expect(
       ALL_TEMPLATES.filter((template) => {
         return template.includes("node_modules");
@@ -376,53 +375,49 @@ describe("the Dockerfile template renderer", () => {
   );
 });
 
-describe("packages/App/Dockerfile.tpl: the production build", () => {
+describe("rust/Dockerfile.app: the production build", () => {
   test("has the edition stage graph, with community last (the default target)", () => {
     expect(
       productionStages.map((candidate) => {
         return `${candidate.name} <- ${candidate.from}`;
       }),
     ).toEqual([
-      "base <- public.ecr.aws/docker/library/node:26-alpine3.24",
-      "community-build <- base",
-      "enterprise-build <- community-build",
-      "runtime <- public.ecr.aws/docker/library/node:26-alpine3.24",
-      "enterprise-pruned <- enterprise-build",
+      "frontends <- public.ecr.aws/docker/library/node:26-alpine3.24",
+      "enterprise-frontends <- frontends",
+      "binary <- ${rust_image}",
+      "postgres-tools <- ${postgres_tools_image}",
+      "enterprise-binary <- binary",
+      "runtime <- ${distroless_image}",
       "enterprise <- runtime",
-      "community-pruned <- community-build",
       "community <- runtime",
     ]);
   });
 
-  test("the whole Community build (frontends and compile) is shared by both targets", () => {
-    const shared = stageInstructions("community-build");
-    const appScripts = JSON.parse(read("packages/App/package.json")).scripts;
+  test("the whole Community frontends build and Rust binary build are shared by both targets", () => {
+    const shared = stageInstructions("frontends");
 
     expect(shared).toContain("RUN npm run build-frontends:prod");
-    expect(shared).toContain("RUN npm run compile-server");
-    expect(appScripts["compile-server"]).toContain("tsc");
-    expect(appScripts.compile).toContain("compile-server");
-    expect(appScripts.compile).toContain("compile-tests.js");
     expect(
-      ancestry(productionStages, "enterprise-pruned").map((s) => {
+      ancestry(productionStages, "enterprise-frontends").map((s) => {
         return s.name;
       }),
-    ).toEqual([
-      "enterprise-pruned",
-      "enterprise-build",
-      "community-build",
-      "base",
-    ]);
+    ).toEqual(["enterprise-frontends", "frontends"]);
+    expect(
+      ancestry(productionStages, "enterprise-binary").map((s) => {
+        return s.name;
+      }),
+    ).toEqual(["enterprise-binary", "binary"]);
     expect(
       buildOrder(productionStages, "enterprise").map((s) => {
         return s.name;
       }),
     ).toEqual([
+      "binary",
+      "postgres-tools",
+      "frontends",
       "runtime",
-      "base",
-      "community-build",
-      "enterprise-build",
-      "enterprise-pruned",
+      "enterprise-binary",
+      "enterprise-frontends",
       "enterprise",
     ]);
     expect(
@@ -430,27 +425,44 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
         return s.name;
       }),
     ).toEqual([
+      "binary",
+      "postgres-tools",
+      "frontends",
       "runtime",
-      "base",
-      "community-build",
-      "community-pruned",
       "community",
     ]);
   });
 
-  test("each edition's image starts from the runtime stage and takes only /usr/src out of its pruned build", () => {
-    for (const edition of ["community", "enterprise"]) {
-      expect(stage(edition).from).toBe("runtime");
-      expect(
-        stageInstructions(edition).filter((line) => {
-          return /^COPY\b/.test(line);
-        }),
-      ).toEqual([`COPY --from=${edition}-pruned /usr/src /usr/src`]);
-    }
+  test("each edition's image starts from the runtime stage and takes its binary and rebuilt dashboards from its own stages", () => {
+    expect(stage("community").from).toBe("runtime");
+    expect(stage("enterprise").from).toBe("runtime");
+    expect(
+      stageInstructions("community").filter((line) => {
+        return /^COPY\b/.test(line);
+      }),
+    ).toEqual([
+      "COPY --from=binary /usr/local/bin/oneuptime /usr/local/bin/oneuptime",
+      "COPY --from=frontends /usr/src/app/FeatureSet/Dashboard/public /usr/src/app/FeatureSet/Dashboard/public",
+      "COPY --from=frontends /usr/src/app/FeatureSet/Dashboard/views /usr/src/app/FeatureSet/Dashboard/views",
+      "COPY --from=frontends /usr/src/app/FeatureSet/AdminDashboard/public /usr/src/app/FeatureSet/AdminDashboard/public",
+      "COPY --from=frontends /usr/src/app/FeatureSet/AdminDashboard/views /usr/src/app/FeatureSet/AdminDashboard/views",
+    ]);
+    expect(
+      stageInstructions("enterprise").filter((line) => {
+        return /^COPY\b/.test(line);
+      }),
+    ).toEqual([
+      "COPY --from=enterprise-binary /usr/local/bin/oneuptime /usr/local/bin/oneuptime",
+      "COPY --from=enterprise-frontends /usr/src/app/FeatureSet/Dashboard/public /usr/src/app/FeatureSet/Dashboard/public",
+      "COPY --from=enterprise-frontends /usr/src/app/FeatureSet/Dashboard/views /usr/src/app/FeatureSet/Dashboard/views",
+      "COPY --from=enterprise-frontends /usr/src/app/FeatureSet/AdminDashboard/public /usr/src/app/FeatureSet/AdminDashboard/public",
+      "COPY --from=enterprise-frontends /usr/src/app/FeatureSet/AdminDashboard/views /usr/src/app/FeatureSet/AdminDashboard/views",
+      "COPY ./ee/LICENSE /usr/src/ee/LICENSE",
+    ]);
   });
 
   test("GIT_SHA and APP_VERSION reach the build before the frontends bake them into the service worker", () => {
-    const shared = stageInstructions("community-build");
+    const shared = stageInstructions("frontends");
     const buildIndex = shared.indexOf("RUN npm run build-frontends:prod");
 
     expect(shared.indexOf("ARG GIT_SHA")).toBeGreaterThan(-1);
@@ -470,14 +482,13 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
     );
   });
 
-  test("no shared stage switches to USER node (enterprise-build still runs as root)", () => {
+  test("build stages run as root, and the distroless runtime sets numeric nonroot 65532:65532", () => {
     for (const name of [
-      "base",
-      "community-build",
-      "enterprise-build",
-      "runtime",
-      "community-pruned",
-      "enterprise-pruned",
+      "frontends",
+      "enterprise-frontends",
+      "binary",
+      "postgres-tools",
+      "enterprise-binary",
     ]) {
       expect({
         name,
@@ -486,6 +497,7 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
         }),
       }).toEqual({ name, user: [] });
     }
+    expect(stageInstructions("runtime")).toContain("USER 65532:65532");
   });
 
   describe("the community target", () => {
@@ -506,7 +518,7 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
     });
 
     test("refuses bundles that contain the Enterprise UI", () => {
-      const guard = stageInstructions("community").find((line) => {
+      const guard = stageInstructions("frontends").find((line) => {
         return line.startsWith("RUN if grep");
       });
 
@@ -519,7 +531,7 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
     });
 
     test("is labelled Apache-2.0 and community, and says IS_ENTERPRISE_EDITION=false", () => {
-      const lines = stageInstructions("community");
+      const lines = ancestryInstructions("community");
 
       expect(lines).toContain(
         'LABEL org.opencontainers.image.licenses="Apache-2.0"',
@@ -543,12 +555,12 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
   });
 
   describe("the enterprise target", () => {
-    const build = stageInstructions("enterprise-build");
+    const build = stageInstructions("enterprise-frontends");
 
     function indexOfLine(predicate, what) {
       const index = build.findIndex(predicate);
       if (index === -1) {
-        throw new Error(`enterprise-build has no ${what}`);
+        throw new Error(`enterprise-frontends has no ${what}`);
       }
       return index;
     }
@@ -583,24 +595,17 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
       expect(build[install]).toContain("--ignore-scripts");
     });
 
-    test("type-checks the ee server with ee's own tsc and an 8 GiB heap before anything ships", () => {
-      const typeCheck = indexOfLine((line) => {
-        return (
-          line ===
-          'RUN NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" ./node_modules/.bin/tsc -p tsconfig.json'
-        );
-      }, "ee tsc");
-      const sources = build.indexOf("COPY ./ee /usr/src/ee");
-      const workdirs = build
-        .map((line, index) => {
-          return { line, index };
-        })
-        .filter((entry) => {
-          return entry.line.startsWith("WORKDIR ") && entry.index < typeCheck;
-        });
+    test("builds the Rust Enterprise server binary from ee/Rust", () => {
+      const binaryLines = stageInstructions("enterprise-binary");
 
-      expect(typeCheck).toBeGreaterThan(sources);
-      expect(workdirs[workdirs.length - 1].line).toBe("WORKDIR /usr/src/ee");
+      expect(binaryLines).toContain("COPY ee/Rust/ /src/ee/Rust/");
+      expect(
+        binaryLines.some((line) => {
+          return /cargo build --release --bin "\$\{ENTERPRISE_BIN\}"/.test(
+            line,
+          );
+        }),
+      ).toBe(true);
     });
 
     test("rebuilds ONLY the Dashboard and Admin Dashboard, as the enterprise edition", () => {
@@ -620,7 +625,7 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
       ).toEqual([]);
     });
 
-    test("refuses bundles without the ee sentinels, after the rebuild", () => {
+    test("refuses bundles without the ee sentinels, after the rebuild, and re-renders pages", () => {
       const rebuild = indexOfLine((line) => {
         return line.includes("frontend-run.sh");
       }, "frontend rebuild");
@@ -634,60 +639,34 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
           `RUN grep -rqF ${ADMIN_DASHBOARD_SENTINEL} FeatureSet/AdminDashboard/public/dist ||`,
         );
       }, "Admin Dashboard sentinel check");
+      const renderPages = indexOfLine((line) => {
+        return line.includes("render-pages.js /usr/src/app");
+      }, "render-pages.js");
 
       expect(dashboardGuard).toBeGreaterThan(rebuild);
       expect(adminGuard).toBeGreaterThan(rebuild);
+      expect(renderPages).toBeGreaterThan(adminGuard);
       expect(build[dashboardGuard]).toMatch(/exit 1; }$/);
       expect(build[adminGuard]).toMatch(/exit 1; }$/);
     });
 
-    test("drops ee's devDependencies only after the type-check needed them", () => {
-      const typeCheck = build.indexOf(
-        'RUN NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" ./node_modules/.bin/tsc -p tsconfig.json',
-      );
-      const prune = indexOfLine((line) => {
-        return line.startsWith("RUN npm --prefix /usr/src/ee prune");
-      }, "prune");
-
-      expect(prune).toBeGreaterThan(typeCheck);
-      expect(build[prune]).toBe(
-        "RUN npm --prefix /usr/src/ee prune --omit=dev --ignore-scripts",
-      );
-    });
-
-    test("carries the loader's marker and the Enterprise labels", () => {
+    test("carries the edition marker and the Enterprise labels", () => {
       const lines = stageInstructions("enterprise");
 
-      expect(lines).toContain("ENV ONEUPTIME_EDITION=enterprise");
+      expect(
+        lines.some((line) => {
+          return (
+            /^ENV\s/.test(line) &&
+            line.includes("ONEUPTIME_EDITION=enterprise") &&
+            line.includes("IS_ENTERPRISE_EDITION=true")
+          );
+        }),
+      ).toBe(true);
       expect(lines).toContain(
         'LABEL org.opencontainers.image.licenses="Apache-2.0 AND LicenseRef-OneUptime-Enterprise"',
       );
       expect(lines).toContain('LABEL com.oneuptime.edition="enterprise"');
-      expect(lines).toContain("ENV IS_ENTERPRISE_EDITION=true");
     });
-  });
-});
-
-describe("packages/App/Dockerfile.tpl: the development build", () => {
-  test("is one stage and never copies ee/ (ee/ is mounted instead)", () => {
-    expect(developmentStages).toHaveLength(1);
-    expect(
-      instructions(developmentStages[0].body).filter((line) => {
-        return COPIES_EE.test(`${line} `);
-      }),
-    ).toEqual([]);
-  });
-
-  test("recreates the /usr/src/packages links the mounted ee/ resolves Common and App through", () => {
-    expect(instructions(developmentStages[0].body)).toContain(
-      "RUN mkdir -p /usr/src/packages && ln -s ../Common /usr/src/packages/Common && ln -s ../app /usr/src/packages/App",
-    );
-  });
-
-  test("still runs the dev script", () => {
-    expect(instructions(developmentStages[0].body)).toContain(
-      'CMD [ "npm", "run", "dev" ]',
-    );
   });
 });
 
@@ -902,15 +881,17 @@ describe("no image but the App's enterprise target can pick up ee/", () => {
   test("the finder sees the App's real ee copies once the allowance is taken away", () => {
     /*
      * Guards the guard: were it blind to the real `COPY ./ee`, the scan
-     * below would pass no matter what the templates did.
+     * below would pass no matter what the Dockerfiles did.
      */
     expect(
-      leaksOf(renderTemplate(APP_TEMPLATE, "production", true)).map((leak) => {
+      leaksOf(productionDockerfile).map((leak) => {
         return `${leak.stage}: ${leak.instruction}`;
       }),
     ).toEqual([
-      "enterprise-build: COPY ./ee/package*.json /usr/src/ee/",
-      "enterprise-build: COPY ./ee /usr/src/ee",
+      "enterprise-frontends: COPY ./ee/package*.json /usr/src/ee/",
+      "enterprise-frontends: COPY ./ee /usr/src/ee",
+      "enterprise-binary: COPY ee/Rust/ /src/ee/Rust/",
+      "enterprise: COPY ./ee/LICENSE /usr/src/ee/LICENSE",
     ]);
   });
 
@@ -929,8 +910,9 @@ describe("no image but the App's enterprise target can pick up ee/", () => {
     });
   });
 
-  test("covers every template in both renders", () => {
+  test("covers every template in both renders and every Rust Dockerfile", () => {
     expect(renders).toHaveLength(ALL_TEMPLATES.length * 4);
+    expect(RUST_DOCKERFILES).toContain(APP_DOCKERFILE);
   });
 
   test.each(renders)(
@@ -939,8 +921,17 @@ describe("no image but the App's enterprise target can pick up ee/", () => {
       expect(
         leaksOf(
           renderTemplate(template, environment, optionalFilesExist),
-          allowedEnterpriseStages(template, environment),
+          allowedEnterpriseStages(template),
         ),
+      ).toEqual([]);
+    },
+  );
+
+  test.each(RUST_DOCKERFILES)(
+    "%s takes nothing from ee/ outside allowed stages",
+    (dockerfile) => {
+      expect(
+        leaksOf(read(dockerfile), allowedEnterpriseStages(dockerfile)),
       ).toEqual([]);
     },
   );
@@ -1318,7 +1309,8 @@ describe("the Enterprise Edition's own CI", () => {
       expect(scripts.test).toContain(
         "export $(grep -v '^#' config.env | xargs)",
       );
-      expect(scripts.compile).toContain("tsc -p tsconfig.json");
+      expect(scripts.compile).toContain("tsc -p Dashboard/tsconfig.json");
+      expect(scripts.compile).toContain("tsc -p AdminDashboard/tsconfig.json");
     });
 
     test('ee/package.json has no "type" field (the root is ESM; ee must stay CommonJS)', () => {
@@ -1419,7 +1411,7 @@ describe("test.ee.yaml's test job: a failed step skips only the steps that need 
     ]) {
       expect(index).toBeGreaterThan(-1);
     }
-    expect(guards.length).toBeGreaterThanOrEqual(10);
+    expect(guards.length).toBeGreaterThanOrEqual(8);
     for (const index of guards) {
       expect({
         step: label(steps[index]),
@@ -1853,138 +1845,6 @@ describe("the dev loop", () => {
     );
 
     expect(others).toEqual([]);
-  });
-
-  test("nodemon restarts the App when ee/Server changes", () => {
-    expect(JSON.parse(read("packages/App/nodemon.json")).watch).toContain(
-      "../ee/Server",
-    );
-  });
-
-  test("dev.sh installs ee's dependencies before anything builds or boots", () => {
-    const devScript = read("packages/App/scripts/dev.sh");
-    const call = devScript.indexOf("\ninstall_enterprise_deps /usr/src/ee\n");
-
-    expect(call).toBeGreaterThan(-1);
-    expect(call).toBeLessThan(devScript.indexOf("npm run build-frontends"));
-    expect(call).toBeLessThan(devScript.indexOf("npm run dev:api"));
-  });
-});
-
-/*
- * install_enterprise_deps() is run for real, extracted from dev.sh, with a
- * fake npm on PATH.
- */
-describe("dev.sh: install_enterprise_deps", () => {
-  const devScript = read("packages/App/scripts/dev.sh");
-  const functionSource = (devScript.match(
-    /^install_enterprise_deps\(\) \{\n[\s\S]*?\n\}\n/m,
-  ) || [""])[0];
-  const workspaces = [];
-
-  afterAll(() => {
-    for (const dir of workspaces) {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  function workspace() {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ee-dev-deps-"));
-    workspaces.push(dir);
-    const bin = path.join(dir, "bin");
-    fs.mkdirSync(bin);
-    fs.writeFileSync(
-      path.join(bin, "npm"),
-      '#!/usr/bin/env bash\necho "$PWD $*" >> "$FAKE_NPM_LOG"\nif [ "${FAKE_NPM_FAILS:-false}" = "true" ]; then exit 1; fi\nmkdir -p node_modules\n',
-      { mode: 0o755 },
-    );
-    fs.writeFileSync(
-      path.join(dir, "harness.sh"),
-      `set -euo pipefail\n${functionSource}\ninstall_enterprise_deps "$1"\n`,
-    );
-    return dir;
-  }
-
-  function run(dir, eeDir, extraEnv) {
-    return spawnSync("bash", [path.join(dir, "harness.sh"), eeDir], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        PATH: `${path.join(dir, "bin")}:${process.env.PATH}`,
-        FAKE_NPM_LOG: path.join(dir, "npm.log"),
-        ...(extraEnv || {}),
-      },
-    });
-  }
-
-  function npmCalls(dir) {
-    const log = path.join(dir, "npm.log");
-    return fs.existsSync(log)
-      ? fs.readFileSync(log, "utf8").trim().split("\n")
-      : [];
-  }
-
-  function makeEe(dir, lock) {
-    const eeDir = path.join(dir, "ee");
-    fs.mkdirSync(eeDir, { recursive: true });
-    fs.writeFileSync(path.join(eeDir, "package.json"), "{}\n");
-    fs.writeFileSync(path.join(eeDir, "package-lock.json"), lock);
-    return eeDir;
-  }
-
-  test("is found in dev.sh", () => {
-    expect(functionSource).toContain("npm ci --ignore-scripts");
-  });
-
-  test("does nothing without ee/ (a Community-only checkout)", () => {
-    const dir = workspace();
-    const result = run(dir, path.join(dir, "no-ee"));
-
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain("runs as the Community Edition");
-    expect(npmCalls(dir)).toEqual([]);
-  });
-
-  test("runs npm ci --ignore-scripts in ee/, once per lockfile", () => {
-    const dir = workspace();
-    const eeDir = makeEe(dir, '{"lockfileVersion":3}\n');
-
-    expect(run(dir, eeDir).status).toBe(0);
-    expect(npmCalls(dir)).toEqual([`${eeDir} ci --ignore-scripts`]);
-
-    const second = run(dir, eeDir);
-    expect(second.status).toBe(0);
-    expect(second.stdout).toContain("up to date");
-    expect(npmCalls(dir)).toHaveLength(1);
-  });
-
-  test("reinstalls when the lockfile changes", () => {
-    const dir = workspace();
-    const eeDir = makeEe(dir, '{"lockfileVersion":3}\n');
-
-    run(dir, eeDir);
-    fs.writeFileSync(
-      path.join(eeDir, "package-lock.json"),
-      '{"lockfileVersion":3,"changed":true}\n',
-    );
-    run(dir, eeDir);
-
-    expect(npmCalls(dir)).toHaveLength(2);
-  });
-
-  test("fails loudly, and remembers nothing, when the install fails", () => {
-    const dir = workspace();
-    const eeDir = makeEe(dir, '{"lockfileVersion":3}\n');
-
-    const failed = run(dir, eeDir, { FAKE_NPM_FAILS: "true" });
-    expect(failed.status).not.toBe(0);
-    expect(failed.stderr).toContain(
-      "Installing the Enterprise Edition dependencies",
-    );
-
-    const retried = run(dir, eeDir);
-    expect(retried.status).toBe(0);
-    expect(npmCalls(dir)).toHaveLength(2);
   });
 });
 

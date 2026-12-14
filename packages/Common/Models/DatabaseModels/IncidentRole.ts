@@ -7,8 +7,6 @@ import Color from "../../Types/Color";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
@@ -23,7 +21,6 @@ import UniqueColumnBy from "../../Types/Database/UniqueColumnBy";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @TableBillingAccessControl({
   create: PlanType.Growth,
@@ -86,9 +83,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Manage incident roles for your project (Incident Commander, Responder, etc.). Add, edit, or remove roles.",
 })
-@Entity({
-  name: "IncidentRole",
-})
 export default class IncidentRole extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -118,18 +112,6 @@ export default class IncidentRole extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -153,7 +135,6 @@ export default class IncidentRole extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -161,11 +142,6 @@ export default class IncidentRole extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -205,11 +181,6 @@ export default class IncidentRole extends BaseModel {
     description: "Any friendly name of this object",
     example: "Incident Commander",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
   public name?: string = undefined;
 
@@ -234,11 +205,6 @@ export default class IncidentRole extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
   })
   public slug?: string = undefined;
 
@@ -277,11 +243,6 @@ export default class IncidentRole extends BaseModel {
     description: "Friendly description that will help you remember",
     example: "Primary decision maker during an incident",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -313,17 +274,6 @@ export default class IncidentRole extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -352,11 +302,6 @@ export default class IncidentRole extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -397,13 +342,6 @@ export default class IncidentRole extends BaseModel {
     canReadOnRelationQuery: true,
     description: "Color of this resource in Hex (#32a852 for example)",
   })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    unique: false,
-    nullable: false,
-    transformer: Color.getDatabaseTransformer(),
-  })
   public color?: Color = undefined;
 
   @ColumnAccessControl({
@@ -442,12 +380,6 @@ export default class IncidentRole extends BaseModel {
     canReadOnRelationQuery: true,
     description: "Icon for this incident role (e.g., User, Shield, etc.)",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
-  })
   public roleIcon?: IconProp = undefined;
 
   @ColumnAccessControl({
@@ -471,10 +403,6 @@ export default class IncidentRole extends BaseModel {
     description:
       "Is this the primary incident role? Primary roles like Incident Commander have special significance.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public isPrimaryRole?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -496,10 +424,6 @@ export default class IncidentRole extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Is Deleteable",
     description: "Can this role be deleted? Primary roles cannot be deleted.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isDeleteable?: boolean = undefined;
 
@@ -537,10 +461,6 @@ export default class IncidentRole extends BaseModel {
     title: "Can Assign Multiple Users",
     description:
       "Can multiple users be assigned to this role? If false, only one user can be assigned.",
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public canAssignMultipleUsers?: boolean = undefined;
 
@@ -589,11 +509,6 @@ export default class IncidentRole extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -622,10 +537,6 @@ export default class IncidentRole extends BaseModel {
     description:
       "When this incident role was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -650,17 +561,6 @@ export default class IncidentRole extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -682,11 +582,6 @@ export default class IncidentRole extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 }

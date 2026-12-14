@@ -4,8 +4,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableEditionAccessControl from "../../Types/Database/AccessControl/TableEditionAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -18,7 +16,6 @@ import {
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A CUSTOM CHANNEL: A WAY TO REACH PEOPLE THAT THE INSTALLATION'S ADMIN ADDS.
@@ -57,9 +54,6 @@ import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
   update: [],
 })
 @CrudApiEndpoint(new Route("/custom-notification-channel"))
-@Entity({
-  name: "CustomNotificationChannel",
-})
 @TableMetadata({
   tableName: "CustomNotificationChannel",
   singularName: "Custom Channel",
@@ -84,12 +78,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "What people see in their notification methods and on-call rules, for example CorpoApp.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   /*
@@ -113,13 +101,6 @@ class CustomNotificationChannel extends BaseModel {
     canReadOnRelationQuery: false,
     description:
       "How OneUptime delivers pages to this channel: HTTP webhook or MQTT broker.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: false,
-    default: DEFAULT_CUSTOM_CHANNEL_TRANSPORT,
   })
   public transport?: CustomChannelTransport = undefined;
 
@@ -152,11 +133,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "Where OneUptime sends each page for HTTP channels, as a JSON POST request signed with the signing secret. Kept encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: true,
-  })
   public webhookUrl?: string = undefined;
 
   /*
@@ -179,11 +155,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "MQTT broker URL (mqtt://, mqtts://, ws://, or wss://) for MQTT channels. Kept encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: true,
-  })
   public mqttBrokerUrl?: string = undefined;
 
   /*
@@ -205,12 +176,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "Topic template where each MQTT page is published, for example oneuptime/pages/{{user.email}}.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    unique: false,
-    nullable: true,
-  })
   public mqttTopicTemplate?: string = undefined;
 
   @ColumnAccessControl({
@@ -227,12 +192,6 @@ class CustomNotificationChannel extends BaseModel {
     type: TableColumnType.Number,
     canReadOnRelationQuery: false,
     description: "MQTT Quality of Service level (0, 1, or 2). Defaults to 1.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    unique: false,
-    nullable: true,
-    default: DEFAULT_MQTT_QOS,
   })
   public mqttQos?: number = undefined;
 
@@ -252,11 +211,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "Whether published MQTT messages set the Retain flag. Defaults to false.",
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: false,
-  })
   public mqttRetain?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -273,12 +227,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "Optional prefix for generated MQTT client identifiers. Defaults to oneuptime.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
-  })
   public mqttClientIdPrefix?: string = undefined;
 
   @ColumnAccessControl({
@@ -293,12 +241,6 @@ class CustomNotificationChannel extends BaseModel {
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: false,
     description: "Optional username for authenticating to the MQTT broker.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
   })
   public mqttUsername?: string = undefined;
 
@@ -318,11 +260,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "Optional password for authenticating to the MQTT broker. Kept encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: true,
-  })
   public mqttPassword?: string = undefined;
 
   @ColumnAccessControl({
@@ -340,11 +277,6 @@ class CustomNotificationChannel extends BaseModel {
     canReadOnRelationQuery: false,
     description:
       "Optional PEM-encoded client certificate for mutual TLS (mTLS) with the MQTT broker. Kept encrypted at rest.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: true,
   })
   public mqttClientCertPem?: string = undefined;
 
@@ -364,11 +296,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "Optional PEM-encoded private key matching the mTLS client certificate. Kept encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: true,
-  })
   public mqttClientKeyPem?: string = undefined;
 
   @ColumnAccessControl({
@@ -386,11 +313,6 @@ class CustomNotificationChannel extends BaseModel {
     canReadOnRelationQuery: false,
     description:
       "Optional PEM-encoded CA certificate to trust for this MQTT broker in addition to the cluster trusted CA bundle. Kept encrypted at rest.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: true,
   })
   public mqttCaCertPem?: string = undefined;
 
@@ -416,11 +338,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "Every request carries an HMAC-SHA256 signature of its body made with this secret, in the X-OneUptime-Signature header (sha256=<hex>). Kept encrypted at rest.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    unique: false,
-    nullable: false,
-  })
   public secret?: string = undefined;
 
   /*
@@ -440,10 +357,6 @@ class CustomNotificationChannel extends BaseModel {
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -469,10 +382,6 @@ class CustomNotificationChannel extends BaseModel {
     isDefaultValueColumn: true,
     type: TableColumnType.Boolean,
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public pageEveryoneByDefault?: boolean = undefined;
 
@@ -501,10 +410,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "How the pages sent through this channel went: when one last got through, since when they have been failing, and the HTTP status or why the service did not answer. Written by OneUptime, and started again when the channel's URL or signing secret are saved.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public deliveryHealth?: JSONObject = undefined;
 
   /*
@@ -529,10 +434,6 @@ class CustomNotificationChannel extends BaseModel {
     type: TableColumnType.Date,
     required: false,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public addedToEveryonesRulesAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -548,17 +449,6 @@ class CustomNotificationChannel extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -571,11 +461,6 @@ class CustomNotificationChannel extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

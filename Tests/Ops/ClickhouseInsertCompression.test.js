@@ -204,14 +204,13 @@ describe("the Helm chart", () => {
   });
 });
 
-describe("the code that reads them", () => {
-  const source = read(
-    "packages/Common/Server/Utils/AnalyticsDatabase/InsertBodyCompression.ts",
-  );
+describe("the code and registry that keep them", () => {
+  const clientSource = read("rust/crates/ou-db-ch/src/client.rs");
+  const registry = read("Scripts/Install/SettingRegistry.json");
 
-  test(`still reads ${VARIABLE} and ${CODEC_VARIABLE}, and defaults to zstd`, () => {
-    expect(source).toContain(`"${VARIABLE}"`);
-    expect(source).toContain(`"${CODEC_VARIABLE}"`);
-    expect(source).toContain('return isZstdAvailable() ? "zstd" : "gzip";');
+  test(`registers ${VARIABLE} and ${CODEC_VARIABLE}, and the Rust ClickHouse client compresses inserts`, () => {
+    expect(registry).toContain(`"${VARIABLE}"`);
+    expect(registry).toContain(`"${CODEC_VARIABLE}"`);
+    expect(clientSource).toContain('.header("Content-Encoding", "gzip")');
   });
 });

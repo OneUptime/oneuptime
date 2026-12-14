@@ -5,7 +5,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,8 +16,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import EnableMCP from "../../Types/Database/EnableMCP";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * One principal that can reach one store - the internet, another account, a
@@ -81,9 +78,6 @@ const createOnlyColumnAccess: {
 })
 @TenantColumn("projectId")
 @CrudApiEndpoint(new Route("/data-store-access"))
-@Entity({
-  name: "DataStoreAccess",
-})
 @TableMetadata({
   tableName: "DataStoreAccess",
   singularName: "Data Store Access Entry",
@@ -98,8 +92,6 @@ const createOnlyColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["dataStoreId", "accessKey"], { unique: true })
-@Index(["projectId", "principal"])
 export default class DataStoreAccess extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -109,18 +101,6 @@ export default class DataStoreAccess extends BaseModel {
     title: "Project",
     description: "Relation to the project this access entry belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -130,11 +110,6 @@ export default class DataStoreAccess extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this access entry belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -146,18 +121,6 @@ export default class DataStoreAccess extends BaseModel {
     title: "Data Store",
     description: "Relation to the store that can be reached.",
   })
-  @ManyToOne(
-    () => {
-      return DataStore;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataStoreId" })
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -168,11 +131,6 @@ export default class DataStoreAccess extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Data Store ID",
     description: "The store that can be reached.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -186,11 +144,6 @@ export default class DataStoreAccess extends BaseModel {
     description:
       "The principal, level and grant, which identify the entry within its store.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public accessKey?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -203,11 +156,6 @@ export default class DataStoreAccess extends BaseModel {
     description:
       "Who or what has access, as its cloud names it: *, an account id, an ARN, an email, a service account.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: false,
-  })
   public principal?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -218,11 +166,6 @@ export default class DataStoreAccess extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Principal Name",
     description: "The principal's name, for people.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public principalName?: string = undefined;
 
@@ -236,11 +179,6 @@ export default class DataStoreAccess extends BaseModel {
     description:
       "What the principal is: Public, Account, Role, User, Group, Service Principal, Service Account or Service.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-  })
   public principalType?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -251,11 +189,6 @@ export default class DataStoreAccess extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Access Level",
     description: "What it may do: Read, Write or Admin.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public accessLevel?: string = undefined;
 
@@ -268,11 +201,6 @@ export default class DataStoreAccess extends BaseModel {
     title: "Granted Via",
     description:
       "What grants the access: a bucket policy, an ACL, a role assignment, an IAM binding, a snapshot share, or traffic seen in traces.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public grantedVia?: string = undefined;
 
@@ -287,11 +215,6 @@ export default class DataStoreAccess extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isExternal?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -304,11 +227,6 @@ export default class DataStoreAccess extends BaseModel {
     description: "The principal is anyone on the internet.",
     defaultValue: false,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isPublic?: boolean = undefined;
 
@@ -323,11 +241,6 @@ export default class DataStoreAccess extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isSeenInTraces?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -339,10 +252,6 @@ export default class DataStoreAccess extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Used At",
     description: "When the access was last used, where OneUptime can tell.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastUsedAt?: Date = undefined;
 
@@ -358,11 +267,6 @@ export default class DataStoreAccess extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isUnused?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -374,14 +278,9 @@ export default class DataStoreAccess extends BaseModel {
     title: "First Seen At",
     description: "When the access was first read.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     volatile: true,
     type: TableColumnType.Date,
@@ -390,10 +289,6 @@ export default class DataStoreAccess extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Last Seen At",
     description: "When the access was last read.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastSeenAt?: Date = undefined;
 }

@@ -8,8 +8,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,15 +19,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("statusPage")
@@ -71,9 +60,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/status-page-monitor-group-rule"))
-@Entity({
-  name: "StatusPageMonitorGroupRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -117,18 +103,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -152,18 +126,12 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -195,18 +163,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     title: "Status Page",
     description: "Status page this rule adds matching monitor groups to",
   })
-  @ManyToOne(
-    () => {
-      return StatusPage;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageId" })
   public statusPage?: StatusPage = undefined;
 
   @ColumnAccessControl({
@@ -230,7 +186,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -239,11 +194,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     description:
       "ID of the status page this rule adds matching monitor groups to",
     example: "a1b2c3d4-e5f6-4789-abcd-ef0123456789",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageId?: ObjectID = undefined;
 
@@ -275,18 +225,12 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
       Permission.EditStatusPageMonitorGroupRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this status page monitor group rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -324,11 +268,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this status page monitor group rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -359,7 +298,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
       Permission.EditStatusPageMonitorGroupRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -368,11 +306,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
       "Whether this rule is enabled. A disabled rule removes the monitor groups it had added.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -414,23 +347,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     description:
       "Only match monitor groups that carry at least one of these labels. Leave empty to skip the label filter.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "StatusPageMonitorGroupRuleMonitorGroupLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "statusPageMonitorGroupRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorGroupLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -467,11 +383,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     title: "Monitor Group Name Pattern",
     description:
       "Regex (case-insensitive) matched against the monitor group name. Leave empty to skip the name filter. Use .* to match every monitor group.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public monitorGroupNamePattern?: string = undefined;
 
@@ -520,18 +431,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
    * monitor groups as UNGROUPED on a public page - a louder failure than losing a
    * rule whose destination the user just deleted. The Groups page says so.
    */
-  @ManyToOne(
-    () => {
-      return StatusPageGroup;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "statusPageGroupId" })
   public statusPageGroup?: StatusPageGroup = undefined;
 
   @ColumnAccessControl({
@@ -562,7 +461,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
       Permission.EditStatusPageMonitorGroupRule,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -570,11 +468,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     description:
       "ID of the group that matched monitor groups are added to. Empty means ungrouped.",
     example: "c9d0e1f2-a3b4-5678-9abc-def012345678",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public statusPageGroupId?: ObjectID = undefined;
 
@@ -614,10 +507,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
       "Show current status like offline, operational or degraded on the resources this rule adds.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public showCurrentStatus?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -655,10 +544,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     description:
       "Show uptime percent on the resources this rule adds to the status page.",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   public showUptimePercent?: boolean = undefined;
 
@@ -698,10 +583,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     description:
       "Precision of the uptime percent shown on the resources this rule adds",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-  })
   public uptimePercentPrecision?: UptimePrecision = undefined;
 
   @ColumnAccessControl({
@@ -740,10 +621,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
       "Show a 90 day uptime history on the resources this rule adds to the status page.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public showStatusHistoryChart?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -775,17 +652,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -814,11 +680,6 @@ export default class StatusPageMonitorGroupRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

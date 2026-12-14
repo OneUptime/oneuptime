@@ -219,46 +219,38 @@ describe("what the doctor says", () => {
 });
 
 describe("in step with what the app says", () => {
-  test("the lines MigrationProgressLog.ts writes are the ones read here", () => {
-    const progressLog = source(
-      "packages/Common/Server/Utils/Database/MigrationProgressLog.ts",
+  test("the lines the Rust migration runners write are the ones read here", () => {
+    const dataMigrations = source(
+      "rust/crates/ou-setup/src/data_migrations.rs",
     );
+    const startupMigrations = source("rust/crates/ou-setup/src/startup.rs");
 
-    for (const words of [
-      "`Applying ${this.kind} ${migration.name}",
-      "`Still applying ${this.kind} ${current.name}",
-      "`Applied ${this.kind} ${name}",
-      'Schema = "schema migration"',
-      'Data = "data migration"',
-      'Startup = "startup migration"',
-      "waiting for a lock",
-    ]) {
-      expect(progressLog).toContain(words);
-    }
-    expect(
-      source(
-        "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationProgress.ts",
-      ),
-    ).toContain("`waiting for a lock held by ${");
+    expect(dataMigrations).toContain(
+      '"Applying data migration {name} {place}."',
+    );
+    expect(dataMigrations).toContain(
+      '"Applied data migration {name} {place} in {}."',
+    );
+    expect(startupMigrations).toContain(
+      '"Applying startup migration {name} {place}."',
+    );
+    expect(startupMigrations).toContain(
+      '"Applied startup migration {name} {place} in {}."',
+    );
   });
 
   test("the failures read here are the ones the runners say", () => {
-    expect(
-      source("packages/App/FeatureSet/Workers/Utils/DataMigration.ts"),
-    ).toContain('"Database Migration Failed:" + migration.name');
-    expect(
-      source("packages/App/FeatureSet/Workers/Utils/DataMigration.ts"),
-    ).toContain("halting the migration chain");
-    expect(
-      source("packages/App/FeatureSet/Workers/Utils/StartupMigration.ts"),
-    ).toContain('"Startup Migration Failed: " + migration.name');
-    expect(
-      source(
-        "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationRunner.ts",
-      ),
-    ).toContain("could not get its locks");
-    expect(
-      source("packages/Common/Server/Infrastructure/PostgresDatabase.ts"),
-    ).toContain('logger.error("Postgres Database Connection Failed")');
+    expect(source("rust/crates/ou-setup/src/data_migrations.rs")).toContain(
+      '"Database Migration Failed:{name}"',
+    );
+    expect(source("rust/crates/ou-setup/src/startup.rs")).toContain(
+      '"Startup Migration Failed: {name}"',
+    );
+    expect(source("rust/bins/oneuptime/src/migrate.rs")).toContain(
+      '"Migrate failed:"',
+    );
+    expect(source("rust/crates/ou-db-pg/src/migration_lock.rs")).toContain(
+      "waiting for another OneUptime process to finish",
+    );
   });
 });

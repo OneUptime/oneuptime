@@ -135,7 +135,7 @@ const INFRASTRUCTURE_AGENT = "infrastructure-agent";
 
 const SOURCES = Object.freeze({
   ...PRODUCT_IMAGES,
-  [INFRASTRUCTURE_AGENT]: "agents/InfrastructureAgent/go.mod",
+  [INFRASTRUCTURE_AGENT]: "rust/bins/oneuptime-agent/Cargo.toml",
 });
 
 /*

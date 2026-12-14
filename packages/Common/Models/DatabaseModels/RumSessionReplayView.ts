@@ -6,8 +6,6 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -16,7 +14,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * Read audit for session replay: one row per playback, written by the
@@ -64,11 +61,6 @@ const READ_PERMISSIONS: Array<Permission> = [
     "Audit trail of session replay playback: who watched which recording, when, for how long and why. Written server-side on every playback; not user-editable and not deletable.",
 })
 /* The two ways this table is read: by session, and by viewer. */
-@Index(["projectId", "sessionId", "viewedAt"])
-@Index(["projectId", "viewedByUserId", "viewedAt"])
-@Entity({
-  name: "RumSessionReplayView",
-})
 export default class RumSessionReplayView extends BaseModel {
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
   @TableColumn({
@@ -78,18 +70,6 @@ export default class RumSessionReplayView extends BaseModel {
     title: "Project",
     description: "Relation to Project this audit row belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -99,11 +79,6 @@ export default class RumSessionReplayView extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the Project this audit row belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -115,33 +90,15 @@ export default class RumSessionReplayView extends BaseModel {
     title: "RUM Application",
     description: "Application whose recording was watched.",
   })
-  @ManyToOne(
-    () => {
-      return RumApplication;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "rumApplicationId" })
   public rumApplication?: RumApplication = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "RUM Application ID",
     description: "ID of the application whose recording was watched.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public rumApplicationId?: ObjectID = undefined;
 
@@ -154,11 +111,6 @@ export default class RumSessionReplayView extends BaseModel {
     description:
       "Identifier of the recorded session that was watched. Not a foreign key - the session itself lives in ClickHouse and expires on its own retention schedule, while this audit row outlives it.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public sessionId?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -169,21 +121,9 @@ export default class RumSessionReplayView extends BaseModel {
     title: "Viewed by User",
     description: "Relation to the user who watched the recording.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "viewedByUserId" })
   public viewedByUser?: User = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -191,11 +131,6 @@ export default class RumSessionReplayView extends BaseModel {
     title: "Viewed by User ID",
     description:
       "ID of the user who watched the recording. Null when the read came from an API key.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public viewedByUserId?: ObjectID = undefined;
 
@@ -212,11 +147,6 @@ export default class RumSessionReplayView extends BaseModel {
     description:
       "ID of the API key that read the recording, when the read was not made by a signed-in user.",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public viewedByApiKeyId?: ObjectID = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -226,10 +156,6 @@ export default class RumSessionReplayView extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Viewed At",
     description: "When the recording was opened for playback.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Date,
   })
   public viewedAt?: Date = undefined;
 
@@ -245,11 +171,6 @@ export default class RumSessionReplayView extends BaseModel {
     description:
       "IP address the playback request came from. This is the viewer's address; the recorded end user's IP is never stored.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public ipAddress?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -258,11 +179,6 @@ export default class RumSessionReplayView extends BaseModel {
     type: TableColumnType.LongText,
     title: "User Agent",
     description: "User agent of the client that requested playback.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public userAgent?: string = undefined;
 
@@ -276,12 +192,6 @@ export default class RumSessionReplayView extends BaseModel {
       "How much of the recording was actually watched, advanced by the player heartbeat. Distinguishes a glance from a full viewing.",
     defaultValue: 0,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    unique: false,
-    default: 0,
-  })
   public secondsWatched?: number = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -291,11 +201,6 @@ export default class RumSessionReplayView extends BaseModel {
     title: "Access Reason",
     description:
       "Why the viewer opened this recording. Optional by default; a project may require it before playback is allowed.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public accessReason?: string = undefined;
 
@@ -308,18 +213,6 @@ export default class RumSessionReplayView extends BaseModel {
     description:
       "Incident the viewer arrived from, when playback was opened from an incident.",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "linkedIncidentId" })
   public linkedIncident?: Incident = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -328,7 +221,6 @@ export default class RumSessionReplayView extends BaseModel {
    * (the foreign key's ON DELETE), as the purge of resolved incidents
    * and alerts does in batches (#6903), without reading the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -336,11 +228,6 @@ export default class RumSessionReplayView extends BaseModel {
     title: "Linked Incident ID",
     description:
       "ID of the incident the viewer arrived from, if playback was opened from one.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public linkedIncidentId?: ObjectID = undefined;
 
@@ -352,11 +239,6 @@ export default class RumSessionReplayView extends BaseModel {
     description:
       "Exception fingerprint the viewer arrived from, if playback was opened from an exception.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public linkedExceptionFingerprint?: string = undefined;
 
   @ColumnAccessControl({ create: [], read: READ_PERMISSIONS, update: [] })
@@ -365,11 +247,6 @@ export default class RumSessionReplayView extends BaseModel {
     title: "Created By User ID",
     description:
       "ID of the user who created this row. The API writes audit rows as root, so this mirrors viewedByUserId when a user is present.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

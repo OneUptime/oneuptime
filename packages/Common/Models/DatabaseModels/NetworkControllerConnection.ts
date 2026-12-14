@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -7,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -20,7 +17,6 @@ import NetworkControllerProvider from "../../Types/NetworkController/NetworkCont
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A connection holds an API key that reads a whole Meraki organization -
@@ -76,14 +72,6 @@ const readPermissions: Array<Permission> = [
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_NETWORKCONTROLLERCONNECTION_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "NetworkControllerConnection",
-})
 @TableMetadata({
   tableName: "NetworkControllerConnection",
   singularName: "Network Controller Connection",
@@ -111,18 +99,6 @@ export default class NetworkControllerConnection extends BaseModel {
     title: "Project",
     description: "Relation to the project this connection belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -130,18 +106,12 @@ export default class NetworkControllerConnection extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this connection belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -159,11 +129,6 @@ export default class NetworkControllerConnection extends BaseModel {
     description:
       "Friendly name for this connection. The organization's name when none is given.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -179,11 +144,6 @@ export default class NetworkControllerConnection extends BaseModel {
     title: "Controller",
     description:
       "Which controller this connection reads: 'meraki' (the Meraki dashboard API). Fixed once created.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public provider?: NetworkControllerProvider = undefined;
 
@@ -205,10 +165,6 @@ export default class NetworkControllerConnection extends BaseModel {
       readIntervalInMinutes: 5,
     },
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public config?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -224,10 +180,6 @@ export default class NetworkControllerConnection extends BaseModel {
     description:
       'The Meraki dashboard API key, as a JSON object: {"apiKey": "..."}. Encrypted at rest and never returned by the API. On an update, a key left empty keeps the stored one.',
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public secrets?: string = undefined;
 
   @ColumnAccessControl({
@@ -235,7 +187,6 @@ export default class NetworkControllerConnection extends BaseModel {
     read: readPermissions,
     update: adminPermissions,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -245,15 +196,9 @@ export default class NetworkControllerConnection extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: false,
@@ -261,7 +206,6 @@ export default class NetworkControllerConnection extends BaseModel {
     description:
       "When the connection is read next. Empty means as soon as possible.",
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public nextPullAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -272,7 +216,6 @@ export default class NetworkControllerConnection extends BaseModel {
     description: "When the connection was last read. Empty means never.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastPulledAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -283,7 +226,6 @@ export default class NetworkControllerConnection extends BaseModel {
     description: "When a read last finished without an error.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.Date, nullable: true })
   public lastSuccessfulPullAt?: Date = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -294,7 +236,6 @@ export default class NetworkControllerConnection extends BaseModel {
     description:
       "What the last read found: the organization's networks and appliances, the windows and networks it stored, what it could not read and why, and how many API calls it made.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public lastPullResult?: JSONObject = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
@@ -306,7 +247,6 @@ export default class NetworkControllerConnection extends BaseModel {
       "Why the last read failed, with the API key removed. Cleared by the next read that works.",
     canReadOnRelationQuery: true,
   })
-  @Column({ type: ColumnType.VeryLongText, nullable: true })
   public lastError?: string = undefined;
 
   /*
@@ -323,7 +263,6 @@ export default class NetworkControllerConnection extends BaseModel {
     description:
       "Where the last read got to, so the next one carries on there.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public pullState?: JSONObject = undefined;
 
   /*
@@ -343,7 +282,6 @@ export default class NetworkControllerConnection extends BaseModel {
     description:
       "The last time the organization's devices were added as network devices: the kinds asked for, by whom and when, how many were added, and which could not be and why. Written by OneUptime.",
   })
-  @Column({ type: ColumnType.JSON, nullable: true })
   public lastDeviceAdd?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -358,17 +296,6 @@ export default class NetworkControllerConnection extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this connection.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -380,11 +307,6 @@ export default class NetworkControllerConnection extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this connection.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

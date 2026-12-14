@@ -257,11 +257,11 @@ describe("what the check reads", () => {
       }),
     ).toBe(false);
 
-    // Every image the App, Probe, Runner and Nginx images start from.
+    // Every Node image the App frontends, BrowserRunner, Home and Nginx images start from.
     for (const template of [
-      "packages/App/Dockerfile.tpl",
-      "packages/Probe/Dockerfile.tpl",
-      "packages/Runner/Dockerfile.tpl",
+      "rust/Dockerfile.app",
+      "packages/BrowserRunner/Dockerfile.tpl",
+      "packages/Home/Dockerfile.tpl",
       "packages/Nginx/Dockerfile.tpl",
     ]) {
       for (const image of nodeImagesFromDockerfiles([

@@ -20,7 +20,7 @@ import ScheduledJobsHealthUtil, {
   ScheduledJobState,
   ScheduledJobsAnswerJob,
 } from "../../../Types/InstallationHealth/ScheduledJobsHealth";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";

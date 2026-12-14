@@ -3,8 +3,6 @@ import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -12,7 +10,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE PERSON'S PASS THROUGH ONE GUIDED SETUP IN ONE PROJECT (#7253): the ids
@@ -50,10 +47,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * One row per person and setup in a project. Also how every read and write
  * finds the row (projectId leads), so the table needs no other index.
  */
-@Index(["projectId", "userId", "setup"], { unique: true })
-@Entity({
-  name: "GuidedSetupRun",
-})
 export default class GuidedSetupRun extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -67,18 +60,6 @@ export default class GuidedSetupRun extends BaseModel {
     title: "Project",
     description: "The project the setup is run in.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -92,11 +73,6 @@ export default class GuidedSetupRun extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project the setup is run in.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -112,18 +88,6 @@ export default class GuidedSetupRun extends BaseModel {
     title: "User",
     description: "The person running the setup.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -137,18 +101,12 @@ export default class GuidedSetupRun extends BaseModel {
    * so without this one it read every setup there is, inside the delete
    * (#12212).
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "User ID",
     description: "ID of the person running the setup.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -165,11 +123,6 @@ export default class GuidedSetupRun extends BaseModel {
       "Which guided setup this is: website_down, on_call, status_page or telemetry.",
     example: "website_down",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public setup?: string = undefined;
 
   @ColumnAccessControl({
@@ -184,11 +137,6 @@ export default class GuidedSetupRun extends BaseModel {
     description:
       "What the run knows besides its records, by name: the ids of what it made, a few answers, and what the person typed.",
     example: '{"monitorId": "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e"}',
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
   })
   public values?: JSONObject = undefined;
 
@@ -206,11 +154,6 @@ export default class GuidedSetupRun extends BaseModel {
     example:
       '{"monitor": {"status": "created", "recordId": "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e", "at": "2026-11-20T10:00:00.000Z"}}',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    unique: false,
-  })
   public resources?: JSONObject = undefined;
 
   @ColumnAccessControl({
@@ -227,11 +170,6 @@ export default class GuidedSetupRun extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
     example: "3",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public revision?: number = undefined;
 }

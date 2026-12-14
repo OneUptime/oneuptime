@@ -53,10 +53,7 @@ const { entriesOfTarGz } = require("./Utils/TarArchive");
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const CORPUS = JSON.parse(
   fs.readFileSync(
-    path.join(
-      REPO_ROOT,
-      "packages/Common/Tests/Server/Utils/SecretPatternsCorpus.json",
-    ),
+    path.join(REPO_ROOT, "Tests/Ops/Fixtures/SecretPatternsCorpus.json"),
     "utf8",
   ),
 );

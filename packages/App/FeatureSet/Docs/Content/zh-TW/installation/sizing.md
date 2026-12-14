@@ -162,20 +162,20 @@ app:
 
 | 每天的遙測資料（壓縮前） | 保留時間 | `scale` | ClickHouse 磁碟區 | PostgreSQL 磁碟區 | Pod 至少要求 | Docker Compose |
 | --- | --- | --- | --- | --- | --- | --- |
-| 最多 7 GB | 15 天 | `small` | 50Gi，設定檔預設 | 25Gi，設定檔預設 | 1.9 個 CPU、3.9 GiB | `docker-compose.yml` |
-| 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，設定檔預設 | 1.9 個 CPU、3.9 GiB | `docker-compose.yml` |
-| 最多 30 GB | 15 天 | `medium` | 200Gi，設定檔預設 | 100Gi，設定檔預設 | 10.2 個 CPU、20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，設定檔預設 | 10.2 個 CPU、20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，設定檔預設 | 10.2 個 CPU、20.8 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
-| 最多 100 GB | 30 天 | `large` | 2 個分片各 1Ti，設定檔預設 | 500Gi，設定檔預設 | 45.3 個 CPU、147.3 GiB | 無 |
-| 最多 100 GB | 90 天 | `large` | 2 個分片各 2Ti | 500Gi，設定檔預設 | 45.3 個 CPU、147.3 GiB | 無 |
-| 最多 400 GB | 90 天 | `petabyte` | 4 個分片各 4Ti，設定檔預設 | 2Ti，設定檔預設 | 121.0 個 CPU、380.0 GiB | 無 |
+| 最多 7 GB | 15 天 | `small` | 50Gi，設定檔預設 | 25Gi，設定檔預設 | 2.0 個 CPU、4.1 GiB | `docker-compose.yml` |
+| 最多 7 GB | 30 天 | `small` | 100Gi | 25Gi，設定檔預設 | 2.0 個 CPU、4.1 GiB | `docker-compose.yml` |
+| 最多 30 GB | 15 天 | `medium` | 200Gi，設定檔預設 | 100Gi，設定檔預設 | 10.4 個 CPU、21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 30 天 | `medium` | 400Gi | 100Gi，設定檔預設 | 10.4 個 CPU、21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 30 GB | 90 天 | `medium` | 1200Gi | 100Gi，設定檔預設 | 10.4 個 CPU、21.3 GiB | `docker-compose.yml` 和 `docker-compose.scale.yml` |
+| 最多 100 GB | 30 天 | `large` | 2 個分片各 1Ti，設定檔預設 | 500Gi，設定檔預設 | 45.5 個 CPU、148.0 GiB | 無 |
+| 最多 100 GB | 90 天 | `large` | 2 個分片各 2Ti | 500Gi，設定檔預設 | 45.5 個 CPU、148.0 GiB | 無 |
+| 最多 400 GB | 90 天 | `petabyte` | 4 個分片各 4Ti，設定檔預設 | 2Ti，設定檔預設 | 121.4 個 CPU、381.0 GiB | 無 |
 
 ClickHouse 的磁碟區大小來自 [儲存公式](#儲存公式)，而非實際測量的安裝：請觀察您自己的磁碟並調整，如 [先測量再決定](#先測量再決定) 所述。`large` 和 `petabyte` 列在新安裝上需要 `highAvailability: true`：它會在 Altinity operator 上執行 ClickHouse，使用設定檔的分片數，每個分片兩個副本。表中的磁碟區是每個副本的大小，以 `clickhouseOperator.altinity.persistence.size` 設定，PostgreSQL 的則以 `postgresOperator.cnpg.persistence.size` 設定。
 
 這些要求是 OneUptime 的 Pod 和內建資料庫在 Pod 數量最少時（自動擴縮新增任何 Pod 之前）的要求。使用 `highAvailability` 時，operator 會以更多 Pod 執行資料庫，每個 Pod 有自己的要求：三個 PostgreSQL 執行個體、每個 ClickHouse 分片兩個副本，以及三個 ClickHouse Keeper 節點。Docker Compose 在一台伺服器上執行所有內容，因此最多到 `medium`，並使用該列所列的檔案（請參閱 [Docker Compose](/docs/installation/docker-compose)）。
 
-這些是新安裝的要求，從 `medium` 起包含佇列專用的 Valkey（`valkey.queue`）。對於沒有它也在執行的安裝，`helm upgrade` 到某個設定檔不會新增它，除非 `valkey.queue.enabled` 如此設定；這樣的安裝在 `medium` 上要求 9.9 個 CPU、19.8 GiB，在 `large` 上要求 44.3 個 CPU、131.3 GiB，在 `petabyte` 上要求 119.0 個 CPU、348.0 GiB。
+這些是新安裝的要求，從 `medium` 起包含佇列專用的 Valkey（`valkey.queue`）。對於沒有它也在執行的安裝，`helm upgrade` 到某個設定檔不會新增它，除非 `valkey.queue.enabled` 如此設定；這樣的安裝在 `medium` 上要求 10.2 個 CPU、20.3 GiB，在 `large` 上要求 44.5 個 CPU、132.0 GiB，在 `petabyte` 上要求 119.4 個 CPU、349.0 GiB。
 
 設定檔只決定新磁碟區的大小。對於已有磁碟區的安裝，請設定較大的大小並執行 `helm upgrade`：在儲存類別允許的情況下，Chart 會就地擴充每個磁碟區。
 

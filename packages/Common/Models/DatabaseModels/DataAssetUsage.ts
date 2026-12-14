@@ -8,8 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -20,7 +18,6 @@ import { DataAssetAccessKind } from "../../Types/DataObservability/DataAssetUsag
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A service seen reading or writing a table, from its database spans
@@ -61,9 +58,6 @@ const columnAccess: {
 })
 @CrudApiEndpoint(new Route("/data-asset-usage"))
 @OwnedThrough("dataAssetId", DataAsset)
-@Entity({
-  name: "DataAssetUsage",
-})
 @TableMetadata({
   tableName: "DataAssetUsage",
   singularName: "Data Asset Usage",
@@ -72,8 +66,6 @@ const columnAccess: {
   tableDescription:
     "A service seen reading or writing a data asset in its database spans, with the operations it ran and when it last ran them.",
 })
-@Index(["dataAssetId", "usageKey"], { unique: true })
-@Index(["projectId", "lastSeenAt"])
 export default class DataAssetUsage extends BaseModel {
   @ColumnAccessControl(columnAccess)
   @TableColumn({
@@ -84,18 +76,6 @@ export default class DataAssetUsage extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -106,11 +86,6 @@ export default class DataAssetUsage extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -123,18 +98,6 @@ export default class DataAssetUsage extends BaseModel {
     description: "The table or view the service read or wrote.",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
   })
-  @ManyToOne(
-    () => {
-      return DataAsset;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataAssetId" })
   public dataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -145,26 +108,15 @@ export default class DataAssetUsage extends BaseModel {
     description: "ID of the table or view the service read or wrote.",
     example: "e5f6a7b8-d9c0-1234-5678-901234efab56",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public dataAssetId?: ObjectID = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Data Store ID",
     description: "ID of the data store the table is in.",
     example: "a1b2c3d4-e5f6-4789-a012-3456789abcde",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataStoreId?: ObjectID = undefined;
 
@@ -177,33 +129,15 @@ export default class DataAssetUsage extends BaseModel {
     description: "The service whose spans read or wrote the table.",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
   })
-  @ManyToOne(
-    () => {
-      return Service;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "serviceId" })
   public service?: Service = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Service ID",
     description: "ID of the service whose spans read or wrote the table.",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public serviceId?: ObjectID = undefined;
 
@@ -215,11 +149,6 @@ export default class DataAssetUsage extends BaseModel {
     description: "The service's name when it was last seen using the table.",
     example: "orders-api",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public serviceName?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -230,11 +159,6 @@ export default class DataAssetUsage extends BaseModel {
     title: "Access",
     description: "Whether the service writes the table's rows or reads them.",
     example: "Write",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public accessKind?: DataAssetAccessKind = undefined;
 
@@ -248,11 +172,6 @@ export default class DataAssetUsage extends BaseModel {
       "The service and the way it uses the table, one row per pair: what the next discovery updates.",
     example: "d4e5f6a7-c8d9-0123-4567-890123def012:Write",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public usageKey?: string = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -264,10 +183,6 @@ export default class DataAssetUsage extends BaseModel {
       "The statements the service ran on the table, such as INSERT or SELECT.",
     example: '["INSERT", "UPDATE"]',
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public operations?: Array<string> = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -278,10 +193,6 @@ export default class DataAssetUsage extends BaseModel {
     description:
       "The service's busiest endpoints that made these calls, from the server spans of the same traces.",
     example: '["POST /orders", "GET /orders/:id"]',
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public endpoints?: Array<string> = undefined;
 
@@ -296,11 +207,6 @@ export default class DataAssetUsage extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isAiApp?: boolean = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -312,10 +218,6 @@ export default class DataAssetUsage extends BaseModel {
       "How many calls the service made to the table in the last hour.",
     example: 1240,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public callCount?: number = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -325,10 +227,6 @@ export default class DataAssetUsage extends BaseModel {
     title: "Errors",
     description: "How many of those calls failed.",
     example: 3,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public errorCount?: number = undefined;
 
@@ -340,10 +238,6 @@ export default class DataAssetUsage extends BaseModel {
     description: "When the service was first seen using the table this way.",
     example: "2026-11-03T12:00:00.000Z",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
-  })
   public firstSeenAt?: Date = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -354,10 +248,6 @@ export default class DataAssetUsage extends BaseModel {
     title: "Last Seen At",
     description: "When the service was last seen using the table this way.",
     example: "2026-11-03T12:00:00.000Z",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public lastSeenAt?: Date = undefined;
 
@@ -371,17 +261,6 @@ export default class DataAssetUsage extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(columnAccess)
@@ -391,11 +270,6 @@ export default class DataAssetUsage extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "b2c3d4e5-a6b7-8901-2345-678901bcdef0",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

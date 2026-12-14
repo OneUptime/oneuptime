@@ -807,9 +807,8 @@ describe(`${RELEASE}: the release is tagged on the commit the run built`, () => 
   test("finds the steps that create, fill and publish the release (the checks below are not vacuous)", () => {
     // The draft step is written out three times, as retries.
     expect(draftSteps.length).toBeGreaterThanOrEqual(3);
-    // SBOMs, the reports, the infrastructure agent, the Android agent, and
-    // the Android and iOS apps.
-    expect(uploadSteps.length).toBeGreaterThanOrEqual(6);
+    // SBOMs, the reports, the Android agent, and the Android and iOS apps.
+    expect(uploadSteps.length).toBeGreaterThanOrEqual(5);
     expect(publish).toBeDefined();
   });
 
@@ -1131,7 +1130,6 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
     ).toEqual([
       "Attach SBOMs to release",
       "Attach vulnerability reports to release",
-      "Attach the infrastructure agent to release",
       "Attach the Android agent to release",
       "Upload APK to GitHub Release",
       "Upload IPA to GitHub Release",
@@ -1171,7 +1169,6 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
       expect(required).toEqual(
         expect.arrayContaining([
           "draft-github-release",
-          "infrastructure-agent-build",
           "generate-sboms",
           "helm-chart-deploy",
         ]),

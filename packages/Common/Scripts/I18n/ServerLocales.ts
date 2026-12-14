@@ -40,10 +40,8 @@ export const REPOSITORY_ROOT: string = path.resolve(
 
 export const SERVER_LOCALES_DIRECTORY: string = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "Common",
-  "Server",
-  "Locales",
+  "rust",
+  "locales",
 );
 
 export const ENGLISH: string = "en";
@@ -157,10 +155,6 @@ export const DASHBOARD_LOCALES_DIRECTORY: string = path.join(
  * A new sender of words in a reader's language joins this list.
  */
 export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
-  "packages/Common/Server/Utils/StatusPage",
-  "packages/Common/Server/Services/StatusPageSubscriberService.ts",
-  "packages/Common/Server/Services/ScheduledMaintenanceService.ts",
-  "packages/Common/Server/API/StatusPageAPI.ts",
   "packages/Common/Types/StatusPage/StateChangeNoteMessage.ts",
   "packages/Common/Types/StatusPage/DefaultStatusNames.ts",
   "packages/Common/Utils/StatusPage/ReportText.ts",
@@ -179,8 +173,6 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
   "packages/Common/Utils/Call/OnCallPageCall.ts",
   "packages/Common/Utils/Call/CallKeypad.ts",
   "packages/Common/Utils/Call/CallSpeech.ts",
-  "packages/Common/Server/Utils/OnCall/OnCallPageCallAnswers.ts",
-  "packages/App/FeatureSet/Notification/Utils/AnsweredBy.ts",
   /*
    * The call that reads a person their phone number's verification code,
    * and Send Test Call (#11461), in the language of the person it calls.
@@ -209,7 +201,6 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
    * the language on the account.
    */
   "packages/Common/Types/Accounts/SsoSignInLinks.ts",
-  "packages/App/FeatureSet/Identity/Utils/SsoSignInLinksEmail.ts",
   /*
    * The invitation email's subject (#9897), in the invitee's language, else
    * the inviter's; its body is the InviteMember template's.
@@ -220,26 +211,11 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
    * (#9907), in the language on the account.
    */
   "packages/Common/Types/Accounts/EmailAddressChangedEmail.ts",
-  "packages/Common/Server/Utils/EmailChange/EmailAddressChangedNotice.ts",
-  /*
-   * The emails to a new address (#10157): its link, word that it is taken,
-   * and the link to an address written straight away, in the language of
-   * the account that reads it.
-   */
-  "packages/Common/Server/Utils/EmailChange/EmailChangeConfirmation.ts",
   /*
    * The email that tells a status page private user's old address it
    * changed (#10156), in the status page's language.
    */
   "packages/Common/Types/StatusPage/PrivateUserEmailAddressChangedEmail.ts",
-  /*
-   * The emails Confirm It's You sends the account's owner: a backup code
-   * spent, to sign in or to confirm it's them (#10219), and a session
-   * signed out for too many wrong attempts (#10218), in the language on
-   * the account.
-   */
-  "packages/Common/Server/Utils/TwoFactorBackupCodeNotification.ts",
-  "packages/Common/Server/Utils/Reauthentication/SignedOutEmail.ts",
   /*
    * A playbook step waiting for a person's approval, in their own Slack and
    * Microsoft Teams messages (#10341): what it does, to what, why, who
@@ -248,15 +224,13 @@ export const SERVER_TEXT_SOURCES: ReadonlyArray<string> = [
   "packages/Common/Utils/SecurityPlaybook/SecurityPlaybookApprovalWords.ts",
   /*
    * What a capacity check found (#12803), in the email that tells each
-   * master admin of it in the language on their account
-   * (Workers/Jobs/InstanceHealth/InstanceCapacityNotification): what is
+   * master admin of it in the language on their account: what is
    * running out, how close it is, when it runs out, its limit and the
    * setting that gives it more room, as OneUptime Health > Capacity says.
    */
   "packages/Common/Types/InstanceCapacity/InstanceCapacity.ts",
   "packages/Common/Types/InstanceCapacity/QueueWait.ts",
-  "packages/App/FeatureSet/Workers/Jobs",
-  "packages/App/FeatureSet/Notification/Templates",
+  "rust/crates/ou-notifications/templates",
   // Sentences the Dashboard writes too, worded as it words them (above).
   ...DASHBOARD_SHARED_TEXT_SOURCES,
 ];
@@ -673,11 +647,6 @@ export const syncServerLocales: (
   const dryRun: boolean = Boolean(options?.dryRun);
   const localesDirectory: string =
     options?.localesDirectory || SERVER_LOCALES_DIRECTORY;
-  const keys: Array<ServerTextKey> = findServerTextKeys();
-  const english: LocaleDictionary = buildEnglishLocale(keys);
-  const sharedKeys: Set<string> = getDashboardSharedKeys(keys);
-  const changed: Array<string> = [];
-
   const fileFor: (language: string) => string = (language: string): string => {
     return path.join(localesDirectory, `${language}.json`);
   };
@@ -693,6 +662,26 @@ export const syncServerLocales: (
 
     return JSON.parse(fs.readFileSync(file, "utf8")) as LocaleDictionary;
   };
+
+  const keys: Array<ServerTextKey> = findServerTextKeys();
+  const extractedEnglish: LocaleDictionary = buildEnglishLocale(keys);
+  /*
+   * Preserve keys owned by the Rust server in rust/locales/en.json while
+   * keeping all shared TS/template keys synced and sorted identically.
+   */
+  const mergedEnglish: LocaleDictionary = {
+    ...readExisting(ENGLISH),
+    ...extractedEnglish,
+  };
+  const english: LocaleDictionary = Object.fromEntries(
+    Object.keys(mergedEnglish)
+      .sort()
+      .map((key: string): [string, string] => {
+        return [key, mergedEnglish[key] as string];
+      }),
+  );
+  const sharedKeys: Set<string> = getDashboardSharedKeys(keys);
+  const changed: Array<string> = [];
 
   const write: (language: string, dictionary: LocaleDictionary) => void = (
     language: string,

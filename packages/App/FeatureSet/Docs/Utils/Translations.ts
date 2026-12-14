@@ -1,8 +1,10 @@
 import { ContentPath } from "./Config";
 import { DEFAULT_DOCS_LANGUAGE, SUPPORTED_DOCS_LANGUAGE_CODES } from "./I18n";
-import { REFERENCE_MARKER } from "Common/Server/Config/SettingFiles";
 import OneUptimeDate from "Common/Types/Date";
 import fs from "fs";
+
+const REFERENCE_MARKER: string =
+  "<!-- Everything below is made by npm run generate-settings from packages/Common/Server/Config/Settings.ts: change it there. -->";
 
 /*
  * Which languages a docs page is really written in.

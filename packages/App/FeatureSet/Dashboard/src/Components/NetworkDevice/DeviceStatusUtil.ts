@@ -18,7 +18,7 @@ import { PluralTemplate } from "Common/Types/Translator";
 import NetworkDeviceStalePoll, {
   StalePoll,
   StalePollState,
-} from "Common/Server/Utils/Monitor/NetworkDeviceStalePoll";
+} from "Common/Types/Monitor/NetworkDeviceStalePoll";
 import { getBoundMonitorNotCheckedReason } from "Common/Utils/NetworkDevice/BoundMonitorNotChecked";
 import {
   translatePlural,

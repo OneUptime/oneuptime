@@ -8,7 +8,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -21,7 +20,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import IncidentSlaStatus from "../../Types/Incident/IncidentSlaStatus";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("incident")
@@ -55,9 +53,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/incident-sla"))
 @OwnedThrough("incidentId", Incident)
-@Entity({
-  name: "IncidentSla",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -79,7 +74,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * self-hosted server for good. An SLA leaves the index when its incident is
  * resolved, so the index holds the open ones only.
  */
-@Index(["_id"], { where: `"resolvedAt" IS NULL AND "deletedAt" IS NULL` })
 export default class IncidentSla extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -106,18 +100,6 @@ export default class IncidentSla extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -138,18 +120,12 @@ export default class IncidentSla extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -180,18 +156,6 @@ export default class IncidentSla extends BaseModel {
     title: "Incident",
     description: "The incident this SLA record is tracking",
   })
-  @ManyToOne(
-    () => {
-      return Incident;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentId" })
   public incident?: Incident = undefined;
 
   @ColumnAccessControl({
@@ -212,18 +176,12 @@ export default class IncidentSla extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Incident ID",
     description: "ID of the incident this SLA record is tracking",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentId?: ObjectID = undefined;
 
@@ -254,18 +212,6 @@ export default class IncidentSla extends BaseModel {
     title: "SLA Rule",
     description: "The SLA rule that was applied to this incident",
   })
-  @ManyToOne(
-    () => {
-      return IncidentSlaRule;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "incidentSlaRuleId" })
   public incidentSlaRule?: IncidentSlaRule = undefined;
 
   @ColumnAccessControl({
@@ -286,7 +232,6 @@ export default class IncidentSla extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   /*
    * The rule is the creator's to pick: a person who adds one to an incident
    * (Incidents > SLA > Add SLA rule, the API, Terraform), or OneUptime for
@@ -299,11 +244,6 @@ export default class IncidentSla extends BaseModel {
     canReadOnRelationQuery: true,
     title: "SLA Rule ID",
     description: "ID of the SLA rule that was applied to this incident",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public incidentSlaRuleId?: ObjectID = undefined;
 
@@ -339,10 +279,6 @@ export default class IncidentSla extends BaseModel {
       "The deadline by which the incident must be acknowledged to meet the SLA",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public responseDeadline?: Date = undefined;
 
   @ColumnAccessControl({
@@ -375,10 +311,6 @@ export default class IncidentSla extends BaseModel {
       "The deadline by which the incident must be resolved to meet the SLA",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public resolutionDeadline?: Date = undefined;
 
   // SLA Status
@@ -405,7 +337,6 @@ export default class IncidentSla extends BaseModel {
       Permission.EditIncidentSla,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ShortText,
     allowedValues: Object.values(IncidentSlaStatus),
@@ -415,11 +346,6 @@ export default class IncidentSla extends BaseModel {
     defaultValue: IncidentSlaStatus.OnTrack,
     isDefaultValueColumn: true,
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: false,
-    default: IncidentSlaStatus.OnTrack,
   })
   public status?: IncidentSlaStatus = undefined;
 
@@ -454,10 +380,6 @@ export default class IncidentSla extends BaseModel {
     description: "The actual time when the incident was acknowledged",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public respondedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -488,10 +410,6 @@ export default class IncidentSla extends BaseModel {
     title: "Resolved At",
     description: "The actual time when the incident was resolved",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public resolvedAt?: Date = undefined;
 
@@ -527,10 +445,6 @@ export default class IncidentSla extends BaseModel {
     description: "The last time an internal note reminder was sent",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastInternalNoteReminderSentAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -562,10 +476,6 @@ export default class IncidentSla extends BaseModel {
     title: "Last Public Note Reminder Sent At",
     description: "The last time a public note reminder was sent",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public lastPublicNoteReminderSentAt?: Date = undefined;
 
@@ -599,10 +509,6 @@ export default class IncidentSla extends BaseModel {
       "The time when breach notification was sent to incident owners",
     serverOwned: ServerOwned.Always,
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public breachNotificationSentAt?: Date = undefined;
 
   // SLA Start Time (when SLA tracking began)
@@ -625,7 +531,6 @@ export default class IncidentSla extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Date,
     required: true,
@@ -633,10 +538,6 @@ export default class IncidentSla extends BaseModel {
     description:
       "The time when SLA tracking started (usually the incident declaredAt time)",
     serverOwned: ServerOwned.Always,
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: false,
   })
   public slaStartedAt?: Date = undefined;
 
@@ -668,17 +569,6 @@ export default class IncidentSla extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -704,11 +594,6 @@ export default class IncidentSla extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

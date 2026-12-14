@@ -244,7 +244,7 @@ jobs:
           set -euo pipefail
           npm run config-to-dev
           npm run prerun
-          bash ./Scripts/GHA/warm_base_images.sh ./packages/App/Dockerfile ./packages/Nginx/Dockerfile
+          bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.app ./packages/Nginx/Dockerfile
 
       # The ingress's HTTPS on this runner's loopback address, port 8443, in
       # config.env: nothing here uses HTTPS, and on some runner hosts

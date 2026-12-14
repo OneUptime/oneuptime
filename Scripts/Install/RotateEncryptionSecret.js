@@ -40,8 +40,8 @@ const {
  *   4. restarts OneUptime with both (docker compose up -d): it reads what
  *      either key encrypted, and writes with the new one only;
  *   5. encrypts every stored value again with the new key
- *      (docker compose run --rm app node RotateEncryptionSecret.js --apply,
- *      App/RotateEncryptionSecret.ts).
+ *      (docker compose run --rm app rotate-encryption-secret --database-only
+ *      --apply, implemented in rust/crates/ou-ops/src/encryption_secret.rs).
  *
  * Interrupted, it is run again the same way: config.env already holds both
  * keys, so it carries on from step 4, and step 5 leaves what it already
@@ -79,7 +79,7 @@ const UNSET_SECRET = "secret";
 const CONFIRMATION_WORD = "rotate";
 
 const WITH_CONFIG = "./Scripts/Install/WithConfig.sh";
-const IN_APP_IMAGE = ["node", "RotateEncryptionSecret.js"];
+const IN_APP_IMAGE = ["rotate-encryption-secret", "--database-only"];
 
 const EXIT_OK = 0;
 const EXIT_FAILED = 1;
@@ -299,7 +299,7 @@ const run = async (args, effects) => {
 
     if (checked !== EXIT_OK) {
       effects.warn(
-        `The dry run did not pass, so ${SETTING} was not rotated and nothing was changed. If it could not find RotateEncryptionSecret.js, the app image is older than this command: run npm run update first.`,
+        `The dry run did not pass, so ${SETTING} was not rotated and nothing was changed. If it did not recognize rotate-encryption-secret, the app image is older than this command: run npm run update first.`,
       );
       return checked || EXIT_FAILED;
     }

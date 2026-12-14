@@ -1,13 +1,10 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -26,7 +23,6 @@ import {
   SecurityBlocklistFeedFamily,
   SecurityBlocklistFeedFirewall,
 } from "../../Types/SecurityBlocklist/SecurityBlocklistFeed";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A BLOCKLIST FEED (#10345): a secret URL a firewall or a proxy reads the
@@ -159,14 +155,6 @@ const serverOnlyColumnAccess: {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_SECURITYBLOCKLISTFEED_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "SecurityBlocklistFeed",
-})
 @TableMetadata({
   tableName: "SecurityBlocklistFeed",
   singularName: "Blocklist Feed",
@@ -188,18 +176,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     title: "Project",
     description: "Relation to the project this feed belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -207,18 +183,12 @@ export default class SecurityBlocklistFeed extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this feed belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -232,11 +202,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "What the feed is called where it is enforced: the firewall or proxy that reads it, such as Palo Alto edge firewall.",
     example: "Palo Alto edge firewall",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -252,12 +217,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "The firewall or proxy that reads the feed, whose setup steps its page opens on. Any of them can read any feed.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlocklistFeedFirewall.Other,
-  })
   public firewall?: SecurityBlocklistFeedFirewall = undefined;
 
   @ColumnAccessControl(settingColumnAccess)
@@ -272,12 +231,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "What the feed serves: IPv4 and IPv6 addresses (Both), or one of them, for a firewall that keeps them apart.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityBlocklistFeedFamily.Both,
-  })
   public family?: SecurityBlocklistFeedFamily = undefined;
 
   // Up to 50 addresses and ranges, each as long as an IPv6 range (43 characters): text, not 500 characters.
@@ -288,10 +241,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "The only addresses and ranges the feed answers, one a line: the firewall's own. Empty to answer any address that has the secret.",
     example: "203.0.113.7\n198.51.100.0/24",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public allowedSourceAddresses?: string = undefined;
 
@@ -316,12 +265,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
       "The feed's secret, which a firewall sends as a password, as a bearer token or in the URL. Shown once: in the answer to the create that makes the feed, or to a rotation of it. OneUptime keeps only its hash.",
     example: "4f1c0e5d8a7b6c3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e",
   })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
-  })
   public secret?: HashedString = undefined;
 
   // The secret's last four characters, shown in its place: "ends in 9e2b". Never enough to use it.
@@ -334,11 +277,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
       "The last four characters of the feed's secret, shown in its place so a person can tell which secret a firewall holds. Never enough to use it.",
     example: "0d9e",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public secretHint?: string = undefined;
 
   @ColumnAccessControl(secretColumnAccess)
@@ -347,10 +285,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     computed: true,
     title: "Secret Made At",
     description: "When the feed's current secret was made.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public secretMadeAt?: Date = undefined;
 
@@ -372,12 +306,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "The hash of the secret the last rotation replaced, which keeps working until Previous Secret Expires At.",
   })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
-  })
   public previousSecret?: HashedString = undefined;
 
   @ColumnAccessControl(secretColumnAccess)
@@ -388,10 +316,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "When the secret the last rotation replaced stops working: a day after the rotation, or at once when the feed's secret is revoked.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public previousSecretExpiresAt?: Date = undefined;
 
   @ColumnAccessControl(secretColumnAccess)
@@ -401,10 +325,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     title: "Revoked At",
     description:
       "When the feed's secret was revoked. A revoked feed answers no firewall until a new secret is made.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public revokedAt?: Date = undefined;
 
@@ -417,10 +337,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     title: "Last Fetched At",
     description: "When a firewall last fetched the feed.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public lastFetchedAt?: Date = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -431,11 +347,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     serverOwned: ServerOwned.Always,
     title: "Last Fetched From",
     description: "The address the feed was last fetched from.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public lastFetchSourceIp?: string = undefined;
 
@@ -449,11 +360,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "The user agent the feed was last fetched with: the firewall or tool that read it.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public lastFetchUserAgent?: string = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -465,10 +371,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "How often the firewall usually fetches the feed: the median gap between its latest fetches. Three times it without a fetch, and the firewall has stopped reading the feed.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public usualFetchIntervalInSeconds?: number = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -479,10 +381,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     title: "Stopped Reading Told At",
     description:
       "When the Project Owners were told the firewall stopped reading the feed. Cleared when it reads it again, so they are told once each time.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public stoppedReadingToldAt?: Date = undefined;
 
@@ -501,10 +399,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "The addresses and ranges of the last list a firewall fetched: what it holds.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public servedValues?: JSONArray = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -517,10 +411,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     description:
       "How many addresses and ranges the last list a firewall fetched held.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Number,
-  })
   public servedCount?: number = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
@@ -531,10 +421,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     title: "Served Confirmed At",
     description:
       "When a firewall last fetched the feed and was found to hold its last list: the time its blocks were last confirmed there.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public servedConfirmedAt?: Date = undefined;
 
@@ -547,11 +433,6 @@ export default class SecurityBlocklistFeed extends BaseModel {
     serverOwned: ServerOwned.Always,
     title: "Served Body MD5",
     description: "The MD5 of the last list a firewall fetched in full.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public servedBodyMd5?: string = undefined;
 }

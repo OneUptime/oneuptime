@@ -2,7 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import yaml from "js-yaml";
-import markdownSlugify from "../../../Server/Types/MarkdownSlugify";
+import markdownSlugify from "../../../Utils/MarkdownSlugify";
 import {
   KUBERNETES_AGENT_HELM_RELEASE,
   KUBERNETES_AI_INVESTIGATION_INSTALL_FLAG,

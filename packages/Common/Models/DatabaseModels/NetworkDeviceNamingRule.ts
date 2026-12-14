@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,15 +18,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import { JSONArray } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 /*
  * A NAMING RULE: what the network devices it matches are called (OneUptime
@@ -105,9 +94,6 @@ const DELETE_PERMISSIONS: Array<Permission> = [
   update: UPDATE_PERMISSIONS,
 })
 @CrudApiEndpoint(new Route("/network-device-naming-rule"))
-@Entity({
-  name: "NetworkDeviceNamingRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -135,18 +121,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -154,18 +128,12 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     read: READ_PERMISSIONS,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -182,11 +150,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     description: "A name for this rule, such as Menu boards.",
     example: "Menu boards",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -200,11 +163,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     title: "Description",
     description: "What this rule is for.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -212,7 +170,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     read: READ_PERMISSIONS,
     update: UPDATE_PERMISSIONS,
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -221,11 +178,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
       "Whether this rule names devices. A disabled rule is skipped and the next one is tried.",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -242,11 +194,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     description:
       "Where this rule sits in the list: the first enabled rule from the top that matches a device, and has every value its name pattern needs, names it. The rule at the top has the highest number. A new rule is added to the end of the list, with the lowest number. Setting a number places this rule there and moves no other rule: two rules at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     example: "0",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 0,
   })
   public priority?: number = undefined;
 
@@ -265,11 +212,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
       "Only devices whose IP address is in this range: a CIDR such as 10.48.145.0/24, or octet ranges such as 10.0-255.0-255.150-159, where * is any number (10.*.*.51). Leave empty to match any address.",
     example: "10.*.*.51",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public ipMatchTarget?: string = undefined;
 
   @ColumnAccessControl({
@@ -284,11 +226,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     description:
       "Regex or * wildcard pattern (case-insensitive) matched against the name discovery found for the device. Leave empty to match any name.",
     example: "dmb-*",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public discoveredNamePattern?: string = undefined;
 
@@ -305,11 +242,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
       "Regex or * wildcard pattern (case-insensitive) matched against the device's MAC address, in any spelling: 00:05:0b*, 00-05-0B* and 00050b* match the same devices. Leave empty to match any MAC address.",
     example: "00:05:0b*",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public macAddressPattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -325,11 +257,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
       "Regex or * wildcard pattern (case-insensitive) matched against who made the device. Leave empty to match any vendor.",
     example: "Samsung*",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public vendorPattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -344,23 +271,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     title: "Site",
     description:
       "Only devices in one of these sites, or in a site below one of them. Leave empty to match devices in any site, or in none.",
-  })
-  @ManyToMany(
-    () => {
-      return NetworkSite;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "NetworkDeviceNamingRuleSite",
-    inverseJoinColumn: {
-      name: "networkSiteId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "networkDeviceNamingRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public sites?: Array<NetworkSite> = undefined;
 
@@ -380,11 +290,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
       "What matched devices are called. Text, with placeholders in curly braces filled in from each device: {site.code}, {site}, {discoveredName}, {ip}, {ip.1} to {ip.4}, {mac}, {vendor} and {lookup}, the value of the rule's lookup table. {n}, {nn}, {nnn} or {nnnn} is the lowest number that makes the name unique. A placeholder can be followed by filters: {vendor|first:3|upper}, with upper, lower, first:N, last:N, digits and nospaces.",
     example: "UN{site.code}{lookup}",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public namePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -399,11 +304,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     description:
       "What the rows of the lookup table are keyed by: lastIpOctet (the last part of the device's IP address), ipAddress, macAddress or discoveredName.",
     example: "lastIpOctet",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public lookupKey?: string = undefined;
 
@@ -423,10 +323,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
       { key: "151", value: "MNUSCR01" },
     ],
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
-  })
   public lookupEntries?: JSONArray = undefined;
 
   @ColumnAccessControl({
@@ -442,17 +338,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -465,11 +350,6 @@ export default class NetworkDeviceNamingRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

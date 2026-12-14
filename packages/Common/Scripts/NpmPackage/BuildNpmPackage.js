@@ -103,14 +103,10 @@ const LEFT_OUT = Object.freeze({
  * language, which only a frontend sets up.
  */
 const PINNED_LEFT_OUT = Object.freeze({
-  "Types/Mcp/McpClosedLoopEvent":
-    "the MCP closed-loop events OneUptime's MCP server streams and signs, their secrets hidden with the support bundles' rules; new in 18.5.0 and never published (Server/Utils/SecretPatternRules)",
   "Types/Workspace/NotificationRules/NotificationRuleCondition":
     "the workspace notification rule forms' choices, as dropdown options (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/NotificationRuleConditionMatch":
     "matches one condition of a workspace notification rule by the condition types NotificationRuleCondition declares; new in 16.0.0 and never published (UI/Utils/Dropdown)",
-  "Types/Workspace/NotificationRules/NotificationRuleUtil":
-    "matches workspace notification rules, logging through the server's logger (Server/Utils/Logger)",
   "Types/Workspace/NotificationRules/PolicyNameConditionSwitch":
     "switches an on-call rule's policy-name condition to the policies it names, with the conditions NotificationRuleCondition declares; new in 16.0.0 and never published (UI/Utils/Dropdown)",
   "Types/Workspace/NotificationRules/SloRuleChanges":
@@ -119,10 +115,6 @@ const PINNED_LEFT_OUT = Object.freeze({
     "the dashboard clock widget, in the viewer's time zone (UI/Utils/Timezone)",
   "Utils/Dashboard/Components/Index":
     "every dashboard widget, the clock among them (UI/Utils/Timezone)",
-  "Utils/DataSecurity/DataStoreOwnerEvidence":
-    "maps the evidence of a data store's owners to the project's members and teams, naming a member as the activity feed does; new in 17.3.0 and never published (Server/Utils/Feed/FeedPersonNameRule)",
-  "Utils/SecurityCase/ResponsePlan/ResponsePlanBuilder":
-    "builds a security case's Response Plan, leaving OneUptime AI's triage decision lines out of its steps; new in 17.3.0 and never published (Server/Utils/AI/Security/SecurityCaseTriageDecision)",
   "Utils/Telemetry/LockedFilterSearch":
     "a resource page's locked telemetry filters as search-bar text, with the UI's filter operators (UI/Components/Dictionary/DictionaryFilterOperator)",
   "Utils/UserPreferences":
@@ -130,21 +122,9 @@ const PINNED_LEFT_OUT = Object.freeze({
 });
 
 /*
- * Modules the package holds as their browser twin, with why. Each runs one way in
- * OneUptime's own programs and loads Server/ code to do it, and has a twin
- * in its directory, with the same exports, that loads none: the one
- * packages/Common/package.json's "browser" field hands the frontends'
- * builds. The build compiles both, then writes the twin's JavaScript and
- * declarations in the module's place, so the modules that load it - the API
- * client among them - are published, and run as the twin does.
+ * Modules the package holds as their browser twin, with why.
  */
-const PUBLISHED_AS_BROWSER_TWIN = Object.freeze({
-  "Utils/OutboundRequestRouting": {
-    twin: "Utils/OutboundRequestRouting.browser",
-    reason:
-      "the API client's requests go through the proxy the script's own environment names, as axios reads it: routing them through OneUptime's outbound proxy is its servers' own (Server/Utils/OutboundProxyAgents, #10442), on Node.js's proxy support, which not every Node.js the package supports has",
-  },
-});
+const PUBLISHED_AS_BROWSER_TWIN = Object.freeze({});
 
 /*
  * The package root: what `require("@oneuptime/common")` and

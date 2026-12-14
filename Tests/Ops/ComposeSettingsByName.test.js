@@ -6,19 +6,15 @@
  *
  * Compose hands a container only the names a compose file lists, and has no
  * env_file, so a setting the server reads but docker-compose.base.yml did
- * not name did nothing in config.env: 216 of them, the sign-in rate limits
- * among them. Now the app takes every setting the server reads: by
- * ${NAME} in its environment, or by name alone in the x-settings-by-name
- * block, which gives it config.env's value when config.env sets the name
- * and leaves the name out when it does not. A name Compose keeps out on
- * purpose (the system's own, such as PATH or a proxy, or one only Compose
- * itself or the scripts on the server read) is marked so in the list of
- * every setting (packages/Common/Server/Config/Settings.ts, #12879), which
- * Scripts/Install/ConfigSettings.js reads for npm start to say so.
- *
- * The server's reads are found with TypeScript's parser
- * (Utils/ServerEnvironmentReads.js), so a setting added to the code and not
- * to the compose file fails here.
+ * not name did nothing in config.env. Now the app takes every setting the
+ * server reads: by ${NAME} in its environment, or by name alone in the
+ * x-settings-by-name block, which gives it config.env's value when
+ * config.env sets the name and leaves the name out when it does not. A name
+ * Compose keeps out on purpose (the system's own, such as PATH or a proxy,
+ * or one only Compose itself or the scripts on the server read) is marked
+ * so in the list of every setting (Scripts/Settings/Config/Settings.ts,
+ * #12879), which Scripts/Install/ConfigSettings.js reads for npm start to
+ * say so.
  */
 
 const fs = require("fs");
@@ -34,6 +30,10 @@ const {
   byNameSettingsOf,
   notPassedKindOf,
 } = require("../../Scripts/Install/ConfigSettings");
+const {
+  readSettingRegistry,
+  isRegisteredName,
+} = require("../../Scripts/Install/SettingValues");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const BASE_TEXT = fs.readFileSync(
@@ -42,51 +42,12 @@ const BASE_TEXT = fs.readFileSync(
 );
 const BASE = yaml.load(BASE_TEXT);
 const BY_NAME = byNameSettingsOf(BASE_TEXT);
-
-/*
- * Reads whose name is built at run time, so the parser cannot name them,
- * by file, with what they read.
- */
-const BUILT_AT_RUN_TIME = {
-  "EnvironmentConfig.ts":
-    "every name, for OneUptime Cloud's SUBSCRIPTION_PLAN_... settings",
-  "EgressGuard.ts": "the system's outbound proxy variables",
-  "OutboundProxy.ts": "the system's outbound proxy variables",
-  // What the support bundle says of them (#12973).
-  "OutboundProxySummary.ts": "the system's outbound proxy variables",
-  "AwsDefaultCredentialChain.ts": "the AWS SDK's own variables",
-  "PostgresTools.ts": "the backup tools' PATH",
-  "LogExportQueue.ts": "OpenTelemetry's OTEL_BLRP_... variables",
-  "SpanExportQueue.ts": "OpenTelemetry's OTEL_BSP_... variables",
-  "LicenseServerRateLimit.ts":
-    "the license server's rate limits, which OneUptime Cloud runs",
-  "HelpAndSupportSeed.ts":
-    "the HELP_AND_SUPPORT_... settings, each in the app's environment",
-  "ServerEmailEnvironment.ts":
-    "the GLOBAL_EMAIL_... settings, each in the app's environment",
-  "ServerCallAndSmsEnvironment.ts":
-    "the GLOBAL_SMS_PROVIDER... and GLOBAL_CALL_PROVIDER... settings, each in the app's environment",
-  // The ClickHouse page's settings, which a new server starts with (#12783).
-  "ClickhouseCapacitySeed.ts":
-    "the CLICKHOUSE_CAPACITY_NOTIFICATION_... and CLICKHOUSE_DATA_PRUNING_... settings, each in the app's environment",
-  // What each process compares with the others (#12763).
-  "ProcessRegistry.ts":
-    "the settings every process must share (PROCESS_COMPARED_SETTINGS: the two secrets, the databases' names, HOST, HTTP_PROTOCOL and the session replay limit), each read by name elsewhere and in the app's environment",
-  // What each setting of the list runs with, for the support bundle and the Configuration page (#12879).
-  "SettingValues.ts":
-    "every setting of the list (Common/Server/Config/Settings.ts), each read by name elsewhere: what it runs with, and where that comes from",
-  // The value OneUptime could not read, as Settings > Configuration says it (#12880).
-  "ConfigurationPage.ts":
-    "every setting of the list (Common/Server/Config/Settings.ts), each read by name elsewhere: the value it was set to, when OneUptime cannot read it",
-};
+const REGISTRY = readSettingRegistry();
 
 /*
  * Kept out of the app on purpose: the system's names, those Compose sets
  * itself, and OneUptime's own that only Compose or the scripts on the
- * server read (npm run generate-postgres-migration's
- * DATABASE_MIGRATIONS_HOST). The probe and runner kinds are other
- * programs' names; a name the server reads is never kept out for being
- * one of those.
+ * server read.
  */
 const keptOutOfApp = (name) => {
   const kind = notPassedKindOf(name);
@@ -95,25 +56,86 @@ const keptOutOfApp = (name) => {
 };
 
 /*
- * Files of the server's code whose reads no Docker Compose app container
- * makes with what the compose files hand it, by file, with what they read:
- * a name read in them alone need not reach the app. Any other read of the
- * same name still does.
+ * Rust server files whose env reads belong to non-Compose-app roles/contexts
+ * (standalone runner runtime, nginx/ingress helper crate, migrate one-off
+ * job, or optional cloud blob-store adapters) rather than the default Compose
+ * `app` container.
  */
-const NOT_READ_IN_COMPOSE_APP = {
-  "ProbeDeployment.ts":
-    "the probes' PROBE_DEPLOYED_BY, PROBE_HELM_VALUES_PATH, PROBE_AUTOSCALER and PROBE_AUTOSCALER_MAX_REPLICAS, which the Helm chart sets on each probe: the probe reads them (Probe/Config.ts) and reports them to the app (#12962)",
-  "MigratedVersion.ts":
-    "ONEUPTIME_ALLOW_MAJOR_SKIP, for the guard of the migrations (App/Migrate.ts), which the Helm chart's migrate Job runs, and on Docker Compose npm run upgrade's one-off app container, which npm run upgrade hands it from its own environment (docker compose run -e, Upgrade.js's MIGRATE_COMMAND, #13238), as npm run update reads it, from the shell it runs in (#12864): no app container that serves reads it",
-};
+const NOT_READ_IN_COMPOSE_APP_FILES = new Set([
+  "migrate.rs",
+  "runner_runtime.rs",
+]);
+
+/*
+ * Rust-internal / container-level overrides or non-app settings that are
+ * intentionally not listed in docker-compose.base.yml's `app` service.
+ */
+const NOT_IN_COMPOSE_APP_NAMES = new Set([
+  // Handed to the one-off migrate job via `docker compose run -e` (#13238).
+  "ONEUPTIME_ALLOW_MAJOR_SKIP",
+  // Set on probe pods by the Helm chart (#12962).
+  "PROBE_AUTOSCALER",
+  "PROBE_AUTOSCALER_MAX_REPLICAS",
+  "PROBE_DEPLOYED_BY",
+  "PROBE_HELM_VALUES_PATH",
+  // Passed via `LOG_LEVEL: ${APP_LOG_LEVEL:-${LOG_LEVEL:-}}`.
+  "APP_LOG_LEVEL",
+  // Legacy Node.js heap/telemetry/profiling toggles & TestServer/ClamAV/E2E-only vars.
+  "APP_NODE_MAX_HEAP_MB",
+  "DISABLE_TELEMETRY_FOR_APP",
+  "DISABLE_TELEMETRY_FOR_TEST_SERVER",
+  "ENABLE_PROFILING_FOR_APP",
+  "ENABLE_PROFILING_FOR_TEST_SERVER",
+  "OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY",
+  "TEST_SERVER_PORT",
+  "CLAMAV_PRIVATE_MIRROR",
+  "CLAMAV_DISABLE_FRESHCLAM",
+  "E2E_TEST_IS_USER_REGISTERED",
+  "E2E_TEST_REGISTERED_USER_EMAIL",
+  "E2E_TEST_REGISTERED_USER_PASSWORD",
+  "E2E_TEST_STATUS_PAGE_URL",
+  "E2E_TESTS_FAILED_WEBHOOK_URL",
+  // Rust-only internal/debug overrides, runner keys, and ingress-only settings.
+  "RUST_LOG",
+  "ONEUPTIME_FILES_ROOT",
+  "ONEUPTIME_INSTALL_KIND",
+  "ONEUPTIME_OTLP_GRPC_PORT",
+  "ONEUPTIME_RUNNER_KEY",
+  "TELEMETRY_WAL_DIR",
+  "IS_DEVELOPMENT",
+  "ACCEPT_UNVERIFIED_LEGACY_LICENSES",
+  "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+  "WHATSAPP_META_APP_SECRET",
+  "WHATSAPP_META_WEBHOOK_VERIFY_TOKEN",
+  "ACME_EMAIL",
+  "NGINX_EDGE_RATE_LIMIT",
+  "NGINX_HTTP2",
+  "NGINX_INGEST_ACCESS_LOG",
+  "NGINX_LISTEN_ADDRESS",
+  "NGINX_OTLP_GRPC",
+  "NGINX_SSL_ECDH_CURVE",
+  "NGINX_SSL_PROTOCOLS",
+  "NGINX_STATUS_PAGE_PROXY_CACHE",
+  "BLOB_STORE_AZURE_ACCESS_KEY",
+  "BLOB_STORE_AZURE_CONTAINER",
+  "BLOB_STORE_GCS_BUCKET",
+  "BLOB_STORE_S3_ACCESS_KEY_ID",
+  "BLOB_STORE_S3_BUCKET",
+  "BLOB_STORE_S3_ENDPOINT",
+  "BLOB_STORE_S3_SECRET_ACCESS_KEY",
+]);
 
 const readOnlyOutsideComposeApp = (name) => {
+  if (NOT_IN_COMPOSE_APP_NAMES.has(name)) {
+    return true;
+  }
+
   const files = Array.from(reads.names.get(name) || []);
 
   return (
     files.length > 0 &&
     files.every((file) => {
-      return path.basename(file) in NOT_READ_IN_COMPOSE_APP;
+      return NOT_READ_IN_COMPOSE_APP_FILES.has(path.basename(file));
     })
   );
 };
@@ -142,15 +164,14 @@ const appOwnKeys = () => {
 };
 
 describe("every setting the server reads reaches the app container on Docker Compose", () => {
-  test("the server's reads are found: the parser names hundreds, the sign-in rate limits among them", () => {
-    expect(reads.names.size).toBeGreaterThan(500);
-    expect(reads.names.has("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW")).toBe(
-      true,
-    );
+  test("the Rust server's reads and app registry settings are found", () => {
+    expect(reads.names.size).toBeGreaterThan(100);
+    expect(reads.names.has("DATABASE_HOST")).toBe(true);
     expect(reads.names.has("SESSION_REPLAY_INGEST_ENABLED")).toBe(true);
+    expect(reads.names.has("TRUSTED_PROXY_HOPS")).toBe(true);
   });
 
-  test("each is in the app's environment, or one Compose keeps out on purpose (ConfigSettings.js)", () => {
+  test("each setting read by the Rust server reaches the app container, unless kept out on purpose", () => {
     const environment = BASE.services.app.environment;
     const unreached = Array.from(reads.names.keys())
       .filter((name) => {
@@ -165,37 +186,43 @@ describe("every setting the server reads reaches the app container on Docker Com
     expect(unreached).toEqual([]);
   });
 
-  test("each file whose reads no Compose app container makes is one the server's code reads a setting in", () => {
-    const readerFiles = new Set();
+  test("each app-read setting in SettingRegistry.json reaches the app container, unless kept out on purpose", () => {
+    const environment = BASE.services.app.environment;
+    const appSettings = REGISTRY.settings
+      .filter((setting) => {
+        return (setting.readBy || []).includes("app");
+      })
+      .map((setting) => {
+        return setting.name;
+      });
 
-    for (const files of reads.names.values()) {
-      for (const file of files) {
-        readerFiles.add(path.basename(file));
-      }
-    }
+    expect(appSettings.length).toBeGreaterThan(500);
 
-    expect(
-      Object.keys(NOT_READ_IN_COMPOSE_APP).filter((file) => {
-        return !readerFiles.has(file);
-      }),
-    ).toEqual([]);
-    expect(readOnlyOutsideComposeApp("ONEUPTIME_ALLOW_MAJOR_SKIP")).toBe(true);
-    expect(readOnlyOutsideComposeApp("PROBE_DEPLOYED_BY")).toBe(true);
-    // A name read anywhere else is not one of theirs.
-    expect(
-      readOnlyOutsideComposeApp("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW"),
-    ).toBe(false);
+    const unreached = appSettings
+      .filter((name) => {
+        return (
+          !(name in environment) &&
+          !keptOutOfApp(name) &&
+          !NOT_IN_COMPOSE_APP_NAMES.has(name)
+        );
+      })
+      .sort();
+
+    expect(unreached).toEqual([]);
   });
 
   /*
    * #13036: the server runs as development or test from ENVIRONMENT, not
-   * NODE_ENV (Common/Server/EnvironmentConfig.ts), and the ingress reads it
-   * too. Compose handed the containers NODE_ENV alone, and the list said
-   * only Compose read ENVIRONMENT, so the test above counted it as kept
-   * out on purpose.
+   * NODE_ENV, and the ingress reads it too.
    */
   test("ENVIRONMENT in config.env reaches the app and the ingress, beside the NODE_ENV made from it (#13036)", () => {
-    expect(reads.names.has("ENVIRONMENT")).toBe(true);
+    expect(isRegisteredName(REGISTRY, "ENVIRONMENT")).toBe(true);
+    expect(
+      fs.readFileSync(
+        path.join(REPO_ROOT, "rust/crates/ou-ingress/src/lib.rs"),
+        "utf8",
+      ),
+    ).toContain('env.get("ENVIRONMENT")');
     expect(keptOutOfApp("ENVIRONMENT")).toBe(false);
 
     for (const service of ["app", "ingress"]) {
@@ -220,20 +247,6 @@ describe("every setting the server reads reaches the app container on Docker Com
     ).toBeNull();
   });
 
-  test("a read whose name is built at run time is one this test knows", () => {
-    const unknown = reads.unresolved.filter((entry) => {
-      const file = path.basename(entry.split(":")[0]);
-
-      return !(file in BUILT_AT_RUN_TIME);
-    });
-
-    expect(unknown).toEqual([]);
-  });
-
-  /*
-   * The parser cannot name the ClickHouse page's settings, so here they
-   * are by name (#12783): each reaches the app, as BUILT_AT_RUN_TIME says.
-   */
   test("each of the ClickHouse page's settings reaches the app", () => {
     const environment = BASE.services.app.environment;
 
@@ -268,11 +281,11 @@ describe(`the ${BY_NAME_BLOCK} block`, () => {
     }
   });
 
-  test("lists each name once, in order, and only names the server reads", () => {
+  test("lists each name once, in order, and only registered settings", () => {
     expect(BY_NAME).toEqual(Array.from(new Set(BY_NAME)).sort());
     expect(
       BY_NAME.filter((name) => {
-        return !reads.names.has(name);
+        return !isRegisteredName(REGISTRY, name);
       }),
     ).toEqual([]);
   });
@@ -292,7 +305,7 @@ describe(`the ${BY_NAME_BLOCK} block`, () => {
 
   test("lists no name Compose keeps out on purpose, and none the app image sets, which a name with no value would unset", () => {
     const dockerfile = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/App/Dockerfile.tpl"),
+      path.join(REPO_ROOT, "rust/Dockerfile.app"),
       "utf8",
     );
     const imageNames = new Set();

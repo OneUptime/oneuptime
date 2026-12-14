@@ -15,8 +15,6 @@ import ColumnBillingAccessControl from "../../Types/Database/AccessControl/Colum
 import OperationalResource from "../../Types/Database/AccessControl/OperationalResource";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import AccessControlColumn from "../../Types/Database/AccessControlColumn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableMCP from "../../Types/Database/EnableMCP";
@@ -36,15 +34,6 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import Timezone from "../../Types/Timezone";
 import HashedString from "../../Types/HashedString";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
 import StatusPageReportPeriodType from "../../Types/StatusPage/StatusPageReportPeriodType";
 import StatusPageTheme from "../../Types/StatusPage/StatusPageTheme";
@@ -111,19 +100,12 @@ import { DEFAULT_STATUS_PAGE_LANGUAGE } from "../../Types/StatusPage/StatusPageL
  * main list hides archived rows, the Archived page shows only them), so
  * the pair is indexed together, like every other archivable resource.
  */
-@Index(["projectId", "isArchived"])
 /*
  * The rows not yet told of, oldest first, as the job that tells of them
  * reads them: only those - the index stays a few pages however many rows
  * were told of before - in the job's order, so its page needs no sort
  * (#12215).
  */
-@Index(["createdAt", "_id"], {
-  where: '"isOwnerNotifiedOfResourceCreation" = false AND "deletedAt" IS NULL',
-})
-@Entity({
-  name: "StatusPage",
-})
 @TableMetadata({
   tableName: "StatusPage",
   singularName: "Status Page",
@@ -160,18 +142,6 @@ export default class StatusPage extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -202,11 +172,6 @@ export default class StatusPage extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -239,7 +204,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
@@ -247,11 +211,6 @@ export default class StatusPage extends BaseModel {
     description: "Any friendly name of this object",
     canReadOnRelationQuery: true,
     example: "Acme Corp Status Page",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -290,11 +249,6 @@ export default class StatusPage extends BaseModel {
     description: "Title of your Status Page. This is used for SEO.",
     example: "Acme Corp System Status",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public pageTitle?: string = undefined;
 
   @ColumnAccessControl({
@@ -332,11 +286,6 @@ export default class StatusPage extends BaseModel {
     description: "Description of your Status Page. This is used for SEO.",
     example:
       "Current status and uptime information for all Acme Corp services and infrastructure.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public pageDescription?: string = undefined;
 
@@ -392,11 +341,6 @@ export default class StatusPage extends BaseModel {
       "Should search engines like Google and Bing be allowed to index this status page? Turn this off to keep the page reachable by link but out of search results.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
-  })
   public enableSearchEngineIndexing?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -434,11 +378,6 @@ export default class StatusPage extends BaseModel {
     description: "Friendly description that will help you remember",
     example: "Public status page for Acme Corp customer-facing services",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -462,12 +401,6 @@ export default class StatusPage extends BaseModel {
     computed: true,
     title: "Slug",
     description: "Friendly globally unique name for your object",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.Slug,
-    length: ColumnLength.Slug,
-    unique: true,
   })
   public slug?: string = undefined;
 
@@ -500,17 +433,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -549,23 +471,6 @@ export default class StatusPage extends BaseModel {
     description: "Labels to group and filter by.",
     serverOwned: ServerOwned.Shared,
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "StatusPageLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "statusPageId",
-      referencedColumnName: "_id",
-    },
-  })
   public labels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -594,11 +499,6 @@ export default class StatusPage extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 
@@ -649,11 +549,6 @@ export default class StatusPage extends BaseModel {
     defaultValue: false,
     example: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isArchived?: boolean = undefined;
 
   /*
@@ -682,10 +577,6 @@ export default class StatusPage extends BaseModel {
     description:
       "When this status page was archived. Empty while it is not archived.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public archivedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -710,17 +601,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Relation to User who archived this object (if this object was archived by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "archivedByUserId" })
   public archivedByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -742,11 +622,6 @@ export default class StatusPage extends BaseModel {
     title: "Archived by User ID",
     description:
       "User ID who archived this object (if this object was archived by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
 
@@ -787,22 +662,6 @@ export default class StatusPage extends BaseModel {
     title: "Favicon",
     description: "Status Page Favicon",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the favicon's file keeps the status page, without its
-       * favicon (issue #9069).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "faviconFileId" })
   public faviconFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -837,11 +696,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Favicon",
     description: "Status Page Favicon File ID",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public faviconFileId?: ObjectID = undefined;
 
@@ -880,22 +734,6 @@ export default class StatusPage extends BaseModel {
     title: "Logo",
     description: "Status Page Logo",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the logo's file keeps the status page, without its
-       * logo (issue #9069).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "logoFileId" })
   public logoFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -930,11 +768,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Logo",
     description: "Status Page Logo File ID",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public logoFileId?: ObjectID = undefined;
 
@@ -985,17 +818,6 @@ export default class StatusPage extends BaseModel {
     description:
       "The logo shown where the status page is dark. Without one, the logo is shown on a light backdrop there.",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-    },
-  )
-  @JoinColumn({ name: "darkThemeLogoFileId" })
   public darkThemeLogoFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -1030,11 +852,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Dark Theme Logo",
     description: "Status Page Dark Theme Logo File ID",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public darkThemeLogoFileId?: ObjectID = undefined;
 
@@ -1073,22 +890,6 @@ export default class StatusPage extends BaseModel {
     title: "Cover Image",
     description: "Status Page Cover Image",
   })
-  @ManyToOne(
-    () => {
-      return File;
-    },
-    {
-      eager: false,
-      nullable: true,
-      /*
-       * Deleting the cover image's file keeps the status page, without its
-       * cover image (issue #9069).
-       */
-      onDelete: "SET NULL",
-      orphanedRowAction: "delete",
-    },
-  )
-  @JoinColumn({ name: "coverImageFileId" })
   public coverImageFile?: File = undefined;
 
   @ColumnAccessControl({
@@ -1123,11 +924,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Cover Image",
     description: "Status Page Cover Image ID",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public coverImageFileId?: ObjectID = undefined;
 
@@ -1165,10 +961,6 @@ export default class StatusPage extends BaseModel {
     title: "Header HTML",
     description:
       "Status Page Custom HTML Header. Served only from a verified custom domain.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.HTML,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1212,10 +1004,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Status Page Custom HTML Footer. Served only from a verified custom domain.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.HTML,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -1257,10 +1045,6 @@ export default class StatusPage extends BaseModel {
     title: "CSS",
     description:
       "Status Page Custom CSS. Served only from a verified custom domain.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.CSS,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1304,10 +1088,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Status Page Custom JavaScript. This runs when the status page is loaded from a verified custom domain.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.JavaScript,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -1349,10 +1129,6 @@ export default class StatusPage extends BaseModel {
     title: "Public Status Page",
     description: "Is this status page public?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1397,10 +1173,6 @@ export default class StatusPage extends BaseModel {
       "Can AI agents read this status page over the public OneUptime MCP server? This does not affect the status page website, its RSS feed, or its public JSON API.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public enableMcpServer?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1438,10 +1210,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Require visitors to enter a master password before viewing a private status page.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public enableMasterPassword?: boolean = undefined;
 
@@ -1484,12 +1252,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.HashedString,
     placeholder: "Enter a new master password",
   })
-  @Column({
-    type: ColumnType.HashedString,
-    length: ColumnLength.HashedString,
-    nullable: true,
-    transformer: HashedString.getDatabaseTransformer(),
-  })
   public masterPassword?: HashedString = undefined;
 
   /*
@@ -1510,12 +1272,6 @@ export default class StatusPage extends BaseModel {
     computed: true,
     type: TableColumnType.ShortText,
     hideColumnInDocumentation: true,
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    unique: false,
-    nullable: true,
   })
   public masterPasswordSalt?: string = undefined;
 
@@ -1553,10 +1309,6 @@ export default class StatusPage extends BaseModel {
     title: "Show Incident Labels",
     description: "Show Incident Labels on Status Page?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1600,10 +1352,6 @@ export default class StatusPage extends BaseModel {
     description: "Show Maintenance Event Labels on Status Page?",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -1646,10 +1394,6 @@ export default class StatusPage extends BaseModel {
     description: "Can email subscribers subscribe to this Status Page?",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-  })
   public enableEmailSubscribers?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -1686,10 +1430,6 @@ export default class StatusPage extends BaseModel {
     title: "Allow Subscribers to Choose Resources",
     description: "Can subscribers choose which resources to subscribe to?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1734,10 +1474,6 @@ export default class StatusPage extends BaseModel {
       "Can subscribers choose which event type like Announcements, Incidents, Maintenance Events to subscribe to?",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Scale,
@@ -1780,10 +1516,6 @@ export default class StatusPage extends BaseModel {
     description: "Can SMS subscribers subscribe to this Status Page?",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -1825,10 +1557,6 @@ export default class StatusPage extends BaseModel {
     title: "Enable Slack Subscribers",
     description: "Can Slack subscribers subscribe to this Status Page?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1873,10 +1601,6 @@ export default class StatusPage extends BaseModel {
       "Can Microsoft Teams subscribers subscribe to this Status Page?",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Scale,
@@ -1918,10 +1642,6 @@ export default class StatusPage extends BaseModel {
     title: "Enable Webhook Subscribers",
     description: "Can Webhook subscribers subscribe to this Status Page?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -1974,11 +1694,6 @@ export default class StatusPage extends BaseModel {
       "Does this status page tell its subscribers anything? Off, it sends them nothing - no message about an incident, an episode, scheduled maintenance or an announcement, and no report - however the event was created. Its subscribers are kept, and the channel switches still decide how visitors can sign up.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public sendSubscriberNotifications?: boolean = undefined;
 
   /*
@@ -2024,11 +1739,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Only people who can sign in to this status page can be its subscribers, each with the email address they sign in with: no other address, and no phone, Slack, Microsoft Teams or webhook. A subscriber whose address is not a private user of this page - one removed since, by SCIM or by hand - is sent nothing.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -2078,10 +1788,6 @@ export default class StatusPage extends BaseModel {
       "The domains an email subscriber's address may be at, one a line, such as acme.com. An address at a subdomain of one matches too. Sign-ups and additions at any other domain are refused, and an email subscriber at another domain is sent nothing. Empty: any domain.",
     example: "acme.com\nacme.de",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Scale,
@@ -2123,10 +1829,6 @@ export default class StatusPage extends BaseModel {
     title: "Copyright Text",
     description: "Copyright Text",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-  })
   public copyrightText?: string = undefined;
 
   @ColumnAccessControl({
@@ -2163,10 +1865,6 @@ export default class StatusPage extends BaseModel {
     title: "Logo Alt Text",
     description:
       "Alternative text for the logo image, read by screen readers for accessibility.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
   })
   public logoAltText?: string = undefined;
 
@@ -2205,10 +1903,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Alternative text for the cover image, read by screen readers for accessibility. Leave blank if the cover image is purely decorative.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-  })
   public coverImageAltText?: string = undefined;
 
   @ColumnAccessControl({
@@ -2245,10 +1939,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.JSON,
     title: "Custom Fields",
     description: "Custom Fields on this resource.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public customFields?: JSONObject = undefined;
 
@@ -2288,12 +1978,6 @@ export default class StatusPage extends BaseModel {
     description: "Should SSO be required to login to Private Status Page",
     title: "Require SSO",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    unique: false,
-    default: false,
   })
   /*
    * Requiring SSO is single sign-on, which OneUptime Cloud sells on the
@@ -2346,11 +2030,6 @@ export default class StatusPage extends BaseModel {
       "Can private users sign in to this private status page with a one-time link emailed to them (a magic link), instead of typing a password? They can still sign in with their password. Not offered while SSO is required.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   /*
    * On by default, for pages made before it too (#5600): a private user can
    * already get into their account from their inbox with a password reset,
@@ -2396,10 +2075,6 @@ export default class StatusPage extends BaseModel {
     description:
       "How long, in hours, a private user stays signed in to this private status page after signing in, however active they are - with a password, SSO or OIDC. When the time is up they sign in again. Applies to readers signed in now too. A whole number from 1 to 8760; empty for no limit, where a reader stays signed in while they open the page at least once every 30 days.",
     example: 12,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   /*
    * A ceiling on every private user's session, counted from its sign-in
@@ -2452,18 +2127,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Relation to SMTP Config Resource which is used to send email to subscribers.",
   })
-  @ManyToOne(
-    () => {
-      return ProjectSmtpConfig;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "smtpConfigId" })
   public smtpConfig?: ProjectSmtpConfig = undefined;
 
   @ColumnAccessControl({
@@ -2494,7 +2157,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -2502,11 +2164,6 @@ export default class StatusPage extends BaseModel {
     title: "SMTP Config ID",
     description:
       "ID of your SMTP Config Resource which is used to send email to subscribers.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public smtpConfigId?: ObjectID = undefined;
 
@@ -2546,18 +2203,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Relation to Call/SMS Config Resource which is used to send SMS to subscribers.",
   })
-  @ManyToOne(
-    () => {
-      return ProjectCallSMSConfig;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "callSmsConfigId" })
   public callSmsConfig?: ProjectCallSMSConfig = undefined;
 
   @ColumnAccessControl({
@@ -2588,7 +2233,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -2596,11 +2240,6 @@ export default class StatusPage extends BaseModel {
     title: "Call/SMS Config ID",
     description:
       "ID of your Call/SMS Config Resource which is used to send SMS to subscribers.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public callSmsConfigId?: ObjectID = undefined;
 
@@ -2635,11 +2274,6 @@ export default class StatusPage extends BaseModel {
     description: "Are owners notified of when this resource is created?",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public isOwnerNotifiedOfResourceCreation?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -2670,7 +2304,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Number,
     required: true,
@@ -2679,11 +2312,6 @@ export default class StatusPage extends BaseModel {
     title: "Show incident history in days",
     description:
       "How many days of incident history should be shown on the status page (in days)?",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 14,
   })
   public showIncidentHistoryInDays?: number = undefined;
 
@@ -2715,7 +2343,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Number,
     required: true,
@@ -2724,11 +2351,6 @@ export default class StatusPage extends BaseModel {
     title: "Show announcement history in days",
     description:
       "How many days of announcement history should be shown on the status page (in days)?",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 14,
   })
   public showAnnouncementHistoryInDays?: number = undefined;
 
@@ -2760,7 +2382,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Number,
     required: true,
@@ -2769,11 +2390,6 @@ export default class StatusPage extends BaseModel {
     title: "Show scheduled event history in days",
     description:
       "How many days of scheduled event history should be shown on the status page (in days)?",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 14,
   })
   public showScheduledEventHistoryInDays?: number = undefined;
 
@@ -2813,10 +2429,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Overview Page description for your status page. This is a markdown field.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public overviewPageDescription?: string = undefined;
 
   @ColumnAccessControl({
@@ -2853,10 +2465,6 @@ export default class StatusPage extends BaseModel {
     title: "Hide Powered By OneUptime Branding",
     description: "Hide Powered By OneUptime Branding?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -2900,13 +2508,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.Color,
     canReadOnRelationQuery: true,
     description: "Default color of the bar on the overview page",
-  })
-  @Column({
-    type: ColumnType.Color,
-    length: ColumnLength.Color,
-    unique: false,
-    nullable: true,
-    transformer: Color.getDatabaseTransformer(),
   })
   public defaultBarColor?: Color = undefined;
 
@@ -2957,12 +2558,6 @@ export default class StatusPage extends BaseModel {
     description:
       "How the status page looks to visitors: Light, Dark, or System (light or dark, as each visitor's device is set). A status page created without a theme starts with System.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    default: StatusPageTheme.Light,
-  })
   public theme?: StatusPageTheme = undefined;
 
   /*
@@ -3006,12 +2601,6 @@ export default class StatusPage extends BaseModel {
     defaultValue: StatusPageVisualTheme.Modern,
     description:
       "The visual design theme of the public status page: Modern, Bold, Minimal, or Compact.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
-    default: StatusPageVisualTheme.Modern,
   })
   public visualTheme?: StatusPageVisualTheme = undefined;
 
@@ -3057,23 +2646,6 @@ export default class StatusPage extends BaseModel {
     title: "Downtime Monitor Statuses",
     description:
       'List of monitors statuses that are considered as "down" for this status page.',
-  })
-  @ManyToMany(
-    () => {
-      return MonitorStatus;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "StatusPageDownMonitorStatus",
-    inverseJoinColumn: {
-      name: "monitorStatusId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "statusPageId",
-      referencedColumnName: "_id",
-    },
   })
   public downtimeMonitorStatuses?: Array<MonitorStatus> = undefined;
 
@@ -3123,23 +2695,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Forms shown on this status page so visitors can submit requests and follow up on them.",
   })
-  @ManyToMany(
-    () => {
-      return Form;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "StatusPageForm",
-    inverseJoinColumn: {
-      name: "formId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "statusPageId",
-      referencedColumnName: "_id",
-    },
-  })
   public forms?: Array<Form> = undefined;
 
   @ColumnAccessControl({
@@ -3176,10 +2731,6 @@ export default class StatusPage extends BaseModel {
     type: TableColumnType.JSON,
     title: "Subscriber Timezones",
     description: "Timezones of subscribers to this status page.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public subscriberTimezones?: Array<Timezone> = undefined;
 
@@ -3219,10 +2770,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Whether this status page's email subscribers get reports. Turned on without a schedule, reports go out on the 1st of every month at 09:00 in the report timezone, each covering the calendar month before it.",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -3265,10 +2812,6 @@ export default class StatusPage extends BaseModel {
     description:
       "When the first report goes out. Every later one follows it by the recurring interval, at the same time of day. Left out when reports are turned on, it is 09:00 in the report timezone at the start of the next period of the interval: the next 1st of the month for a monthly schedule (the default), the next Monday for a weekly one, the next day for a daily one and the next 1 January for a yearly one. An hourly schedule starts at the next full hour.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -3309,11 +2852,6 @@ export default class StatusPage extends BaseModel {
     title: "Report Recurring Interval",
     description:
       "How often a report goes out. Left out when reports are turned on, it is every month.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-    transformer: Recurring.getDatabaseTransformer(),
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -3358,11 +2896,6 @@ export default class StatusPage extends BaseModel {
       "When the next report goes out. The server works it out from the schedule.",
     serverOwned: ServerOwned.Always,
   })
-  @Index()
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -3403,11 +2936,6 @@ export default class StatusPage extends BaseModel {
     defaultValue: 30,
     title: "Report data for the last N days",
     description: "How many days of data should be included in the report?",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-    default: 30,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -3452,11 +2980,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Should the report cover a rolling number of days, or the previous whole calendar period?",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    default: StatusPageReportPeriodType.Rolling,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -3499,11 +3022,6 @@ export default class StatusPage extends BaseModel {
     description:
       "The timezone report periods and send times are resolved in. A monthly report in this timezone runs from the 1st at 00:00 to the last day at 23:59.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    default: Timezone.UTC,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -3545,10 +3063,6 @@ export default class StatusPage extends BaseModel {
     title: "Show Overall Uptime Percent on Status Page",
     description: "Show Overall Uptime Percent on Status Page?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -3593,11 +3107,6 @@ export default class StatusPage extends BaseModel {
     defaultValue: UptimePrecision.TWO_DECIMAL,
     description: "Overall Precision of uptime percent for this status page.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    default: UptimePrecision.TWO_DECIMAL,
-  })
   public overallUptimePercentPrecision?: UptimePrecision = undefined;
 
   @ColumnAccessControl({
@@ -3634,10 +3143,6 @@ export default class StatusPage extends BaseModel {
     title: "Subscriber Email Notification Footer Text",
     description: "Text to send to subscribers in the footer of the email.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public subscriberEmailNotificationFooterText?: string = undefined;
 
@@ -3676,11 +3181,6 @@ export default class StatusPage extends BaseModel {
     description: "Enable custom footer text in subscriber email notifications.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: false,
-  })
   public enableCustomSubscriberEmailNotificationFooterText?: boolean =
     undefined;
 
@@ -3718,11 +3218,6 @@ export default class StatusPage extends BaseModel {
     title: "Show Incidents on Status Page",
     description: "Show Incidents on Status Page?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -3779,11 +3274,6 @@ export default class StatusPage extends BaseModel {
       "When on, this status page shows and notifies its subscribers about only the incidents limited to it. Incidents that are not limited to any status page never reach it.",
     defaultValue: false,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: false,
-  })
   public onlyShowScopedIncidents?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -3820,11 +3310,6 @@ export default class StatusPage extends BaseModel {
     title: "Show Announcements on Status Page",
     description: "Show Announcements on Status Page?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -3868,11 +3353,6 @@ export default class StatusPage extends BaseModel {
     description: "Show Incident Episodes on Status Page?",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -3915,11 +3395,6 @@ export default class StatusPage extends BaseModel {
     description: "How many days of episode history to show on the status page",
     defaultValue: 14,
   })
-  @Column({
-    type: ColumnType.Number,
-    default: 14,
-    nullable: false,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Growth,
@@ -3961,11 +3436,6 @@ export default class StatusPage extends BaseModel {
     title: "Show Episode Labels on Status Page",
     description: "Show Episode Labels on Status Page?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -4027,11 +3497,6 @@ export default class StatusPage extends BaseModel {
       "When on, an episode shows on the status page as one card that lists its incidents and the resources they affect, instead of a card for each of its incidents.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
-  })
   public groupIncidentsByEpisode?: boolean = undefined;
 
   /*
@@ -4083,11 +3548,6 @@ export default class StatusPage extends BaseModel {
       "When on, an episode lists its individual incidents under Related incidents on its card, detail page, and RSS feed. Turn off to show only affected resources.",
     defaultValue: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
-  })
   public showRelatedIncidentsOnEpisodes?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -4124,11 +3584,6 @@ export default class StatusPage extends BaseModel {
     title: "Show Maintenance Events on Status Page",
     description: "Show Maintenance Events on Status Page?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -4171,11 +3626,6 @@ export default class StatusPage extends BaseModel {
     title: "Show Subscriber Page on Status Page",
     description: "Show Subscriber Page on Status Page?",
     defaultValue: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: true,
-    nullable: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -4220,10 +3670,6 @@ export default class StatusPage extends BaseModel {
     description:
       "IP Whitelist for this Status Page. One IP per line. Only used if the status page is private.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
     update: PlanType.Scale,
@@ -4266,11 +3712,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Enable embedded overall status badge that can be displayed on external websites?",
     defaultValue: false,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-    nullable: false,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -4315,11 +3756,6 @@ export default class StatusPage extends BaseModel {
       "How many days of uptime history should be shown on the status page? Maximum is 90 days.",
     defaultValue: 90,
   })
-  @Column({
-    type: ColumnType.Number,
-    default: 90,
-    nullable: false,
-  })
   public showUptimeHistoryInDays?: number = undefined;
 
   @ColumnAccessControl({
@@ -4359,10 +3795,6 @@ export default class StatusPage extends BaseModel {
     title: "Embedded Overall Status Token",
     description:
       "Security token required to access the embedded overall status badge. This token must be provided in the URL.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   @ColumnBillingAccessControl({
     read: PlanType.Free,
@@ -4407,11 +3839,6 @@ export default class StatusPage extends BaseModel {
     description:
       "Default language that the status page is shown in when a visitor arrives for the first time.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    nullable: true,
-    default: DEFAULT_STATUS_PAGE_LANGUAGE,
-  })
   public defaultLanguage?: string = undefined;
 
   @ColumnAccessControl({
@@ -4449,10 +3876,6 @@ export default class StatusPage extends BaseModel {
     title: "Enabled Languages",
     description:
       "Languages offered in the footer language switcher. Leave empty to offer all supported languages.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public enabledLanguages?: Array<string> = undefined;
 }

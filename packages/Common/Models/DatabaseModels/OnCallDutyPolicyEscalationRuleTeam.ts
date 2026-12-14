@@ -9,7 +9,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -17,10 +16,8 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
-import { ESCALATION_RULE_TEAM_INDEX } from "../../Types/OnCallDutyPolicy/EscalationRuleResponderOnce";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("onCallDutyPolicy")
@@ -63,9 +60,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/on-call-duty-policy-escalation-rule-team"))
 @OwnedThrough("onCallDutyPolicyId", OnCallDutyPolicy)
-@Entity({
-  name: "OnCallDutyPolicyEscalationRuleTeam",
-})
 @TableMetadata({
   tableName: "OnCallDutyPolicyEscalationRuleTeam",
   singularName: "Escalation Rule Team",
@@ -84,14 +78,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * adds at the same moment. Of the rows not deleted only. Built online
  * (1809187100000-MakeEscalationRuleRespondersUnique).
  */
-@Index(
-  ESCALATION_RULE_TEAM_INDEX,
-  ["onCallDutyPolicyEscalationRuleId", "teamId"],
-  {
-    unique: true,
-    where: '"deletedAt" IS NULL',
-  },
-)
 export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -121,18 +107,6 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -156,18 +130,12 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -200,18 +168,6 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     description:
       "Relation to On-Call Policy where this escalation rule belongs.",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicy;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyId" })
   public onCallDutyPolicy?: OnCallDutyPolicy = undefined;
 
   @ColumnAccessControl({
@@ -235,18 +191,12 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "On-Call Policy ID",
     description: "ID of the on-call policy the escalation rule is in",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyId?: ObjectID = undefined;
 
@@ -278,18 +228,6 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     title: "Team",
     description: "Relation to Team who is in this escalation rule.",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -317,11 +255,6 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Team ID",
     description: "ID of the team the escalation rule pages",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -354,18 +287,6 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     description:
       "Relation to On-Call Policy Escalation Rule where this user belongs.",
   })
-  @ManyToOne(
-    () => {
-      return OnCallDutyPolicyEscalationRule;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "onCallDutyPolicyEscalationRuleId" })
   public onCallDutyPolicyEscalationRule?: OnCallDutyPolicyEscalationRule =
     undefined;
 
@@ -390,18 +311,12 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "On-Call Policy Escalation Rule ID",
     description: "ID of the escalation rule that pages the team",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public onCallDutyPolicyEscalationRuleId?: ObjectID = undefined;
 
@@ -434,17 +349,6 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -473,11 +377,6 @@ export default class OnCallDutyPolicyEscalationRuleTeam extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

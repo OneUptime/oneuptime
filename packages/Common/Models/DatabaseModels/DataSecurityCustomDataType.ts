@@ -1,5 +1,4 @@
 import UniqueNameWhenRequired from "../../Types/Database/UniqueNameWhenRequired";
-import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 import Project from "./Project";
 import User from "./User";
 import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
@@ -7,7 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -22,8 +20,6 @@ import EnableMCP from "../../Types/Database/EnableMCP";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import DataCategory from "../../Types/DataSecurity/DataCategory";
 import DataSensitivity from "../../Types/DataSecurity/DataSensitivity";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A kind of sensitive data a project defines for itself - an employee ID, a
@@ -116,14 +112,6 @@ const createOnlyColumnAccess: {
  * that @Index() cannot express. Declared here only so the schema builder
  * leaves it alone (UNSYNCHRONIZED_INDEX).
  */
-@Index(
-  "IDX_DATASECURITYCUSTOMDATATYPE_PROJECT_NAME_KEY",
-  ["projectId", "name"],
-  UNSYNCHRONIZED_INDEX,
-)
-@Entity({
-  name: "DataSecurityCustomDataType",
-})
 @TableMetadata({
   tableName: "DataSecurityCustomDataType",
   singularName: "Custom Data Type",
@@ -138,7 +126,6 @@ const createOnlyColumnAccess: {
   update: updatePermissions,
   delete: deletePermissions,
 })
-@Index(["projectId", "name"], { unique: true })
 export default class DataSecurityCustomDataType extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({
@@ -148,18 +135,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     title: "Project",
     description: "Relation to the project this custom data type belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
@@ -169,11 +144,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this custom data type belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -186,11 +156,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     title: "Name",
     description: "The data type's name, such as Employee ID.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -200,11 +165,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "What the data type is.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public description?: string = undefined;
 
@@ -217,11 +177,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     title: "Category",
     description: "The category it belongs to.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public category?: DataCategory = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -233,11 +188,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     title: "Sensitivity",
     description: "How sensitive it is.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public sensitivity?: DataSensitivity = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -248,11 +198,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     title: "Pattern",
     description:
       "A JavaScript regular expression for one value. Leave empty to find it from field names alone.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-    nullable: true,
   })
   public pattern?: string = undefined;
 
@@ -266,11 +211,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public ignoreCase?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -279,10 +219,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     required: false,
     title: "Keywords",
     description: "Words that, near a value, confirm it is this type.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public keywords?: Array<string> = undefined;
 
@@ -297,11 +233,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
-  })
   public requiresKeyword?: boolean = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -311,10 +242,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     title: "Field Names",
     description:
       "Field, column and attribute names that hold this type, such as employee id.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public nameHints?: Array<string> = undefined;
 
@@ -328,12 +255,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     defaultValue: "None",
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-    default: "None",
-  })
   public validator?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -346,11 +267,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     defaultValue: true,
     isDefaultValueColumn: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
-  })
   public isEnabled?: boolean = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -361,17 +277,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     title: "Created By User",
     description: "Relation to the user who created this custom data type.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -379,11 +284,6 @@ export default class DataSecurityCustomDataType extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the user who created this custom data type.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

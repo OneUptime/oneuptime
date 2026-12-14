@@ -6,7 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -18,7 +17,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @CanAccessIfCanReadOn("scheduledMaintenance")
 @EnableDocumentation()
@@ -73,10 +71,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Signal,
   tableDescription: "Add users as owners to your maintenance event.",
 })
-@Entity({
-  name: "ScheduledMaintenanceOwnerUser",
-})
-@Index(["scheduledMaintenanceId", "userId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["scheduledMaintenanceId", "userId", "projectId"],
   "This user is already an owner of this maintenance event.",
@@ -111,18 +105,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "project-id-5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: false,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -146,7 +128,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -154,11 +135,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -192,18 +168,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
       "User that is the owner. This user will receive notifications. ",
     example: "user-id-8c1d3e5f-a7b9-4c2e-9d6f-1a2b3c4d5e6f",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "userId" })
   public user?: User = undefined;
 
   @ColumnAccessControl({
@@ -227,7 +191,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -235,11 +198,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
     title: "User ID",
     description: "ID of the user who owns the maintenance event",
     example: "8c1d3e5f-a7b9-4c2e-9d6f-1a2b3c4d5e6f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public userId?: ObjectID = undefined;
 
@@ -273,18 +231,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
       "Relation to ScheduledMaintenance Resource in which this object belongs",
     example: "scheduled-maintenance-id-4b6d8f0a-c2e4-6f8a-9c0d-1e2f3a4b5c6d",
   })
-  @ManyToOne(
-    () => {
-      return ScheduledMaintenance;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "scheduledMaintenanceId" })
   public scheduledMaintenance?: ScheduledMaintenance = undefined;
 
   @ColumnAccessControl({
@@ -315,11 +261,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
     title: "ScheduledMaintenance ID",
     description: "ID of the maintenance event the user owns",
     example: "4b6d8f0a-c2e4-6f8a-9c0d-1e2f3a4b5c6d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public scheduledMaintenanceId?: ObjectID = undefined;
 
@@ -353,17 +294,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "user-id-9b1c3d5e-f7a9-4c2e-8d6f-0a1b2c3d4e5f",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -394,11 +324,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
       "User ID who created this object (if this object was created by a User)",
     example: "9b1c3d5e-f7a9-4c2e-8d6f-0a1b2c3d4e5f",
   })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
@@ -415,7 +340,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,
@@ -426,11 +350,6 @@ export default class ScheduledMaintenanceOwnerUser extends BaseModel {
     description: "Are owners notified of this resource ownership?",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: false,
   })
   public isOwnerNotified?: boolean = undefined;
 }

@@ -5,8 +5,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -17,15 +15,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -57,9 +46,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/status-page-label-rule"))
-@Entity({
-  name: "StatusPageLabelRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -100,18 +86,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -132,18 +106,12 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -169,18 +137,12 @@ export default class StatusPageLabelRule extends RuleBaseModel {
       Permission.EditStatusPageLabelRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this status page label rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -212,11 +174,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     title: "Description",
     description: "Description of this status page label rule",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -241,7 +198,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
       Permission.EditStatusPageLabelRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -249,11 +205,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     description: "Whether this rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -289,23 +240,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     description:
       "Only trigger for status pages that already have at least one of these labels. Leave empty to match regardless of labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "StatusPageLabelRuleStatusPageLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "statusPageLabelRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public statusPageLabels?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -337,11 +271,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     description:
       "Regex (case-insensitive) matched against the status page name. Leave empty to match any name.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public statusPageNamePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -372,11 +301,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     title: "Status Page Description Pattern",
     description:
       "Regex (case-insensitive) matched against the status page description. Leave empty to match any description.",
-  })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
   })
   public statusPageDescriptionPattern?: string = undefined;
 
@@ -412,23 +336,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     description:
       "Labels to attach to the status page when this rule matches. Already-attached labels are not duplicated.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "StatusPageLabelRuleLabelToAdd",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "statusPageLabelRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public labelsToAdd?: Array<Label> = undefined;
 
   @ColumnAccessControl({
@@ -457,17 +364,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -493,11 +389,6 @@ export default class StatusPageLabelRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

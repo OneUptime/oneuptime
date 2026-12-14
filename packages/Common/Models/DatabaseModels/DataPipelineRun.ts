@@ -7,8 +7,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -18,7 +16,6 @@ import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * ONE RUN OF A PIPELINE: WHEN IT STARTED AND ENDED, HOW IT WENT, AND WHAT IT
@@ -58,9 +55,6 @@ const serverWrittenColumnAccess: {
 })
 @CrudApiEndpoint(new Route("/data-pipeline-run"))
 @OwnedThrough("dataPipelineId", DataPipeline)
-@Entity({
-  name: "DataPipelineRun",
-})
 @TableMetadata({
   tableName: "DataPipelineRun",
   singularName: "Data Pipeline Run",
@@ -69,8 +63,6 @@ const serverWrittenColumnAccess: {
   tableDescription:
     "One run of a data pipeline: when it started and ended, how it went, and the datasets it read and wrote.",
 })
-@Index(["dataPipelineId", "runId"], { unique: true })
-@Index(["dataPipelineId", "startedAt"])
 export default class DataPipelineRun extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
@@ -81,22 +73,9 @@ export default class DataPipelineRun extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -104,11 +83,6 @@ export default class DataPipelineRun extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -119,18 +93,6 @@ export default class DataPipelineRun extends BaseModel {
     title: "Data Pipeline",
     description: "The pipeline this is a run of.",
   })
-  @ManyToOne(
-    () => {
-      return DataPipeline;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "dataPipelineId" })
   public dataPipeline?: DataPipeline = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -139,11 +101,6 @@ export default class DataPipelineRun extends BaseModel {
     required: true,
     title: "Data Pipeline ID",
     description: "ID of the pipeline this is a run of.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public dataPipelineId?: ObjectID = undefined;
 
@@ -154,11 +111,6 @@ export default class DataPipelineRun extends BaseModel {
     title: "Run ID",
     description: "The run's OpenLineage id.",
   })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
-  })
   public runId?: string = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -167,11 +119,6 @@ export default class DataPipelineRun extends BaseModel {
     required: true,
     title: "State",
     description: "How the run stands: Running, Complete, Fail or Abort.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: false,
   })
   public state?: string = undefined;
 
@@ -182,10 +129,6 @@ export default class DataPipelineRun extends BaseModel {
     computed: true,
     title: "Started At",
     description: "When the run started.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public startedAt?: Date = undefined;
 
@@ -198,10 +141,6 @@ export default class DataPipelineRun extends BaseModel {
     description:
       "When the run was scheduled for, when its producer says (OpenLineage's nominalTime facet): a backfilled run's scheduled time, not when it ran.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public scheduledAt?: Date = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -211,10 +150,6 @@ export default class DataPipelineRun extends BaseModel {
     computed: true,
     title: "Ended At",
     description: "When the run ended.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public endedAt?: Date = undefined;
 
@@ -226,10 +161,6 @@ export default class DataPipelineRun extends BaseModel {
     title: "Duration",
     description: "How long the run took, in seconds.",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public durationInSeconds?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -239,10 +170,6 @@ export default class DataPipelineRun extends BaseModel {
     computed: true,
     title: "Error",
     description: "The error a failed run reported.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public errorMessage?: string = undefined;
 
@@ -254,10 +181,6 @@ export default class DataPipelineRun extends BaseModel {
     title: "Inputs",
     description: "The datasets the run read, as namespace and name.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public inputs?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -268,10 +191,6 @@ export default class DataPipelineRun extends BaseModel {
     title: "Outputs",
     description: "The datasets the run wrote, as namespace and name.",
   })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
-  })
   public outputs?: Array<string> = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -281,10 +200,6 @@ export default class DataPipelineRun extends BaseModel {
     computed: true,
     title: "Tables Written",
     description: "The watched tables among the datasets the run wrote.",
-  })
-  @Column({
-    type: ColumnType.JSON,
-    nullable: true,
   })
   public outputDataAssetIds?: Array<string> = undefined;
 
@@ -297,10 +212,6 @@ export default class DataPipelineRun extends BaseModel {
     description:
       "Which try of its task this run is, when its scheduler says (Airflow's try number).",
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public attemptNumber?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -311,11 +222,6 @@ export default class DataPipelineRun extends BaseModel {
     title: "Trace ID",
     description:
       "The trace of a run found in traces: a CronJob or a scheduled function.",
-  })
-  @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    nullable: true,
   })
   public traceId?: string = undefined;
 
@@ -328,17 +234,6 @@ export default class DataPipelineRun extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
@@ -347,11 +242,6 @@ export default class DataPipelineRun extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

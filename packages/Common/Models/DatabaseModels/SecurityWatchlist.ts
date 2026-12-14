@@ -6,8 +6,6 @@ import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -25,7 +23,6 @@ import {
   SecurityWatchlistImportSchedule,
   SecurityWatchlistSource,
 } from "../../Types/SecurityEvent/SecurityWatchlist";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A list a team keeps that detection and correlation rules match against:
@@ -125,9 +122,6 @@ const importColumnAccess: {
   update: updatePermissions,
 })
 @CrudApiEndpoint(new Route("/security-watchlist"))
-@Entity({
-  name: "SecurityWatchlist",
-})
 @TableMetadata({
   tableName: "SecurityWatchlist",
   singularName: "Watchlist",
@@ -137,7 +131,6 @@ const importColumnAccess: {
     "Lists a team keeps that detection rules match against, such as VIP users, critical hosts, known-bad file hashes and allowed admin addresses.",
 })
 // Every minute the lists read from an address that are due are found by it.
-@Index(["nextImportAt"])
 export default class SecurityWatchlist extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,
@@ -151,18 +144,6 @@ export default class SecurityWatchlist extends BaseModel {
     title: "Project",
     description: "Relation to the project this watchlist belongs to.",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -170,18 +151,12 @@ export default class SecurityWatchlist extends BaseModel {
     read: readPermissions,
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of the project this watchlist belongs to.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -195,13 +170,7 @@ export default class SecurityWatchlist extends BaseModel {
       "What rules call the list, between % signs: a rule reads vip_users as principalUser|expand: '%vip_users%'. Letters, digits and underscores, starting with a letter; unique in the project whatever the case.",
     example: "vip_users",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy("projectId")
-  @Index()
   public name?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -211,11 +180,6 @@ export default class SecurityWatchlist extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Description",
     description: "What the list is for, for whoever reads it later.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
   })
   public description?: string = undefined;
 
@@ -237,11 +201,6 @@ export default class SecurityWatchlist extends BaseModel {
     description:
       "What the list holds: User, Host, IP Address, File Hash, Domain, URL, Process or Other. It decides which values the list takes - an IP address list takes addresses and ranges such as 10.20.0.0/16 - and which indicators a threat intel feed gives it.",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public entityType?: SecurityEntityType = undefined;
 
   // Chosen when the list is created, and kept.
@@ -261,12 +220,6 @@ export default class SecurityWatchlist extends BaseModel {
     defaultValue: SecurityWatchlistSource.Values,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: SecurityWatchlistSource.Values,
-  })
   public source?: SecurityWatchlistSource = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -278,22 +231,9 @@ export default class SecurityWatchlist extends BaseModel {
     description:
       "For a list that follows a feed: the feed whose active indicators are the list's values.",
   })
-  @ManyToOne(
-    () => {
-      return ThreatIntelFeed;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "threatIntelFeedId" })
   public threatIntelFeed?: ThreatIntelFeed = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -301,11 +241,6 @@ export default class SecurityWatchlist extends BaseModel {
     title: "Threat Intel Feed ID",
     description:
       "For a list that follows a feed: the ID of the feed whose active indicators are the list's values.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public threatIntelFeedId?: ObjectID = undefined;
 
@@ -319,11 +254,6 @@ export default class SecurityWatchlist extends BaseModel {
       "For a list read from an address: the https address of a text or CSV file, one value a line, with an optional note and when the value leaves the list. Read again on the list's schedule; the list is what the file held at its last read.",
     example: "https://example.com/vip-users.csv",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public importUrl?: string = undefined;
 
   @ColumnAccessControl(editableColumnAccess)
@@ -336,11 +266,6 @@ export default class SecurityWatchlist extends BaseModel {
     description:
       "For a list read from an address: how often it is read - Every Hour (the default), Every 6 Hours or Every Day.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public importSchedule?: SecurityWatchlistImportSchedule = undefined;
 
   @ColumnAccessControl(importColumnAccess)
@@ -351,10 +276,6 @@ export default class SecurityWatchlist extends BaseModel {
     title: "Next Read At",
     description:
       "For a list read from an address: when it is next read. Empty for any other list.",
-  })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
   })
   public nextImportAt?: Date = undefined;
 
@@ -367,10 +288,6 @@ export default class SecurityWatchlist extends BaseModel {
     description:
       "For a list read from an address: when OneUptime last read it, or tried to.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastImportAt?: Date = undefined;
 
   @ColumnAccessControl(importColumnAccess)
@@ -382,10 +299,6 @@ export default class SecurityWatchlist extends BaseModel {
     description:
       "For a list read from an address: when it was last read without an error. The list holds what the file held then.",
   })
-  @Column({
-    type: ColumnType.Date,
-    nullable: true,
-  })
   public lastImportSucceededAt?: Date = undefined;
 
   @ColumnAccessControl(importColumnAccess)
@@ -395,10 +308,6 @@ export default class SecurityWatchlist extends BaseModel {
     title: "Last Read Error",
     description:
       "For a list read from an address: why its last read failed. The list keeps the values of the read before. Empty when it worked.",
-  })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
   })
   public lastImportError?: string = undefined;
 
@@ -410,10 +319,6 @@ export default class SecurityWatchlist extends BaseModel {
     description:
       "For a list read from an address: what the address or the network said when its last read failed, as it said it.",
   })
-  @Column({
-    type: ColumnType.VeryLongText,
-    nullable: true,
-  })
   public lastImportErrorDetail?: string = undefined;
 
   @ColumnAccessControl(importColumnAccess)
@@ -424,10 +329,6 @@ export default class SecurityWatchlist extends BaseModel {
     title: "Last Read Lines Left Out",
     description:
       "For a list read from an address: how many lines of the file its last read left out - lines that are not values of the list's kind, or whose date to leave the list had passed.",
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public lastImportLinesLeftOut?: number = undefined;
 
@@ -447,11 +348,6 @@ export default class SecurityWatchlist extends BaseModel {
     defaultValue: 0,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.Number,
-    default: 0,
-  })
   public valueCount?: number = undefined;
 
   @ColumnAccessControl({
@@ -466,17 +362,6 @@ export default class SecurityWatchlist extends BaseModel {
     title: "Created By User",
     description: "The person who created the watchlist.",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -488,11 +373,6 @@ export default class SecurityWatchlist extends BaseModel {
     type: TableColumnType.ObjectID,
     title: "Created By User ID",
     description: "ID of the person who created the watchlist.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

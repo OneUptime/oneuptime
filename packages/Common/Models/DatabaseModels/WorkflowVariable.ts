@@ -9,8 +9,6 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -27,7 +25,6 @@ import {
   OAuth2GrantType,
   WorkflowVariableType,
 } from "../../Types/Workflow/WorkflowVariableOAuth";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation()
 @CanAccessIfCanReadOn("workflow")
@@ -86,9 +83,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 })
 @CrudApiEndpoint(new Route("/workflow-variable"))
 @OwnedThrough("workflowId", Workflow)
-@Entity({
-  name: "WorkflowVariable",
-})
 @TableMetadata({
   tableName: "WorkflowVariable",
   singularName: "Workflow Variable",
@@ -125,18 +119,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -159,18 +141,12 @@ export default class WorkflowVariable extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -202,18 +178,6 @@ export default class WorkflowVariable extends BaseModel {
     description:
       "Workflow this variable belong to. If this is null then this variable will be a global variable",
   })
-  @ManyToOne(
-    () => {
-      return Workflow;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "workflowId" })
   public workflow?: Workflow = undefined;
 
   @ColumnAccessControl({
@@ -236,7 +200,6 @@ export default class WorkflowVariable extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -244,11 +207,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "Workflow ID",
     description:
       "ID of Workflow this variable belong to. If this is null then this variable will be a global variable",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public workflowId?: ObjectID = undefined;
 
@@ -284,11 +242,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "Name",
     description: "Variable Name",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   @UniqueColumnBy(["workflowId", "projectId"])
   public name?: string = undefined;
 
@@ -323,11 +276,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "Description",
     description: "Friendly description that will help you remember",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -359,10 +307,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "Content",
     description:
       "Content of the variable. Required for Static variables. Not used by OAuth 2.0 variables, whose value is the access token OneUptime fetches.",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public content?: string = undefined;
 
@@ -417,11 +361,6 @@ export default class WorkflowVariable extends BaseModel {
     defaultValue: false,
     isDefaultValueColumn: true,
   })
-  @Column({
-    nullable: false,
-    default: false,
-    type: ColumnType.Boolean,
-  })
   public isSecret?: boolean = undefined;
 
   /*
@@ -464,12 +403,6 @@ export default class WorkflowVariable extends BaseModel {
     isDefaultValueColumn: true,
     example: "OAuth 2.0",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-    default: WorkflowVariableType.Static,
-  })
   public variableType?: WorkflowVariableType = undefined;
 
   /*
@@ -507,11 +440,6 @@ export default class WorkflowVariable extends BaseModel {
       "OAuth 2.0 variables only. Client Credentials for machine-to-machine access, or Refresh Token to keep delegated access alive with a refresh token you obtained once.",
     example: "Client Credentials",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public oauthGrantType?: OAuth2GrantType = undefined;
 
   @ColumnAccessControl({
@@ -548,10 +476,6 @@ export default class WorkflowVariable extends BaseModel {
     example:
       "https://login.microsoftonline.com/your-tenant-id/oauth2/v2.0/token",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-  })
   public oauthTokenUrl?: string = undefined;
 
   @ColumnAccessControl({
@@ -587,11 +511,6 @@ export default class WorkflowVariable extends BaseModel {
       "OAuth 2.0 variables only. The client ID of the application registered with your identity provider.",
     example: "12345678-1234-1234-1234-123456789012",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public oauthClientId?: string = undefined;
 
   /*
@@ -623,10 +542,6 @@ export default class WorkflowVariable extends BaseModel {
       "OAuth 2.0 variables only. The client secret of the application. Required for the Client Credentials grant; optional for the Refresh Token grant (public clients have none). Encrypted, and never readable through the API.",
     example: "your-client-secret",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public oauthClientSecret?: string = undefined;
 
   /*
@@ -657,10 +572,6 @@ export default class WorkflowVariable extends BaseModel {
     description:
       "OAuth 2.0 variables using the Refresh Token grant only. OneUptime exchanges it for access tokens and stores the replacement when your identity provider rotates it. Encrypted, and never readable through the API.",
     example: "1//0g-refresh-token",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public oauthRefreshToken?: string = undefined;
 
@@ -697,10 +608,6 @@ export default class WorkflowVariable extends BaseModel {
       "OAuth 2.0 variables only. Space-separated scopes to request. Leave empty to use the scopes your identity provider grants by default.",
     example: "https://graph.microsoft.com/.default",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public oauthScope?: string = undefined;
 
   @ColumnAccessControl({
@@ -735,10 +642,6 @@ export default class WorkflowVariable extends BaseModel {
     description:
       "OAuth 2.0 variables only. Extra form parameters sent with every token request, such as audience for Auth0 or resource for Azure AD v1. Readable by anyone who can read the variable, so do not put secrets here.",
     example: '{"audience": "https://api.example.com"}',
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.JSON,
   })
   public oauthAdditionalParameters?: JSONObject = undefined;
 
@@ -776,11 +679,6 @@ export default class WorkflowVariable extends BaseModel {
       "OAuth 2.0 variables only. How the client ID and secret are sent: in an HTTP Basic header (client_secret_basic, the default) or in the request body (client_secret_post).",
     example: "HTTP Basic Header",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public oauthClientAuthenticationMethod?: OAuth2ClientAuthenticationMethod =
     undefined;
 
@@ -801,10 +699,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "OAuth Access Token",
     description:
       "The access token OneUptime last fetched for this OAuth 2.0 variable. Managed by OneUptime, encrypted, and never readable through the API.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
   })
   public oauthAccessToken?: string = undefined;
 
@@ -828,10 +722,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "OAuth Access Token Expires At",
     description:
       "When the cached access token expires, as reported by the identity provider (expires_in) or by the token itself (the JWT exp claim). Empty when neither says.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public oauthAccessTokenExpiresAt?: Date = undefined;
 
@@ -857,10 +747,6 @@ export default class WorkflowVariable extends BaseModel {
     description:
       "When OneUptime last fetched an access token for this variable. Cleared when the OAuth settings change.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public oauthLastRefreshedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -885,10 +771,6 @@ export default class WorkflowVariable extends BaseModel {
     description:
       "Why the last attempt to fetch an access token failed. Cleared by the next successful refresh.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.VeryLongText,
-  })
   public oauthLastRefreshError?: string = undefined;
 
   @ColumnAccessControl({
@@ -912,10 +794,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "OAuth Last Refresh Error At",
     description:
       "When the last failed attempt to fetch an access token happened.",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
   })
   public oauthLastRefreshErrorAt?: Date = undefined;
 
@@ -947,17 +825,6 @@ export default class WorkflowVariable extends BaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -985,11 +852,6 @@ export default class WorkflowVariable extends BaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

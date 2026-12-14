@@ -65,15 +65,11 @@ describe("Common's zod", () => {
       },
     );
 
-    // Common itself, zod-to-openapi and botbuilder's four packages.
+    // Common itself and zod-to-openapi.
     expect(names).toEqual(
       expect.arrayContaining([
         "",
         "node_modules/@asteasolutions/zod-to-openapi",
-        "node_modules/botbuilder",
-        "node_modules/botbuilder-core",
-        "node_modules/botframework-connector",
-        "node_modules/botframework-schema",
       ]),
     );
 
@@ -110,18 +106,6 @@ describe("Common's zod", () => {
       lock.packages["node_modules/@asteasolutions/zod-to-openapi"]
         ?.peerDependencies?.["zod"],
     ).toBe("^4.0.0");
-  });
-
-  test("botbuilder still asks for zod 3, and gets Common's zod through the override", () => {
-    // If botbuilder ever asks for zod 4 itself, the override can go.
-    expect(
-      lock.packages["node_modules/botbuilder"]?.dependencies?.["zod"],
-    ).toBe("^3.23.8");
-    expect(
-      (packageJson.overrides?.["botbuilder"] as Record<string, string>)?.[
-        "zod"
-      ],
-    ).toBe("$zod");
   });
 
   test("what is installed is what the lock says", () => {

@@ -44,7 +44,7 @@ config.nodePaths = [
 ];
 const tailwind = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
+  "packages/Common/Static/Vendor/tailwind/tailwind-3.4.5.js",
 );
 /*
  * What the dashboard's index.ejs loads right after the runtime: left and
@@ -60,7 +60,7 @@ const theme = path.join(repository, "packages/Common/UI/Styles/Theme.css");
 // The Dashboard's own font, so the dialog is measured as it is drawn.
 const font = path.join(
   repository,
-  "packages/Common/Server/Static/Vendor/fonts/InterVariable.woff2",
+  "packages/Common/Static/Vendor/fonts/InterVariable.woff2",
 );
 /*
  * The same tailwind.config production sets in

@@ -4,7 +4,7 @@ import {
   ExpectedSettingFile,
   driftedSettingFiles,
   expectedSettingFiles,
-} from "../../Server/Config/SettingFilesOnDisk";
+} from "../../../../Scripts/Settings/Config/SettingFilesOnDisk";
 
 /*
  * npm run generate-settings (from the repository's root): writes what the

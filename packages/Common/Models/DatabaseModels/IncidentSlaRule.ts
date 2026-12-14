@@ -7,8 +7,6 @@ import RuleBaseModel from "./DatabaseBaseModel/RuleBaseModel";
 import Route from "../../Types/API/Route";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
@@ -20,15 +18,6 @@ import ListOrderColumn from "../../Types/Database/ListOrderColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import {
-  Column,
-  Entity,
-  Index,
-  JoinColumn,
-  JoinTable,
-  ManyToMany,
-  ManyToOne,
-} from "typeorm";
 
 @EnableDocumentation()
 @TenantColumn("projectId")
@@ -61,9 +50,6 @@ import {
   ],
 })
 @CrudApiEndpoint(new Route("/incident-sla-rule"))
-@Entity({
-  name: "IncidentSlaRule",
-})
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -104,18 +90,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     title: "Project",
     description: "Relation to Project Resource in which this object belongs",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -136,18 +110,12 @@ export default class IncidentSlaRule extends RuleBaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     canReadOnRelationQuery: true,
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -173,18 +141,12 @@ export default class IncidentSlaRule extends RuleBaseModel {
       Permission.EditIncidentSlaRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
     title: "Name",
     description: "Name of this SLA rule",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
   })
   public name?: string = undefined;
 
@@ -217,11 +179,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description: "Description of this SLA rule",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongText,
-    length: ColumnLength.LongText,
-  })
   public description?: string = undefined;
 
   @ColumnAccessControl({
@@ -246,7 +203,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
       Permission.EditIncidentSlaRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: false,
     type: TableColumnType.Number,
@@ -254,11 +210,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "Where this rule sits in the list. Rules are evaluated from the top of the list down, lowest number first, and the first one that matches wins. A new rule is added to the end of the list. Setting a number places it there and moves no other one: two at one number are read the older first. In the dashboard, drag the rows to reorder them.",
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 1,
   })
   public order?: number = undefined;
 
@@ -284,7 +235,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
       Permission.EditIncidentSlaRule,
     ],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Boolean,
@@ -292,11 +242,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description: "Whether this SLA rule is enabled",
     defaultValue: true,
     isDefaultValueColumn: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    nullable: false,
-    default: true,
   })
   public isEnabled?: boolean = undefined;
 
@@ -332,10 +277,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
       "Target response time in minutes. This is the maximum time allowed before the incident must be acknowledged.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public responseTimeInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -367,10 +308,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "Target resolution time in minutes. This is the maximum time allowed before the incident must be resolved.",
     canReadOnRelationQuery: true,
-  })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
   })
   public resolutionTimeInMinutes?: number = undefined;
 
@@ -406,11 +343,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     isDefaultValueColumn: true,
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: false,
-    default: 80,
-  })
   public atRiskThresholdInPercentage?: number = undefined;
 
   // Note Reminder Configuration
@@ -445,10 +377,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
       "How often (in minutes) to automatically post internal notes to unresolved incidents. Only the people who can see an incident can read its internal notes. For example, set to 30 to remind your team every 30 minutes to provide an update. Leave empty to disable.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public internalNoteReminderIntervalInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -481,10 +409,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
       "How often (in minutes) to automatically post public notes to unresolved incidents. Public notes are visible to external stakeholders on your status page. For example, set to 60 to post a status update every hour. Leave empty to disable.",
     canReadOnRelationQuery: true,
   })
-  @Column({
-    type: ColumnType.Number,
-    nullable: true,
-  })
   public publicNoteReminderIntervalInMinutes?: number = undefined;
 
   @ColumnAccessControl({
@@ -516,10 +440,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "The content of the automatic internal note posted on the incident. Use variables like {{incidentTitle}}, {{elapsedTime}}, {{slaStatus}}, {{timeToResolutionDeadline}} to include dynamic incident data. If left empty, a default template will be used.",
   })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
-  })
   public internalNoteReminderTemplate?: string = undefined;
 
   @ColumnAccessControl({
@@ -550,10 +470,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     title: "Public Note Reminder Template",
     description:
       "The content of the automatic public note shown on your status page. Use variables like {{incidentTitle}}, {{elapsedTime}}, {{slaStatus}}, {{timeToResolutionDeadline}} to include dynamic incident data. If left empty, a default template will be used.",
-  })
-  @Column({
-    type: ColumnType.Markdown,
-    nullable: true,
   })
   public publicNoteReminderTemplate?: string = undefined;
 
@@ -589,23 +505,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "Only apply this SLA rule to incidents affecting these monitors. Leave empty to match incidents from any monitor.",
   })
-  @ManyToMany(
-    () => {
-      return Monitor;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentSlaRuleMonitor",
-    inverseJoinColumn: {
-      name: "monitorId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentSlaRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitors?: Array<Monitor> = undefined;
 
   // Match Criteria - Incident Severities
@@ -639,23 +538,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     title: "Incident Severities",
     description:
       "Only apply this SLA rule to incidents with these severities. Leave empty to match incidents of any severity.",
-  })
-  @ManyToMany(
-    () => {
-      return IncidentSeverity;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentSlaRuleIncidentSeverity",
-    inverseJoinColumn: {
-      name: "incidentSeverityId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentSlaRuleId",
-      referencedColumnName: "_id",
-    },
   })
   public incidentSeverities?: Array<IncidentSeverity> = undefined;
 
@@ -691,23 +573,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "Only apply this SLA rule to incidents that have at least one of these labels. Leave empty to match incidents regardless of labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentSlaRuleIncidentLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentSlaRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public incidentLabels?: Array<Label> = undefined;
 
   // Match Criteria - Monitor Labels
@@ -742,23 +607,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "Only apply this SLA rule to incidents from monitors that have at least one of these labels. Leave empty to match incidents regardless of monitor labels.",
   })
-  @ManyToMany(
-    () => {
-      return Label;
-    },
-    { eager: false },
-  )
-  @JoinTable({
-    name: "IncidentSlaRuleMonitorLabel",
-    inverseJoinColumn: {
-      name: "labelId",
-      referencedColumnName: "_id",
-    },
-    joinColumn: {
-      name: "incidentSlaRuleId",
-      referencedColumnName: "_id",
-    },
-  })
   public monitorLabels?: Array<Label> = undefined;
 
   // Match Criteria - Pattern Matching
@@ -792,11 +640,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "Regular expression pattern to match incident titles. Leave empty to match any title. Example: 'CPU.*high' matches titles containing 'CPU' followed by 'high'.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public incidentTitlePattern?: string = undefined;
 
   @ColumnAccessControl({
@@ -828,11 +671,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "Regular expression pattern to match incident descriptions. Leave empty to match any description.",
   })
-  @Column({
-    type: ColumnType.LongText,
-    nullable: true,
-    length: ColumnLength.LongText,
-  })
   public incidentDescriptionPattern?: string = undefined;
 
   // Created By / Deleted By User Relations
@@ -863,17 +701,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     description:
       "Relation to User who created this object (if this object was created by a User)",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -899,11 +726,6 @@ export default class IncidentSlaRule extends RuleBaseModel {
     title: "Created by User ID",
     description:
       "User ID who created this object (if this object was created by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

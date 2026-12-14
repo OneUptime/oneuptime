@@ -2,6 +2,8 @@
 //! `packages/App/FeatureSet/Docs`: its routes, redirects, pages, Markdown,
 //! search and reports, each as Node answers it.
 
+// UX rule: Docs/ux/README.md#asking-people
+
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;

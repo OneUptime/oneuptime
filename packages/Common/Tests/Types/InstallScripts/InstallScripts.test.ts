@@ -159,7 +159,7 @@ describe("the list", () => {
    * the npm package of the server's version - one script, nothing else to
    * download.
    */
-  test("the CLI's installer is packages/CLI/Install/install.sh, and only that", () => {
+  test("the CLI's installer is Install/CLI/install.sh, and only that", () => {
     const cli: InstallScriptEntry | null = getInstallScriptEntry(
       InstallScriptName.Cli,
     );
@@ -167,13 +167,13 @@ describe("the list", () => {
     expect(cli).toEqual({
       name: "cli",
       title: "CLI",
-      sourceDirectory: "packages/CLI/Install",
+      sourceDirectory: "Install/CLI",
       script: INSTALL_SCRIPT_FILE,
       files: [INSTALL_SCRIPT_FILE],
     });
     expect(
       fs.existsSync(
-        path.join(REPO_ROOT, "packages", "CLI", "Install", INSTALL_SCRIPT_FILE),
+        path.join(REPO_ROOT, "Install", "CLI", INSTALL_SCRIPT_FILE),
       ),
     ).toBe(true);
   });

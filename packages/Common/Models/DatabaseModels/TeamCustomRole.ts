@@ -10,7 +10,6 @@ import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccess
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
 import TableEditionAccessControl from "../../Types/Database/AccessControl/TableEditionAccessControl";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableAuditLog from "../../Types/Database/EnableAuditLog";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
@@ -23,7 +22,6 @@ import UniqueColumnsTogether from "../../Types/Database/UniqueColumnsTogether";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * A CUSTOM ROLE GIVEN TO A TEAM.
@@ -93,10 +91,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   ],
 })
 @CrudApiEndpoint(new Route("/team-custom-role"))
-@Entity({
-  name: "TeamCustomRole",
-})
-@Index(["teamId", "customRoleId", "projectId"], { unique: true })
 @UniqueColumnsTogether(
   ["teamId", "customRoleId", "projectId"],
   "This team already has this role.",
@@ -143,18 +137,6 @@ export default class TeamCustomRole extends BaseModel {
     description: "Relation to Project Resource in which this object belongs",
     example: "My Production Project",
   })
-  @ManyToOne(
-    () => {
-      return Project;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "projectId" })
   public project?: Project = undefined;
 
   @ColumnAccessControl({
@@ -176,7 +158,6 @@ export default class TeamCustomRole extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -184,11 +165,6 @@ export default class TeamCustomRole extends BaseModel {
     title: "Project ID",
     description: "ID of your OneUptime Project in which this object belongs",
     example: "a3f9c8e2-d4b6-4a7c-9e5f-1a2b3c4d5e6f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public projectId?: ObjectID = undefined;
 
@@ -219,18 +195,6 @@ export default class TeamCustomRole extends BaseModel {
     description: "The team given the role.",
     example: "Engineering Team",
   })
-  @ManyToOne(
-    () => {
-      return Team;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "teamId" })
   public team?: Team = undefined;
 
   @ColumnAccessControl({
@@ -258,11 +222,6 @@ export default class TeamCustomRole extends BaseModel {
     title: "Team ID",
     description: "ID of the team given the role.",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public teamId?: ObjectID = undefined;
 
@@ -293,18 +252,6 @@ export default class TeamCustomRole extends BaseModel {
     description: "The custom role given to the team.",
     example: "Incident Responder",
   })
-  @ManyToOne(
-    () => {
-      return CustomRole;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "CASCADE",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "customRoleId" })
   public customRole?: CustomRole = undefined;
 
   @ColumnAccessControl({
@@ -326,18 +273,12 @@ export default class TeamCustomRole extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
     title: "Custom Role ID",
     description: "ID of the custom role given to the team.",
     example: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: false,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public customRoleId?: ObjectID = undefined;
 
@@ -369,17 +310,6 @@ export default class TeamCustomRole extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "admin@company.com",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -407,11 +337,6 @@ export default class TeamCustomRole extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "c8f5e0a2-d4b7-4a8d-9e3f-2a3b4c5d6e7f",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }

@@ -204,14 +204,8 @@ async function main() {
         REPO_ROOT,
         "compose.quickstart.seccomp.json",
       ),
-      VENDOR_ASSETS_DIR: path.join(
-        REPO_ROOT,
-        "packages/Common/Server/Static/Vendor",
-      ),
-      BRAND_ASSETS_DIR: path.join(
-        REPO_ROOT,
-        "packages/Common/Server/Static/Brand",
-      ),
+      VENDOR_ASSETS_DIR: path.join(REPO_ROOT, "packages/Common/Static/Vendor"),
+      BRAND_ASSETS_DIR: path.join(REPO_ROOT, "packages/Common/Static/Brand"),
       MERMAID_ASSETS_DIR: fx.mermaidDir,
     };
 

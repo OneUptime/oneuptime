@@ -4,8 +4,6 @@ import Route from "../../Types/API/Route";
 import URL from "../../Types/API/URL";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
-import ColumnLength from "../../Types/Database/ColumnLength";
-import ColumnType from "../../Types/Database/ColumnType";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
@@ -14,7 +12,6 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import DigestMethod from "../../Types/SSO/DigestMethod";
 import SignatureMethod from "../../Types/SSO/SignatureMethod";
-import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
 
 /*
  * GlobalSSO is an instance-level (non-tenant) SAML 2.0 identity provider.
@@ -39,9 +36,6 @@ import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
   tableDescription:
     "Instance-wide SAML SSO that can be connected to any project on this OneUptime server",
 })
-@Entity({
-  name: "GlobalSSO",
-})
 export default class GlobalSSO extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -55,11 +49,6 @@ export default class GlobalSSO extends BaseModel {
     description: "Any friendly name of this SSO provider",
     example: "Okta SAML (Company-wide)",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public name?: string = undefined;
 
   @ColumnAccessControl({
@@ -72,10 +61,6 @@ export default class GlobalSSO extends BaseModel {
     type: TableColumnType.LongText,
     title: "Description",
     description: "Friendly description of this SSO provider",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongText,
   })
   public description?: string = undefined;
 
@@ -92,11 +77,6 @@ export default class GlobalSSO extends BaseModel {
     description: "Signature Method used by this SSO provider",
     example: "RSA-SHA256",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public signatureMethod?: SignatureMethod = undefined;
 
   @ColumnAccessControl({
@@ -112,11 +92,6 @@ export default class GlobalSSO extends BaseModel {
     description: "Digest Method used by this SSO provider",
     example: "SHA256",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
-  })
   public digestMethod?: DigestMethod = undefined;
 
   @ColumnAccessControl({
@@ -130,11 +105,6 @@ export default class GlobalSSO extends BaseModel {
     title: "Sign on URL",
     description: "Sign on URL (IdP SSO endpoint) of this SSO provider",
     example: "https://example.com/saml/sso",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
   })
   public signOnURL?: URL = undefined;
 
@@ -150,10 +120,6 @@ export default class GlobalSSO extends BaseModel {
     description: "Issuer URL (Entity ID) of this SSO provider",
     example: "https://example.com/saml/metadata",
   })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
-  })
   public issuerURL?: string = undefined;
 
   @ColumnAccessControl({
@@ -167,10 +133,6 @@ export default class GlobalSSO extends BaseModel {
     title: "Public Certificate",
     description:
       "Public X.509 signing certificate of this SSO provider used to validate SAML assertions",
-  })
-  @Column({
-    nullable: false,
-    type: ColumnType.VeryLongText,
   })
   public publicCertificate?: string = undefined;
 
@@ -188,10 +150,6 @@ export default class GlobalSSO extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public disableSignUpWithSso?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -207,10 +165,6 @@ export default class GlobalSSO extends BaseModel {
       "When enabled, a login through this provider only satisfies SSO enforcement for the projects attached below. Leave this off (the default) and the provider satisfies SSO enforcement for every project the user is a member of, which is how attachments have always behaved - they are the provisioning allow-list, not an access boundary. Turning this on narrows access for people already signed in.",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public restrictToAttachedProjects?: boolean = undefined;
 
@@ -232,11 +186,6 @@ export default class GlobalSSO extends BaseModel {
     description:
       "Sign out URL (SAML SingleLogoutService, HTTP-Redirect binding) of this SSO provider. Signing out of OneUptime sends people there when Sign Out of the Identity Provider Too is on.",
     example: "https://example.com/saml/slo",
-  })
-  @Column({
-    nullable: true,
-    type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
   })
   public singleLogoutURL?: URL = undefined;
 
@@ -262,10 +211,6 @@ export default class GlobalSSO extends BaseModel {
     defaultValue: false,
     example: true,
   })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
-  })
   public signOutOfIdentityProvider?: boolean = undefined;
 
   @ColumnAccessControl({
@@ -280,10 +225,6 @@ export default class GlobalSSO extends BaseModel {
     description: "Is this SSO provider enabled?",
     defaultValue: false,
     example: true,
-  })
-  @Column({
-    type: ColumnType.Boolean,
-    default: false,
   })
   public isEnabled?: boolean = undefined;
 
@@ -309,10 +250,6 @@ export default class GlobalSSO extends BaseModel {
     description:
       "Internal: when this provider was last turned off. Sign-ins it gave before then no longer count.",
   })
-  @Column({
-    nullable: true,
-    type: ColumnType.Date,
-  })
   public signInsEndedAt?: Date = undefined;
 
   @ColumnAccessControl({
@@ -329,17 +266,6 @@ export default class GlobalSSO extends BaseModel {
       "Relation to User who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
   })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      createForeignKeyConstraints: false,
-    },
-  )
-  @JoinColumn({ name: "createdByUserId" })
   public createdByUser?: User = undefined;
 
   @ColumnAccessControl({
@@ -353,11 +279,6 @@ export default class GlobalSSO extends BaseModel {
     description:
       "User ID who created this object (if this object was created by a User)",
     example: "5f8b9c0d-e1a2-4b3c-8d5e-6f7a8b9c0d1e",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
 }
