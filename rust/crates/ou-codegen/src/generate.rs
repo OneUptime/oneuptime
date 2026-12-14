@@ -17,6 +17,10 @@ use crate::terraform::{
 };
 use crate::ts_sdk::{generate_ts_sdk_from_schema_ir, TsSdkError};
 use clap::{Args, ValueEnum};
+use ou_schema_ir::{
+    validate_compiled_schema, validate_document_or_err, SchemaIrDocument, SchemaIrError,
+    DEFAULT_SCHEMA_IR_REL_PATH, DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR, SCHEMA_IR_SHA256,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -43,6 +47,12 @@ pub enum GenerateTarget {
     Mcp,
     /// The TypeScript SDK's generated sources (`packages/SDK/src/generated`).
     TsSdk,
+    /// Validate the canonical Schema IR (`rust/schema-ir/schema-ir.json.gz`) and compiled registry.
+    SchemaValidate,
+    /// Unpack `rust/schema-ir/schema-ir.json.gz` into editable per-model JSON files.
+    SchemaUnpack,
+    /// Pack editable per-model JSON files back into deterministic `rust/schema-ir/schema-ir.json.gz`.
+    SchemaPack,
     /// Every target, each in its place under the repository root (or `--out`).
     All,
 }
@@ -65,6 +75,9 @@ impl GenerateTarget {
             Self::Crossplane => "crossplane",
             Self::Mcp => "mcp",
             Self::TsSdk => "ts-sdk",
+            Self::SchemaValidate => "schema-validate",
+            Self::SchemaUnpack => "schema-unpack",
+            Self::SchemaPack => "schema-pack",
             Self::All => "all",
         }
     }
@@ -75,6 +88,8 @@ impl GenerateTarget {
             Self::Terraform => "Terraform/terraform-provider-oneuptime",
             Self::Crossplane => "Crossplane/provider-oneuptime",
             Self::TsSdk => "packages/SDK",
+            Self::SchemaValidate | Self::SchemaPack => DEFAULT_SCHEMA_IR_REL_PATH,
+            Self::SchemaUnpack => DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
             Self::Openapi | Self::Mcp | Self::All => "",
         }
     }
@@ -87,7 +102,11 @@ impl GenerateTarget {
             Self::Terraform => Some("Terraform/terraform-provider-oneuptime is not committed (.gitignore lists it; the release builds it)"),
             Self::Crossplane => Some("Crossplane/provider-oneuptime is not committed (.gitignore lists it; the release builds it)"),
             Self::Mcp => Some("mcp-tools.json is not committed (.gitignore lists it; ou-mcp builds the same catalog when it starts)"),
-            Self::TsSdk | Self::All => None,
+            Self::TsSdk
+            | Self::SchemaValidate
+            | Self::SchemaUnpack
+            | Self::SchemaPack
+            | Self::All => None,
         }
     }
 }
@@ -98,6 +117,9 @@ pub struct GenerateArgs {
     /// What to generate.
     #[arg(value_enum)]
     pub target: GenerateTarget,
+    /// Input path for `schema-validate`, `schema-unpack`, or `schema-pack`.
+    #[arg(long)]
+    pub input: Option<PathBuf>,
     /// Where to write it, or with --check what to compare with. Defaults to the target's place in
     /// the repository; for `all`, the repository root, each target in its place under it.
     #[arg(long)]
@@ -142,6 +164,17 @@ pub enum GenerateError {
     /// The TypeScript SDK could not be generated.
     #[error(transparent)]
     TsSdk(#[from] TsSdkError),
+    /// A Schema IR read, validation, unpack, or pack operation failed.
+    #[error("{0}")]
+    SchemaIr(String),
+    /// The Schema IR file on disk does not match the compiled `ou-schema-ir` crate.
+    #[error("schema IR on disk (sha256={file_sha256}) does not match compiled ou-schema-ir (sha256={compiled_sha256}); rebuild ou-schema-ir after editing rust/schema-ir/schema-ir.json.gz")]
+    CompiledSchemaMismatch {
+        /// SHA-256 of the file on disk.
+        file_sha256: String,
+        /// SHA-256 compiled into `ou-schema-ir`.
+        compiled_sha256: String,
+    },
     /// Generated output could not be read, written or compared.
     #[error(transparent)]
     Files(#[from] FilesError),
@@ -155,6 +188,12 @@ pub enum GenerateError {
         /// The first difference, in path order.
         staleness: Staleness,
     },
+}
+
+impl From<SchemaIrError> for GenerateError {
+    fn from(err: SchemaIrError) -> Self {
+        Self::SchemaIr(err.to_string())
+    }
 }
 
 /// What every target is generated from.
@@ -256,6 +295,12 @@ pub fn generate_target(
         }
         GenerateTarget::Mcp => Ok(generate_mcp_tool_schemas()),
         GenerateTarget::TsSdk => Ok(generate_ts_sdk_from_schema_ir()?),
+        GenerateTarget::SchemaValidate
+        | GenerateTarget::SchemaUnpack
+        | GenerateTarget::SchemaPack => Err(GenerateError::SchemaIr(format!(
+            "`{}` operates directly on Schema IR files via `run_generate_in` rather than returning a generated file tree",
+            target.name()
+        ))),
         GenerateTarget::All => {
             let mut files = GeneratedFiles::new();
             for each in GenerateTarget::EACH {
@@ -264,6 +309,114 @@ pub fn generate_target(
             Ok(files)
         }
     }
+}
+
+fn run_schema_validate(
+    repo_root: &Path,
+    input: Option<PathBuf>,
+    check_compiled: bool,
+) -> Result<String, GenerateError> {
+    validate_compiled_schema().map_err(|issues| {
+        let details = issues
+            .iter()
+            .map(|i| format!("  - {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        GenerateError::SchemaIr(format!(
+            "compiled ou-schema-ir failed validation:\n{details}"
+        ))
+    })?;
+
+    let is_default_path = input.is_none();
+    let ir_path = input.unwrap_or_else(|| repo_root.join(DEFAULT_SCHEMA_IR_REL_PATH));
+    let doc = SchemaIrDocument::from_path(&ir_path)?;
+    let report = validate_document_or_err(&doc)?;
+
+    if (check_compiled || is_default_path) && !report.matches_compiled_schema {
+        return Err(GenerateError::CompiledSchemaMismatch {
+            file_sha256: report.sha256,
+            compiled_sha256: SCHEMA_IR_SHA256.to_string(),
+        });
+    }
+
+    let sync_note = if report.matches_compiled_schema {
+        "matches compiled ou-schema-ir"
+    } else {
+        "standalone document (differs from compiled ou-schema-ir)"
+    };
+    Ok(format!(
+        "schema-validate: {} is valid ({} Postgres, {} ClickHouse [{} exported], sha256={}, {sync_note})",
+        ir_path.display(),
+        report.postgres_tables,
+        report.clickhouse_tables,
+        report.clickhouse_exported_tables,
+        &report.sha256[..12],
+    ))
+}
+
+fn run_schema_unpack(
+    repo_root: &Path,
+    input: Option<PathBuf>,
+    out: Option<PathBuf>,
+) -> Result<String, GenerateError> {
+    let ir_path = input.unwrap_or_else(|| repo_root.join(DEFAULT_SCHEMA_IR_REL_PATH));
+    let out_dir = out.unwrap_or_else(|| repo_root.join(DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR));
+    let doc = SchemaIrDocument::from_path(&ir_path)?;
+    validate_document_or_err(&doc)?;
+    let summary = doc.unpack_to_directory(&out_dir)?;
+    Ok(format!(
+        "schema-unpack: unpacked {} Postgres and {} ClickHouse models to {} (sha256={})",
+        summary.postgres_files,
+        summary.clickhouse_files,
+        out_dir.display(),
+        &summary.sha256[..12],
+    ))
+}
+
+fn run_schema_pack(
+    repo_root: &Path,
+    input: Option<PathBuf>,
+    out: Option<PathBuf>,
+    check: bool,
+) -> Result<String, GenerateError> {
+    let in_dir = input.unwrap_or_else(|| repo_root.join(DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR));
+    let out_path = out.unwrap_or_else(|| repo_root.join(DEFAULT_SCHEMA_IR_REL_PATH));
+    let doc = SchemaIrDocument::pack_from_directory(&in_dir)?;
+    let report = validate_document_or_err(&doc)?;
+
+    if check {
+        if !out_path.is_file() {
+            return Err(GenerateError::Stale {
+                target: "schema-pack",
+                directory: out_path.display().to_string(),
+                staleness: Staleness::Missing(out_path.display().to_string()),
+            });
+        }
+        let existing = SchemaIrDocument::from_path(&out_path)?;
+        if existing != doc {
+            return Err(GenerateError::Stale {
+                target: "schema-pack",
+                directory: out_path.display().to_string(),
+                staleness: Staleness::Differs(out_path.display().to_string()),
+            });
+        }
+        return Ok(format!(
+            "schema-pack: {} is up to date ({} Postgres, {} ClickHouse, sha256={})",
+            out_path.display(),
+            report.postgres_tables,
+            report.clickhouse_tables,
+            &report.sha256[..12],
+        ));
+    }
+
+    doc.write_to_path(&out_path)?;
+    Ok(format!(
+        "schema-pack: packed {} Postgres and {} ClickHouse models to {} (sha256={})",
+        report.postgres_tables,
+        report.clickhouse_tables,
+        out_path.display(),
+        &report.sha256[..12],
+    ))
 }
 
 /// Generates `target` and writes it to `directory`, or with `check` compares it with what
@@ -308,13 +461,39 @@ pub fn run_generate_in(args: &GenerateArgs, cwd: &Path) -> Result<String, Genera
         None => find_repo_root(cwd)
             .ok_or_else(|| GenerateError::RepoRootNotFound(cwd.display().to_string()))?,
     };
-    let context = GenerateContext::load(&repo_root)?;
+    let input = args.input.as_ref().map(|p| cwd.join(p));
     let out = args.out.as_ref().map(|out| cwd.join(out));
+
+    match args.target {
+        GenerateTarget::SchemaValidate => {
+            return run_schema_validate(&repo_root, input.or(out), args.check);
+        }
+        GenerateTarget::SchemaUnpack => {
+            return run_schema_unpack(&repo_root, input, out);
+        }
+        GenerateTarget::SchemaPack => {
+            return run_schema_pack(&repo_root, input, out, args.check);
+        }
+        _ => {}
+    }
+
+    let context = GenerateContext::load(&repo_root)?;
 
     if args.target != GenerateTarget::All {
         let directory = out.unwrap_or_else(|| repo_root.join(args.target.default_location()));
         return generate_into(args.target, &context, &directory, args.check);
     }
+
+    validate_compiled_schema().map_err(|issues| {
+        let details = issues
+            .iter()
+            .map(|i| format!("  - {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        GenerateError::SchemaIr(format!(
+            "compiled ou-schema-ir failed validation:\n{details}"
+        ))
+    })?;
 
     let root = out.unwrap_or_else(|| repo_root.clone());
     let mut lines = Vec::new();
@@ -364,6 +543,7 @@ mod tests {
     fn args(target: GenerateTarget, out: Option<&str>, check: bool) -> GenerateArgs {
         GenerateArgs {
             target,
+            input: None,
             out: out.map(PathBuf::from),
             check,
             repo_root: None,
@@ -417,6 +597,24 @@ mod tests {
             ),
             (GenerateTarget::Mcp, "mcp", "", true),
             (GenerateTarget::TsSdk, "ts-sdk", "packages/SDK", false),
+            (
+                GenerateTarget::SchemaValidate,
+                "schema-validate",
+                DEFAULT_SCHEMA_IR_REL_PATH,
+                false,
+            ),
+            (
+                GenerateTarget::SchemaUnpack,
+                "schema-unpack",
+                DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
+                false,
+            ),
+            (
+                GenerateTarget::SchemaPack,
+                "schema-pack",
+                DEFAULT_SCHEMA_IR_REL_PATH,
+                false,
+            ),
             (GenerateTarget::All, "all", "", false),
         ];
         for (target, name, location, skipped_by_all_check) in expected {
@@ -638,6 +836,175 @@ mod tests {
             pretty_json(&value),
             serde_json::to_string_pretty(&value)? + "\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn schema_validate_unpack_and_pack_round_trip_canonical_schema_ir() -> TestResult {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let validated = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaValidate,
+                input: None,
+                out: None,
+                check: true,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        )?;
+        assert!(validated.contains("is valid"), "{validated}");
+        assert!(
+            validated.contains("matches compiled ou-schema-ir"),
+            "{validated}"
+        );
+
+        let tmp = tempfile::tempdir()?;
+        let unpacked_dir = tmp.path().join("unpacked");
+        let unpacked = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaUnpack,
+                input: None,
+                out: Some(unpacked_dir.clone()),
+                check: false,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        )?;
+        assert!(
+            unpacked.starts_with("schema-unpack: unpacked "),
+            "{unpacked}"
+        );
+        assert!(unpacked_dir.join("postgres/Incident.json").is_file());
+        assert!(unpacked_dir.join("clickhouse/Log.json").is_file());
+
+        let repacked_gz = tmp.path().join("schema-ir.json.gz");
+        // Check before packing reports missing file.
+        let missing = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaPack,
+                input: Some(unpacked_dir.clone()),
+                out: Some(repacked_gz.clone()),
+                check: true,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        );
+        assert!(matches!(
+            missing,
+            Err(GenerateError::Stale {
+                target: "schema-pack",
+                staleness: Staleness::Missing(_),
+                ..
+            })
+        ));
+
+        // Pack into gzip and verify `--check` succeeds.
+        let packed = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaPack,
+                input: Some(unpacked_dir.clone()),
+                out: Some(repacked_gz.clone()),
+                check: false,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        )?;
+        assert!(packed.starts_with("schema-pack: packed "), "{packed}");
+
+        let checked = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaPack,
+                input: Some(unpacked_dir.clone()),
+                out: Some(repacked_gz.clone()),
+                check: true,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        )?;
+        assert!(checked.contains("is up to date"), "{checked}");
+
+        // Validate the repacked file directly.
+        let revalidated = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaValidate,
+                input: Some(repacked_gz.clone()),
+                out: None,
+                check: true,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        )?;
+        assert!(
+            revalidated.contains("matches compiled ou-schema-ir"),
+            "{revalidated}"
+        );
+
+        // Edit one model in unpacked_dir: pack --check detects staleness, packing succeeds,
+        // and schema-validate --check catches compiled mismatch!
+        let incident_path = unpacked_dir.join("postgres/Incident.json");
+        let edited_incident = fs::read_to_string(&incident_path)?.replace(
+            "\"singularName\": \"Incident\"",
+            "\"singularName\": \"Edited Incident\"",
+        );
+        fs::write(&incident_path, edited_incident)?;
+
+        let stale = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaPack,
+                input: Some(unpacked_dir.clone()),
+                out: Some(repacked_gz.clone()),
+                check: true,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        );
+        assert!(matches!(
+            stale,
+            Err(GenerateError::Stale {
+                target: "schema-pack",
+                staleness: Staleness::Differs(_),
+                ..
+            })
+        ));
+
+        let edited_gz = tmp.path().join("edited-schema-ir.json.gz");
+        run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaPack,
+                input: Some(unpacked_dir),
+                out: Some(edited_gz.clone()),
+                check: false,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        )?;
+        // Standalone validation without --check succeeds...
+        let standalone = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaValidate,
+                input: Some(edited_gz.clone()),
+                out: None,
+                check: false,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        )?;
+        assert!(standalone.contains("standalone document"), "{standalone}");
+        // ...while --check reports compiled schema mismatch!
+        let mismatch = run_generate_in(
+            &GenerateArgs {
+                target: GenerateTarget::SchemaValidate,
+                input: Some(edited_gz),
+                out: None,
+                check: true,
+                repo_root: Some(repo_root.clone()),
+            },
+            &repo_root,
+        );
+        assert!(matches!(
+            mismatch,
+            Err(GenerateError::CompiledSchemaMismatch { .. })
+        ));
         Ok(())
     }
 }

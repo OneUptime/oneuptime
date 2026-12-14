@@ -1,0 +1,650 @@
+//! Schema IR invariant validation (`#13762`).
+//!
+//! Ensures any hand-edited or generated `SchemaIrDocument` satisfies every structural,
+//! referential, and integrity invariant required by `ou-schema-ir`, `ou-db-pg`, `ou-db-ch`,
+//! `ou-base-api`, `ou-analytics-api`, and `ou-codegen`.
+
+use crate::document::{SchemaIrDocument, SchemaIrError, CANONICAL_SCHEMA_VERSION};
+use crate::{CH_TABLES, PG_TABLES, SCHEMA_IR_SHA256, SCHEMA_IR_VERSION};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// A single validation issue discovered in a Schema IR document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaValidationIssue {
+    /// Subject of the error (e.g. `"document"`, `"pg:Incident"`, `"ch:LogItemV3"`).
+    pub subject: String,
+    /// Human-readable description of what failed.
+    pub message: String,
+}
+
+impl SchemaValidationIssue {
+    fn new(subject: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            subject: subject.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for SchemaValidationIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}", self.subject, self.message)
+    }
+}
+
+/// Summary produced when a Schema IR document passes all validation checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaValidationReport {
+    /// Format version validated.
+    pub schema_version: u32,
+    /// Verified canonical SHA-256 hex digest.
+    pub sha256: String,
+    /// Number of PostgreSQL tables validated.
+    pub postgres_tables: usize,
+    /// Total PostgreSQL columns validated.
+    pub postgres_columns: usize,
+    /// Total PostgreSQL relations validated.
+    pub postgres_relations: usize,
+    /// Total PostgreSQL indexes validated.
+    pub postgres_indexes: usize,
+    /// Number of ClickHouse tables validated.
+    pub clickhouse_tables: usize,
+    /// Number of exported ClickHouse tables validated.
+    pub clickhouse_exported_tables: usize,
+    /// Total ClickHouse columns validated.
+    pub clickhouse_columns: usize,
+    /// Whether the validated document matches the compiled `ou-schema-ir` crate's SHA-256.
+    pub matches_compiled_schema: bool,
+}
+
+/// Allowed `relationType` values for PostgreSQL relations.
+const VALID_RELATION_TYPES: &[&str] = &["many-to-one", "many-to-many", "one-to-many", "one-to-one"];
+
+/// Allowed `relationReaders` values for PostgreSQL columns.
+const VALID_RELATION_READERS: &[&str] = &["every-reader-of-the-relation", "column-readers"];
+
+/// Allowed `serverOwned` values for PostgreSQL columns.
+const VALID_SERVER_OWNED: &[&str] = &["always", "after-create", "shared"];
+
+/// Allowed ClickHouse `tableEngine` values.
+const VALID_CH_ENGINES: &[&str] = &["MergeTree", "ReplacingMergeTree", "AggregatingMergeTree"];
+
+/// Validates every structural, referential, and fingerprint invariant of `doc`.
+///
+/// Returns a [`SchemaValidationReport`] on success or every discovered [`SchemaValidationIssue`]
+/// on failure.
+pub fn validate_document(
+    doc: &SchemaIrDocument,
+) -> Result<SchemaValidationReport, Vec<SchemaValidationIssue>> {
+    let mut issues: Vec<SchemaValidationIssue> = Vec::new();
+
+    if doc.schema_version != CANONICAL_SCHEMA_VERSION {
+        issues.push(SchemaValidationIssue::new(
+            "document",
+            format!(
+                "unsupported schemaVersion {} (expected {CANONICAL_SCHEMA_VERSION})",
+                doc.schema_version
+            ),
+        ));
+    }
+
+    if doc.postgres_count != doc.postgres_models.len() {
+        issues.push(SchemaValidationIssue::new(
+            "document",
+            format!(
+                "postgresCount is {} but postgresModels has {} entries",
+                doc.postgres_count,
+                doc.postgres_models.len()
+            ),
+        ));
+    }
+    if doc.clickhouse_count != doc.clickhouse_models.len() {
+        issues.push(SchemaValidationIssue::new(
+            "document",
+            format!(
+                "clickhouseCount is {} but clickhouseModels has {} entries",
+                doc.clickhouse_count,
+                doc.clickhouse_models.len()
+            ),
+        ));
+    }
+    let actual_ch_exported = doc
+        .clickhouse_models
+        .iter()
+        .filter(|m| m.is_exported)
+        .count();
+    if doc.clickhouse_exported_count != actual_ch_exported {
+        issues.push(SchemaValidationIssue::new(
+            "document",
+            format!(
+                "clickhouseExportedCount is {} but {} ClickHouse models have isExported=true",
+                doc.clickhouse_exported_count, actual_ch_exported
+            ),
+        ));
+    }
+
+    if doc.sha256.len() != 64 || !doc.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        issues.push(SchemaValidationIssue::new(
+            "document",
+            format!("sha256 {:?} is not a 64-character hex digest", doc.sha256),
+        ));
+    } else {
+        match doc.compute_sha256() {
+            Ok(computed) if computed != doc.sha256 => {
+                issues.push(SchemaValidationIssue::new(
+                    "document",
+                    format!(
+                        "sha256 mismatch: header says {}, computed {}",
+                        doc.sha256, computed
+                    ),
+                ));
+            }
+            Err(err) => {
+                issues.push(SchemaValidationIssue::new(
+                    "document",
+                    format!("could not compute sha256: {err}"),
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
+
+    // Collect Postgres table names first so relation target checks can verify every target exists.
+    let pg_table_names: BTreeSet<&str> = doc
+        .postgres_models
+        .iter()
+        .map(|m| m.table_name.as_str())
+        .collect();
+
+    let mut seen_pg_tables: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_pg_classes: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_pg_classes_lower: BTreeMap<String, &str> = BTreeMap::new();
+    let mut seen_pg_cruds: BTreeMap<&str, &str> = BTreeMap::new();
+
+    let mut pg_columns_total = 0usize;
+    let mut pg_relations_total = 0usize;
+    let mut pg_indexes_total = 0usize;
+
+    for model in &doc.postgres_models {
+        let subject = format!("pg:{}", model.table_name);
+        if model.table_name.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                "pg:<empty>",
+                "tableName must not be empty",
+            ));
+        } else if !seen_pg_tables.insert(model.table_name.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                format!("duplicate Postgres tableName {:?}", model.table_name),
+            ));
+        }
+
+        if model.class_name.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                "className must not be empty",
+            ));
+        } else {
+            if !seen_pg_classes.insert(model.class_name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("duplicate Postgres className {:?}", model.class_name),
+                ));
+            }
+            let lower = model.class_name.to_ascii_lowercase();
+            if let Some(prev) = seen_pg_classes_lower.insert(lower, model.class_name.as_str()) {
+                if prev != model.class_name {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "Postgres className {:?} collides case-insensitively with {:?}",
+                            model.class_name, prev
+                        ),
+                    ));
+                }
+            }
+        }
+
+        if model.singular_name.trim().is_empty() || model.plural_name.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                "singularName and pluralName must not be empty",
+            ));
+        }
+
+        if let Some(ref crud) = model.crud_api_path {
+            if !crud.starts_with('/') {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("crudApiPath {crud:?} must start with '/'"),
+                ));
+            }
+            if let Some(prev) = seen_pg_cruds.insert(crud.as_str(), model.table_name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("duplicate Postgres crudApiPath {crud:?} (also on {prev:?})"),
+                ));
+            }
+        }
+
+        if model.columns.is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                "Postgres model must declare at least one column",
+            ));
+        }
+
+        let mut col_names: BTreeSet<&str> = BTreeSet::new();
+        for col in &model.columns {
+            pg_columns_total += 1;
+            if col.name.trim().is_empty() {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    "column name must not be empty",
+                ));
+            } else if !col_names.insert(col.name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("duplicate column {:?}", col.name),
+                ));
+            }
+            if col.sql_type.trim().is_empty() {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("column {:?} has empty sqlType", col.name),
+                ));
+            }
+            if let Some(ref readers) = col.relation_readers {
+                if !VALID_RELATION_READERS.contains(&readers.as_str()) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "column {:?} has invalid relationReaders {readers:?}",
+                            col.name
+                        ),
+                    ));
+                }
+            }
+            if let Some(ref owned) = col.server_owned {
+                if !VALID_SERVER_OWNED.contains(&owned.as_str()) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!("column {:?} has invalid serverOwned {owned:?}", col.name),
+                    ));
+                }
+            }
+        }
+
+        for col in &model.columns {
+            if let Some(ref fk) = col.many_to_one_relation_column {
+                if !col_names.contains(fk.as_str()) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "column {:?} references missing manyToOneRelationColumn {fk:?}",
+                            col.name
+                        ),
+                    ));
+                }
+            }
+        }
+
+        let mut rel_names: BTreeSet<&str> = BTreeSet::new();
+        for rel in &model.relations {
+            pg_relations_total += 1;
+            if rel.property_name.trim().is_empty() {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    "relation propertyName must not be empty",
+                ));
+            } else if !rel_names.insert(rel.property_name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("duplicate relation {:?}", rel.property_name),
+                ));
+            }
+            if col_names.contains(rel.property_name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!(
+                        "property {:?} is declared as both a column and a relation",
+                        rel.property_name
+                    ),
+                ));
+            }
+            if !VALID_RELATION_TYPES.contains(&rel.relation_type.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!(
+                        "relation {:?} has invalid relationType {:?}",
+                        rel.property_name, rel.relation_type
+                    ),
+                ));
+            }
+            if !pg_table_names.contains(rel.target_table.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!(
+                        "relation {:?} points to unknown targetTable {:?}",
+                        rel.property_name, rel.target_table
+                    ),
+                ));
+            }
+            if let Some(ref jc) = rel.join_column {
+                if !col_names.contains(jc.as_str()) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "relation {:?} references missing joinColumn {jc:?}",
+                            rel.property_name
+                        ),
+                    ));
+                }
+            }
+        }
+
+        if model.primary_keys.is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                "Postgres model must declare at least one primary key",
+            ));
+        }
+        for pk in &model.primary_keys {
+            if !col_names.contains(pk.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("primaryKey {pk:?} is not a column on the table"),
+                ));
+            }
+        }
+
+        for (field_name, col_ref) in [
+            ("tenantColumn", model.tenant_column.as_deref()),
+            ("slugifyColumn", model.slugify_column.as_deref()),
+            ("saveSlugToColumn", model.save_slug_to_column.as_deref()),
+            ("displayNameColumn", model.display_name_column.as_deref()),
+        ] {
+            if let Some(col_name) = col_ref {
+                if !col_names.contains(col_name) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!("{field_name} {col_name:?} is not a column on the table"),
+                    ));
+                }
+            }
+        }
+
+        if let Some(ref acl_col) = model.access_control_column {
+            if !col_names.contains(acl_col.as_str()) && !rel_names.contains(acl_col.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("accessControlColumn {acl_col:?} is neither a column nor a relation"),
+                ));
+            }
+        }
+
+        for idx in &model.indexes {
+            pg_indexes_total += 1;
+            if idx.columns.is_empty() {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("index {:?} declares no columns", idx.name),
+                ));
+            }
+            for col in &idx.columns {
+                if !col_names.contains(col.as_str()) && !rel_names.contains(col.as_str()) {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "index {:?} references missing column or relation {col:?}",
+                            idx.name
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut seen_ch_tables: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_ch_classes: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_ch_classes_lower: BTreeMap<String, &str> = BTreeMap::new();
+    let mut seen_ch_cruds: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut ch_columns_total = 0usize;
+
+    for model in &doc.clickhouse_models {
+        let subject = format!("ch:{}", model.table_name);
+        if model.table_name.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                "ch:<empty>",
+                "tableName must not be empty",
+            ));
+        } else if !seen_ch_tables.insert(model.table_name.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                format!("duplicate ClickHouse tableName {:?}", model.table_name),
+            ));
+        }
+
+        if model.class_name.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                "className must not be empty",
+            ));
+        } else {
+            if !seen_ch_classes.insert(model.class_name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("duplicate ClickHouse className {:?}", model.class_name),
+                ));
+            }
+            let lower = model.class_name.to_ascii_lowercase();
+            if let Some(prev) = seen_ch_classes_lower.insert(lower, model.class_name.as_str()) {
+                if prev != model.class_name {
+                    issues.push(SchemaValidationIssue::new(
+                        &subject,
+                        format!(
+                            "ClickHouse className {:?} collides case-insensitively with {:?}",
+                            model.class_name, prev
+                        ),
+                    ));
+                }
+            }
+        }
+
+        if model.singular_name.trim().is_empty() || model.plural_name.trim().is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                "singularName and pluralName must not be empty",
+            ));
+        }
+
+        if !VALID_CH_ENGINES.contains(&model.table_engine.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                format!("invalid ClickHouse tableEngine {:?}", model.table_engine),
+            ));
+        }
+
+        if let Some(ref crud) = model.crud_api_path {
+            if !crud.starts_with('/') {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("crudApiPath {crud:?} must start with '/'"),
+                ));
+            }
+            if let Some(prev) = seen_ch_cruds.insert(crud.as_str(), model.table_name.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("duplicate ClickHouse crudApiPath {crud:?} (also on {prev:?})"),
+                ));
+            }
+        }
+
+        if model.columns.is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                "ClickHouse model must declare at least one column",
+            ));
+        }
+
+        let mut col_required: BTreeMap<&str, bool> = BTreeMap::new();
+        for col in &model.columns {
+            ch_columns_total += 1;
+            if col.key.trim().is_empty() {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    "ClickHouse column key must not be empty",
+                ));
+            } else if col_required
+                .insert(col.key.as_str(), col.required)
+                .is_some()
+            {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("duplicate ClickHouse column {:?}", col.key),
+                ));
+            }
+            if col.column_type.trim().is_empty() || col.clickhouse_type.trim().is_empty() {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!(
+                        "column {:?} must have non-empty columnType and clickhouseType",
+                        col.key
+                    ),
+                ));
+            }
+        }
+
+        if model.primary_keys.is_empty() {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                "ClickHouse model must declare at least one primaryKey",
+            ));
+        }
+        for pk in &model.primary_keys {
+            match col_required.get(pk.as_str()) {
+                None => issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("primaryKey {pk:?} is not a column on the table"),
+                )),
+                Some(false) => issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("primaryKey {pk:?} must have required=true"),
+                )),
+                Some(true) => {}
+            }
+        }
+
+        for sk in &model.sort_keys {
+            if !col_required.contains_key(sk.as_str()) {
+                issues.push(SchemaValidationIssue::new(
+                    &subject,
+                    format!("sortKey {sk:?} is not a column on the table"),
+                ));
+            }
+        }
+
+        if !col_required.contains_key(model.default_sort_column.as_str()) {
+            issues.push(SchemaValidationIssue::new(
+                &subject,
+                format!(
+                    "defaultSortColumn {:?} is not a column on the table",
+                    model.default_sort_column
+                ),
+            ));
+        }
+    }
+
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+
+    let matches_compiled_schema =
+        doc.schema_version == SCHEMA_IR_VERSION && doc.sha256 == SCHEMA_IR_SHA256;
+
+    Ok(SchemaValidationReport {
+        schema_version: doc.schema_version,
+        sha256: doc.sha256.clone(),
+        postgres_tables: doc.postgres_models.len(),
+        postgres_columns: pg_columns_total,
+        postgres_relations: pg_relations_total,
+        postgres_indexes: pg_indexes_total,
+        clickhouse_tables: doc.clickhouse_models.len(),
+        clickhouse_exported_tables: actual_ch_exported,
+        clickhouse_columns: ch_columns_total,
+        matches_compiled_schema,
+    })
+}
+
+/// Validates `doc` and wraps any issues into a single [`SchemaIrError::ValidationFailed`].
+pub fn validate_document_or_err(
+    doc: &SchemaIrDocument,
+) -> Result<SchemaValidationReport, SchemaIrError> {
+    validate_document(doc).map_err(|issues| {
+        let details = issues
+            .iter()
+            .take(25)
+            .map(|issue| format!("  - {issue}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let suffix = if issues.len() > 25 {
+            format!("\n  ... and {} more", issues.len() - 25)
+        } else {
+            String::new()
+        };
+        SchemaIrError::ValidationFailed {
+            count: issues.len(),
+            details: format!("{details}{suffix}"),
+        }
+    })
+}
+
+/// Validates that the compiled static descriptor tables (`PG_TABLES`, `CH_TABLES`) satisfy basic
+/// integrity invariants (sorted order, binary-search reachability, valid SHA-256).
+pub fn validate_compiled_schema() -> Result<(), Vec<SchemaValidationIssue>> {
+    let mut issues = Vec::new();
+    if SCHEMA_IR_VERSION != CANONICAL_SCHEMA_VERSION {
+        issues.push(SchemaValidationIssue::new(
+            "compiled",
+            format!("compiled SCHEMA_IR_VERSION is {SCHEMA_IR_VERSION}, expected {CANONICAL_SCHEMA_VERSION}"),
+        ));
+    }
+    if SCHEMA_IR_SHA256.len() != 64 || !SCHEMA_IR_SHA256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        issues.push(SchemaValidationIssue::new(
+            "compiled",
+            format!("compiled SCHEMA_IR_SHA256 {SCHEMA_IR_SHA256:?} is not valid 64-char hex"),
+        ));
+    }
+    if !PG_TABLES
+        .windows(2)
+        .all(|w| w[0].table_name < w[1].table_name)
+    {
+        issues.push(SchemaValidationIssue::new(
+            "compiled",
+            "PG_TABLES is not strictly sorted by table_name",
+        ));
+    }
+    if !CH_TABLES
+        .windows(2)
+        .all(|w| w[0].table_name < w[1].table_name)
+    {
+        issues.push(SchemaValidationIssue::new(
+            "compiled",
+            "CH_TABLES is not strictly sorted by table_name",
+        ));
+    }
+    for table in PG_TABLES {
+        if !table.columns().windows(2).all(|w| w[0].name < w[1].name) {
+            issues.push(SchemaValidationIssue::new(
+                format!("compiled:pg:{}", table.table_name),
+                "columns are not strictly sorted by name",
+            ));
+        }
+    }
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(issues)
+    }
+}
