@@ -290,7 +290,7 @@ async fn a_record_is_written_and_read_back_as_node_writes_and_reads_it() -> Test
         Some(&json!([{"_id": BLUE, "name": "Blue"}]))
     );
 
-    // Owners of the record, as the caller sees them.
+    // Owners of the record, as the Owned scope reads them for the caller.
     sqlx::query("INSERT INTO \"ServiceOwnerUser\" (_id, version, \"projectId\", \"userId\", \"serviceId\") VALUES ($1, 1, $2, $3, $4)")
         .bind(Uuid::new_v4())
         .bind(Uuid::parse_str(PROJECT)?)
@@ -306,16 +306,22 @@ async fn a_record_is_written_and_read_back_as_node_writes_and_reads_it() -> Test
         .execute(&pool)
         .await?;
     let owners = service
-        .record_ownership(services, &[id], &project_owner())
+        .owners_of(
+            services,
+            &project_owner(),
+            &[TEAM.to_string()],
+            &[id.to_string()],
+        )
         .await?;
     let info = owners.get(&id.to_string()).ok_or("no ownership")?;
-    assert!(info.is_owner);
-    assert_eq!(info.user_ids, vec![OWNER.to_string()]);
+    assert!(info.is_owned_by_caller);
     assert_eq!(info.team_ids, vec![TEAM.to_string()]);
-    let seen_by_root = service.record_ownership(services, &[id], &root).await?;
+    let seen_by_root = service
+        .owners_of(services, &root, &[], &[id.to_string()])
+        .await?;
     assert!(seen_by_root
         .get(&id.to_string())
-        .is_some_and(|i| !i.is_owner));
+        .is_some_and(|i| !i.is_owned_by_caller));
 
     // A soft delete hides the row and keeps it; a hard delete removes it and its links.
     assert_eq!(

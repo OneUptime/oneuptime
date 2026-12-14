@@ -17,7 +17,10 @@ import path from "path";
  * the column its rows name that record by and the tables of the kinds it
  * takes them from - declared!(...) for a model given @OwnedThrough,
  * owner_table!(...) for an owner table of a kind in the owner table
- * registry. This holds the list to OwnedScopePermission.getOwnedThrough
+ * registry - followed by .including_project_scope() and
+ * .including_unattributed() where its rows naming the project, or no
+ * record, are the project's. This holds the list to
+ * OwnedScopePermission.getOwnedThrough
  * over every model: a model that takes its owners from another, or stops
  * taking them, fails here until its line in owned_scope.rs is changed to
  * the one this prints.
@@ -49,11 +52,15 @@ const lineOf: (data: {
   tableName: string;
   key: string;
   parents: Array<string>;
+  includeProjectScope: boolean;
+  includeUnattributed: boolean;
 }) => string = (data: {
   isOwnerTable: boolean;
   tableName: string;
   key: string;
   parents: Array<string>;
+  includeProjectScope: boolean;
+  includeUnattributed: boolean;
 }): string => {
   return `${data.isOwnerTable ? "owner_table" : "declared"}!(${[
     data.tableName,
@@ -63,7 +70,11 @@ const lineOf: (data: {
     .map((text: string): string => {
       return JSON.stringify(text);
     })
-    .join(", ")})`;
+    .join(
+      ", ",
+    )})${data.includeProjectScope ? ".including_project_scope()" : ""}${
+    data.includeUnattributed ? ".including_unattributed()" : ""
+  }`;
 };
 
 // The lines of OWNED_THROUGH in owned_scope.rs, each on one line.
@@ -78,7 +89,9 @@ const readRustLines: () => Array<string> = (): Array<string> => {
   expect(end).toBeGreaterThan(start);
 
   return Array.from(
-    source.slice(start, end).matchAll(/\b(declared|owner_table)!\(([^)]*)\)/g),
+    source
+      .slice(start, end)
+      .matchAll(/\b(declared|owner_table)!\(([^)]*)\)((?:\s*\.\w+\(\))*)/g),
   ).map((match: RegExpMatchArray): string => {
     const texts: Array<string> = Array.from(
       (match[2] || "").matchAll(/"((?:[^"\\]|\\.)*)"/g),
@@ -90,7 +103,7 @@ const readRustLines: () => Array<string> = (): Array<string> => {
       .map((text: string): string => {
         return JSON.stringify(text);
       })
-      .join(", ")})`;
+      .join(", ")})${(match[3] || "").replace(/\s/g, "")}`;
   });
 };
 
@@ -112,6 +125,8 @@ describe("Rust's OWNED_THROUGH is Node's getOwnedThrough", () => {
           tableName: tableOf(modelType),
           key: ownedThrough.fkColumn,
           parents: ownedThrough.parentModels.map(tableOf),
+          includeProjectScope: ownedThrough.includeProjectScope,
+          includeUnattributed: ownedThrough.includeUnattributed,
         }),
       );
     }

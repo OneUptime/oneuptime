@@ -244,7 +244,8 @@ fn rbac_security_matrix_covers_all_denial_and_scope_paths() -> Result<(), Box<dy
         422
     );
 
-    // 4. Owned scope on a table without OwnerTableRegistry & without parent rule -> ScopePredicate::False
+    // 4. Owned scope on a table the scope has nothing of (no owners, Node's narrowsRecords):
+    // every record, as a grant over the whole project reaches
     let owned_on_label = tenant_user(
         U1,
         P1,
@@ -261,10 +262,7 @@ fn rbac_security_matrix_covers_all_denial_and_scope_paths() -> Result<(), Box<dy
         DatabaseRequestType::Read,
         None,
     )?;
-    assert_eq!(
-        label_res.branches[0].scope_predicates,
-        vec![ScopePredicate::False]
-    );
+    assert_eq!(label_res.branches[0].scope_predicates, Vec::new());
 
     // 5. Viewer query / select / sort on unreadable column without block -> 422 (not 401)
     let viewer = tenant_user(U1, P1, vec![UserPermission::allow("Viewer")]);
@@ -1649,7 +1647,7 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
     assert!(row.contains_key("title")); // kept because team T1 owns it!
     assert!(!row.contains_key("email")); // stripped because caller_user_id is None
 
-    // Scoped allow row on a table without labels/owners/parent yields ScopePredicate::False
+    // An Owned row on a table without labels or owners reaches every record (narrowsRecords)
     let label_tbl = find_table("Label").ok_or("Label")?;
     let scoped_label_user = tenant_user(
         U1,
@@ -1663,7 +1661,7 @@ fn rbac_query_columns_select_sort_and_without_unreadable_edge_cases(
         DatabaseRequestType::Read,
         &held_lbl,
     )?;
-    assert!(preds.contains(&ScopePredicate::False));
+    assert!(preds.is_empty());
     Ok(())
 }
 
@@ -2385,7 +2383,7 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
         .await?;
     assert_eq!(r_sorted.rows.len(), 2);
 
-    // Owned-scope team owner check via find_by + record_ownership with team ownership!
+    // Owned-scope team owner check via find_by + owners_of with team ownership!
     let mut team_reader = tenant_user(
         U2,
         P1,
@@ -2410,9 +2408,14 @@ async fn service_in_memory_filters_owned_by_linked_to_m2m_m2o_wildcards_and_sort
     assert_eq!(owned_res.rows[0]["_id"], inc1_id);
 
     let ownership = service
-        .record_ownership(incident, &[Uuid::parse_str(&inc1_id)?], &team_reader)
+        .owners_of(
+            incident,
+            &team_reader,
+            &[T1.to_string()],
+            std::slice::from_ref(&inc1_id),
+        )
         .await?;
-    assert!(ownership[&inc1_id].is_owner);
+    assert_eq!(ownership[&inc1_id].team_ids, vec![T1.to_string()]);
 
     // move_in_list: missing target row -> 404, no-op move (same id) -> empty changed_rows, null scope column
     assert!(matches!(
