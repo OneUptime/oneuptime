@@ -23,7 +23,7 @@ use async_trait::async_trait;
 use http::{HeaderMap, HeaderValue};
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::{
-    validate_uuid, DbError, InteractionProps, PlanType, UserGlobalAccessPermission,
+    validate_uuid, DbError, InteractionProps, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_wire::{
@@ -441,6 +441,25 @@ impl AuthRefusal {
     }
 }
 
+/// Node's `UserPermission.getSsoSignInAwaitedTenantAccessPermission`: the set of a project whose
+/// SSO requirement the session has not met, in a request across projects. The project stays in
+/// the person's project list, so they can be sent to sign in with its SSO, and answers nothing
+/// else: the set holds the SSO marker alone (`UnAuthorizedSsoUser`) - not what every signed-in
+/// user holds, not Project User - so the project answers what the lists naming that marker read.
+pub fn sso_sign_in_awaited_access() -> UserTenantAccessPermission {
+    UserTenantAccessPermission {
+        permissions: vec![UserPermission {
+            permission: "UnAuthorizedSsoUser".to_string(),
+            label_ids: Vec::new(),
+            is_block_permission: false,
+            scope: None,
+            team_id: None,
+            team_name: None,
+        }],
+        is_sso_sign_in_awaited: true,
+    }
+}
+
 /// Full authentication & tenant-resolution pipeline executing exact OneUptime middleware precedence.
 pub async fn authenticate_request(
     resolver: &dyn AuthResolver,
@@ -811,13 +830,9 @@ async fn authenticate_session(
                     .check_project_sso(&session.user_id, pid, &input.headers)
                     .await?;
                 if sso == SsoCheckStatus::Awaited {
-                    props.user_tenant_access_permission.insert(
-                        pid.to_ascii_lowercase(),
-                        UserTenantAccessPermission {
-                            permissions: Vec::new(),
-                            is_sso_sign_in_awaited: true,
-                        },
-                    );
+                    props
+                        .user_tenant_access_permission
+                        .insert(pid.to_ascii_lowercase(), sso_sign_in_awaited_access());
                     continue;
                 }
             }
@@ -1145,7 +1160,7 @@ impl AuthResolver for InMemoryAuthResolver {
 mod tests {
     use super::*;
     use http::HeaderValue;
-    use ou_db_pg::{UserPermission, UserType};
+    use ou_db_pg::UserType;
     use serde_json::json;
 
     const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -1475,12 +1490,18 @@ mod tests {
                 .ok_or("p1")?
                 .is_sso_sign_in_awaited
         );
-        assert!(
-            mt_props
-                .tenant_access(P2)
-                .ok_or("p2")?
-                .is_sso_sign_in_awaited
-        );
+        // P2's set is Node's: the SSO marker alone, with no labels, team or scope.
+        let awaiting = mt_props.tenant_access(P2).ok_or("p2")?;
+        assert!(awaiting.is_sso_sign_in_awaited);
+        let marker = UserPermission {
+            permission: "UnAuthorizedSsoUser".to_string(),
+            label_ids: Vec::new(),
+            is_block_permission: false,
+            scope: None,
+            team_id: None,
+            team_name: None,
+        };
+        assert_eq!(awaiting.permissions, [marker]);
 
         // Blocked project -> 403 Forbidden
         resolver.add_project(ProjectAuthState {
