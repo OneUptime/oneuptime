@@ -4,7 +4,7 @@ import {
   otherChangesItems,
 } from "./UpgradingDocsNotes";
 import { SUPPORTED_DOCS_LANGUAGE_CODES } from "../../../FeatureSet/Docs/Utils/I18n";
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import {
   MASTER_ADMIN_SIGN_IN_PATH,
   SSO_REQUIRED_SIGN_IN_MESSAGE,

@@ -12,7 +12,7 @@ import SelfHeartbeatHealthUtil, {
   INSTALLATION_HEALTH_SELF_HEARTBEAT_REFUSED_WORDS,
   InstallationHealthSelfHeartbeat,
 } from "../../../Types/InstallationHealth/SelfHeartbeatHealth";
-import { slugifyMarkdownHeading } from "../../../Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "../../../Utils/MarkdownSlugify";
 import { ServerInstallKind } from "../../../Types/ServerSetup/ServerSetupChecklist";
 import { getTemplatePlaceholders } from "../../../Types/Translator";
 import { describe, expect, test } from "@jest/globals";

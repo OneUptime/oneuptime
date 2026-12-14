@@ -53,7 +53,7 @@ interface MarkupReader {
 
 const MARKUP_READERS: Array<MarkupReader> = [
   {
-    file: "packages/Common/Server/Types/MarkdownSlugify.ts",
+    file: "packages/Common/Utils/MarkdownSlugify.ts",
     what: "a docs heading's anchor",
     readsThrough: "removeHtmlMarkup",
   },

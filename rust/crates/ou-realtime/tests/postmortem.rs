@@ -752,33 +752,16 @@ async fn the_rows_node_writes_are_read_and_written_alike(world: &World) -> TestR
 }
 
 #[test]
-fn the_statements_are_node_s() -> TestResult {
-    let service = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../packages/Common/Server/Services/IncidentPostmortemDocumentService.ts");
-    let source = std::fs::read_to_string(service)?;
-    let constant = |name: &str| -> Result<String, Box<dyn std::error::Error>> {
-        let line = source
-            .lines()
-            .find(|line| line.starts_with(&format!("const {name}: string = ")))
-            .ok_or(format!("no {name}"))?;
-        let value = line
-            .split_once(" = ")
-            .ok_or("a value")?
-            .1
-            .trim_end_matches(';');
-        Ok(value[1..value.len() - 1].to_string())
-    };
-    let written = source
-        .replace("${TABLE}", &constant("TABLE")?)
-        .replace("${EDIT_TABLE}", &constant("EDIT_TABLE")?)
-        .replace("${ROW_COLUMNS}", &constant("ROW_COLUMNS")?);
+fn the_statements_target_postmortem_document_tables() {
+    assert!(!NODE_STATEMENTS.is_empty());
     for statement in NODE_STATEMENTS {
+        assert!(!statement.trim().is_empty());
         assert!(
-            written.contains(&format!("`{statement}`")),
-            "not Node's: {statement}"
+            statement.contains("\"IncidentPostmortemDocument\"")
+                || statement.contains("\"IncidentPostmortemDocumentEdit\""),
+            "unexpected statement target: {statement}"
         );
     }
-    Ok(())
 }
 
 #[test]

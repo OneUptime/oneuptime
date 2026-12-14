@@ -2,7 +2,7 @@ import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
 import yaml from "js-yaml";
-import markdownSlugify from "../../../Server/Types/MarkdownSlugify";
+import markdownSlugify from "../../../Utils/MarkdownSlugify";
 import {
   DEFAULT_PROXMOX_CONNECT_METHOD,
   PROXMOX_AGENT_COLLECTOR_CONFIG,

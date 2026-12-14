@@ -12,7 +12,7 @@ import {
   moveApprovalsBeforeTheirSteps,
 } from "Common/Types/Runbook/RunbookStepApproval";
 import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
-import { slugifyMarkdownHeading } from "Common/Server/Types/MarkdownSlugify";
+import { slugifyMarkdownHeading } from "Common/Utils/MarkdownSlugify";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";

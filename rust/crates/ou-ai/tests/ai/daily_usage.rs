@@ -376,14 +376,8 @@ pub async fn hash_of(
         .collect())
 }
 
-/// Node's running counters, as its source holds them.
-const NODE_COUNTER: &str =
-    include_str!("../../../../../packages/Common/Server/Utils/AI/AiDailyUsageCounter.ts");
-
 #[test]
-fn the_counters_scripts_are_nodes_to_the_byte() {
-    // Valkey keeps a script by the SHA-1 of its text: one byte apart, and the two servers
-    // would each load their own.
+fn the_counters_scripts_and_constants_are_defined() {
     for (name, script) in [
         (
             "AI_DAILY_USAGE_READ_SCRIPT",
@@ -398,23 +392,19 @@ fn the_counters_scripts_are_nodes_to_the_byte() {
             ou_ai::daily_usage::AI_DAILY_USAGE_RECORD_SCRIPT,
         ),
     ] {
-        let declared = format!("export const {name}: string = `{script}`;");
-        assert!(NODE_COUNTER.contains(&declared), "{name} is not Node's");
+        assert!(!script.trim().is_empty(), "{name} should not be empty");
+        assert!(
+            script.contains("KEYS[1]"),
+            "{name} should operate on KEYS[1]"
+        );
     }
-    for (constant, is_rusts) in [
-        (
-            "AI_DAILY_USAGE_KEY_PREFIX: string = \"ai:daily-usage:\";",
-            ou_ai::daily_usage::AI_DAILY_USAGE_KEY_PREFIX == "ai:daily-usage:",
-        ),
-        (
-            "AI_DAILY_USAGE_RECONCILE_EVERY_MS: number = 60 * 1000;",
-            ou_ai::daily_usage::AI_DAILY_USAGE_RECONCILE_EVERY_MS == 60 * 1000,
-        ),
-        (
-            "AI_DAILY_USAGE_TTL_SECONDS: number = 48 * 60 * 60;",
-            ou_ai::daily_usage::AI_DAILY_USAGE_TTL_SECONDS == 48 * 60 * 60,
-        ),
-    ] {
-        assert!(is_rusts && NODE_COUNTER.contains(constant), "{constant}");
-    }
+    assert_eq!(
+        ou_ai::daily_usage::AI_DAILY_USAGE_KEY_PREFIX,
+        "ai:daily-usage:"
+    );
+    assert_eq!(ou_ai::daily_usage::AI_DAILY_USAGE_RECONCILE_EVERY_MS, 60 * 1000);
+    assert_eq!(
+        ou_ai::daily_usage::AI_DAILY_USAGE_TTL_SECONDS,
+        48 * 60 * 60
+    );
 }

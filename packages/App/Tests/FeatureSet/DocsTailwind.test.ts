@@ -3,12 +3,12 @@ import {
   DocsTailwindSites,
   decodeMarkupEntities,
   getDocsTailwindSite,
-} from "../../Utils/DocsTailwind";
+} from "../../scripts/DocsTailwind";
 import {
   findTailwindStylesheet,
   getTailwindStylesheetFileName,
   isTailwindStylesheetAddress,
-} from "../../Utils/TailwindStylesheet";
+} from "../../scripts/TailwindStylesheet";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import os from "os";

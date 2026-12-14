@@ -71,7 +71,7 @@ import {
 import {
   MarkdownHeading,
   readMarkdownHeadings,
-} from "../../../Server/Types/MarkdownHeadings";
+} from "../../../Utils/MarkdownHeadings";
 import {
   ProcessConfig,
   ProcessRunning,

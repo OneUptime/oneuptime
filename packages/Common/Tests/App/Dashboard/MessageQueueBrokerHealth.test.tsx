@@ -128,7 +128,7 @@ import {
   getMessageQueueSetupGuide,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/MessageQueue/Utils/DocumentationMarkdown";
 import { getSetupGuideMarkdown } from "../../../../App/FeatureSet/Dashboard/src/Components/SetupGuide/SetupGuide";
-import slugify from "../../../Server/Types/MarkdownSlugify";
+import slugify from "../../../Utils/MarkdownSlugify";
 import Metric from "../../../Models/AnalyticsModels/Metric";
 import AggregationInterval from "../../../Types/BaseDatabase/AggregationInterval";
 import AggregationType from "../../../Types/BaseDatabase/AggregationType";

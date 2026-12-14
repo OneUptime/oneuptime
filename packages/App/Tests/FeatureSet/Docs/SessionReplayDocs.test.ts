@@ -1,6 +1,6 @@
 import DocsNav, { NavGroup, NavLink } from "../../../FeatureSet/Docs/Utils/Nav";
 import { REPLAY_SHORTCUT_GROUPS } from "../../../FeatureSet/Dashboard/src/Components/SessionReplay/ReplayKeyboardMap";
-import slugify from "Common/Server/Types/MarkdownSlugify";
+import slugify from "Common/Utils/MarkdownSlugify";
 import Permission from "Common/Types/Permission";
 import {
   MAX_SESSION_REPLAY_CHUNKS_PER_SESSION,
