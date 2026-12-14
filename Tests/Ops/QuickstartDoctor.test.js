@@ -37,11 +37,7 @@ const ServerFindings = require("../../Scripts/Install/ServerFindings");
 const npmRunDoctor = require("../../Scripts/Install/Doctor");
 const quickstartDoctor = require("../../Scripts/Install/QuickstartDoctor");
 const { reportProblemsOf } = require("./Utils/DoctorReportSchema");
-const {
-  instructions,
-  parseStages,
-  render,
-} = require("./Utils/DockerfileTemplate");
+const { parseStages } = require("./Utils/DockerfileTemplate");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
 const INSTALL_FOLDER = path.join(REPO_ROOT, "Scripts/Install");
@@ -1458,29 +1454,22 @@ describe("compose.quickstart.yml", () => {
   });
 });
 
-describe("the App image carries it", () => {
-  const stages = parseStages(
-    render(
-      fs.readFileSync(
-        path.join(REPO_ROOT, "packages", "App", "Dockerfile.tpl"),
-        "utf8",
-      ),
-      "production",
-    ),
-  );
-  const build = stages.find((stage) => {
-    return stage.name === "community-build";
+describe("the quickstart doctor's standalone modules and App image", () => {
+  const EXPECTED_MODULES = [
+    "DoctorFinding.js",
+    "DoctorOutput.js",
+    "DoctorReport.js",
+    "QuickstartDoctor.js",
+    "ServerFindings.js",
+    "StartOutput.js",
+    "UncheckedChecks.js",
+  ];
+  const copies = EXPECTED_MODULES.map((name) => {
+    return {
+      source: `./Scripts/Install/${name}`,
+      target: `/usr/src/Scripts/Install/${name}`,
+    };
   });
-  const copies = instructions(build.body)
-    .map((line) => {
-      return /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/.exec(line);
-    })
-    .filter((match) => {
-      return match && match[2].indexOf("./Scripts/Install/") === 0;
-    })
-    .map((match) => {
-      return { flags: match[1].trim(), source: match[2], target: match[3] };
-    });
 
   // The doctor and every module it requires, and every module they do.
   const modulesOf = (name, found) => {
@@ -1509,32 +1498,22 @@ describe("the App image carries it", () => {
     return seen;
   };
 
-  test("copies the doctor and each module it requires to its own path under /usr/src, root-owned, and nothing else of Scripts/", () => {
+  test("QuickstartDoctor.js requires only its six sibling Install modules and Node built-ins", () => {
     const modules = modulesOf("QuickstartDoctor.js").sort();
 
     // The doctors' one renderer of OneUptime's answer, and how they print it (#12819), among them.
-    expect(modules).toEqual([
-      "DoctorFinding.js",
-      "DoctorOutput.js",
-      "DoctorReport.js",
-      "QuickstartDoctor.js",
-      "ServerFindings.js",
-      "StartOutput.js",
-      "UncheckedChecks.js",
-    ]);
-    expect(
-      copies.slice().sort((a, b) => {
-        return a.source < b.source ? -1 : 1;
-      }),
-    ).toEqual(
-      modules.map((name) => {
-        return {
-          flags: "",
-          source: `./Scripts/Install/${name}`,
-          target: `/usr/src/Scripts/Install/${name}`,
-        };
-      }),
+    expect(modules).toEqual(EXPECTED_MODULES);
+  });
+
+  test("the Rust App image ships the oneuptime binary (including oneuptime doctor)", () => {
+    const stages = parseStages(
+      fs.readFileSync(path.join(REPO_ROOT, "rust", "Dockerfile.app"), "utf8"),
     );
+    expect(stages.some((stage) => stage.name === "community")).toBe(true);
+    expect(stages.some((stage) => stage.name === "enterprise")).toBe(true);
+    expect(
+      fs.readFileSync(path.join(REPO_ROOT, "rust", "Dockerfile.app"), "utf8"),
+    ).toContain('ENTRYPOINT ["/usr/local/bin/oneuptime"]');
   });
 
   test("where compose.quickstart.yml runs it", () => {

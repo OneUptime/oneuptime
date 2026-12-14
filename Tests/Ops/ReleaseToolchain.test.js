@@ -349,14 +349,11 @@ const RELEASE_BUILDS = [
   ["release.yml", "generate-terraform-provider", false],
   ["release.yml", "terraform-provider-build", false],
   ["release.yml", "publish-terraform-provider", false],
-  ["release.yml", "infrastructure-agent-build", true],
   ["test-release.yaml", "publish-terraform-provider", false],
-  ["test-release.yaml", "infrastructure-agent-deploy", true],
   ["terraform-provider-republish.yml", "republish-terraform-provider", false],
   // They build what the release builds: the provider twice, and to test it.
   ["terraform-provider-generation.yml", "generate-terraform-provider", false],
   ["terraform-provider-e2e.yml", "terraform-e2e-tests", false],
-  ["test.infrastructure-agent.yaml", "reproducible-build", true],
 ];
 
 describe("every release build installs the pinned toolchain, and no other", () => {
@@ -390,19 +387,6 @@ describe("every release build installs the pinned toolchain, and no other", () =
     }
     const text = yaml.dump(job);
     expect(text).not.toMatch(/go-version: '?stable|~> v2/);
-  });
-
-  test("the agent's builds run GoReleaser right after it, as before", () => {
-    for (const [file, id] of [
-      ["release.yml", "infrastructure-agent-build"],
-      ["test-release.yaml", "infrastructure-agent-deploy"],
-    ]) {
-      const steps = workflow(file).jobs[id].steps;
-      const at = steps.findIndex((step) => {
-        return step.uses === "./.github/actions/setup-release-toolchain";
-      });
-      expect(steps[at + 1].name).toBe("Run GoReleaser");
-    }
   });
 });
 
@@ -718,9 +702,7 @@ describe("the command line", () => {
     expect(
       await main(["check"], { out: out.stream, fetchImpl, gh, env: {} }),
     ).toBe(0);
-    expect(out.text()).toMatch(
-      new RegExp(`^Go: ${escapeRegExp(pins.go)} -> `),
-    );
+    expect(out.text()).toMatch(new RegExp(`^Go: ${escapeRegExp(pins.go)} -> `));
     expect(calls).toEqual([]);
 
     const kept = capture();

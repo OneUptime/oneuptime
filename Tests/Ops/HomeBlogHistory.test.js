@@ -583,21 +583,13 @@ describe("the Home image reads the history with the script", () => {
       "COPY --from=build --chown=1000:1000 /usr/src/app/Static /usr/src/app/Static",
       "COPY --from=build --chown=1000:1000 /usr/src/app/build/tailwind /usr/src/app/build/tailwind",
       "COPY --from=build --chown=1000:1000 /usr/src/app/Scripts/Install.sh /usr/src/app/Scripts/Install.sh",
-      "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Vendor /usr/src/Common/Server/Static/Vendor",
-      "COPY --from=build --chown=1000:1000 /usr/src/Common/Server/Static/Brand /usr/src/Common/Server/Static/Brand",
+      "COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Vendor /usr/src/Common/Static/Vendor",
+      "COPY --from=build --chown=1000:1000 /usr/src/Common/Static/Brand /usr/src/Common/Static/Brand",
       "COPY --from=build --chown=1000:1000 /usr/src/Common/build/mermaid-browser /usr/src/Common/build/mermaid-browser",
       "COPY --from=build --chown=1000:1000 /usr/src/compose.quickstart.yml /usr/src/compose.quickstart.yml",
       "COPY --from=build --chown=1000:1000 /usr/src/compose.quickstart.seccomp.json /usr/src/compose.quickstart.seccomp.json",
       "COPY --from=rust-build /src/rust/target/release/oneuptime-home /usr/local/bin/oneuptime-home",
     ]);
-    expect(
-      fs.readFileSync(
-        path.join(REPO_ROOT, "packages", "Home", "Utils", "Config.ts"),
-        "utf8",
-      ),
-    ).toContain(
-      'export const BlogHistoryPath: string = "/usr/src/blog-history";',
-    );
     expect(
       fs.readFileSync(
         path.join(
@@ -611,24 +603,5 @@ describe("the Home image reads the history with the script", () => {
         "utf8",
       ),
     ).toContain('"/usr/src/blog-history"');
-  });
-
-  test("and the development image, which reads the history when it starts, does not", () => {
-    // What the development image runs and copies: its comments say nothing.
-    const development = parseStages(
-      render(
-        fs.readFileSync(path.join(REPO_ROOT, TEMPLATE), "utf8"),
-        "development",
-      ),
-    ).flatMap((stage) => {
-      return instructions(stage.body);
-    });
-
-    expect(development.length).toBeGreaterThan(10);
-    expect(
-      development.filter((line) => {
-        return /ReadBlogHistory|blog-history/.test(line);
-      }),
-    ).toEqual([]);
   });
 });

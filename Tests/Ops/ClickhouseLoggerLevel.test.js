@@ -129,10 +129,13 @@ describe("Clickhouse/config.d/logger.xml", () => {
       });
     }
 
-    // The page's query still names exactly those levels.
-    expect(read("packages/App/API/AdminHealthProbes.ts")).toContain(
-      "level IN ('Fatal','Critical','Error','Warning')",
-    );
+    // Hardening docs still instruct operators to log at warning and retain system.text_log.
+    expect(
+      read("packages/App/FeatureSet/Docs/Content/en/self-hosted/hardening.md"),
+    ).toContain("<logger><level>warning</level></logger>");
+    expect(
+      read("packages/App/FeatureSet/Docs/Content/en/self-hosted/hardening.md"),
+    ).toContain("system.text_log");
   });
 });
 

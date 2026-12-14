@@ -40,17 +40,14 @@
 
 const fs = require("fs");
 const path = require("path");
-const vm = require("vm");
 const yaml = require("js-yaml");
 
 const {
-  render,
   parseStages,
   ancestry,
   instructions,
 } = require("./Utils/DockerfileTemplate");
 const { releaseTagImages } = require("./Utils/ReleaseWorkflow");
-const { runScript } = require("./Utils/NodeHeapRule");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const CHECK_SCRIPT = "Scripts/GHA/check_app_image_edition.sh";
@@ -453,181 +450,77 @@ describe("release.yml", () => {
 });
 
 /*
- * What the boot probe relies on. It runs inside the image as
- *   node <npm start's flags> --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js -e <probe>
- * from /usr/src/app, so these are checked against packages/App as it is.
+ * What check_app_image_edition.sh verifies for the Rust App image
+ * (rust/Dockerfile.app): metadata (nonroot 65532:65532, healthcheck,
+ * ONEUPTIME_FILES_ROOT, edition labels/env), exported filesystem contents
+ * (binary sentinel, LICENSE/NOTICE, Dashboard & Admin Dashboard bundles and
+ * rendered pages), and the no-network `oneuptime --check-config` boot probe.
  */
-describe("check_app_image_edition.sh's boot probe", () => {
+describe("check_app_image_edition.sh's Rust image checks and boot probe", () => {
   const check = read(CHECK_SCRIPT);
-  const probeMatch = /<<'JS' \|\| true\n([\s\S]*?)\nJS\n/.exec(check);
-  const probe = probeMatch ? probeMatch[1] : "";
-  const loader = read("packages/App/Utils/EnterpriseLoader.ts");
-  const enterpriseEdition = read(
-    "packages/Common/Server/Enterprise/EnterpriseEdition.ts",
-  );
-  const moduleContract = read(
-    "packages/Common/Server/Enterprise/EnterpriseServerModule.ts",
-  );
+  const edition = read("rust/crates/ou-app/src/edition.rs");
+  const eeServer = read("ee/Rust/ou-ee/src/server.rs");
+  const binLib = read("rust/bins/oneuptime/src/lib.rs");
 
-  test("is in the script, and is valid JavaScript", () => {
-    expect(probe.length).toBeGreaterThan(0);
-    expect(() => {
-      return new vm.Script(probe, { filename: "boot-probe.js" });
-    }).not.toThrow();
-  });
-
-  test("loads the loader from the App root, which is where the loader lives", () => {
-    expect(probe).toContain(
-      'require(path.join(appRoot, "Utils", "EnterpriseLoader")).default',
-    );
-    expect(check).toContain("-w /usr/src/app");
-    expect(loader).toContain("export default class EnterpriseLoader");
-    expect(loader).toContain("public static async load(");
-  });
-
-  test("passes only options the loader has", () => {
-    const loadCall = /\.load\(\{([\s\S]*?)\}\)/.exec(probe);
-    const optionNames = [...loadCall[1].matchAll(/(\w+):/g)].map((match) => {
-      return match[1];
-    });
-
-    expect(optionNames).toEqual([
-      "edition",
-      "initTimeoutInMs",
-      "licenseLoadTimeoutInMs",
-      "isBillingEnabled",
-      "allowBillingWithoutEnterprise",
-      "isEnterpriseEditionRequested",
-    ]);
-
-    const optionsInterface =
-      /export interface EnterpriseLoaderOptions \{([\s\S]*?)\n\}/.exec(
-        loader,
-      )[1];
-
-    for (const name of optionNames) {
-      expect({
-        name,
-        declared: optionsInterface.includes(`${name}?:`),
-      }).toEqual({ name, declared: true });
-    }
-  });
-
-  test("asks for edition auto, which the loader accepts", () => {
-    expect(probe).toContain('edition: "auto"');
-    expect(read("packages/Common/Server/EnvironmentConfig.ts")).toMatch(
-      /ONEUPTIME_EDITION_SETTINGS[^\n]*=[\s\S]{0,200}"auto"/,
-    );
-  });
-
-  test("reads only result fields the loader returns, and compares outcomes the loader has", () => {
-    const resultInterface =
-      /export interface EnterpriseLoadResult \{([\s\S]*?)\n\}/.exec(loader)[1];
-
-    for (const field of [
-      "outcome",
-      "directory",
-      "initCompleted",
-      "initError",
-      "licenseSnapshot",
-    ]) {
-      expect(probe).toContain(`result.${field}`);
-      expect({
-        field,
-        declared: resultInterface.includes(`${field}:`),
-      }).toEqual({ field, declared: true });
-    }
-
-    const outcomes = /export type EnterpriseLoadOutcome =([\s\S]*?);/.exec(
-      loader,
-    )[1];
-
-    for (const outcome of ["loaded", "not-found"]) {
-      expect(check).toContain(`result.get("outcome") == "${outcome}"`);
-      expect(outcomes).toContain(`"${outcome}"`);
-    }
-  });
-
-  test("asks EnterpriseEdition what it registered, through the API it has", () => {
-    expect(probe).toContain(
-      'const EDITION_MODULE = "Common/Server/Enterprise/EnterpriseEdition";',
-    );
-    expect(probe).toContain("EnterpriseEdition.getModule()");
-    expect(probe).toContain("EnterpriseEdition.isLoaded()");
-    expect(probe).toContain("enterpriseModule.version");
-    expect(enterpriseEdition).toContain(
-      "export default class EnterpriseEdition",
-    );
-    expect(enterpriseEdition).toContain("public static getModule()");
-    expect(enterpriseEdition).toContain("public static isLoaded()");
-    expect(moduleContract).toMatch(/^\s*version: string;$/m);
-  });
-
-  test("starts node the way `npm start` does", () => {
-    const start = JSON.parse(read("packages/App/package.json")).scripts.start;
-    /*
-     * The heap npm start hands node in a container without a memory limit,
-     * which the probe's `docker run` is: the start script run against a
-     * cgroup v2 tree that sets none.
-     */
-    const { nodeOptions } = runScript(start, {
-      cgroups: { procSelfCgroup: "0::/", files: { "memory.max": "max" } },
-    });
-
-    const precompiledSourceMaps =
-      "--require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js";
-
-    expect(start).toContain("--no-node-snapshot");
-    expect(start).toContain(`${precompiledSourceMaps} Index.js`);
-    expect(nodeOptions).toBe("--max-old-space-size=8096");
+  test("identifies the Rust App image by its ENTRYPOINT and checks its distroless metadata", () => {
+    expect(check).toContain('RUST_BINARY="/usr/local/bin/oneuptime"');
+    expect(check).toContain('config.get("User") == "65532:65532"');
     expect(check).toContain(
-      `--no-node-snapshot ${nodeOptions} ${precompiledSourceMaps}`,
+      'healthcheck == ["CMD", "/usr/local/bin/oneuptime-healthcheck"]',
     );
-    expect(check).not.toContain("ts-node/register");
-    expect(check).not.toContain("TS_NODE_TRANSPILE_ONLY");
+    expect(check).toContain('env.get("ONEUPTIME_FILES_ROOT") == "/usr/src"');
   });
 
-  test("runs with billing off and without a network, so it never needs a database", () => {
-    expect(check).toContain("docker run --rm --network none -w /usr/src/app");
-    expect(check).toContain("-e BILLING_ENABLED=false");
-    expect(probe).toContain("isBillingEnabled: false");
+  test("checks the Enterprise Rust server module sentinel that ee/Rust/ou-ee embeds", () => {
+    expect(check).toContain('MODULE_SENTINEL="ONEUPTIME_EE_SERVER_MODULE_v1"');
+    expect(eeServer).toContain(
+      'pub const SERVER_MODULE_SENTINEL: &str = "ONEUPTIME_EE_SERVER_MODULE_v1";',
+    );
+    expect(check).toContain(
+      'check "the binary contains the Enterprise module ($MODULE_SENTINEL)" has_the_module',
+    );
+    expect(check).toContain(
+      'check "the binary does not contain the Enterprise module ($MODULE_SENTINEL)" lacks_the_module',
+    );
   });
 
-  test("always exits, and has a watchdog", () => {
-    expect(probe).toContain("process.exit(code)");
-    expect(probe).toContain("EE_PROBE_TIMEOUT_MS");
-    expect(check).toMatch(/PROBE_COMMAND=\(timeout /);
+  test("verifies rendered Dashboard and Admin Dashboard pages match their built bundles", () => {
+    expect(check).toContain(
+      'pages_load_their_bundle "$DASHBOARD_VIEWS" "$DASHBOARD_DIST" /dashboard',
+    );
+    expect(check).toContain(
+      'pages_load_their_bundle "$ADMIN_VIEWS" "$ADMIN_DIST" /admin',
+    );
+  });
+
+  test("runs `oneuptime --check-config` without network or database and enforces a timeout", () => {
+    expect(check).toContain(
+      'local probe=(docker run --rm --network none "$IMAGE" --check-config)',
+    );
+    expect(check).toContain('probe=(timeout "$PROBE_TIMEOUT_SECONDS"');
+    expect(check).toContain('isinstance(value, dict) and "role" in value');
+    expect(binLib).toContain("check_config");
+    expect(edition).toContain("ONEUPTIME_EDITION");
   });
 });
 
-describe("packages/App/Dockerfile.tpl keeps ee's Common and App links", () => {
-  const stages = parseStages(
-    render(read("packages/App/Dockerfile.tpl"), "production"),
-  );
-  const base = stages.find((stage) => {
-    return stage.name === "base";
+describe("rust/Dockerfile.app keeps ee's Common and App links", () => {
+  const stages = parseStages(read("rust/Dockerfile.app"));
+  const frontends = stages.find((stage) => {
+    return stage.name === "frontends";
   });
 
-  test("the base stage pins npm's install-links to false", () => {
-    expect(instructions(base.body)).toContain(
+  test("the frontends stage pins npm's install-links to false", () => {
+    expect(instructions(frontends.body)).toContain(
       "RUN npm config set install-links false --global",
     );
   });
 
-  test("the Enterprise build, where ee's dependencies are installed, is built on it", () => {
+  test("the Enterprise frontends build, where ee's dependencies are installed, is built on it", () => {
     expect(
-      ancestry(stages, "enterprise-build").map((stage) => {
+      ancestry(stages, "enterprise-frontends").map((stage) => {
         return stage.name;
       }),
-    ).toContain("base");
-  });
-
-  test("the image check fails an Enterprise image whose ee has its own Common", () => {
-    const check = read(CHECK_SCRIPT);
-
-    expect(check).toContain(
-      `check "ee's Common dependency is /usr/src/Common" links_to "$EE/node_modules/Common" "$ROOT/usr/src/Common"`,
-    );
-    expect(check).toContain("exactly one EnterpriseEdition module is loaded");
+    ).toContain("frontends");
   });
 });

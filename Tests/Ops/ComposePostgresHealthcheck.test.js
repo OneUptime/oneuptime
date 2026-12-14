@@ -265,11 +265,10 @@ describe("every other probe of a PostgreSQL this repository starts", () => {
       }),
     ).toEqual(
       expect.arrayContaining([
-        ".github/workflows/postgres-schema-drift.yaml",
+        ".github/workflows/rust.yml",
         ".oss-scanner/start-services.sh",
         "HelmChart/Public/oneuptime/templates/postgresql-statefulset.yaml",
         "Scripts/Install/UpgradePostgres.js",
-        "Scripts/Perf/stack.sh",
         "docker-compose.base.yml",
       ]),
     );
@@ -281,27 +280,5 @@ describe("every other probe of a PostgreSQL this repository starts", () => {
         return !NAMES_ITS_ROLE.test(probe.line);
       }),
     ).toEqual([]);
-  });
-
-  test("the schema drift workflow's service is checked as the role and database it creates", () => {
-    const workflow = yaml.load(
-      fs.readFileSync(
-        path.join(REPO_ROOT, ".github/workflows/postgres-schema-drift.yaml"),
-        "utf8",
-      ),
-    );
-    const services = Object.values(workflow.jobs)
-      .map((job) => {
-        return job.services && job.services.postgres;
-      })
-      .filter(Boolean);
-
-    expect(services.length).toBeGreaterThan(0);
-
-    for (const { env, options } of services) {
-      expect(options).toContain(
-        `--health-cmd "pg_isready -h 127.0.0.1 -U ${env.POSTGRES_USER} -d ${env.POSTGRES_DB}"`,
-      );
-    }
   });
 });

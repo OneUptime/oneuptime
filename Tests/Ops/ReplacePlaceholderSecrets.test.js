@@ -195,16 +195,14 @@ describe("the secrets it may set", () => {
   });
 
   test("uses the same rule as the server for what counts as shipped", () => {
-    const environmentConfig = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/EnvironmentConfig.ts"),
+    const setupConfig = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-config/src/setup.rs"),
       "utf8",
     );
 
-    expect(environmentConfig).toContain(
-      `export const ShippedSecretFallback: string = "${SHIPPED_FALLBACK}";`,
-    );
-    expect(environmentConfig).toContain(
-      `export const ShippedSecretPlaceholderMark: string = "${PLACEHOLDER_MARK}";`,
+    expect(setupConfig).toContain("pub fn is_shipped_secret_value(");
+    expect(setupConfig).toContain(
+      `value.is_empty() || value == "${SHIPPED_FALLBACK}" || value.contains("${PLACEHOLDER_MARK}")`,
     );
   });
 

@@ -209,22 +209,20 @@ describe("Valkey's older names", () => {
 });
 
 describe("the keys OneUptime reads from a file (#12881)", () => {
-  test("are those Common/Server/Utils/SecretFiles.ts lists, and the database's password", () => {
+  test("are those rust/crates/ou-config/src/lib.rs lists", () => {
     const source = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/Utils/SecretFiles.ts"),
+      path.join(REPO_ROOT, "rust/crates/ou-config/src/lib.rs"),
       "utf8",
     );
     const list = source
-      .split("export const SECRETS_READ_FROM_FILES")[1]
+      .split("pub const SECRETS_READ_FROM_FILES: &[&str] = &[")[1]
       .split("];")[0];
     const names = Array.from(list.matchAll(/"([A-Z0-9_]+)"/g), (match) => {
       return match[1];
     });
 
     expect(names.length).toBeGreaterThan(10);
-    expect(SECRETS_READ_FROM_FILES.slice().sort()).toEqual(
-      names.concat("DATABASE_PASSWORD").sort(),
-    );
+    expect(SECRETS_READ_FROM_FILES.slice().sort()).toEqual(names.sort());
   });
 
   test("a key read only from its file: neither config.env's value nor its placeholder goes across, and both settings say what to do", () => {

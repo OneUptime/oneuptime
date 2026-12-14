@@ -32,16 +32,16 @@ const {
 
 const { INSTALL_SCRIPTS } = loadInstallScriptsCatalog();
 
-const TEMPLATE = fs.readFileSync(
-  path.join(REPO_ROOT, "packages", "App", "Dockerfile.tpl"),
+const DOCKERFILE = fs.readFileSync(
+  path.join(REPO_ROOT, "rust", "Dockerfile.app"),
   "utf8",
 );
-const STAGES = parseStages(render(TEMPLATE, "production"));
-const BUILD_STAGE = STAGES.find((stage) => {
-  return stage.name === "community-build";
+const STAGES = parseStages(DOCKERFILE);
+const RUNTIME_STAGE = STAGES.find((stage) => {
+  return stage.name === "runtime";
 });
 
-// Where the App reads them (packages/App/FeatureSet/Install/Config.ts).
+// Where the App reads them (rust/crates/ou-frontend-host/src/spa.rs).
 const IMAGE_ROOT = "/usr/src";
 
 const COPY = /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/;
@@ -50,12 +50,11 @@ const COPY = /^COPY\s+((?:--\S+\s+)*)(\S+)\s+(\S+)$/;
  * Where the served folders live in the repository: the agents', the
  * Kubernetes agent's chart, and the CLI/Probe/Runner installers.
  */
-const SERVED_SOURCE =
-  /^\.\/(?:agents|HelmChart|packages\/(?:CLI|Probe|Runner)\/Install)(?:\/|$)/;
+const SERVED_SOURCE = /^\.\/(?:agents|HelmChart|Install)(?:\/|$)/;
 
-// The COPY instructions of the build stage that take a served folder or file.
+// The COPY instructions of the runtime stage that take a served folder or file.
 function agentCopies() {
-  return instructions(BUILD_STAGE.body)
+  return instructions(RUNTIME_STAGE.body)
     .map((line) => {
       const match = COPY.exec(line);
       return match
@@ -80,21 +79,15 @@ function copiedToImage(relativePath) {
 }
 
 describe("the App's Dockerfile", () => {
-  test("the build stage both editions are made from exists, and each copies /usr/src out of a build of it", () => {
-    expect(BUILD_STAGE).toBeDefined();
+  test("the runtime stage both editions are made from exists", () => {
+    expect(RUNTIME_STAGE).toBeDefined();
 
     for (const target of ["community", "enterprise"]) {
       expect(
         buildOrder(STAGES, target).map((stage) => {
           return stage.name;
         }),
-      ).toContain("community-build");
-      const image = STAGES.find((stage) => {
-        return stage.name === target;
-      });
-      expect(instructions(image.body)).toContain(
-        `COPY --from=${target}-pruned /usr/src /usr/src`,
-      );
+      ).toContain("runtime");
     }
   });
 
@@ -136,20 +129,20 @@ describe("the App's Dockerfile", () => {
   });
 
   test("the App reads them where the Dockerfile puts them", () => {
-    const config = fs.readFileSync(
+    const spa = fs.readFileSync(
       path.join(
         REPO_ROOT,
-        "packages",
-        "App",
-        "FeatureSet",
-        "Install",
-        "Config.ts",
+        "rust",
+        "crates",
+        "ou-frontend-host",
+        "src",
+        "spa.rs",
       ),
       "utf8",
     );
 
-    expect(config).toContain(
-      `export const InstallFilesRoot: string = "${IMAGE_ROOT}";`,
+    expect(spa).toContain(
+      `pub const DEFAULT_IMAGE_FILES_ROOT: &str = "${IMAGE_ROOT}";`,
     );
   });
 });

@@ -2252,83 +2252,31 @@ describe("OneUptime at the ingress", () => {
    * methods builds, as the migrate Job's wait's is (#13078), is read in
    * that method's own returns.
    */
-  test("every answer BootStatus gives /status/ready says why in a field the doctor reads", () => {
-    const file = path.join(
-      REPO_ROOT,
-      "packages/Common/Server/Utils/BootStatus.ts",
-    );
-    const source = ts.createSourceFile(
-      file,
-      fs.readFileSync(file, "utf8"),
-      ts.ScriptTarget.Latest,
-      true,
-    );
-    const methods = new Map();
+  test("every not-ready answer /status/ready gives says why in a field the doctor reads", () => {
+    const file = path.join(REPO_ROOT, "rust/crates/ou-runtime/src/lib.rs");
+    const source = fs.readFileSync(file, "utf8");
+    const start = source.indexOf("async fn status_ready(");
 
-    const findMethods = (node) => {
-      if (ts.isMethodDeclaration(node)) {
-        methods.set(node.name.getText(source), node);
-      }
+    expect(start).toBeGreaterThan(-1);
 
-      ts.forEachChild(node, findMethods);
-    };
+    const end = source.indexOf("\nasync fn ", start + 1);
+    const body = end === -1 ? source.slice(start) : source.slice(start, end);
+    const notReadyBlocks = body
+      .split("StatusCode::SERVICE_UNAVAILABLE")
+      .slice(1);
 
-    findMethods(source);
-    expect(methods.has("getNotReadyAnswer")).toBe(true);
+    // GateState::Starting, GateState::ShuttingDown, and ready_check Err(reason).
+    expect(notReadyBlocks.length).toBeGreaterThanOrEqual(3);
 
-    // BootStatus.name(...) or this.name(...): the method of that name.
-    const builderOf = (expression) => {
-      if (
-        ts.isCallExpression(expression) &&
-        ts.isPropertyAccessExpression(expression.expression) &&
-        ["BootStatus", "this"].includes(
-          expression.expression.expression.getText(source),
-        )
-      ) {
-        return methods.get(expression.expression.name.getText(source)) || null;
-      }
-
-      return null;
-    };
-
-    const answers = [];
-    const read = new Set();
-
-    const readAnswersOf = (method) => {
-      read.add(method);
-
-      const findReturns = (node) => {
-        if (ts.isReturnStatement(node) && node.expression) {
-          const builder = builderOf(node.expression);
-
-          if (builder && !read.has(builder)) {
-            readAnswersOf(builder);
-          } else if (!builder) {
-            answers.push(node.expression);
-          }
-        }
-
-        ts.forEachChild(node, findReturns);
-      };
-
-      findReturns(method.body);
-    };
-
-    readAnswersOf(methods.get("getNotReadyAnswer"));
-    expect(answers.length).toBeGreaterThanOrEqual(4);
-
-    for (const answer of answers) {
-      const fields = ts.isObjectLiteralExpression(answer)
-        ? answer.properties.map((property) => {
-            return property.name ? property.name.getText(source) : "";
-          })
-        : [];
+    for (const block of notReadyBlocks) {
+      const snippet = block.slice(0, 220);
 
       expect({
-        answer: answer.getText(source).slice(0, 60),
-        readable: fields.includes("error") || fields.includes("message"),
+        snippet: snippet.slice(0, 60),
+        readable:
+          snippet.includes('"error":') || snippet.includes('"message":'),
       }).toEqual({
-        answer: answer.getText(source).slice(0, 60),
+        snippet: snippet.slice(0, 60),
         readable: true,
       });
     }

@@ -1326,16 +1326,14 @@ describe("what it says once OneUptime is up", () => {
     },
   );
 
-  test("the line it says to find is the one the app writes", () => {
+  test("the Rust setup migration still explains how to create the first admin account", () => {
     const logged = fs.readFileSync(
-      path.join(
-        __dirname,
-        "../../packages/Common/Server/Utils/FirstAdmin/FirstAdminFromConfiguration.ts",
-      ),
+      path.join(__dirname, "../../rust/crates/ou-setup/src/first_admin.rs"),
       "utf8",
     );
 
-    expect(logged).toContain("`Create the admin account at ${");
+    expect(logged).toContain("This OneUptime server has no accounts yet");
+    expect(logged).toContain("ONEUPTIME_FIRST_ADMIN_EMAIL");
   });
 
   test("an https install is opened over https", () => {

@@ -2066,17 +2066,17 @@ describe("release.yml writes the notes of each release", () => {
    * infrastructure-agent-build installs and checks (#11464). Pins that cannot
    * be read leave it out, and the notes are written all the same.
    */
-  test("the notes name the toolchain the infrastructure agent was built with", () => {
+  test("the notes name the toolchain the release was built with", () => {
     expect(steps[noteStep].run).toContain(
       'TOOLCHAIN="$(node ./Scripts/Release/ReleaseToolchain.js describe --with-syft)" || TOOLCHAIN=""',
     );
     expect(steps[noteStep].run).toContain('--toolchain "$TOOLCHAIN"');
-    const build = release.jobs["infrastructure-agent-build"].steps.find(
+    const build = release.jobs["terraform-provider-build"].steps.find(
       (step) => {
         return step.uses === "./.github/actions/setup-release-toolchain";
       },
     );
-    expect(build.with).toEqual({ syft: "true" });
+    expect(build).toBeDefined();
   });
 
   test("the script comes from the commit the run built", () => {

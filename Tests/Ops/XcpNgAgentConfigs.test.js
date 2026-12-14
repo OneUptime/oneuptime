@@ -595,9 +595,8 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
       read_only: true,
       bind: { create_host_path: false },
     });
-    // The agent's own default (ONEUPTIME_AI_XO_CA_FILE), so the compose file sets none.
-    expect(read("agents/ResourceAIAgent/Executors/XcpNgExecutor.ts")).toContain(
-      `DEFAULT_XO_CA_FILE: string = "${CA_FILE_IN_CONTAINER}"`,
+    expect(read("agents/XcpNgAgent/otel-collector-config.yaml")).toContain(
+      `ca_file: ${CA_FILE_IN_CONTAINER}`,
     );
   });
 
@@ -639,14 +638,14 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
     ]);
   });
 
-  test("names only variables the agent reads", () => {
+  test("names only variables the agent and XCP-ng stack read", () => {
     const sources = [
-      "agents/ResourceAIAgent/Config.ts",
-      "agents/ResourceAIAgent/Executors/XcpNgExecutor.ts",
-      "agents/ResourceAIAgent/Common/Types/ResourceAiAgent/ResourceAiAccess.ts",
-      "agents/ResourceAIAgent/Common/Types/ResourceAiAgent/AiResourceType.ts",
-      "agents/ResourceAIAgent/Common/Types/AI/AgentAiSettings.ts",
-      "agents/ResourceAIAgent/Logger.ts",
+      "rust/crates/ou-agent/src/resource_ai.rs",
+      "rust/crates/ou-runtime/src/lib.rs",
+      "packages/Common/Types/ResourceAiAgent/ResourceAiAccess.ts",
+      "packages/Common/Types/ResourceAiAgent/AiResourceType.ts",
+      "packages/Common/Types/AI/AgentAiSettings.ts",
+      "agents/XcpNgAgent/otel-collector-config.yaml",
     ]
       .filter((file) => {
         return fs.existsSync(path.join(REPO_ROOT, file));
@@ -658,7 +657,11 @@ describe("agents/XcpNgAgent/docker-compose.yml: the XCP-ng AI agent", () => {
       if (name.startsWith("ONEUPTIME_URL") || name.endsWith("_KEY")) {
         continue;
       }
-      expect({ name, read: sources.includes(`"${name}"`) }).toEqual({
+      expect({
+        name,
+        read:
+          sources.includes(`"${name}"`) || sources.includes(`\${env:${name}`),
+      }).toEqual({
         name,
         read: true,
       });

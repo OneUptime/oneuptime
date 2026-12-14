@@ -259,7 +259,7 @@ describe("the bundled global Runner in Docker Compose", () => {
         },
         build: {
           context: ".",
-          dockerfile: "./packages/Runner/Dockerfile",
+          dockerfile: "./rust/Dockerfile.runner",
         },
       }),
     );

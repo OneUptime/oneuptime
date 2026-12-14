@@ -391,16 +391,16 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
    */
   test("the app's health check waits as long as an upgrade's migrations may take, and still turns healthy within 15 s of being ready", () => {
     const quickstart = readCompose("compose.quickstart.yml");
-    const lockRetryDefault = readText(
-      "packages/Common/Server/EnvironmentConfig.ts",
-    ).match(/"DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS",\s*([\d\s*]+),/);
+    const registry = JSON.parse(
+      readText("Scripts/Install/SettingRegistry.json"),
+    );
+    const lockRetrySetting = registry.settings.find((setting) => {
+      return setting.name === "DATABASE_MIGRATION_LOCK_RETRY_TIMEOUT_MS";
+    });
 
-    expect(lockRetryDefault).not.toBeNull();
+    expect(lockRetrySetting).toBeDefined();
 
-    const lockRetrySeconds =
-      lockRetryDefault[1].split("*").reduce((product, factor) => {
-        return product * Number(factor.trim());
-      }, 1) / 1000;
+    const lockRetrySeconds = Number(lockRetrySetting.default) / 1000;
 
     for (const [label, check] of [
       ["docker-compose.base.yml", base.services.app.healthcheck],

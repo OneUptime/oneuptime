@@ -63,14 +63,10 @@ const MUST_STAY_IGNORED = {
     "FeatureSet/BrowserRecorder/Tests/Fixture.test.ts",
     "FeatureSet/MobileRecorder/Tests/Fixture.test.ts",
   ],
-  "packages/Home/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   "packages/BrowserRunner/jest.config.json": [
     "build/dist/Tests/Fixture.test.ts",
   ],
-  "packages/Probe/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
-  "packages/Runner/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   "packages/TestServer/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
-  "packages/CLI/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   "packages/SDK/jest.config.json": ["build/dist/Tests/Fixture.test.ts"],
   // esbuild writes the recorder bundle to public/.
   "packages/App/FeatureSet/BrowserRecorder/jest.config.json": [
@@ -356,7 +352,7 @@ describe("jest configs", () => {
         .map((project) => {
           return project.name;
         }),
-    ).toEqual(["ee/jest.config.js (server)", "ee/jest.config.js (ui)"]);
+    ).toEqual(["ee/jest.config.js (ui)"]);
   });
 
   test("ignore the same files wherever the checkout lives", () => {

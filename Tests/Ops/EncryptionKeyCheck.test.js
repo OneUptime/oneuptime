@@ -351,29 +351,25 @@ describe("it reads what pg_restore writes", () => {
     expect(SAMPLE_TABLES).not.toContain(PENDING_REHASH_TABLE);
   });
 
-  // Common/Server/Utils/EncryptionSecretRotation names them so (#12875).
+  // Rust's rehash_on_use & ou-ops encryption_secret name them so (#12875).
   test("the rotation's key check and list are where a rotation writes them", () => {
     expect(
       fs.readFileSync(
-        path.join(
-          REPO_ROOT,
-          "packages/Common/Server/Utils/EncryptionSecretRotation/RotationTables.ts",
-        ),
+        path.join(REPO_ROOT, "rust/crates/ou-db-pg/src/rehash_on_use.rs"),
         "utf8",
       ),
     ).toContain(
-      `export const PENDING_REHASH_TABLE: string = "${PENDING_REHASH_TABLE}";`,
+      `pub const PENDING_REHASH_TABLE: &str = "${PENDING_REHASH_TABLE}";`,
     );
-    expect(
-      fs.readFileSync(
-        path.join(
-          REPO_ROOT,
-          "packages/Common/Server/Utils/EncryptionSecretRotation/EncryptionSecretRotation.ts",
-        ),
-        "utf8",
-      ),
-    ).toContain(
-      `UPDATE "${KEY_CHECK_TABLE}" SET "${ROTATION_KEY_CHECK_COLUMN}" = $2 WHERE "_id" = $1`,
+    const rotation = fs.readFileSync(
+      path.join(REPO_ROOT, "rust/crates/ou-ops/src/encryption_secret.rs"),
+      "utf8",
+    );
+    expect(rotation).toContain(
+      `INSERT INTO "${KEY_CHECK_TABLE}" ("_id", "keyCheck", "${ROTATION_KEY_CHECK_COLUMN}", "version")`,
+    );
+    expect(rotation).toContain(
+      `ON CONFLICT ("_id") DO UPDATE SET "${ROTATION_KEY_CHECK_COLUMN}" = EXCLUDED."${ROTATION_KEY_CHECK_COLUMN}"`,
     );
   });
 });

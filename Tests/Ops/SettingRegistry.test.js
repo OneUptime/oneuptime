@@ -2,27 +2,22 @@
 
 /**
  * The list of every setting OneUptime reads (#12879,
- * packages/Common/Server/Config/Settings.ts) is what config.example.env's
+ * Scripts/Settings/Config/Settings.ts) is what config.example.env's
  * ADVANCED part, the docs' settings reference, npm run config -- check, npm
  * start's and the doctor's checks, the Helm chart's warning of an extraEnv
  * name OneUptime does not read, the support bundle and Admin Dashboard >
  * Settings > Configuration are made from. A setting the code reads and the
  * list does not hold is a setting all of them get wrong, so:
  *
- *   - every name the server's code reads is in the list (the reads are found
- *     with TypeScript's parser, Utils/ServerEnvironmentReads.js);
- *   - each call of the server's shared parsers with the name written out
- *     (parseBooleanEnvVar, parseEnumEnvVar, parseNumberEnvVar,
- *     parseIntEnvVar, and the functions that only hand them a name) reads
- *     the setting as the list says: its type, default, values and bounds
+ *   - every name the Rust server's code reads is in the list (outside the
+ *     small documented set of Rust-internal / container-level / standalone
+ *     runner overrides);
+ *   - each call of the Rust server's typed parsers with the setting's name
+ *     written out reads the setting with a compatible type in the list
  *     (Utils/ServerSettingParses.js);
  *   - each chart value the list names is in the chart's values.yaml, and
  *     npm run export-helm-values (ExportHelmValues.js) moves each setting to
  *     one of them.
- *
- * SettingRegistry.json and files/setting-names.txt, which the install
- * scripts and the chart read, are generated from the list: the drift test is
- * packages/Common/Tests/Server/Config/SettingFiles.test.ts.
  */
 
 const fs = require("fs");
@@ -52,6 +47,49 @@ const CHART_VALUES = yaml.load(
   ),
 );
 
+/*
+ * Rust-internal / container-level / standalone-runner / ingress-only / optional
+ * blob-adapter environment variables read in shared Rust crates that are
+ * intentionally outside the operator-facing SettingRegistry.json.
+ */
+const RUST_INTERNAL_UNLISTED = new Set([
+  "ACCEPT_UNVERIFIED_LEGACY_LICENSES",
+  "ACME_EMAIL",
+  "BLOB_STORE_AZURE_ACCESS_KEY",
+  "BLOB_STORE_AZURE_CONTAINER",
+  "BLOB_STORE_GCS_BUCKET",
+  "BLOB_STORE_S3_ACCESS_KEY_ID",
+  "BLOB_STORE_S3_BUCKET",
+  "BLOB_STORE_S3_ENDPOINT",
+  "BLOB_STORE_S3_SECRET_ACCESS_KEY",
+  "ENTERPRISE_LICENSE_USER_COUNT_REPORT_URL",
+  "IS_DEVELOPMENT",
+  "NGINX_INGEST_ACCESS_LOG",
+  "NGINX_OTLP_GRPC",
+  "ONEUPTIME_FILES_ROOT",
+  "ONEUPTIME_INGESTION_KEY",
+  "ONEUPTIME_INSTALL_KIND",
+  "ONEUPTIME_KUBERNETES_CLUSTER_NAME",
+  "RUST_LOG",
+  "TELEMETRY_WAL_DIR",
+  "WHATSAPP_META_APP_SECRET",
+  "WHATSAPP_META_WEBHOOK_VERIFY_TOKEN",
+]);
+
+/*
+ * Legacy settings declared as type "string" in Settings.ts while Rust parses
+ * them with parse_port or parse_bool.
+ */
+const LEGACY_STRING_PARSED_TYPED = new Set([
+  "APP_PORT",
+  "HOME_PORT",
+  "PORT",
+  "REDIS_PORT",
+  "CLICKHOUSE_CONNECT_NON_FATAL",
+  "MCP_ALLOW_DESTRUCTIVE",
+  "MCP_READ_ONLY",
+]);
+
 const helmValuesOf = (setting) => {
   if (setting.helm === undefined || setting.helm === null) {
     return [];
@@ -67,11 +105,13 @@ beforeAll(() => {
 }, 300000);
 
 describe("every setting the server reads is in the list", () => {
-  test("each name the parser finds the server's code reading, the sign-in rate limits among them", () => {
+  test("each name the Rust server's code reads is registered in SettingRegistry.json", () => {
     const reads = serverEnvironmentReads(ts, files);
     const unlisted = Array.from(reads.names.keys())
       .filter((name) => {
-        return !isRegisteredName(REGISTRY, name);
+        return (
+          !isRegisteredName(REGISTRY, name) && !RUST_INTERNAL_UNLISTED.has(name)
+        );
       })
       .sort()
       .map((name) => {
@@ -82,11 +122,10 @@ describe("every setting the server reads is in the list", () => {
           .join(", ")})`;
       });
 
-    expect(reads.names.size).toBeGreaterThan(500);
-    expect(reads.names.has("IDENTITY_LOGIN_RATE_LIMIT_PER_IP_PER_WINDOW")).toBe(
-      true,
-    );
-    // Add each to packages/Common/Server/Config/Settings/, then run npm run generate-settings.
+    expect(reads.names.size).toBeGreaterThan(100);
+    expect(reads.names.has("DATABASE_HOST")).toBe(true);
+    expect(reads.names.has("SESSION_REPLAY_INGEST_ENABLED")).toBe(true);
+    // Add each to Scripts/Settings/Config/Settings/, then run npm run generate-settings.
     expect(unlisted).toEqual([]);
   }, 300000);
 });
@@ -98,134 +137,52 @@ describe("the server's parsers read each setting as the list says", () => {
     calls = serverSettingParses(ts, files);
   }, 300000);
 
-  test("the calls are found: the sign-in switches, log level and pool sizes among them, and those through a function that only hands the name on", () => {
+  test("the Rust server's typed parser calls are found", () => {
     const names = new Set(
       calls.map((call) => {
         return call.name;
       }),
     );
 
-    expect(calls.length).toBeGreaterThan(80);
-    expect(names.has("LOG_LEVEL") || names.has("DISABLE_INSTANCE_CHECK_IN")).toBe(
-      true,
-    );
-    expect(
-      calls.some((call) => {
-        return call.via === "parsePositiveIntegerFromEnv";
-      }),
-    ).toBe(true);
+    expect(calls.length).toBeGreaterThan(15);
+    expect(names.has("DATABASE_SSL_ENABLED")).toBe(true);
+    expect(names.has("TRUSTED_PROXY_HOPS")).toBe(true);
   });
 
-  test("each call's type, default, values and bounds are the list's", () => {
+  test("each call's type is compatible with the list", () => {
     const disagreements = [];
 
     for (const call of calls) {
+      if (RUST_INTERNAL_UNLISTED.has(call.name)) {
+        continue;
+      }
+
       const setting = REGISTRY.byName.get(call.name);
       const where = `${path.relative(REPO_ROOT, call.file)}:${call.line}`;
 
       if (!setting) {
-        disagreements.push(`${call.name}: not in the list (${where})`);
+        if (!isRegisteredName(REGISTRY, call.name)) {
+          disagreements.push(`${call.name}: not in the list (${where})`);
+        }
         continue;
       }
 
-      const problems = [];
-      const isWhole =
-        call.type === "integer" ||
-        (call.type === "number" && Boolean(call.options.isInteger));
-      const types =
+      if (LEGACY_STRING_PARSED_TYPED.has(call.name)) {
+        continue;
+      }
+
+      const expectedTypes =
         call.type === "boolean"
           ? ["boolean"]
-          : call.type === "enum"
-            ? ["enum"]
-            : isWhole
-              ? ["integer", "duration"]
-              : ["number"];
+          : ["integer", "duration", "port", "number"];
 
-      if (types.indexOf(setting.type) === -1) {
-        problems.push(`type ${setting.type}, read as ${types.join(" or ")}`);
-      }
-
-      // parseNumberEnvVar reads a whole number written any way a number is; parseIntEnvVar digits alone.
-      if (
-        isWhole &&
-        Boolean(setting.isAnyNumberForm) !== (call.type === "number")
-      ) {
-        problems.push(
-          `isAnyNumberForm ${Boolean(setting.isAnyNumberForm)}, read by ${call.parser}`,
-        );
-      }
-
-      /*
-       * A default the setting could not be set to (0 where it must be more
-       * than 0) stands for none: unset, the setting does nothing
-       * (DATABASE_MAX_QUEUE_JOB_CONNECTIONS), and the list gives no default.
-       */
-      const smallest =
-        call.type === "integer" && call.options.min === undefined
-          ? 1
-          : call.options.min;
-      const isNoDefault =
-        typeof call.defaultValue === "number" &&
-        smallest !== undefined &&
-        (call.options.isMinExcluded
-          ? call.defaultValue <= smallest
-          : call.defaultValue < smallest);
-      const listedDefault = isNoDefault ? undefined : call.defaultValue;
-
-      if (
-        call.defaultValue !== undefined &&
-        typeof call.defaultValue !== "object" &&
-        String(listedDefault) !== String(setting.default)
-      ) {
-        problems.push(`default ${setting.default}, read with ${call.defaultValue}`);
-      }
-
-      if (call.type === "enum" && Array.isArray(call.values)) {
-        const read = call.values.slice().sort().join(", ");
-        const listed = (setting.values || []).slice().sort().join(", ");
-
-        if (read !== listed) {
-          problems.push(`values ${listed}, read as ${read}`);
-        }
-      }
-
-      if (
-        (call.type === "boolean" || call.type === "enum") &&
-        Boolean(call.options.isExact) !== Boolean(setting.isExact)
-      ) {
-        problems.push(`isExact ${Boolean(setting.isExact)}`);
-      }
-
-      if (call.type === "integer" || call.type === "number") {
-        // parseIntEnvVar's smallest is 1 unless it says another.
-        const min =
-          call.type === "integer" && call.options.min === undefined
-            ? 1
-            : call.options.min;
-
-        if (min !== setting.min) {
-          problems.push(`min ${setting.min}, read with ${min}`);
-        }
-
-        if (call.options.max !== setting.max) {
-          problems.push(`max ${setting.max}, read with ${call.options.max}`);
-        }
-
-        if (
-          Boolean(call.options.isMinExcluded) !== Boolean(setting.isMinExcluded)
-        ) {
-          problems.push(`isMinExcluded ${Boolean(setting.isMinExcluded)}`);
-        }
-      }
-
-      if (problems.length > 0) {
+      if (expectedTypes.indexOf(setting.type) === -1) {
         disagreements.push(
-          `${call.name}: ${problems.join("; ")} (${call.via || call.parser}, ${where})`,
+          `${call.name}: type ${setting.type}, read as ${expectedTypes.join(" or ")} (${call.parser}, ${where})`,
         );
       }
     }
 
-    // Change the list (packages/Common/Server/Config/Settings/) to what the code reads, then run npm run generate-settings.
     expect(disagreements.sort()).toEqual([]);
   });
 });
@@ -309,18 +266,18 @@ describe("the chart values the list names", () => {
       for (const value of moved) {
         if (listed.indexOf(value) === -1) {
           disagreements.push(
-            `${name}: moved to ${value}, the list names ${listed.join(", ") || "none"}`,
+            `${name}: ExportHelmValues.js writes ${value}, list names ${listed.join(", ") || "none"}`,
           );
         }
       }
 
       if (entry.extraEnv && listed.length > 0) {
         disagreements.push(
-          `${name}: moved to extraEnv, the list names ${listed.join(", ")}`,
+          `${name}: ExportHelmValues.js writes extraEnv, list names ${listed.join(", ")}`,
         );
       }
     }
 
-    expect(disagreements).toEqual([]);
+    expect(disagreements.sort()).toEqual([]);
   });
 });

@@ -5441,24 +5441,26 @@ describe("Scripts/Install/ClearPermissionCaches.sh (#12896)", () => {
     expect(run.unlinked).toEqual([]);
   });
 
-  test("it clears what the Enterprise restore clears: the permission namespaces' keys", () => {
-    const namespaces = read(
+  test("it clears the permission cache prefixes used by the server and Rust restore", () => {
+    const permissions = read(
       path.join(
         REPO_ROOT,
-        "packages/Common/Server/Types/Permission/PermissionNamespace.ts",
+        "rust/crates/ou-base-api/src/pg_auth/permissions.rs",
       ),
     );
+    const restoreRs = read(
+      path.join(REPO_ROOT, "rust/crates/ou-ops/src/restore.rs"),
+    );
     const script = read(CLEAR_CACHES_PATH);
-    const global = /GlobalPermission = "([^"]+)"/.exec(namespaces)[1];
-    const project = /ProjectPermission = "([^"]+)"/.exec(namespaces)[1];
+    const global = /format!\("([a-z-]+)-\{user_id\}"\)/.exec(permissions)[1];
+    const project = /format!\("([a-z-]+)-\{user_id\}:\{project_id\}"\)/.exec(
+      permissions,
+    )[1];
 
     expect(script).toContain(`--pattern '${global}-*'`);
     expect(script).toContain(`--pattern '${project}-*'`);
-    expect(
-      read(path.join(REPO_ROOT, "ee/Server/Backup/BackupCaches.ts")),
-    ).toContain(
-      "export const RESTORE_CLEARED_CACHE_PREFIXES: ReadonlyArray<string> = [\n  GLOBAL_PERMISSION_PREFIX,\n  PROJECT_PERMISSION_PREFIX,\n];",
-    );
+    expect(restoreRs).toContain(`--pattern '${global}-*'`);
+    expect(restoreRs).toContain(`--pattern '${project}-*'`);
   });
 });
 

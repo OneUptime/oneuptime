@@ -19,10 +19,9 @@ const { spawnSync } = require("child_process");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = "Scripts/MCP/BuildCodingAgentPlugin.js";
-const PACKAGE_DIRECTORY = "packages/App/FeatureSet/MCP/CodingAgentPlugin";
-const CHATGPT_DIRECTORY = "packages/App/FeatureSet/MCP/ChatGPTPlugin";
-const BRAND_ICON =
-  "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg";
+const PACKAGE_DIRECTORY = "Scripts/MCP/CodingAgentPlugin";
+const CHATGPT_DIRECTORY = "Scripts/MCP/ChatGPTPlugin";
+const BRAND_ICON = "packages/Common/Static/Brand/favicons/oneuptime-up-v1.svg";
 
 // The files of the other clients, which Antigravity's validator warns it skips.
 const OTHER_CLIENTS_FILES = [".mcp.json", "mcp.json", "plugin.json"];

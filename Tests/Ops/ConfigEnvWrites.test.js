@@ -584,7 +584,9 @@ describe("a disk that fills up as a script writes config.env (#13029)", () => {
       "config.env could not be changed, so it is as it was and ENCRYPTION_SECRET was not rotated: the disk it is on is full (ENOSPC). Free up space on that disk, then run npm run rotate-encryption-secret -- --apply again.",
     ]);
     // Only the dry run ran: nothing restarted on a key config.env does not hold.
-    expect(composed).toEqual(["run --rm app node RotateEncryptionSecret.js"]);
+    expect(composed).toEqual([
+      "run --rm app rotate-encryption-secret --database-only",
+    ]);
   });
 });
 

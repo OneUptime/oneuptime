@@ -28,11 +28,11 @@ const {
   renderCompose,
 } = require("./Utils/ComposePorts");
 
-// The call that applies the schema migrations, unless they are off.
-const CONNECTS_TO_POSTGRES = "PostgresAppInstance.connect(";
+// The setting check that runs database migrations on boot in a Rust binary.
+const RUNS_BOOT_MIGRATIONS = "run_database_migrations_on_boot";
 
-// The package each Compose service that connects to Postgres runs.
-const SERVICES_THAT_CONNECT = { App: "app" };
+// The Rust binary each Compose service that applies Postgres migrations runs.
+const SERVICES_THAT_CONNECT = { oneuptime: "app" };
 
 // The one service that applies the migrations.
 const MIGRATING_SERVICE = "app";
@@ -51,21 +51,30 @@ const STACKS = [
   },
 ];
 
-describe("the services that connect to Postgres", () => {
-  test("are the App's: every package whose entry connects is listed", () => {
-    const connecting = fs
-      .readdirSync(path.join(REPO_ROOT, "packages"))
+describe("the services that apply Postgres migrations on boot", () => {
+  test("are the App's: every Rust binary that runs boot migrations is listed", () => {
+    const binsRoot = path.join(REPO_ROOT, "rust", "bins");
+    const migrating = fs
+      .readdirSync(binsRoot)
       .filter((name) => {
-        const entry = path.join(REPO_ROOT, "packages", name, "Index.ts");
+        const srcDir = path.join(binsRoot, name, "src");
 
-        return (
-          fs.existsSync(entry) &&
-          fs.readFileSync(entry, "utf8").includes(CONNECTS_TO_POSTGRES)
-        );
+        if (!fs.existsSync(srcDir)) {
+          return false;
+        }
+
+        return fs.readdirSync(srcDir).some((file) => {
+          return (
+            file.endsWith(".rs") &&
+            fs
+              .readFileSync(path.join(srcDir, file), "utf8")
+              .includes(RUNS_BOOT_MIGRATIONS)
+          );
+        });
       })
       .sort();
 
-    expect(connecting).toEqual(Object.keys(SERVICES_THAT_CONNECT).sort());
+    expect(migrating).toEqual(Object.keys(SERVICES_THAT_CONNECT).sort());
   });
 });
 

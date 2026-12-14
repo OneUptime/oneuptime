@@ -140,20 +140,12 @@ describe("the settings npm run doctor names for a probe's taken port", () => {
   );
 
   test("each is a setting the probe reads", () => {
-    const config = readSource("packages/Probe/Config.ts");
+    const config = readSource("rust/crates/ou-probe/src/config.rs");
 
     for (const setting of RECEIVER_SETTINGS) {
-      /*
-       * From process.env, or through one of the shared parsers, as the
-       * switches are (parseBooleanEnvVar, #12876).
-       */
       expect({
         setting,
-        read:
-          config.includes(`process.env["PROBE_${setting}"]`) ||
-          new RegExp(
-            `parse(?:Boolean|Number|Int|Enum)EnvVar\\(\\s*"PROBE_${setting}"`,
-          ).test(config),
+        read: config.includes(`"PROBE_${setting}"`),
       }).toEqual({ setting, read: true });
     }
   });
@@ -179,37 +171,32 @@ describe("the settings npm run doctor names for a probe's taken port", () => {
 });
 
 describe("the log lines npm run doctor reads are the probe's own", () => {
-  const SOURCES = {
-    "syslog receiver": "packages/Probe/Services/SyslogReceiver.ts",
-    "flow collector": "packages/Probe/Services/NetFlowReceiver.ts",
-    "SNMP trap receiver": "packages/Probe/Services/SnmpTrapReceiver.ts",
+  const RUST_MESSAGES = {
+    "syslog receiver": "syslog receiver could not bind UDP/TCP port",
+    "flow collector": "NetFlow collector could not bind UDP port",
+    "SNMP trap receiver": "SNMP trap receiver could not bind UDP port",
   };
 
   test.each(PROBE_RECEIVERS.map((receiver) => [receiver.name, receiver]))(
     "the %s's, with the ports it opens by default",
     (name, receiver) => {
-      const source = readSource(SOURCES[name]);
-      const said = source.match(
-        /`([A-Z][A-Za-z ]+ could not (?:bind UDP|listen on TCP) port \$\{[^}]+\} \(\$\{errorCode\}\))/g,
+      const source = readSource("rust/crates/ou-probe/src/daemon.rs");
+      const message = RUST_MESSAGES[name];
+
+      expect(source).toContain(`"${message}"`);
+
+      const rustLine = `2026-12-04T10:00:00Z WARN bind_addr=0.0.0.0:${receiver.ports[0].defaultPort} error=Address already in use (os error 98) ${message}`;
+      const hint = probeReceiverPortHint("probe-1", [rustLine]);
+
+      expect(hint).toContain(
+        `Another program on this server holds port ${receiver.ports[0].defaultPort}`,
       );
-
-      expect(said).not.toBeNull();
-
-      for (const line of said) {
-        const written = line
-          .slice(1)
-          .replace(/\$\{errorCode\}/, "EADDRINUSE")
-          .replace(/\$\{[^}]+\}/, String(receiver.ports[0].defaultPort));
-
-        expect({ line, read: receiver.logLine.test(written) }).toEqual({
-          line,
-          read: true,
-        });
-      }
+      expect(hint).toContain(`GLOBAL_PROBE_1_${receiver.enabledSetting}=false`);
     },
   );
 
   test("the default ports are the probe's", () => {
+    const probeConfig = readSource("rust/crates/ou-probe/src/config.rs");
     const defaults = {
       SYSLOG_RECEIVER_PORT: readSource(
         "packages/Common/Types/Syslog/SyslogReceiverDefaults.ts",
@@ -223,8 +210,8 @@ describe("the log lines npm run doctor reads are the probe's own", () => {
       SFLOW_RECEIVER_PORT: readSource(
         "packages/Common/Types/NetFlow/NetworkFlowCollectorPorts.ts",
       ).match(/DEFAULT_SFLOW_COLLECTOR_PORT: number = (\d+);/)[1],
-      SNMP_TRAP_RECEIVER_PORT: readSource("packages/Probe/Config.ts").match(
-        /process\.env\["PROBE_SNMP_TRAP_RECEIVER_PORT"\],\s*defaultValue: (\d+),/,
+      SNMP_TRAP_RECEIVER_PORT: probeConfig.match(
+        /env\.parse_port\("PROBE_SNMP_TRAP_RECEIVER_PORT",\s*(\d+),/,
       )[1],
     };
 
@@ -346,11 +333,11 @@ describeWithCompose("what docker compose hands the probes", () => {
     expect(probe.environment.PROBE_SYSLOG_RECEIVER_ENABLED).toBe("false");
     expect(probe.environment.PROBE_NETFLOW_RECEIVER_PORT).toBe("9995");
     /*
-     * The probe reads the switch through the shared parser (#12876): false,
+     * The Rust probe reads the switch through EnvSource::parse_bool: false,
      * in any case, turns the receiver off; unset or empty keeps it on.
      */
-    expect(readSource("packages/Probe/Config.ts")).toMatch(
-      /PROBE_SYSLOG_RECEIVER_ENABLED: boolean = parseBooleanEnvVar\(\s*"PROBE_SYSLOG_RECEIVER_ENABLED",\s*true,\s*\)/,
+    expect(readSource("rust/crates/ou-probe/src/config.rs")).toMatch(
+      /env\.parse_bool\("PROBE_SYSLOG_RECEIVER_ENABLED",\s*true,/,
     );
   });
 

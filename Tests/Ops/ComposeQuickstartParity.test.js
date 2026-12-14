@@ -76,7 +76,7 @@ const QUICKSTART_PROFILE = "compose.quickstart.seccomp.json";
 const PROBE_PROFILE_PATH = path.join(
   REPO_ROOT,
   "packages",
-  "Probe",
+  "BrowserRunner",
   "seccomp_profile.json",
 );
 
@@ -1189,7 +1189,7 @@ describeWithCompose("the quickstart against the full install", () => {
     ]);
     expect(theirs.security_opt).toEqual([
       "no-new-privileges:true",
-      "seccomp=./packages/Probe/seccomp_profile.json",
+      "seccomp=./packages/BrowserRunner/seccomp_profile.json",
     ]);
     expect(ours.privileged).toBeUndefined();
     expect(ours.user).toBe(theirs.user);

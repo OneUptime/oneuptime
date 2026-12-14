@@ -23,8 +23,8 @@ const { spawnSync } = require("child_process");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = "Scripts/MCP/BuildChatGPTPlugin.sh";
-const PACKAGE_DIRECTORY = "packages/App/FeatureSet/MCP/ChatGPTPlugin";
-const SKILLS_DIRECTORY = "packages/App/FeatureSet/MCP/CodingAgentPlugin/skills";
+const PACKAGE_DIRECTORY = "Scripts/MCP/ChatGPTPlugin";
+const SKILLS_DIRECTORY = "Scripts/MCP/CodingAgentPlugin/skills";
 
 function hasCommand(command) {
   return spawnSync("sh", ["-c", `command -v ${command}`]).status === 0;

@@ -740,8 +740,8 @@ describe("installing with Docker Compose", () => {
         INSTALLER,
       );
       // The website serves the script the command fetches, which asks for HOST.
-      expect(read("packages/Home/Routes.ts")).toContain(
-        'app.get("/install.sh", (_req: ExpressRequest, res: ExpressResponse) => {',
+      expect(read("rust/crates/ou-home/src/server.rs")).toContain(
+        '.get("/install.sh", get(handle_install_sh))',
       );
       expect(read("packages/Home/Scripts/Install.sh")).toContain(
         "Which address will people use to open OneUptime?",
@@ -794,13 +794,11 @@ describe("installing with Docker Compose", () => {
    * the link that holds it once OneUptime is up (Tests/Scripts/status-check.sh).
    */
   test("only the sign-up link npm start prints creates the first account, the instance's admin", () => {
-    const userService = read("packages/Common/Server/Services/UserService.ts");
+    const authRouter = read("rust/crates/ou-auth/src/router.rs");
     const statusCheck = read("Tests/Scripts/status-check.sh");
 
-    expect(userService).toContain(
-      "FirstAdminSetupToken.assertMatches(data.setupToken);",
-    );
-    expect(userService).toContain("data.user.isMasterAdmin = isFirstAccount;");
+    expect(authRouter).toContain("first_admin::setup_token_matches(");
+    expect(authRouter).toContain("is_creating_first_admin");
     expect(statusCheck).toContain("/accounts/register?setup=$(url_encode");
     expect(statusCheck.indexOf("/accounts/register?setup=")).toBeGreaterThan(
       statusCheck.indexOf("OneUptime is up!"),
@@ -1388,9 +1386,7 @@ describe("Persian keeps English punctuation in place", () => {
  * beside the docs page in its own language.
  */
 describe("the MCP server", () => {
-  const registryEntry = JSON.parse(
-    read("packages/App/FeatureSet/MCP/server.json"),
-  );
+  const registryEntry = JSON.parse(read("Scripts/MCP/server.json"));
   const address = registryEntry.remotes[0].url;
 
   test.each(byLanguage)(

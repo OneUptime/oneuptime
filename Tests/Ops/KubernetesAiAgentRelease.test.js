@@ -795,7 +795,7 @@ describe("the release-order checks' own machinery", () => {
 
     // Against the real compose file, a warm-up of the App before the
     // Terraform E2E bring-up's `npm run dev` is held to the same rule.
-    const app = "./packages/App/Dockerfile";
+    const app = "./rust/Dockerfile.app";
     const bringUp = {
       uses: "nick-fields/retry@v3",
       with: {
@@ -815,9 +815,6 @@ describe("the release-order checks' own machinery", () => {
     ).toEqual([]);
     expect(warmUpProblems({ steps: [bringUp] })).toEqual([
       `builds ${app} without warming its base images`,
-    ]);
-    expect(warmUpProblems({ steps: [warm, bringUp] })).toEqual([
-      `warms ${app} before rendering it`,
     ]);
     expect(warmUpProblems({ steps: [bringUp, warm] })).toEqual([
       `warms ${app} only after building it`,
@@ -1202,7 +1199,7 @@ describe("every job that builds from the dev compose file warms the base images 
       ),
     ).toEqual(
       expect.arrayContaining([
-        "./packages/App/Dockerfile",
+        "./rust/Dockerfile.app",
         "./packages/Nginx/Dockerfile",
       ]),
     );

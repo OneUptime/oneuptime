@@ -127,9 +127,9 @@ describe("DockerSwarmAgent: each task's service and node", () => {
     );
   });
 
-  test("the keys the worker's Service Name and Node Name filters read are the keys the agent sends, resource.-prefixed", () => {
-    const worker = readRepoFile(
-      "packages/App/FeatureSet/Workers/Jobs/TelemetryMonitor/MonitorTelemetryMonitor.ts",
+  test("the keys the monitor metric queries' Service Name and Node Name filters read are the keys the agent sends, resource.-prefixed", () => {
+    const queries = readRepoFile(
+      "packages/Common/Utils/Monitor/MonitorStepMetricQueries.ts",
     );
     const taskLabelStatements =
       config.processors["transform/swarm-task-labels"].metric_statements[0]
@@ -146,8 +146,8 @@ describe("DockerSwarmAgent: each task's service and node", () => {
     const sent = [serviceTargetMatch[1], "docker.swarm.node.name"];
 
     for (const key of sent) {
-      expect(worker).toContain(`attributes["resource.${key}"]`);
-      expect(worker).not.toContain(`attributes["${key}"]`);
+      expect(queries).toContain(`attributes["resource.${key}"]`);
+      expect(queries).not.toContain(`attributes["${key}"]`);
     }
   });
 

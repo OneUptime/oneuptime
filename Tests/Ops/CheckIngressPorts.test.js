@@ -137,30 +137,28 @@ describe("TRUSTED_PROXY_HOPS, read as OneUptime reads it", () => {
     expect(trustedProxyHopsOf(value)).toBe(hops);
   });
 
-  test("the rule is EnvironmentConfig's: empty is 1, and so is anything not a whole number of 0 or more", () => {
+  test("the rule is the server's: empty is 1, and so is anything not a whole number of 0 or more", () => {
     const source = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/EnvironmentConfig.ts"),
+      path.join(REPO_ROOT, "rust/crates/ou-security/src/client_ip.rs"),
       "utf8",
     );
-
-    /*
-     * By the shared parser since #12876: unset or blank is the default, 1,
-     * and so is a value that is not a whole number of 0 or more.
-     */
     const parser = fs.readFileSync(
-      path.join(REPO_ROOT, "packages/Common/Server/Utils/EnvParse.ts"),
+      path.join(REPO_ROOT, "rust/crates/ou-security/src/node_env.rs"),
       "utf8",
     );
 
     expect(source).toContain(
-      'parseNumberEnvVar(\n  "TRUSTED_PROXY_HOPS",\n  1,\n  { min: 0, isInteger: true },\n);',
+      "pub const DEFAULT_TRUSTED_PROXY_HOPS: usize = 1;",
+    );
+    expect(source).toContain(
+      'parse_whole_number(\n            env,\n            "TRUSTED_PROXY_HOPS",\n            DEFAULT_TRUSTED_PROXY_HOPS as u64,\n            Least::Zero,\n        );',
     );
     expect(parser).toContain(
-      'return rawValue === undefined || rawValue.trim() === ""\n    ? undefined\n    : rawValue;',
+      "env.get(name).filter(|raw| !js_trim(raw).is_empty())",
     );
-    expect(parser).toContain("const value: number = Number(rawValue.trim());");
+    expect(parser).toContain('None => "expected a whole number",');
     expect(parser).toContain(
-      "!Number.isFinite(value) ||\n    (options?.isInteger && !Number.isSafeInteger(value))",
+      'Some(value) if value < 0 => "must be at least 0",',
     );
   });
 });

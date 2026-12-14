@@ -834,7 +834,7 @@ describe("npm run logs names services after --, never --services= (#13162)", () 
       ...filesUnder("packages/Common/Types/InstallationHealth"),
       ...filesUnder("packages/App/FeatureSet/AdminDashboard/src/Pages/Health"),
       ...filesUnder("packages/App/FeatureSet/AdminDashboard/src/Locales"),
-      ...filesUnder("packages/Common/Server/Locales"),
+      ...filesUnder("rust/locales"),
       ...filesUnder("Scripts/Install").filter((file) => {
         // Keeps SERVICES_PATTERN to translate text from older servers.
         return file !== "Scripts/Install/OneUptimeCommand.js";
