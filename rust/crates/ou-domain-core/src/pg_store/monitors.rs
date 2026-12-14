@@ -26,7 +26,7 @@ use super::{
 use crate::state::{
     AuditLogEntry, GlobalProbeMove, MonitorGroupRecord, MonitorRecord, MonitorStatusRecord,
     MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord, MonitorTemplateRecord,
-    PacketCaptureRecord, ProbeRecord,
+    PacketCaptureRecord, ProbeRecord, MANUAL_MONITOR_TYPE,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -38,10 +38,6 @@ use sqlx::{PgConnection, Row};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use uuid::Uuid;
-
-/// The monitor type a person sets by hand: the one Node's active monitor
-/// limit leaves out (`ActiveMonitorLimit`).
-const MANUAL_MONITOR_TYPE: &str = "Manual";
 
 /// Who Node records as moving or adding a global probe's monitors
 /// (`RecordActorType.MasterAdmin`).
@@ -479,6 +475,19 @@ impl MonitorStore for PgCoreStore {
             .await
             .map_err(failed)?;
         self.monitors_from(rows).await
+    }
+
+    async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {
+        // `ActiveMonitorLimit.COUNT_STATEMENT`.
+        let count: i32 = sqlx::query_scalar(
+            r#"SELECT COUNT(*)::int AS "count" FROM "Monitor" WHERE "projectId" = $1 AND "monitorType" <> $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id_of(project_id))
+        .bind(MANUAL_MONITOR_TYPE)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(u64::try_from(count).unwrap_or(0))
     }
 
     async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError> {

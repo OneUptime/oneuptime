@@ -304,6 +304,15 @@ impl Fixture {
         self.clock.advance_ms(ms);
     }
 
+    /// The server requires two-factor authentication of its master admins
+    /// (`GlobalConfig.requireTwoFactorAuthForMasterAdmins`).
+    pub async fn require_two_factor_of_master_admins(&self) -> TestResult {
+        let mut config = self.store.get_global_config().await?;
+        config.require_two_factor_auth_for_master_admins = true;
+        self.store.set_global_config(config).await?;
+        Ok(())
+    }
+
     /// The master administrator, given `MASTER_PASSWORD`, confirms it's them
     /// in their session, as a master admin's changes to somebody's sign-in
     /// ask first.

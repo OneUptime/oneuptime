@@ -349,7 +349,6 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
             Some(json!({ "monitorId": MON_1 })),
         ),
         (Method::POST, "/api/monitor/list-telemetry", Some(json!({}))),
-        (Method::GET, "/api/monitor/active-monitor-limit", None),
         (
             Method::GET,
             format!("/api/monitor/refresh-status/{MON_1}").as_str(),

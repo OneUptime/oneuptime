@@ -28,8 +28,8 @@
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState, GlobalConfigStore,
-    InMemoryCoreStore, MemberOnboardingState, ProjectRecord, ProjectStore, TeamMemberRecord,
-    TeamRecord, UserRecord, UserStore, UserTotpAuthenticator,
+    InMemoryCoreStore, MemberOnboardingState, ProjectPlanLimits, ProjectRecord, ProjectStore,
+    TeamMemberRecord, TeamRecord, UserRecord, UserStore, UserTotpAuthenticator,
 };
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -342,6 +342,35 @@ impl TwinStore {
 
     pub fn insert_project(&self, project: ProjectRecord) {
         self.seed(Seed::Project(project));
+    }
+
+    /// Sets what the project `project_id`'s plan holds it to, in Node's
+    /// columns on PostgreSQL.
+    pub async fn set_project_plan_limits(
+        &self,
+        project_id: &str,
+        limits: ProjectPlanLimits,
+    ) -> Result<(), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            self.memory.set_project_plan_limits(project_id, limits);
+            return Ok(());
+        };
+        let limit = limits
+            .active_monitors_limit
+            .map(i32::try_from)
+            .transpose()
+            .map_err(|e| DomainError::BadData(e.to_string()))?;
+        sqlx::query(
+            r#"UPDATE "Project" SET "paymentProviderPlanId" = $1, "activeMonitorsLimit" = $2
+               WHERE "_id" = $3"#,
+        )
+        .bind(limits.payment_provider_plan_id)
+        .bind(limit)
+        .bind(Uuid::parse_str(project_id).map_err(|e| DomainError::BadData(e.to_string()))?)
+        .execute(pg.pool())
+        .await
+        .map_err(sql)?;
+        Ok(())
     }
 
     pub fn insert_team(&self, team: TeamRecord) {
@@ -749,6 +778,16 @@ impl ProjectStore for TwinStore {
             .get_project(project_id)
             .await?
             .map(|p| self.overlay_project(p)))
+    }
+
+    async fn get_project_plan_limits(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectPlanLimits>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.get_project_plan_limits(project_id).await;
+        };
+        pg.get_project_plan_limits(project_id).await
     }
 
     async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError> {

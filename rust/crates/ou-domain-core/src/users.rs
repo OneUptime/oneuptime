@@ -4,7 +4,9 @@
 //! IncomingCallNumber), `UserTelegramAPI`, workspace/webhook test APIs, and `UserPushAPI`.
 
 use crate::projects::remove_user_memberships_in_project;
-use crate::reauthentication::{self, session_of, Proof, ReauthenticationPurpose};
+use crate::reauthentication::{
+    self, session_of, two_factor_account, two_factor_is_required_of, Proof, ReauthenticationPurpose,
+};
 use crate::state::{
     ApiKeyRecord, CoreDomainState, CustomNotificationChannelRecord, NotificationChannelRecord,
     PushDeviceRecord, UserRecord, UserWebAuthnCredential, VerificationChannelKind,
@@ -27,8 +29,7 @@ use base64::Engine as _;
 use ou_auth::account_links::{hash_link_token, RESET_PASSWORD_LINK_EXPIRY_DAYS};
 use ou_auth::account_mail::{AccountMail, AccountMailKind, PRODUCT_NAME};
 use ou_auth::crypto_tokens::{
-    generate_backup_codes, verify_totp_code, MasterAdminTwoFactorRequirement,
-    TwoFactorRequirementAccount,
+    generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
 };
 use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal};
 use rand::Rng;
@@ -699,26 +700,12 @@ pub(crate) async fn require_user(
         .ok_or_else(|| DomainError::NotFound("User not found.".to_string()))
 }
 
-fn is_two_factor_required_for(state: &CoreDomainState, user: &UserRecord) -> bool {
-    user.is_two_factor_auth_required || two_factor_is_required(state, two_factor_account(user))
-}
-
-/// What `MasterAdminTwoFactorRequirement` reads of `user`.
-fn two_factor_account(user: &UserRecord) -> TwoFactorRequirementAccount {
-    TwoFactorRequirementAccount {
-        is_master_admin: user.is_master_admin,
-        enable_two_factor_auth: user.enable_two_factor_auth,
-        is_password_generated: user.is_password_generated,
-    }
-}
-
-/// Whether two-factor authentication is required of `account`: its own, or
-/// the server's of the master admin it is.
-fn two_factor_is_required(state: &CoreDomainState, account: TwoFactorRequirementAccount) -> bool {
-    MasterAdminTwoFactorRequirement::is_required_of(account, || {
-        Ok(state.config.require_two_factor_for_master_admins)
-    })
-    .unwrap_or(true)
+async fn is_two_factor_required_for(
+    state: &CoreDomainState,
+    user: &UserRecord,
+) -> Result<bool, DomainError> {
+    Ok(user.is_two_factor_auth_required
+        || two_factor_is_required_of(state, two_factor_account(user)).await?)
 }
 
 async fn sign_in_management(
@@ -747,7 +734,7 @@ async fn two_factor_auth_status(
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let uid = assert_authenticated_user(&props)?;
     let user = require_user(&state, &uid).await?;
-    let required = is_two_factor_required_for(&state, &user);
+    let required = is_two_factor_required_for(&state, &user).await?;
     Ok(Json(json!({
         "userId": user.id,
         "enableTwoFactorAuth": user.enable_two_factor_auth,
@@ -945,7 +932,7 @@ async fn admin_authentication_status(
         "hasPassword": user.password_hash.is_some(),
         "hasLocalSignIn": user.has_local_sign_in,
         "enableTwoFactorAuth": user.enable_two_factor_auth,
-        "isTwoFactorAuthRequired": is_two_factor_required_for(&state, &user),
+        "isTwoFactorAuthRequired": is_two_factor_required_for(&state, &user).await?,
         "backupCodesRemaining": user.backup_code_hashes.len(),
         "passkeyCount": user.webauthn_credentials.len(),
         "sessionsWithoutSso": user.sessions_without_sso,
@@ -1133,7 +1120,7 @@ async fn admin_set_two_factor_auth_required(
         enable_two_factor_auth: false,
         ..two_factor_account(&user)
     };
-    if !required && two_factor_is_required(&state, stays_required) {
+    if !required && two_factor_is_required_of(&state, stays_required).await? {
         return Err(DomainError::BadData(
             MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE.to_string(),
         ));

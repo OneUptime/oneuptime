@@ -24,14 +24,15 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-/// Runtime configuration for `ou-domain-core`. Its `Debug` output leaves the
-/// secrets out, so a configuration (or the state holding one) written to a
-/// log by mistake never puts them there.
+/// Runtime configuration for `ou-domain-core`: a server's is read from its
+/// environment ([`CoreDomainConfig::for_server`]); the default holds test
+/// values. Its `Debug` output leaves the secrets out, so a configuration (or
+/// the state holding one) written to a log by mistake never puts them there.
 #[derive(Clone)]
 pub struct CoreDomainConfig {
     /// Encryption secret used to derive keyed HMAC digests (verification codes, API keys, etc.).
     pub encryption_secret: String,
-    /// Optional GitHub App webhook HMAC-SHA256 secret.
+    /// The GitHub App's webhook secret (`GITHUB_APP_WEBHOOK_SECRET`).
     pub github_webhook_secret: Option<String>,
     /// Comma-separated IP whitelist from `IP_WHITELIST`.
     pub ip_whitelist_csv: String,
@@ -47,14 +48,13 @@ pub struct CoreDomainConfig {
     pub verification_max_attempts: u32,
     /// Resend cooldown in seconds for notification verification codes (default 60).
     pub verification_resend_cooldown_seconds: i64,
-    /// Maximum active monitors allowed per project (default 100).
-    pub active_monitor_limit: u64,
+    /// How many active monitors the Free plan includes
+    /// (`ALLOWED_ACTIVE_MONITOR_COUNT_IN_FREE_PLAN`, default 10).
+    pub free_plan_active_monitor_limit: u64,
     /// Whether billing is enabled on this installation.
     pub billing_enabled: bool,
-    /// Current OneUptime server version.
+    /// The server's version (`APP_VERSION`).
     pub server_version: String,
-    /// Master admin global 2FA requirement toggle.
-    pub require_two_factor_for_master_admins: bool,
     /// The host the server is reached at (`HOST`): the WebAuthn relying
     /// party's ID, and where the links the server hands out point.
     pub host: String,
@@ -84,13 +84,12 @@ impl std::fmt::Debug for CoreDomainConfig {
                 "verification_resend_cooldown_seconds",
                 &self.verification_resend_cooldown_seconds,
             )
-            .field("active_monitor_limit", &self.active_monitor_limit)
+            .field(
+                "free_plan_active_monitor_limit",
+                &self.free_plan_active_monitor_limit,
+            )
             .field("billing_enabled", &self.billing_enabled)
             .field("server_version", &self.server_version)
-            .field(
-                "require_two_factor_for_master_admins",
-                &self.require_two_factor_for_master_admins,
-            )
             .field("host", &self.host)
             .field("http_protocol", &self.http_protocol)
             .finish()
@@ -109,10 +108,9 @@ impl Default for CoreDomainConfig {
             verification_code_expiry_minutes: 15,
             verification_max_attempts: 5,
             verification_resend_cooldown_seconds: 60,
-            active_monitor_limit: 100,
+            free_plan_active_monitor_limit: 10,
             billing_enabled: true,
             server_version: "18.7.0".to_string(),
-            require_two_factor_for_master_admins: false,
             host: "localhost".to_string(),
             http_protocol: HttpProtocol::Http,
         }
@@ -229,6 +227,18 @@ impl Default for ProjectTelemetryLimits {
             exceptions_max_days: 90,
         }
     }
+}
+
+/// What `ProjectService.getCurrentPlan` reads of a project for the limits
+/// of its plan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectPlanLimits {
+    /// The payment provider's id of the project's plan
+    /// (`paymentProviderPlanId`): none before one is chosen.
+    pub payment_provider_plan_id: Option<String>,
+    /// How many active monitors the project's own plan includes
+    /// (`activeMonitorsLimit`), when it caps them.
+    pub active_monitors_limit: Option<i64>,
 }
 
 /// Project entity stored by `CoreStore`.
@@ -803,6 +813,9 @@ pub struct GlobalConfigState {
     /// Whether signing in with an emailed link is turned off
     /// (`disableMagicLinkLogin`).
     pub disable_magic_link_login: bool,
+    /// Whether every master admin with a password must sign in with
+    /// two-factor authentication (`requireTwoFactorAuthForMasterAdmins`).
+    pub require_two_factor_auth_for_master_admins: bool,
 }
 
 impl Default for GlobalConfigState {
@@ -838,6 +851,7 @@ impl Default for GlobalConfigState {
             let_projects_choose_call_voice: false,
             require_sso_for_login: false,
             disable_magic_link_login: false,
+            require_two_factor_auth_for_master_admins: false,
         }
     }
 }
@@ -1750,6 +1764,10 @@ impl CloudConnectionClient for InMemoryCloudConnectionClient {
 /// Valkey be configured.
 const MONITOR_LOCKS_KEPT: u64 = 100_000;
 
+/// The monitor type a person sets by hand: the one Node's active monitor
+/// limit leaves out (`ActiveMonitorLimit`).
+pub(crate) const MANUAL_MONITOR_TYPE: &str = "Manual";
+
 // ============================================================================
 // CoreStore Trait + InMemoryCoreStore
 // ============================================================================
@@ -1768,6 +1786,12 @@ pub struct FailedAttemptIncrement {
 pub trait ProjectStore: Send + Sync {
     /// Fetches a project by ID.
     async fn get_project(&self, project_id: &str) -> Result<Option<ProjectRecord>, DomainError>;
+    /// What `ProjectService.getCurrentPlan` reads of the project for the
+    /// limits of its plan, or `None` when it is not on the server.
+    async fn get_project_plan_limits(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectPlanLimits>, DomainError>;
     /// Saves (inserts or updates) a project record.
     async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError>;
     /// Lists all non-deleted projects.
@@ -2015,6 +2039,10 @@ pub trait MonitorStore: Send + Sync {
         &self,
         project_id: &str,
     ) -> Result<Vec<MonitorRecord>, DomainError>;
+    /// How many of the project's monitors count against its plan's limit of
+    /// active monitors: every one but the manual ones
+    /// (`ActiveMonitorLimit.countActiveMonitors`).
+    async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError>;
     /// Inserts or updates a monitor.
     async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError>;
     /// The project's monitor status `status_id`.
@@ -2292,6 +2320,7 @@ impl<T> CoreStore for T where
 #[derive(Debug, Default)]
 struct InMemoryData {
     projects: HashMap<String, ProjectRecord>,
+    project_plan_limits: HashMap<String, ProjectPlanLimits>,
     onboarding: HashMap<(String, String), MemberOnboardingState>,
     teams: HashMap<String, TeamRecord>,
     team_members: HashMap<String, TeamMemberRecord>,
@@ -2353,6 +2382,14 @@ impl InMemoryCoreStore {
             .write()
             .projects
             .insert(project.id.to_ascii_lowercase(), project);
+    }
+
+    /// Sets what the project `project_id`'s plan holds it to.
+    pub fn set_project_plan_limits(&self, project_id: &str, limits: ProjectPlanLimits) {
+        self.inner
+            .write()
+            .project_plan_limits
+            .insert(project_id.to_ascii_lowercase(), limits);
     }
 
     /// Seeds a team synchronously.
@@ -2619,6 +2656,20 @@ impl ProjectStore for InMemoryCoreStore {
             .get(&project_id.to_ascii_lowercase())
             .filter(|p| !p.is_deleted)
             .cloned())
+    }
+
+    async fn get_project_plan_limits(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectPlanLimits>, DomainError> {
+        let key = project_id.to_ascii_lowercase();
+        let data = self.inner.read();
+        Ok(data.projects.get(&key).filter(|p| !p.is_deleted).map(|_| {
+            data.project_plan_limits
+                .get(&key)
+                .cloned()
+                .unwrap_or_default()
+        }))
     }
 
     async fn upsert_project(&self, project: ProjectRecord) -> Result<(), DomainError> {
@@ -3225,6 +3276,17 @@ impl MonitorStore for InMemoryCoreStore {
             .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
             .cloned()
             .collect())
+    }
+
+    async fn count_active_monitors(&self, project_id: &str) -> Result<u64, DomainError> {
+        let data = self.inner.read();
+        let active = data
+            .monitors
+            .values()
+            .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+            .filter(|m| m.monitor_type != MANUAL_MONITOR_TYPE)
+            .count();
+        Ok(u64::try_from(active).unwrap_or(u64::MAX))
     }
 
     async fn upsert_monitor(&self, monitor: MonitorRecord) -> Result<(), DomainError> {

@@ -159,13 +159,8 @@ async fn two_factor_status_says_when_a_second_factor_is_required() -> TestResult
         })
     );
 
-    let strict = Fixture::build(
-        CoreDomainConfig {
-            require_two_factor_for_master_admins: true,
-            ..CoreDomainConfig::default()
-        },
-        |_| {},
-    )?;
+    let strict = Fixture::new()?;
+    strict.require_two_factor_of_master_admins().await?;
     assert_eq!(required(&strict, strict.master.clone()).await?, json!(true));
     assert_eq!(required(&strict, strict.owner.clone()).await?, json!(false));
     Ok(())
@@ -728,13 +723,8 @@ async fn a_master_admins_change_to_a_sign_in_waits_until_they_confirm_its_them()
     }
 
     // Two-factor authentication the server requires of a master admin stays required.
-    let strict = Fixture::build(
-        CoreDomainConfig {
-            require_two_factor_for_master_admins: true,
-            ..CoreDomainConfig::default()
-        },
-        |_| {},
-    )?;
+    let strict = Fixture::new()?;
+    strict.require_two_factor_of_master_admins().await?;
     strict.confirm_master().await?;
     strict
         .post(&format!("/api/user/{MASTER}/set-two-factor-auth-required"))
