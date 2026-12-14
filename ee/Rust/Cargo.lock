@@ -2734,17 +2734,26 @@ dependencies = [
 name = "ou-ops"
 version = "18.7.0"
 dependencies = [
+ "aes",
  "aws-lc-rs",
  "base64 0.22.1",
+ "bytes",
+ "cbc",
  "chrono",
  "clap",
+ "futures",
  "hex",
+ "object_store",
+ "ou-crypto",
  "ou-http-kit",
+ "ou-schema-ir",
  "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",
+ "sqlx",
  "tokio",
+ "url",
 ]
 
 [[package]]

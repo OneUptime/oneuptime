@@ -18,6 +18,10 @@ use crate::dsym::{
     read_dsym_files, DSYM_UPLOAD_LIMITS,
 };
 use crate::error::{is_json_requested, CliError, CliExitCode, ErrorContext};
+use crate::log_follow::{
+    next_follow_cursor, next_follow_interval_seconds, parse_retry_after_seconds, parse_row_time,
+    parse_server_date, LogFollowDeduper, FOLLOW_MAX_IDLE_INTERVAL_SECONDS, FOLLOW_SEEN_LIMIT,
+};
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
@@ -71,6 +75,67 @@ impl LiveStderr {
     }
 }
 
+/// Where streamed stdout lines (e.g. `oneuptime logs --follow`) go immediately.
+#[derive(Debug, Clone, Default)]
+pub struct LiveStdout {
+    /// When true, write each line straight to process stdout and flush immediately.
+    stream_to_process: bool,
+    /// Optional buffer collecting emitted lines for tests.
+    kept: Option<Arc<Mutex<Vec<String>>>>,
+}
+
+impl LiveStdout {
+    /// Streams lines directly to process stdout as they arrive.
+    pub fn streaming() -> Self {
+        Self {
+            stream_to_process: true,
+            kept: None,
+        }
+    }
+
+    /// Collects streamed lines into an injectable buffer for tests.
+    pub fn kept() -> (Self, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                stream_to_process: false,
+                kept: Some(Arc::clone(&lines)),
+            },
+            lines,
+        )
+    }
+
+    /// Whether lines are written directly to process stdout (suppressing final duplicate print).
+    pub fn is_streaming(&self) -> bool {
+        self.stream_to_process
+    }
+
+    /// Emits `line` immediately when streaming or capturing.
+    pub fn print(&self, line: &str) {
+        if let Some(lines) = &self.kept {
+            if let Ok(mut guard) = lines.lock() {
+                guard.push(line.to_string());
+            }
+        }
+        if self.stream_to_process {
+            use std::io::Write as _;
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
+    }
+}
+
+/// Shareable `ou_ops::runner::Runner` handle for deterministic doctor testing.
+#[derive(Clone)]
+pub struct SharedOpsRunner(pub Arc<dyn ou_ops::runner::Runner + Send + Sync>);
+
+impl std::fmt::Debug for SharedOpsRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedOpsRunner(..)")
+    }
+}
+
 /// Injectable runtime environment for deterministic unit & integration testing.
 #[derive(Debug, Clone)]
 pub struct CliRuntime {
@@ -90,6 +155,14 @@ pub struct CliRuntime {
     pub retry_wait_unit: Duration,
     /// Where warnings printed while a command runs go: the process's standard error.
     pub live_stderr: LiveStderr,
+    /// Where streaming output (such as `logs --follow`) is written as it arrives.
+    pub live_stdout: LiveStdout,
+    /// Optional cancellation channel replacing Ctrl-C/SIGTERM in `logs --follow` tests.
+    pub follow_stop: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Optional poll limit for `logs --follow` tests (`None` = run until Ctrl-C).
+    pub follow_max_polls: Option<usize>,
+    /// Optional `ou-ops` command runner override (for deterministic compose/k8s doctor tests).
+    pub ops_runner: Option<SharedOpsRunner>,
 }
 
 impl CliRuntime {
@@ -105,6 +178,10 @@ impl CliRuntime {
             cli_version: env!("CARGO_PKG_VERSION").to_string(),
             retry_wait_unit: Duration::from_secs(1),
             live_stderr: LiveStderr::default(),
+            live_stdout: LiveStdout::default(),
+            follow_stop: None,
+            follow_max_polls: None,
+            ops_runner: None,
         }
     }
 }
@@ -1591,31 +1668,91 @@ async fn cmd_doctor(
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(".");
-        let script = PathBuf::from(folder)
-            .join("Scripts")
-            .join("Install")
-            .join("Doctor.js");
-        if !script.exists() {
-            return Err(CliError::new(format!(
-                "compose-folder-missing: {} does not exist.",
-                script.display()
-            ))
-            .with_exit_code(CliExitCode::AuthError));
+        let doc_args = ou_ops::doctor::DoctorArgs {
+            folder: PathBuf::from(folder),
+            json: display.format == OutputFormat::Json,
+            quiet: display.quiet,
+            all: args.all,
+            fix: args.fix,
+            after_start: false,
+        };
+        let mut out_buf: Vec<u8> = Vec::new();
+        let mut err_buf: Vec<u8> = Vec::new();
+        let mut input = std::io::empty();
+        let mut console = ou_ops::console::Console::new(&mut out_buf, &mut err_buf, &mut input);
+        let default_runner = ou_ops::runner::SystemRunner;
+        let runner: &dyn ou_ops::runner::Runner = match &runtime.ops_runner {
+            Some(shared) => shared.0.as_ref(),
+            None => &default_runner,
+        };
+        let mut make_secret = ou_ops::encryption_secret::generate_secret;
+        let mut doc_ctx = ou_ops::doctor::DoctorContext {
+            runner,
+            now: Utc::now(),
+            uid: ou_ops::files::current_uid(),
+            make_secret: &mut make_secret,
+        };
+        let code = ou_ops::doctor::run(&doc_args, &mut console, &mut doc_ctx).await;
+        let stderr_text = String::from_utf8_lossy(&err_buf);
+        for line in stderr_text.lines() {
+            if !line.is_empty() {
+                runtime.live_stderr.print(line);
+            }
         }
-        return Ok((
-            format!("Compose installation doctor ready at {}.", script.display()),
-            CliExitCode::Success,
-        ));
+        let stdout_text = String::from_utf8_lossy(&out_buf)
+            .trim_end_matches('\n')
+            .to_string();
+        let exit_code = match code {
+            0 => CliExitCode::Success,
+            1 => CliExitCode::GeneralError,
+            _ => CliExitCode::AuthError,
+        };
+        return Ok((stdout_text, exit_code));
     }
     if args.kubernetes {
-        return Ok((
-            format!(
-                "Kubernetes doctor configured (namespace={}, release={}).",
-                args.namespace.as_deref().unwrap_or("default"),
-                args.release.as_deref().unwrap_or("oneuptime")
-            ),
-            CliExitCode::Success,
-        ));
+        if args.fix || args.yes || args.reference.is_some() || args.bundle {
+            return Err(CliError::new(
+                "doctor-option-invalid: Docker Compose options (--fix, --yes, --reference, --bundle) cannot be used with --kubernetes.",
+            )
+            .with_exit_code(CliExitCode::AuthError));
+        }
+        let k8s_args = ou_ops::doctor::kubernetes::KubernetesDoctorArgs {
+            namespace: args.namespace.clone(),
+            release: args.release.clone(),
+            context: args.kube_context.clone(),
+            component: args.component.clone(),
+            json: display.format == OutputFormat::Json,
+            quiet: display.quiet,
+            all: args.all,
+            logs: args.logs || args.component.is_some() || args.since.is_some(),
+            since: args.since.clone().unwrap_or_else(|| "1h".to_string()),
+        };
+        let mut out_buf: Vec<u8> = Vec::new();
+        let mut err_buf: Vec<u8> = Vec::new();
+        let mut input = std::io::empty();
+        let mut console = ou_ops::console::Console::new(&mut out_buf, &mut err_buf, &mut input);
+        let default_runner = ou_ops::runner::SystemRunner;
+        let runner: &dyn ou_ops::runner::Runner = match &runtime.ops_runner {
+            Some(shared) => shared.0.as_ref(),
+            None => &default_runner,
+        };
+        let code =
+            ou_ops::doctor::kubernetes::run(&k8s_args, &mut console, runner, Utc::now()).await;
+        let stderr_text = String::from_utf8_lossy(&err_buf);
+        for line in stderr_text.lines() {
+            if !line.is_empty() {
+                runtime.live_stderr.print(line);
+            }
+        }
+        let stdout_text = String::from_utf8_lossy(&out_buf)
+            .trim_end_matches('\n')
+            .to_string();
+        let exit_code = match code {
+            0 => CliExitCode::Success,
+            1 => CliExitCode::GeneralError,
+            _ => CliExitCode::AuthError,
+        };
+        return Ok((stdout_text, exit_code));
     }
 
     // Remote API diagnostics
@@ -1847,65 +1984,200 @@ async fn cmd_logs(
         "spanId": true,
     });
 
-    let resp = client
-        .list(
-            "/logs",
-            Value::Object(query),
-            select,
-            0,
-            args.limit,
-            json!({ "time": "DESC" }),
-        )
-        .await?;
+    if !args.follow {
+        let resp = client
+            .list(
+                "/logs",
+                Value::Object(query),
+                select,
+                0,
+                args.limit,
+                json!({ "time": "DESC" }),
+            )
+            .await?;
 
-    let mut rows = resp
-        .body
-        .get("data")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    rows.reverse();
+        let mut rows = resp
+            .body
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        rows.reverse();
 
-    if display.format == OutputFormat::Json || display.format == OutputFormat::Yaml {
-        if args.follow && display.format == OutputFormat::Json {
-            let ndjson = rows
-                .iter()
-                .map(|r| serde_json::to_string(r).unwrap_or_default())
-                .collect::<Vec<_>>()
-                .join("\n");
-            return Ok((ndjson, CliExitCode::Success));
+        if display.format == OutputFormat::Json || display.format == OutputFormat::Yaml {
+            return Ok((
+                format_value(&Value::Array(rows), display),
+                CliExitCode::Success,
+            ));
         }
-        return Ok((
-            format_value(&Value::Array(rows), display),
-            CliExitCode::Success,
-        ));
+
+        if rows.is_empty() {
+            return Ok((
+                "No logs found matching the filter.".to_string(),
+                CliExitCode::Success,
+            ));
+        }
+
+        let lines: Vec<String> = rows.iter().map(format_human_log_row).collect();
+        return Ok((lines.join("\n"), CliExitCode::Success));
     }
 
-    if rows.is_empty() {
-        return Ok((
-            "No logs found matching the filter.".to_string(),
-            CliExitCode::Success,
-        ));
+    // Streaming `--follow` loop with bounded FIFO deduplication, server-clock cursor
+    // advancement (30s overlap), idle backoff, HTTP 429 Retry-After handling, and
+    // clean Ctrl-C / SIGTERM exit.
+    let interval_sec = args.interval.max(1);
+    let mut wait_seconds = interval_sec;
+    let mut cursor = since_dt;
+    let mut deduper = LogFollowDeduper::new(FOLLOW_SEEN_LIMIT);
+    let mut collected: Vec<String> = Vec::new();
+    let mut stop_rx = runtime.follow_stop.clone();
+    let mut polls_done = 0usize;
+
+    loop {
+        if stop_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            break;
+        }
+        let mut poll_query = query.clone();
+        poll_query.insert(
+            "time".to_string(),
+            json!({ "_type": "GreaterThanOrEqual", "value": cursor.to_rfc3339() }),
+        );
+        polls_done += 1;
+        match client
+            .list(
+                "/logs",
+                Value::Object(poll_query),
+                select.clone(),
+                0,
+                args.limit,
+                json!({ "time": "DESC" }),
+            )
+            .await
+        {
+            Ok(resp) => {
+                let mut rows = resp
+                    .body
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                rows.reverse();
+
+                let mut printed = 0usize;
+                let mut newest_line_time = None;
+                for row in &rows {
+                    if !deduper.insert_row(row) {
+                        continue;
+                    }
+                    if let Some(ts) = parse_row_time(row) {
+                        if newest_line_time.is_none_or(|prev| ts > prev) {
+                            newest_line_time = Some(ts);
+                        }
+                    }
+                    let formatted = format_follow_log_row(row, display);
+                    runtime.live_stdout.print(&formatted);
+                    if !runtime.live_stdout.is_streaming() {
+                        collected.push(formatted);
+                    }
+                    printed += 1;
+                }
+
+                let answered_at = parse_server_date(resp.server_date.as_deref());
+                cursor = next_follow_cursor(cursor, newest_line_time, answered_at);
+                wait_seconds = next_follow_interval_seconds(wait_seconds, interval_sec, printed);
+            }
+            Err(err) if err.resolved_status() == Some(429) => {
+                let retry_wait = parse_retry_after_seconds(err.retry_after.as_deref(), Utc::now())
+                    .unwrap_or(FOLLOW_MAX_IDLE_INTERVAL_SECONDS);
+                wait_seconds = interval_sec.max(retry_wait);
+            }
+            Err(err) => return Err(err),
+        }
+
+        if runtime
+            .follow_max_polls
+            .is_some_and(|max_polls| polls_done >= max_polls)
+        {
+            break;
+        }
+
+        let sleep_dur = runtime
+            .retry_wait_unit
+            .saturating_mul(u32::try_from(wait_seconds).unwrap_or(u32::MAX));
+        if wait_for_follow_interval_or_stop(sleep_dur, &mut stop_rx).await {
+            break;
+        }
     }
 
-    let lines: Vec<String> = rows
-        .iter()
-        .map(|row| {
-            let ts = row.get("time").and_then(Value::as_str).unwrap_or("-");
-            let sev = row
-                .get("severityText")
-                .and_then(Value::as_str)
-                .unwrap_or("INFO")
-                .to_ascii_uppercase();
-            let svc = row
-                .get("primaryEntityId")
-                .and_then(Value::as_str)
-                .unwrap_or("-");
-            let body = row.get("body").and_then(Value::as_str).unwrap_or("");
-            format!("{ts} [{sev}] [{svc}] {body}")
-        })
-        .collect();
-    Ok((lines.join("\n"), CliExitCode::Success))
+    if runtime.live_stdout.is_streaming() {
+        Ok((String::new(), CliExitCode::Success))
+    } else {
+        Ok((collected.join("\n"), CliExitCode::Success))
+    }
+}
+
+fn format_human_log_row(row: &Value) -> String {
+    let ts = row.get("time").and_then(Value::as_str).unwrap_or("-");
+    let sev = row
+        .get("severityText")
+        .and_then(Value::as_str)
+        .unwrap_or("INFO")
+        .to_ascii_uppercase();
+    let svc = row
+        .get("primaryEntityId")
+        .and_then(Value::as_str)
+        .unwrap_or("-");
+    let body = row.get("body").and_then(Value::as_str).unwrap_or("");
+    format!("{ts} [{sev}] [{svc}] {body}")
+}
+
+fn format_follow_log_row(row: &Value, display: DisplayOptions) -> String {
+    match display.format {
+        OutputFormat::Json => serde_json::to_string(row).unwrap_or_default(),
+        OutputFormat::Yaml => format_value(row, display),
+        _ => format_human_log_row(row),
+    }
+}
+
+/// Sleeps for `duration` or returns `true` immediately when stopped by Ctrl-C /
+/// SIGTERM / test stop channel.
+async fn wait_for_follow_interval_or_stop(
+    duration: Duration,
+    stop_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
+) -> bool {
+    if let Some(rx) = stop_rx.as_mut() {
+        if *rx.borrow() {
+            return true;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(duration) => *rx.borrow(),
+            changed = rx.changed() => changed.is_err() || *rx.borrow(),
+        }
+    } else {
+        #[cfg(unix)]
+        {
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::time::sleep(duration) => false,
+                _ = tokio::signal::ctrl_c() => true,
+                _ = async {
+                    if let Some(ref mut sig) = sigterm {
+                        let _ = sig.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => true,
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            tokio::select! {
+                _ = tokio::time::sleep(duration) => false,
+                _ = tokio::signal::ctrl_c() => true,
+            }
+        }
+    }
 }
 
 fn cmd_completion(
@@ -3717,6 +3989,10 @@ mod tests {
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
+            live_stdout: LiveStdout::default(),
+            follow_stop: None,
+            follow_max_polls: Some(1),
+            ops_runner: None,
         };
 
         // Version, Info, Resources, Completion
@@ -4082,6 +4358,10 @@ mod tests {
             cli_version: "18.6.0".into(), // intentional mismatch vs 18.7.0 server
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
+            live_stdout: LiveStdout::default(),
+            follow_stop: None,
+            follow_max_polls: Some(1),
+            ops_runner: None,
         };
 
         // Help & version display + invalid output format + clap parse error
@@ -4211,53 +4491,44 @@ mod tests {
             .exit_code,
             CliExitCode::AuthError
         );
+        // Real Compose doctor via ou_ops: missing config.env exits 1 (GeneralError)
+        let missing_cfg = run_cli(
+            &args(&[
+                "oneuptime",
+                "doctor",
+                "--compose",
+                dir.path().to_str().ok_or("utf8")?,
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(missing_cfg.exit_code, CliExitCode::GeneralError);
+        assert!(missing_cfg.stdout.contains("config.env is missing"));
+        // Compose doctor JSON mode reports config-missing in DoctorReport v1 schema
+        let missing_cfg_json = run_cli(
+            &args(&[
+                "oneuptime",
+                "doctor",
+                "--compose",
+                dir.path().to_str().ok_or("utf8")?,
+                "--json",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(missing_cfg_json.exit_code, CliExitCode::GeneralError);
+        let compose_rep: Value = serde_json::from_str(&missing_cfg_json.stdout)?;
+        assert_eq!(compose_rep["tool"], "npm-run-doctor");
+        assert_eq!(compose_rep["findings"][0]["id"], "config-missing");
+        // Kubernetes doctor rejects compose-only --fix with AuthError (exit 2)
         assert_eq!(
             run_cli(
-                &args(&[
-                    "oneuptime",
-                    "doctor",
-                    "--compose",
-                    dir.path().to_str().ok_or("utf8")?
-                ]),
+                &args(&["oneuptime", "doctor", "--kubernetes", "--fix"]),
                 &rt
             )
             .await
             .exit_code,
             CliExitCode::AuthError
-        );
-        let doctor_js = dir.path().join("Scripts").join("Install").join("Doctor.js");
-        fs::create_dir_all(doctor_js.parent().ok_or("parent")?)?;
-        fs::write(&doctor_js, "// ok\n")?;
-        assert_eq!(
-            run_cli(
-                &args(&[
-                    "oneuptime",
-                    "doctor",
-                    "--compose",
-                    dir.path().to_str().ok_or("utf8")?
-                ]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::Success
-        );
-        assert_eq!(
-            run_cli(
-                &args(&[
-                    "oneuptime",
-                    "doctor",
-                    "--kubernetes",
-                    "-n",
-                    "ou",
-                    "-r",
-                    "rel"
-                ]),
-                &rt
-            )
-            .await
-            .exit_code,
-            CliExitCode::Success
         );
 
         // Resources filters & errors
@@ -4829,6 +5100,10 @@ mod tests {
             cli_version: "18.7.0".into(),
             retry_wait_unit: Duration::ZERO,
             live_stderr,
+            live_stdout: LiveStdout::default(),
+            follow_stop: None,
+            follow_max_polls: None,
+            ops_runner: None,
         };
 
         // Doctor shows reachability fail + authentication fail + server-health fail
@@ -5131,6 +5406,10 @@ mod tests {
             cli_version: "18.7.0".to_string(),
             retry_wait_unit: Duration::ZERO,
             live_stderr: LiveStderr::default(),
+            live_stdout: LiveStdout::default(),
+            follow_stop: None,
+            follow_max_polls: None,
+            ops_runner: None,
         })
     }
 
@@ -8528,6 +8807,334 @@ mod tests {
         ] {
             assert_eq!(fake.bodies(Method::POST, path).await, [timeline], "{path}");
         }
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct StaticOpsRunner {
+        answers: Vec<(String, ou_ops::runner::Finished)>,
+    }
+
+    impl ou_ops::runner::Runner for StaticOpsRunner {
+        fn run(&self, command: &ou_ops::runner::Command) -> ou_ops::runner::Finished {
+            let shown = command.shown();
+            self.answers
+                .iter()
+                .find(|(prefix, _)| shown.starts_with(prefix.as_str()))
+                .map_or_else(
+                    || ou_ops::runner::Finished::not_run("not-found"),
+                    |(_, f)| f.clone(),
+                )
+        }
+    }
+
+    #[tokio::test]
+    async fn doctor_compose_and_kubernetes_use_real_ou_ops_human_and_json(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        // 1. Compose doctor with real config.env + mocked docker/ingress
+        let ready_app = Router::new()
+            .route(
+                "/status/ready",
+                get(|| async { (StatusCode::OK, Json(json!({}))) }),
+            )
+            .route(
+                "/api/admin/health/doctor",
+                post(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "findings": [],
+                            "checked": ["queue-workers"],
+                            "version": {"current": "18.7.0"}
+                        })),
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, ready_app).await;
+        });
+
+        let cfg_path = dir.path().join("config.env");
+        fs::write(
+            &cfg_path,
+            format!(
+                "HOST=status.mycompany.org\nHTTP_PROTOCOL=https\nONEUPTIME_SECRET=real-cluster-key\nONEUPTIME_HTTP_PORT=127.0.0.1:{port}\n"
+            ),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o600))?;
+        }
+
+        let compose_runner = SharedOpsRunner(Arc::new(StaticOpsRunner {
+            answers: vec![
+                (
+                    "docker info".to_string(),
+                    ou_ops::runner::Finished::exited(
+                        0,
+                        "27.3.1|8000000000|/var/lib/docker|srv|[]\n",
+                    ),
+                ),
+                (
+                    "docker compose version".to_string(),
+                    ou_ops::runner::Finished::exited(0, "v2.29.7\n"),
+                ),
+                (
+                    "df -Pk /var/lib/docker".to_string(),
+                    ou_ops::runner::Finished::exited(
+                        0,
+                        "Filesystem 1024-blocks Used Available Capacity Mounted\n/dev/sda1 100000000 1000000 99000000 1% /\n",
+                    ),
+                ),
+            ],
+        }));
+
+        let mut rt = CliRuntime::from_process(EnvSource::new(), false);
+        rt.ops_runner = Some(compose_runner);
+        let dir_str = dir.path().to_str().ok_or("utf8")?;
+
+        let compose_human =
+            run_cli(&args(&["oneuptime", "doctor", "--compose", dir_str]), &rt).await;
+        assert_eq!(
+            compose_human.exit_code,
+            CliExitCode::Success,
+            "{}",
+            compose_human.stdout
+        );
+        assert!(compose_human.stdout.contains("Everything looks right."));
+
+        let compose_json = run_cli(
+            &args(&["oneuptime", "doctor", "--compose", dir_str, "--json"]),
+            &rt,
+        )
+        .await;
+        assert_eq!(compose_json.exit_code, CliExitCode::Success);
+        let rep: Value = serde_json::from_str(&compose_json.stdout)?;
+        assert_eq!(rep["tool"], "npm-run-doctor");
+        assert_eq!(rep["target"]["kind"], "docker-compose");
+        assert_eq!(rep["exitCode"], 0);
+
+        // 2. Kubernetes doctor (healthy + unhealthy JSON & human)
+        let k8s_pods = json!({
+            "items": [{
+                "metadata": {"name": "ou-app-0", "labels": {"appname": "oneuptime", "app": "ou-app"}},
+                "spec": {"nodeName": "n1"},
+                "status": {
+                    "phase": "Running",
+                    "conditions": [{"type": "Ready", "status": "True"}],
+                    "containerStatuses": [{"name": "ou-app", "restartCount": 0, "state": {"running": {}}}]
+                }
+            }]
+        });
+        let k8s_health =
+            json!({"findings": [], "checked": ["queue-workers"], "version": {"current": "18.7.0"}});
+        let k8s_runner = SharedOpsRunner(Arc::new(StaticOpsRunner {
+            answers: vec![
+                (
+                    "kubectl version".to_string(),
+                    ou_ops::runner::Finished::exited(0, "{}"),
+                ),
+                (
+                    "kubectl config current-context".to_string(),
+                    ou_ops::runner::Finished::exited(0, "prod\n"),
+                ),
+                (
+                    "kubectl get pods".to_string(),
+                    ou_ops::runner::Finished::exited(0, &k8s_pods.to_string()),
+                ),
+                (
+                    "kubectl get events".to_string(),
+                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
+                ),
+                (
+                    "kubectl get jobs".to_string(),
+                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
+                ),
+                (
+                    "kubectl get pvc".to_string(),
+                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
+                ),
+                (
+                    "kubectl get hpa".to_string(),
+                    ou_ops::runner::Finished::exited(0, r#"{"items":[]}"#),
+                ),
+                (
+                    "kubectl get nodes".to_string(),
+                    ou_ops::runner::Finished::exited(
+                        0,
+                        r#"{"items":[{"metadata":{"name":"n1"},"status":{"conditions":[{"type":"Ready","status":"True"}]}}]}"#,
+                    ),
+                ),
+                (
+                    "kubectl exec".to_string(),
+                    ou_ops::runner::Finished::exited(0, &k8s_health.to_string()),
+                ),
+            ],
+        }));
+        rt.ops_runner = Some(k8s_runner);
+
+        let k8s_human = run_cli(
+            &args(&[
+                "oneuptime",
+                "doctor",
+                "--kubernetes",
+                "-n",
+                "ou",
+                "-r",
+                "ou",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(
+            k8s_human.exit_code,
+            CliExitCode::Success,
+            "{}",
+            k8s_human.stdout
+        );
+        assert!(k8s_human.stdout.contains("Everything looks right."));
+
+        let k8s_json = run_cli(
+            &args(&[
+                "oneuptime",
+                "doctor",
+                "--kubernetes",
+                "-n",
+                "ou",
+                "-r",
+                "ou",
+                "--json",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(k8s_json.exit_code, CliExitCode::Success);
+        let krep: Value = serde_json::from_str(&k8s_json.stdout)?;
+        assert_eq!(krep["tool"], "oneuptime-doctor");
+        assert_eq!(krep["target"]["kind"], "kubernetes");
+        assert_eq!(krep["target"]["namespace"], "ou");
+        assert_eq!(krep["exitCode"], 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn logs_follow_streams_deduplicates_handles_429_and_stops_cleanly(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let poll_count = Arc::new(AtomicUsize::new(0));
+        let seen_cursors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+
+        let pc = Arc::clone(&poll_count);
+        let sc = Arc::clone(&seen_cursors);
+        let tx = stop_tx.clone();
+        let app = Router::new().route(
+            "/api/logs/get-list",
+            post(move |Json(body): Json<Value>| {
+                let pc = Arc::clone(&pc);
+                let sc = Arc::clone(&sc);
+                let tx = tx.clone();
+                async move {
+                    if let Some(c) = body
+                        .get("query")
+                        .and_then(|q| q.get("time"))
+                        .and_then(|t| t.get("value"))
+                        .and_then(Value::as_str)
+                    {
+                        if let Ok(mut guard) = sc.lock() {
+                            guard.push(c.to_string());
+                        }
+                    }
+                    let n = pc.fetch_add(1, Ordering::SeqCst);
+                    match n {
+                        // Poll 1: initial two lines + Date header advancing cursor
+                        0 => (
+                            StatusCode::OK,
+                            [("date", "Sat, 12 Dec 2026 12:05:00 GMT")],
+                            Json(json!({
+                                "data": [
+                                    {"time": "2026-12-12T12:04:55Z", "timeUnixNano": "200", "severityText": "ERROR", "primaryEntityId": "svc-1", "body": "second"},
+                                    {"time": "2026-12-12T12:04:50Z", "timeUnixNano": "100", "severityText": "INFO", "primaryEntityId": "svc-1", "body": "first"}
+                                ]
+                            })),
+                        )
+                            .into_response(),
+                        // Poll 2: HTTP 429 with Retry-After -> must back off and retry, NOT fail
+                        1 => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [("retry-after", "1")],
+                            Json(json!({"error": "rate limited"})),
+                        )
+                            .into_response(),
+                        // Poll 3: duplicate line ("200") + brand-new line ("300"), then signal stop
+                        _ => {
+                            let _ = tx.send(true);
+                            (
+                                StatusCode::OK,
+                                [("date", "Sat, 12 Dec 2026 12:06:00 GMT")],
+                                Json(json!({
+                                    "data": [
+                                        {"time": "2026-12-12T12:05:10Z", "timeUnixNano": "300", "severityText": "WARN", "primaryEntityId": "svc-1", "body": "third"},
+                                        {"time": "2026-12-12T12:04:55Z", "timeUnixNano": "200", "severityText": "ERROR", "primaryEntityId": "svc-1", "body": "second"}
+                                    ]
+                                })),
+                            )
+                                .into_response()
+                        }
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base_url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempdir()?;
+        let (live_stdout, streamed_lines) = LiveStdout::kept();
+        let mut rt = env_runtime(dir.path(), &base_url)?;
+        rt.retry_wait_unit = Duration::from_millis(1);
+        rt.live_stdout = live_stdout;
+        rt.follow_stop = Some(stop_rx);
+        rt.follow_max_polls = None;
+
+        let out = run_cli(
+            &args(&[
+                "oneuptime",
+                "logs",
+                "--since",
+                "2026-12-12T12:00:00Z",
+                "--follow",
+                "--interval",
+                "1",
+                "--json",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(out.exit_code, CliExitCode::Success, "stderr={}", out.stderr);
+        assert_eq!(poll_count.load(Ordering::SeqCst), 3);
+
+        // Exactly 3 unique NDJSON lines streamed in chronological order (duplicate "200" suppressed!)
+        let lines: Vec<String> = streamed_lines.lock().map_err(|_| "lock")?.clone();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let bodies: Vec<String> = lines
+            .iter()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|v| v.get("body").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        assert_eq!(bodies, vec!["first", "second", "third"]);
+
+        // Verify cursor advanced from server Date header minus 30s overlap on poll 2+
+        let cursors = seen_cursors.lock().map_err(|_| "lock")?.clone();
+        assert_eq!(cursors.len(), 3);
+        assert!(cursors[1].starts_with("2026-12-12T12:04:30"), "{cursors:?}");
         Ok(())
     }
 }

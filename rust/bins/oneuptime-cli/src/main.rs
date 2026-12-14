@@ -23,6 +23,7 @@ async fn main() -> ExitCode {
     let stdout_is_tty = std::io::stdout().is_terminal();
     let mut runtime = CliRuntime::from_process(env, stdout_is_tty);
     runtime.stderr_is_tty = std::io::stderr().is_terminal();
+    runtime.live_stdout = ou_cli::commands::LiveStdout::streaming();
     if args.iter().any(|a| a == "--api-key-stdin") {
         // `readStdinTrimmed`: all of standard input, to its end, read as UTF-8 with U+FFFD for
         // what is not, as a stream set to the utf8 encoding reads it.

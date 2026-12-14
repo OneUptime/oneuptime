@@ -2326,6 +2326,7 @@ dependencies = [
  "flate2",
  "http",
  "ou-config",
+ "ou-ops",
  "ou-schema-ir",
  "reqwest",
  "serde",
@@ -3012,13 +3013,20 @@ dependencies = [
 name = "ou-ops"
 version = "18.7.0"
 dependencies = [
+ "aes",
  "aws-lc-rs",
  "axum",
  "base64 0.22.1",
+ "bytes",
+ "cbc",
  "chrono",
  "clap",
+ "futures",
  "hex",
+ "object_store",
+ "ou-crypto",
  "ou-http-kit",
+ "ou-schema-ir",
  "ou-testkit",
  "rand 0.8.8",
  "rcgen",
@@ -3027,9 +3035,11 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sqlx",
  "tempfile",
  "tokio",
  "tokio-rustls",
+ "url",
 ]
 
 [[package]]

@@ -15,23 +15,28 @@ pub mod compose;
 pub mod console;
 pub mod doctor;
 pub mod dumps;
+pub mod encryption_secret;
 pub mod files;
 pub mod http;
 pub mod ingress;
 pub mod init;
 pub mod install;
+pub mod offsite;
 pub mod postgres;
 pub mod report;
 pub mod restore;
+pub mod rollback;
 pub mod runner;
 pub mod secrets;
 pub mod settings;
+pub mod update;
+pub mod upgrade_postgres;
 pub mod verify;
 pub mod wait_for;
 
 use std::time::Duration;
 
-/// `oneuptime init`, `doctor`, `backup` and `restore`.
+/// `oneuptime` operational and lifecycle subcommands.
 #[derive(Debug, clap::Subcommand)]
 pub enum OpsCommand {
     /// Write config.env for a Docker Compose install, as the installer and npm start write it, and link .env to it for docker compose.
@@ -42,6 +47,16 @@ pub enum OpsCommand {
     Backup(backup::BackupArgs),
     /// Restore a backup into this Docker Compose install, as `npm run restore` (restore.sh) does.
     Restore(restore::RestoreArgs),
+    /// Update this Docker Compose install, as `npm run update` does.
+    Update(update::UpdateArgs),
+    /// Upgrade the bundled PostgreSQL container to a newer major version, as `npm run upgrade-postgres` does.
+    UpgradePostgres(upgrade_postgres::UpgradePostgresArgs),
+    /// Roll this Docker Compose install back to an earlier release, as `npm run rollback` does.
+    Rollback(rollback::RollbackArgs),
+    /// Rotate ENCRYPTION_SECRET safely across config.env and PostgreSQL, as `npm run rotate-encryption-secret` does.
+    RotateEncryptionSecret(encryption_secret::RotateEncryptionSecretArgs),
+    /// Adopt ENCRYPTION_SECRET as the database's key when the previous key is lost, as `npm run adopt-encryption-secret` does.
+    AdoptEncryptionSecret(encryption_secret::AdoptEncryptionSecretArgs),
     /// Wait until a datastore takes TCP connections, as the Helm chart's migrate Job does before it migrates.
     WaitFor(wait_for::WaitForArgs),
     /// Wait some seconds, as a pod's preStop hook does while its endpoints drain.
@@ -65,6 +80,11 @@ pub async fn run(command: OpsCommand) -> i32 {
         OpsCommand::Doctor(args) => doctor::main(&args).await,
         OpsCommand::Backup(args) => backup::main(&args).await,
         OpsCommand::Restore(args) => restore::main(&args).await,
+        OpsCommand::Update(args) => update::main(&args).await,
+        OpsCommand::UpgradePostgres(args) => upgrade_postgres::main(&args).await,
+        OpsCommand::Rollback(args) => rollback::main(&args).await,
+        OpsCommand::RotateEncryptionSecret(args) => encryption_secret::main_rotate(&args).await,
+        OpsCommand::AdoptEncryptionSecret(args) => encryption_secret::main_adopt(&args).await,
         OpsCommand::WaitFor(args) => wait_for::main(&args).await,
         OpsCommand::BackupCheckIn(args) => backup_check_in::main(&args).await,
         OpsCommand::Sleep(args) => {

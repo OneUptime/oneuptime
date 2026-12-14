@@ -1126,6 +1126,9 @@ fn config_findings_say_what_doctor_js_says() {
     assert_eq!(
         ids,
         [
+            "http-protocol-invalid",
+            "host-loopback",
+            "provision-ssl-without-domain",
             "lets-encrypt-account-key-invalid",
             "lets-encrypt-email-missing",
             "secrets-placeholder",
@@ -1135,14 +1138,18 @@ fn config_findings_say_what_doctor_js_says() {
             "setting-not-an-integer"
         ]
     );
-    assert!(findings[2].covers.is_empty());
-    assert!(findings[4]
+    assert!(findings[5].covers.is_empty());
+    assert!(findings[7]
         .message
         .starts_with("DATABASE_BACKUP_PASSWORD and DATABASE_RESTORE_PASSWORD in config.env hold"));
-    assert!(findings[6].message.contains("settings in config.env: PROBE_MONITOR_FETCH_LIMIT=x, GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS=5s."));
-    let fine = Settings::parse("PROVISION_SSL=true\nLETS_ENCRYPT_ACCOUNT_KEY_FILE=/k\nLETS_ENCRYPT_ACCOUNT_KEY=bad\nLETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.org\nHOST=10.0.0.5\nDATABASE_STATEMENT_TIMEOUT_MS=30000\nGLOBAL_PROBE_1_MONITORING_WORKERS=20\nGLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=50\nSTATUS_PAGE_CNAME_RECORD=oneuptime.yourcompany.com\n");
-    assert!(config_findings(&fine).is_empty());
-    let single = config_findings(&Settings::parse("DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}\nHOST=x.org\nDASHBOARD_CNAME_RECORD=OneUptime.YourCompany.com\n"));
+    assert!(findings[9].message.contains("settings in config.env: PROBE_MONITOR_FETCH_LIMIT=x, GLOBAL_PROBE_2_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS=5s."));
+    let fine = Settings::parse("PROVISION_SSL=true\nHTTP_PROTOCOL=https\nLETS_ENCRYPT_ACCOUNT_KEY_FILE=/k\nLETS_ENCRYPT_ACCOUNT_KEY=bad\nLETS_ENCRYPT_NOTIFICATION_EMAIL=ops@mycompany.org\nHOST=status.mycompany.org\nDATABASE_STATEMENT_TIMEOUT_MS=30000\nGLOBAL_PROBE_1_MONITORING_WORKERS=20\nGLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=50\nSTATUS_PAGE_CNAME_RECORD=status.mycompany.org\n");
+    assert!(
+        config_findings(&fine).is_empty(),
+        "{:?}",
+        config_findings(&fine)
+    );
+    let single = config_findings(&Settings::parse("DATABASE_BACKUP_PASSWORD=${DATABASE_PASSWORD}\nHOST=x.org\nHTTP_PROTOCOL=https\nDASHBOARD_CNAME_RECORD=OneUptime.YourCompany.com\n"));
     assert!(single[0]
         .message
         .contains("DASHBOARD_CNAME_RECORD in config.env still points at"));
@@ -1193,7 +1200,7 @@ fn config_findings_say_what_doctor_js_says() {
             && !config_checks::is_ip_address("a.b.c.d")
     );
     assert_eq!(config_checks::cname_target_of_host("LocalHost"), None);
-    let all_generated = config_findings(&Settings::parse(&format!("ONEUPTIME_SECRET={p}\nREGISTER_PROBE_KEY={p}\nDATABASE_PASSWORD={p}\nVALKEY_HOST=valkey\nVALKEY_PASSWORD={p}\nREDIS_PASSWORD={p}\n")));
+    let all_generated = config_findings(&Settings::parse(&format!("HOST=status.mycompany.org\nHTTP_PROTOCOL=https\nONEUPTIME_SECRET={p}\nREGISTER_PROBE_KEY={p}\nDATABASE_PASSWORD={p}\nVALKEY_HOST=valkey\nVALKEY_PASSWORD={p}\nREDIS_PASSWORD={p}\n")));
     assert_eq!(
         all_generated[0].covers,
         [
@@ -1209,7 +1216,9 @@ fn config_findings_say_what_doctor_js_says() {
         all_generated[1].id.as_deref(),
         Some("database-password-placeholder")
     );
-    let one = config_findings(&Settings::parse(&format!("GLOBAL_RUNNER_KEY={p}\n")));
+    let one = config_findings(&Settings::parse(&format!(
+        "HOST=status.mycompany.org\nHTTP_PROTOCOL=https\nGLOBAL_RUNNER_KEY={p}\n"
+    )));
     assert!(one[0]
         .message
         .contains("GLOBAL_RUNNER_KEY in config.env is still"));

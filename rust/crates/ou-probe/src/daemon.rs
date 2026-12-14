@@ -11,6 +11,7 @@
 //!   and optional passive receivers (SNMP Trap, Syslog, NetFlow/IPFIX/sFlow)
 //! - Clean graceful drain via `ou_runtime::ShutdownSignal`.
 
+use crate::agentless::AgentlessCoordinator;
 use crate::batcher::{BatcherConfig, ProbeResponseBatcher};
 use crate::client::{MonitorsDueHint, ProbeApiClient, ProbeClientError};
 use crate::config::ProbeConfig;
@@ -18,15 +19,34 @@ use crate::ingress::{
     build_incoming_request_ingress_router, build_probe_control_router, IngressState,
     NetworkDevicePollTracker, ProbeControlState,
 };
+use crate::interface_addresses::{
+    for_check_in as combine_interface_addresses, list_local_interface_addresses,
+    PROBE_INTERFACE_ADDRESSES_FIELD,
+};
 use crate::monitors::check_budget;
 use crate::monitors::icmp_capability::ICMP_RECHECK_INTERVAL;
 use crate::monitors::probe_egress::{self, PROBE_EGRESS_CHECK_INTERVAL};
 use crate::monitors::MonitorExecutor;
+use crate::network_device::{
+    poll_network_device, run_network_device_diagnostic, DevicePollBatch,
+    NetworkDeviceBatcherConfig, NetworkDeviceResponseBatcher, DIAGNOSTIC_CONCURRENCY,
+    NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT,
+};
+use crate::pending_work::{AnswerDueHint, ProbePendingWorkFeature, ProbePendingWorkGate};
 use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::snmp_trap::SnmpTrapReceiver;
 use crate::receivers::syslog::SyslogReceiver;
+use crate::recent_problems::{
+    ProbeRecentLogLevel, ProbeRecentProblemsTracker, PROBE_RECENT_PROBLEMS_FIELD,
+};
 use crate::registration::{self, ProbeReadiness};
+use crate::server_busy::{
+    ServerBusyTracker, WORK_MONITORS, WORK_MONITOR_TESTS, WORK_NETWORK_DEVICES,
+    WORK_NETWORK_DEVICE_DIAGNOSTICS, WORK_PENDING_WORK,
+};
 use chrono::{DateTime, SecondsFormat, Utc};
+use futures::stream::{self, StreamExt};
+use http::StatusCode;
 use ou_runtime::{RuntimeState, ShutdownSignal};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -44,12 +64,21 @@ pub struct ProbeDaemon {
     config: ProbeConfig,
     client: ProbeApiClient,
     batcher: ProbeResponseBatcher,
+    network_device_batcher: NetworkDeviceResponseBatcher,
     executor: MonitorExecutor,
     lightweight_sem: Arc<Semaphore>,
     synthetic_sem: Arc<Semaphore>,
+    network_device_sem: Arc<Semaphore>,
     network_device_poll: NetworkDevicePollTracker,
+    pending_work: ProbePendingWorkGate,
+    server_busy: ServerBusyTracker,
+    recent_problems: ProbeRecentProblemsTracker,
+    agentless: AgentlessCoordinator,
     poll_interval: Duration,
     alive_interval: Duration,
+    auxiliary_fast_interval: Duration,
+    auxiliary_minute_interval: Duration,
+    auxiliary_slow_interval: Duration,
     start_passive_receivers: bool,
     /// This process among the probe's replicas (`PROBE_INSTANCE_ID`).
     instance_id: String,
@@ -62,25 +91,52 @@ pub struct ProbeDaemon {
 impl ProbeDaemon {
     /// Builds a `ProbeDaemon` from a validated `ProbeConfig`.
     pub fn new(config: ProbeConfig) -> Result<Self, ProbeClientError> {
-        let client = ProbeApiClient::new(&config)?;
+        let recent_problems = ProbeRecentProblemsTracker::new(
+            config.send_recent_logs,
+            Some(config.probe_key.clone()),
+        );
+        recent_problems.record_startup_settings(&config.startup_settings_json());
+        let client = ProbeApiClient::new(&config)?.with_recent_problems(recent_problems.clone());
         let batcher_cfg = BatcherConfig::from_probe_config(&config);
         let batcher = ProbeResponseBatcher::new(client.clone(), batcher_cfg);
+        let nd_batcher_cfg = NetworkDeviceBatcherConfig::from_probe_config(&config);
+        let network_device_batcher =
+            NetworkDeviceResponseBatcher::new(client.clone(), nd_batcher_cfg);
         let executor = MonitorExecutor::from_config(&config);
         let lightweight_sem = Arc::new(Semaphore::new(config.max_concurrent_monitor_checks()));
         let synthetic_sem = Arc::new(Semaphore::new(config.synthetic_max_concurrency.max(1)));
-        let network_device_poll =
-            NetworkDevicePollTracker::new(config.network_device_poll_concurrency);
+        let nd_conc = config.network_device_poll_concurrency.max(1);
+        let network_device_sem = Arc::new(Semaphore::new(nd_conc));
+        let network_device_poll = NetworkDevicePollTracker::new(nd_conc);
+        let pending_work = ProbePendingWorkGate::new();
+        let server_busy = ServerBusyTracker::new();
+        let agentless = AgentlessCoordinator::new(
+            config.clone(),
+            client.clone(),
+            executor.clone(),
+            pending_work.clone(),
+            server_busy.clone(),
+        );
 
         Ok(Self {
             config,
             client,
             batcher,
+            network_device_batcher,
             executor,
             lightweight_sem,
             synthetic_sem,
+            network_device_sem,
             network_device_poll,
+            pending_work,
+            server_busy,
+            recent_problems,
+            agentless,
             poll_interval: Duration::from_secs(5),
             alive_interval: Duration::from_secs(60),
+            auxiliary_fast_interval: Duration::from_secs(10),
+            auxiliary_minute_interval: Duration::from_secs(60),
+            auxiliary_slow_interval: Duration::from_secs(5 * 60),
             start_passive_receivers: true,
             instance_id: Uuid::new_v4().to_string(),
             started_at: Instant::now(),
@@ -89,19 +145,47 @@ impl ProbeDaemon {
     }
 
     /// What this replica says of itself with each heartbeat (`collectProbeReplicaDiagnostics`):
-    /// which process it is, whether it pings, and whether it reaches the internet.
+    /// which process it is, config/deployment metadata, slot usage, batcher health, whether
+    /// it pings, and whether it reaches the internet.
     fn diagnostics(&self, now: DateTime<Utc>) -> Value {
         let icmp = self.executor.icmp_status();
+        let monitor_total = self.config.max_concurrent_monitor_checks();
+        let monitor_used = monitor_total.saturating_sub(self.lightweight_sem.available_permits());
+        let synthetic_total = self.config.synthetic_max_concurrency.max(1);
+        let synthetic_used = synthetic_total.saturating_sub(self.synthetic_sem.available_permits());
+        let nd_snap = self.network_device_poll.snapshot();
         let mut diagnostics = json!({
             "instanceId": self.instance_id,
             "hostname": self.config.hostname,
             "reportedVersion": Some(&self.config.probe_version).filter(|version| !version.is_empty()),
             "reportedAt": now.to_rfc3339_opts(SecondsFormat::Millis, true),
             "uptimeSeconds": self.started_at.elapsed().as_secs_f64().round() as u64,
+            "monitoringWorkers": self.config.monitoring_workers,
+            "monitorFetchLimit": self.config.monitor_fetch_limit,
+            "invertedBatching": self.config.inverted_monitor_batching_warning().is_some(),
+            "monitorSlotsUsed": monitor_used,
+            "monitorSlotsTotal": monitor_total,
+            "syntheticSlotsUsed": synthetic_used,
+            "syntheticSlotsTotal": synthetic_total,
+            "devicePollSlotsUsed": nd_snap.in_flight,
+            "devicePollSlotsTotal": nd_snap.limit,
+            "devicePollSaturated": nd_snap.saturated,
+            "monitorBatcherQueueSize": self.batcher.pending_count(),
+            "monitorBatcherDroppedCount": self.batcher.dropped_count(),
+            "deviceBatcherQueueSize": self.network_device_batcher.pending_count(),
+            "deviceBatcherDroppedCount": self.network_device_batcher.dropped_count(),
             "icmpCapable": icmp.icmp_capable,
             "icmpError": icmp.icmp_error,
             "icmpFallbackActive": icmp.icmp_fallback_active,
         });
+        if let Some(ref prefix) = self.config.config_env_prefix {
+            diagnostics["configEnvPrefix"] = Value::String(prefix.clone());
+        }
+        if let Some(ref helm) = self.config.helm_deployment {
+            if let Ok(val) = serde_json::to_value(helm) {
+                diagnostics["helmDeployment"] = val;
+            }
+        }
         if let Some(egress) = self
             .executor
             .egress_report()
@@ -112,9 +196,38 @@ impl ProbeDaemon {
         diagnostics
     }
 
+    /// Builds the full `POST /alive` check-in body (`hostname`, `probeInterfaceAddresses`,
+    /// `diagnostics`, and optional `recentProblems`).
+    pub fn build_alive_check_in(&self, now: DateTime<Utc>) -> Value {
+        let local_addrs = list_local_interface_addresses();
+        let combined_addrs =
+            combine_interface_addresses(&local_addrs, &self.config.host_ip_addresses);
+        let mut check_in = json!({
+            "hostname": self.config.hostname,
+            PROBE_INTERFACE_ADDRESSES_FIELD: combined_addrs,
+            "diagnostics": self.diagnostics(now),
+        });
+        if let Some(problems) =
+            self.recent_problems
+                .read_for_check_in(&self.instance_id, &self.config.hostname, now)
+        {
+            if let Ok(val) = serde_json::to_value(problems) {
+                check_in[PROBE_RECENT_PROBLEMS_FIELD] = val;
+            }
+        }
+        check_in
+    }
+
     /// Overrides the monitor executor (useful for injecting custom SSRF policy in tests).
     pub fn with_executor(mut self, executor: MonitorExecutor) -> Self {
-        self.executor = executor;
+        self.executor = executor.clone();
+        self.agentless = AgentlessCoordinator::new(
+            self.config.clone(),
+            self.client.clone(),
+            executor,
+            self.pending_work.clone(),
+            self.server_busy.clone(),
+        );
         self
     }
 
@@ -123,6 +236,26 @@ impl ProbeDaemon {
         self.poll_interval = poll_interval;
         self.alive_interval = alive_interval;
         self
+    }
+
+    /// Returns a handle to the daemon's [`ProbePendingWorkGate`].
+    pub fn pending_work(&self) -> &ProbePendingWorkGate {
+        &self.pending_work
+    }
+
+    /// Returns a handle to the daemon's [`ServerBusyTracker`].
+    pub fn server_busy(&self) -> &ServerBusyTracker {
+        &self.server_busy
+    }
+
+    /// Returns a handle to the daemon's [`ProbeRecentProblemsTracker`].
+    pub fn recent_problems(&self) -> &ProbeRecentProblemsTracker {
+        &self.recent_problems
+    }
+
+    /// Returns a handle to the daemon's [`AgentlessCoordinator`].
+    pub fn agentless(&self) -> &AgentlessCoordinator {
+        &self.agentless
     }
 
     /// Overrides how long it waits before trying to register again (for fast tests).
@@ -195,9 +328,20 @@ impl ProbeDaemon {
 
     /// Polls `/monitor/list` once, executes every claimed monitor under the appropriate
     /// concurrency semaphore (lightweight vs. synthetic), and enqueues responses into `ProbeResponseBatcher`.
+    /// Respects [`ProbePendingWorkGate`] and HTTP 429 [`ServerBusyTracker`] backoff.
     pub async fn poll_and_execute_monitors_once(
         &self,
     ) -> Result<(usize, MonitorsDueHint), ProbeClientError> {
+        let now_ms = now_epoch_ms();
+        if !self
+            .pending_work
+            .should_poll(ProbePendingWorkFeature::Monitors, false, None, now_ms)
+        {
+            return Ok((0, MonitorsDueHint::Unknown));
+        }
+        if self.server_busy.is_backing_off(WORK_MONITORS) {
+            return Ok((0, MonitorsDueHint::Unknown));
+        }
         let probe_id = self
             .client
             .probe_id()
@@ -206,10 +350,39 @@ impl ProbeDaemon {
         let light_avail = self.lightweight_sem.available_permits();
         let limit = self.config.monitor_fetch_limit.min(light_avail.max(1));
 
-        let resp = self
+        self.pending_work
+            .mark_polled(ProbePendingWorkFeature::Monitors, now_ms);
+        let resp = match self
             .client
             .fetch_monitor_list(limit, Some(synthetic_avail))
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
+                self.server_busy.note(WORK_MONITORS, &err);
+                self.pending_work.note_answer(
+                    ProbePendingWorkFeature::Monitors,
+                    now_ms,
+                    AnswerDueHint::WorkMayRemain,
+                );
+                return Ok((0, MonitorsDueHint::Unknown));
+            }
+            Err(err) => {
+                self.pending_work.note_answer(
+                    ProbePendingWorkFeature::Monitors,
+                    now_ms,
+                    AnswerDueHint::WorkMayRemain,
+                );
+                return Err(err);
+            }
+        };
+        let answer_hint = match resp.monitors_due_hint {
+            MonitorsDueHint::Unknown => AnswerDueHint::WorkMayRemain,
+            MonitorsDueHint::NoneDue => AnswerDueHint::NoneDue,
+            MonitorsDueHint::DueInMs(ms) => AnswerDueHint::DueInMs(ms),
+        };
+        self.pending_work
+            .note_answer(ProbePendingWorkFeature::Monitors, now_ms, answer_hint);
         let count = resp.list.data.len();
 
         let mut tasks = JoinSet::new();
@@ -274,12 +447,34 @@ impl ProbeDaemon {
     }
 
     /// Polls `/monitor-test/list` once and posts each result to `/probe/response/monitor-test-ingest/:testId`.
+    /// Respects [`ProbePendingWorkGate`] and HTTP 429 [`ServerBusyTracker`] backoff.
     pub async fn poll_and_execute_monitor_tests_once(&self) -> Result<usize, ProbeClientError> {
+        let now_ms = now_epoch_ms();
+        if !self.pending_work.should_poll(
+            ProbePendingWorkFeature::MonitorTests,
+            false,
+            None,
+            now_ms,
+        ) {
+            return Ok(0);
+        }
+        if self.server_busy.is_backing_off(WORK_MONITOR_TESTS) {
+            return Ok(0);
+        }
         let probe_id = self
             .client
             .probe_id()
             .ok_or_else(|| ProbeClientError::Config("probe not registered".to_string()))?;
-        let resp = self.client.fetch_monitor_test_list(10).await?;
+        self.pending_work
+            .mark_polled(ProbePendingWorkFeature::MonitorTests, now_ms);
+        let resp = match self.client.fetch_monitor_test_list(10).await {
+            Ok(resp) => resp,
+            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
+                self.server_busy.note(WORK_MONITOR_TESTS, &err);
+                return Ok(0);
+            }
+            Err(err) => return Err(err),
+        };
         let count = resp.list.data.len();
 
         for test_item in resp.list.data {
@@ -308,6 +503,254 @@ impl ProbeDaemon {
             }
         }
         Ok(count)
+    }
+
+    /// Refreshes pending-work hints (`POST /probe/pending-work`), stopping on HTTP 404 until
+    /// `/alive` re-advertises `pendingWorkRefreshInMs`, and waking newly active features.
+    pub async fn refresh_pending_work_once(
+        &self,
+    ) -> Result<Vec<ProbePendingWorkFeature>, ProbeClientError> {
+        let now_ms = now_epoch_ms();
+        if !self.pending_work.should_refresh(now_ms) {
+            return Ok(Vec::new());
+        }
+        if self.server_busy.is_backing_off(WORK_PENDING_WORK) {
+            return Ok(Vec::new());
+        }
+        self.pending_work.mark_refresh_asked(now_ms);
+        match self.client.fetch_pending_work().await {
+            Ok(body) => {
+                let woken = self
+                    .pending_work
+                    .update_from_alive_response(&body, now_epoch_ms());
+                self.wake_features(&woken).await;
+                Ok(woken)
+            }
+            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
+                self.server_busy.note(WORK_PENDING_WORK, &err);
+                Ok(Vec::new())
+            }
+            Err(ProbeClientError::HttpStatus { status, .. }) if status == StatusCode::NOT_FOUND => {
+                self.pending_work.stop_refreshing();
+                Ok(Vec::new())
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Claims due network devices (`POST /probe/network-device/list`), polls them concurrently
+    /// (ping + optional SNMP walk) up to `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, updates
+    /// `/metrics/network-device-poll`, and batches results via [`NetworkDeviceResponseBatcher`].
+    pub async fn poll_and_execute_network_devices_once(&self) -> Result<usize, ProbeClientError> {
+        let now_ms = now_epoch_ms();
+        if !self.pending_work.should_poll(
+            ProbePendingWorkFeature::NetworkDevices,
+            false,
+            None,
+            now_ms,
+        ) {
+            return Ok(0);
+        }
+        if self.server_busy.is_backing_off(WORK_NETWORK_DEVICES) {
+            return Ok(0);
+        }
+        self.pending_work
+            .mark_polled(ProbePendingWorkFeature::NetworkDevices, now_ms);
+
+        let mut total_polled = 0usize;
+        loop {
+            if self.server_busy.is_backing_off(WORK_NETWORK_DEVICES) {
+                break;
+            }
+            let room = self
+                .network_device_sem
+                .available_permits()
+                .max(1)
+                .min(self.config.network_device_poll_concurrency.max(1));
+            let body = match self.client.fetch_network_device_list(room).await {
+                Ok(b) => b,
+                Err(err) if ServerBusyTracker::is_busy_error(&err) => {
+                    self.server_busy.note(WORK_NETWORK_DEVICES, &err);
+                    break;
+                }
+                Err(err) => return Err(err),
+            };
+            let batch = DevicePollBatch::from_json(&body, room);
+            if batch.devices.is_empty() {
+                break;
+            }
+            let batch_len = batch.devices.len();
+            self.network_device_poll.set_queued(batch_len);
+            let mut tasks = JoinSet::new();
+            for device in batch.devices {
+                let sem = Arc::clone(&self.network_device_sem);
+                let tracker = self.network_device_poll.clone();
+                let exec = self.executor.clone();
+                let batcher = self.network_device_batcher.clone();
+                tasks.spawn(async move {
+                    let _permit = sem.acquire_owned().await;
+                    tracker.inc_in_flight();
+                    let report = poll_network_device(&exec, &device).await;
+                    if let Some(report) = report {
+                        if let Err(err) = batcher.enqueue(report).await {
+                            tracing::warn!(error = %err, "failed to report network device poll");
+                        }
+                    }
+                    tracker.dec_in_flight();
+                });
+            }
+            while tasks.join_next().await.is_some() {}
+            self.network_device_poll.set_queued(0);
+            total_polled = total_polled.saturating_add(batch_len);
+            if !batch.is_full_batch {
+                break;
+            }
+        }
+        Ok(total_polled)
+    }
+
+    /// Claims pending on-demand network device diagnostics (`Ping`, `Traceroute`, `SNMP Walk`),
+    /// executes up to [`DIAGNOSTIC_CONCURRENCY`] in parallel, and posts each report back.
+    pub async fn poll_and_execute_network_device_diagnostics_once(
+        &self,
+    ) -> Result<usize, ProbeClientError> {
+        let now_ms = now_epoch_ms();
+        if !self.pending_work.should_poll(
+            ProbePendingWorkFeature::NetworkDeviceDiagnostics,
+            false,
+            None,
+            now_ms,
+        ) {
+            return Ok(0);
+        }
+        if self
+            .server_busy
+            .is_backing_off(WORK_NETWORK_DEVICE_DIAGNOSTICS)
+        {
+            return Ok(0);
+        }
+        self.pending_work
+            .mark_polled(ProbePendingWorkFeature::NetworkDeviceDiagnostics, now_ms);
+
+        let body = match self
+            .client
+            .fetch_network_device_diagnostics(NETWORK_DEVICE_DIAGNOSTIC_CLAIM_LIMIT)
+            .await
+        {
+            Ok(b) => b,
+            Err(err) if ServerBusyTracker::is_busy_error(&err) => {
+                self.server_busy.note(WORK_NETWORK_DEVICE_DIAGNOSTICS, &err);
+                return Ok(0);
+            }
+            Err(err) => return Err(err),
+        };
+        let jobs = body
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let count = jobs.len();
+        stream::iter(jobs)
+            .for_each_concurrent(DIAGNOSTIC_CONCURRENCY, |job| async move {
+                if let Some(report) = run_network_device_diagnostic(&self.executor, &job).await {
+                    if let Err(err) = self.client.ingest_network_device_diagnostic(report).await {
+                        tracing::warn!(error = %err, "failed to report network device diagnostic");
+                    }
+                }
+            })
+            .await;
+        Ok(count)
+    }
+
+    async fn wake_features(&self, woken: &[ProbePendingWorkFeature]) {
+        let now_ms = now_epoch_ms();
+        for &feature in woken {
+            match feature {
+                ProbePendingWorkFeature::Monitors => {
+                    let _ = Box::pin(self.poll_and_execute_monitors_once()).await;
+                }
+                ProbePendingWorkFeature::MonitorTests => {
+                    let _ = Box::pin(self.poll_and_execute_monitor_tests_once()).await;
+                }
+                ProbePendingWorkFeature::NetworkDevices => {
+                    let _ = Box::pin(self.poll_and_execute_network_devices_once()).await;
+                }
+                ProbePendingWorkFeature::NetworkDeviceDiagnostics => {
+                    let _ = Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await;
+                }
+                ProbePendingWorkFeature::PacketCaptures => {
+                    let _ = self.agentless.poll_packet_captures_once(now_ms).await;
+                }
+                ProbePendingWorkFeature::DiscoveryScans => {
+                    let _ = self.agentless.poll_discovery_scans_once(now_ms).await;
+                }
+                ProbePendingWorkFeature::HostCollection => {
+                    let _ = self.agentless.poll_host_work_once(now_ms).await;
+                }
+                ProbePendingWorkFeature::VMware => {
+                    let _ = self.agentless.poll_vmware_work_once(now_ms).await;
+                }
+                ProbePendingWorkFeature::XcpNg => {
+                    let _ = self.agentless.poll_xcp_ng_work_once(now_ms).await;
+                }
+                ProbePendingWorkFeature::StorageArray => {
+                    let _ = self.agentless.poll_storage_array_work_once(now_ms).await;
+                }
+                ProbePendingWorkFeature::OpenStackWork => {
+                    let _ = self.agentless.poll_openstack_work_once(now_ms).await;
+                }
+                ProbePendingWorkFeature::OpenStackChecks => {
+                    let _ = self.agentless.poll_openstack_checks_once(now_ms).await;
+                }
+                ProbePendingWorkFeature::DataSecurity => {
+                    let _ = self
+                        .agentless
+                        .poll_data_security_once(now_ms, &|k| std::env::var(k).ok())
+                        .await;
+                }
+                ProbePendingWorkFeature::DataObservability => {
+                    let _ = self
+                        .agentless
+                        .poll_data_observability_once(now_ms, &|k| std::env::var(k).ok())
+                        .await;
+                }
+            }
+        }
+    }
+
+    async fn run_fast_auxiliary_tick(&self) {
+        let now_ms = now_epoch_ms();
+        let _ = Box::pin(self.refresh_pending_work_once()).await;
+        let _ = Box::pin(self.poll_and_execute_network_device_diagnostics_once()).await;
+        let _ = self.agentless.poll_packet_captures_once(now_ms).await;
+        let _ = self.agentless.poll_host_work_once(now_ms).await;
+        let _ = self.agentless.poll_vmware_work_once(now_ms).await;
+        let _ = self.agentless.poll_xcp_ng_work_once(now_ms).await;
+        let _ = self.agentless.poll_storage_array_work_once(now_ms).await;
+        let _ = self.agentless.poll_openstack_work_once(now_ms).await;
+        let _ = self.agentless.poll_openstack_checks_once(now_ms).await;
+    }
+
+    async fn run_minute_auxiliary_tick(&self) {
+        let now_ms = now_epoch_ms();
+        let _ = Box::pin(self.poll_and_execute_network_devices_once()).await;
+        let _ = self.agentless.poll_discovery_scans_once(now_ms).await;
+    }
+
+    async fn run_slow_auxiliary_tick(&self) {
+        let now_ms = now_epoch_ms();
+        if self.config.snmp_trap_receiver_enabled {
+            let _ = self.agentless.sync_snmp_trap_receiver_once().await;
+        }
+        let _ = self.agentless.report_packet_capture_capability_once().await;
+        let _ = self
+            .agentless
+            .poll_data_security_once(now_ms, &|k| std::env::var(k).ok())
+            .await;
+        let _ = self
+            .agentless
+            .poll_data_observability_once(now_ms, &|k| std::env::var(k).ok())
+            .await;
     }
 
     /// Runs the full probe daemon lifecycle until `shutdown` fires, then drains cleanly.
@@ -419,8 +862,14 @@ impl ProbeDaemon {
 
         let mut poll_tick = tokio::time::interval(self.poll_interval);
         let mut alive_tick = tokio::time::interval(self.alive_interval);
-        // Consume immediate first alive tick since register_or_validate already checked in
+        let mut aux_fast_tick = tokio::time::interval(self.auxiliary_fast_interval);
+        let mut aux_minute_tick = tokio::time::interval(self.auxiliary_minute_interval);
+        let mut aux_slow_tick = tokio::time::interval(self.auxiliary_slow_interval);
+        // Consume immediate first ticks so startup registration/monitors run cleanly first.
         alive_tick.tick().await;
+        aux_fast_tick.tick().await;
+        aux_minute_tick.tick().await;
+        aux_slow_tick.tick().await;
         let mut shutdown_fut = Box::pin(shutdown.wait());
 
         loop {
@@ -430,14 +879,25 @@ impl ProbeDaemon {
                     break;
                 }
                 _ = alive_tick.tick() => {
-                    let check_in = json!({
-                        "hostname": self.config.hostname,
-                        "diagnostics": self.diagnostics(Utc::now()),
-                    });
+                    let now = Utc::now();
+                    let check_in = self.build_alive_check_in(now);
                     match self.client.send_alive(check_in).await {
-                        Ok(_) => readiness.mark_alive_success(),
+                        Ok(resp) => {
+                            readiness.mark_alive_success();
+                            self.recent_problems.mark_check_in_answered();
+                            let woken = self
+                                .pending_work
+                                .update_from_alive_response(&resp.json, now_epoch_ms());
+                            self.wake_features(&woken).await;
+                        }
                         Err(err) => {
-                            readiness.mark_alive_failure(alive_failure_reason(&err));
+                            let reason = alive_failure_reason(&err);
+                            readiness.mark_alive_failure(reason.clone());
+                            self.recent_problems.record_log(
+                                ProbeRecentLogLevel::Warn,
+                                format!("probe /alive heartbeat failed: {reason}"),
+                                Utc::now(),
+                            );
                             tracing::warn!(error = %err, "probe /alive heartbeat failed");
                         }
                     }
@@ -450,11 +910,21 @@ impl ProbeDaemon {
                         tracing::debug!(error = %err, "monitor test poll failed");
                     }
                 }
+                _ = aux_fast_tick.tick() => {
+                    self.run_fast_auxiliary_tick().await;
+                }
+                _ = aux_minute_tick.tick() => {
+                    self.run_minute_auxiliary_tick().await;
+                }
+                _ = aux_slow_tick.tick() => {
+                    self.run_slow_auxiliary_tick().await;
+                }
             }
         }
 
-        // Flush pending monitor responses before exiting
+        // Flush pending monitor & network device responses before exiting
         self.batcher.flush().await;
+        self.network_device_batcher.flush().await;
         while bg_tasks.join_next().await.is_some() {}
 
         Ok(format!("stopped probe {local_control_addr}"))
@@ -531,6 +1001,11 @@ impl ProbeDaemon {
             }
         }
     }
+}
+
+/// Current Unix timestamp in milliseconds (clamped at 0 for pre-epoch clocks).
+fn now_epoch_ms() -> u64 {
+    u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
 }
 
 /// Why a heartbeat failed, as `/status/ready` says it (`checkAliveAndReport`): the status
@@ -1593,6 +2068,243 @@ mod tests {
             err.contains("PROBE_KEY is still a shipped placeholder secret"),
             "{err}"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn alive_check_in_carries_host_ips_deployment_metadata_and_recent_problems() -> TestResult
+    {
+        let cfg = daemon_config(
+            "http://127.0.0.1:1",
+            &[
+                ("PROBE_HOST_IP_ADDRESSES", "10.99.0.5/24, fd00::7"),
+                ("PROBE_CONFIG_ENV_PREFIX", "GLOBAL_PROBE_3"),
+                ("PROBE_DEPLOYED_BY", "helm"),
+                ("PROBE_HELM_VALUES_PATH", "probes.eu_west"),
+                ("PROBE_AUTOSCALER", "hpa"),
+                ("PROBE_AUTOSCALER_MAX_REPLICAS", "8"),
+                ("PROBE_SEND_RECENT_LOGS", "true"),
+            ],
+        )?;
+        let daemon = ProbeDaemon::new(cfg)?;
+        daemon.recent_problems().record_log(
+            ProbeRecentLogLevel::Error,
+            "simulated probe error",
+            Utc::now(),
+        );
+        let check_in = daemon.build_alive_check_in(Utc::now());
+
+        let addrs = check_in[PROBE_INTERFACE_ADDRESSES_FIELD]
+            .as_array()
+            .ok_or("expected probeInterfaceAddresses array")?;
+        assert!(addrs.iter().any(|v| v == "10.99.0.5"));
+        assert!(addrs.iter().any(|v| v == "fd00::7"));
+        assert_eq!(check_in["diagnostics"]["configEnvPrefix"], "GLOBAL_PROBE_3");
+        assert_eq!(
+            check_in["diagnostics"]["helmDeployment"]["valuesPath"],
+            "probes.eu_west"
+        );
+        assert_eq!(
+            check_in["diagnostics"]["helmDeployment"]["autoscaler"],
+            "hpa"
+        );
+        assert_eq!(check_in["diagnostics"]["helmDeployment"]["maxReplicas"], 8);
+        assert_eq!(
+            check_in[PROBE_RECENT_PROBLEMS_FIELD]["lines"][0]["message"],
+            "simulated probe error"
+        );
+        assert!(check_in[PROBE_RECENT_PROBLEMS_FIELD]["startupSettings"].is_string());
+
+        // Confirming check-in drains recentProblems.
+        daemon.recent_problems().mark_check_in_answered();
+        let next = daemon.build_alive_check_in(Utc::now());
+        assert!(next.get(PROBE_RECENT_PROBLEMS_FIELD).is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn daemon_handles_429_busy_backoff_pending_work_refresh_and_network_devices() -> TestResult
+    {
+        use crate::monitors::snmp::{
+            decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind,
+            PDU_GET_RESPONSE,
+        };
+        use axum::http::{header, HeaderValue};
+        use axum::response::IntoResponse;
+
+        // Start a local mock SNMP agent.
+        let snmp_sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let snmp_port = snmp_sock.local_addr()?.port();
+        let (stop_snmp, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let snmp_task = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    recv = snmp_sock.recv_from(&mut buf) => {
+                        let Ok((len, peer)) = recv else { break };
+                        let Ok(req) = decode_snmp_message(&buf[..len]) else { continue };
+                        let vbs = vec![SnmpVarbind {
+                            oid: "1.3.6.1.2.1.1.1.0".to_string(),
+                            value: SnmpValue::OctetString(b"Switch-01".to_vec()),
+                        }];
+                        if let Ok(pkt) = encode_snmp_v1_v2c_message(
+                            req.version,
+                            req.community.as_deref().unwrap_or("public"),
+                            PDU_GET_RESPONSE,
+                            req.request_id,
+                            0,
+                            0,
+                            &vbs,
+                        ) {
+                            let _ = snmp_sock.send_to(&pkt, peer).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        #[derive(Clone, Default)]
+        struct CpState {
+            snmp_port: u16,
+            monitor_list_hits: Arc<AtomicUsize>,
+            device_reports: Arc<Mutex<Vec<Value>>>,
+            diagnostic_reports: Arc<Mutex<Vec<Value>>>,
+            pending_work_hits: Arc<AtomicUsize>,
+        }
+        let cp = CpState {
+            snmp_port,
+            ..Default::default()
+        };
+        let app = Router::new()
+            .route(
+                "/probe-ingest/monitor/list",
+                post(|State(s): State<CpState>| async move {
+                    s.monitor_list_hits.fetch_add(1, Ordering::SeqCst);
+                    let mut resp = (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({ "error": "server busy" })),
+                    )
+                        .into_response();
+                    resp.headers_mut()
+                        .insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+                    resp
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/pending-work",
+                post(|State(s): State<CpState>| async move {
+                    s.pending_work_hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "pendingWork": { "networkDevices": true, "networkDeviceDiagnostics": true },
+                        "pendingWorkRefreshInMs": 10_000
+                    }))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/network-device/list",
+                post(|State(s): State<CpState>| async move {
+                    Json(json!({
+                        "devices": [{
+                            "networkDeviceId": "nd-1",
+                            "hostname": "127.0.0.1",
+                            "pollMode": "snmp",
+                            "snmpMonitor": {
+                                "snmpVersion": "2c",
+                                "hostname": "127.0.0.1",
+                                "port": s.snmp_port,
+                                "communityString": "public",
+                                "timeout": 1500
+                            }
+                        }],
+                        "isFullBatch": false
+                    }))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/network-device/response/ingest-batch",
+                post(
+                    |State(s): State<CpState>, Json(body): Json<Value>| async move {
+                        if let Some(arr) = body["responses"].as_array() {
+                            s.device_reports.lock().extend(arr.iter().cloned());
+                        }
+                        Json(json!({ "ok": true }))
+                    },
+                ),
+            )
+            .route(
+                "/probe-ingest/probe/network-device-diagnostic/list",
+                post(|State(s): State<CpState>| async move {
+                    Json(json!({
+                        "diagnostics": [{
+                            "id": "diag-snmp-1",
+                            "hostname": "127.0.0.1",
+                            "diagnosticType": "SNMP Walk",
+                            "snmpMonitor": {
+                                "snmpVersion": "2c",
+                                "port": s.snmp_port,
+                                "communityString": "public"
+                            },
+                            "snmpWalk": {
+                                "rootOid": "1.3.6.1.2.1.1",
+                                "maxOids": 10,
+                                "timeBudgetInMs": 3000,
+                                "requestTimeoutInMs": 1000,
+                                "maxRepetitions": 5,
+                                "pauseBetweenRequestsInMs": 0
+                            }
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/probe-ingest/probe/network-device-diagnostic/response/ingest",
+                post(
+                    |State(s): State<CpState>, Json(body): Json<Value>| async move {
+                        s.diagnostic_reports.lock().push(body);
+                        Json(json!({ "ok": true }))
+                    },
+                ),
+            )
+            .with_state(cp.clone());
+
+        let base = format!("http://{}", serve(app).await?);
+        let cfg = daemon_config(
+            &base,
+            &[
+                ("PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS", "0"),
+                ("PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS", "100"),
+            ],
+        )?;
+        let daemon = ProbeDaemon::new(cfg)?;
+
+        // 1. 429 on /monitor/list sets ServerBusy backoff so a second immediate poll skips HTTP.
+        let _ = daemon.poll_and_execute_monitors_once().await?;
+        let _ = daemon.poll_and_execute_monitors_once().await?;
+        assert_eq!(cp.monitor_list_hits.load(Ordering::SeqCst), 1);
+        assert!(daemon.server_busy().is_backing_off(WORK_MONITORS));
+
+        // 2. Pending-work refresh transitions false -> true and wakes network device + diagnostic pollers!
+        daemon.pending_work().update_from_alive_response(
+            &json!({
+                "pendingWork": { "networkDevices": false, "networkDeviceDiagnostics": false },
+                "pendingWorkRefreshInMs": 5000
+            }),
+            now_epoch_ms(),
+        );
+        let woken = daemon.refresh_pending_work_once().await?;
+        assert!(woken.contains(&ProbePendingWorkFeature::NetworkDevices));
+        assert!(woken.contains(&ProbePendingWorkFeature::NetworkDeviceDiagnostics));
+        daemon.network_device_batcher.flush().await;
+        assert_eq!(cp.pending_work_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cp.device_reports.lock().len(), 1);
+        assert_eq!(cp.device_reports.lock()[0]["networkDeviceId"], "nd-1");
+        assert_eq!(cp.device_reports.lock()[0]["isOnline"], true);
+        assert_eq!(cp.diagnostic_reports.lock().len(), 1);
+        assert_eq!(cp.diagnostic_reports.lock()[0]["status"], "Completed");
+
+        let _ = stop_snmp.send(());
+        let _ = snmp_task.await;
         Ok(())
     }
 }

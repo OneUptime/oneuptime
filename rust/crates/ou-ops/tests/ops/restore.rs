@@ -259,7 +259,7 @@ async fn clickhouse_is_restored_or_left_as_it_was() -> TestResult {
     let checks: Vec<(&str, RestoreArgs, &str)> = vec![
         ("DATABASE_RESTORE_NAME=other\n", RestoreArgs::default(), "--with-clickhouse restores ClickHouse with the database OneUptime runs on, oneuptimedb, and DATABASE_RESTORE_NAME is other."),
         ("CLICKHOUSE_DATABASE=bad-name\n", RestoreArgs::default(), "CLICKHOUSE_DATABASE is \"bad-name\" in config.env, and restore.sh takes a name of letters, digits and _ only."),
-        ("", RestoreArgs { clickhouse_native_restore: Some(String::new()), ..RestoreArgs::default() }, "which oneuptime restore does not restore yet"),
+        ("", RestoreArgs { clickhouse_native_restore: Some(String::new()), ..RestoreArgs::default() }, "Nothing says where the native ClickHouse backup"),
         ("CLICKHOUSE_RESTORE_DIRECTORY=nothing\n", RestoreArgs::default(), "There is no ClickHouse export beside the backup: nothing holds none."),
         ("", RestoreArgs { clickhouse_url: Some("http://[bad".into()), ..RestoreArgs::default() }, "--clickhouse-url http://[bad is not a URL."),
     ];
@@ -282,20 +282,33 @@ async fn clickhouse_is_restored_or_left_as_it_was() -> TestResult {
     let export = folder.path().join("Backups").join(EXPORT);
     fs::remove_dir_all(&export)?;
     fs::create_dir_all(&export)?;
-    fs::write(export.join("native-backup.txt"), "destination=Null\n")?;
+    fs::write(
+        export.join("native-backup.txt"),
+        "database=oneuptime\ndestination=File('clickhouse-2026-12-12T1100Z-v18.7.0/')\n",
+    )?;
+    let native_restore_world = World::with(&[
+        (
+            "RESTORE DATABASE",
+            ok("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\tRESTORING\n"),
+        ),
+        ("system.backups", ok("RESTORED\t\n")),
+    ]);
     let restored = restore_with(
         &RestoreArgs {
             with_clickhouse: true,
             ..args(folder.path())
         },
-        &World::with(&[]),
+        &native_restore_world,
         &[YES],
         "",
     )
     .await;
-    assert!(restored
-        .warned
-        .contains("is a native ClickHouse backup, which oneuptime restore does not restore yet"));
+    assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
+    assert!(
+        restored.said.contains("Restored File('clickhouse-2026-12-12T1100Z-v18.7.0/') into oneuptime_restore_20261212120000"),
+        "{}",
+        restored.said
+    );
     for name in ["Monitor", "Empty", "bad-name"] {
         fs::write(
             export.join(format!("{name}.ddl")),

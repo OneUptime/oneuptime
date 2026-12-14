@@ -1,10 +1,12 @@
 //! Probe runtime configuration parsed from `ou_config::EnvSource`, matching
 //! `packages/Probe/Config.ts` defaults and shipped-secret refusal rules.
 
+use crate::interface_addresses::read_host_addresses_setting;
 use crate::outbound_proxy::ProbeProxy;
 use crate::trusted_ca::TrustedCas;
 use ou_config::{ConfigError, ConfigWarning, EnvSource};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use url::Url;
 
 /// Placeholder fallback string shipped in the repository.
@@ -55,6 +57,30 @@ fn read_secret_file(key: &str, file: &str) -> Result<String, ConfigError> {
         });
     }
     Ok(secret.to_string())
+}
+
+/// Autoscaler managing a Helm-deployed probe (`ProbeAutoscaler` in `ProbeDeployment.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProbeAutoscaler {
+    /// Fixed Deployment `replicaCount`.
+    None,
+    /// KEDA `ScaledObject`.
+    Keda,
+    /// Kubernetes `HorizontalPodAutoscaler`.
+    Hpa,
+}
+
+/// How the OneUptime Helm chart runs this probe (`ProbeHelmDeployment` in `ProbeDeployment.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeHelmDeployment {
+    /// Helm values path (`probes.<name>`).
+    pub values_path: String,
+    /// Configured autoscaler (`none`, `keda`, `hpa`).
+    pub autoscaler: ProbeAutoscaler,
+    /// Maximum replicas when autoscaling (`1..=10000`), or `None`.
+    pub max_replicas: Option<u32>,
 }
 
 /// Complete validated probe configuration matching `packages/Probe/Config.ts`.
@@ -108,6 +134,32 @@ pub struct ProbeConfig {
     pub custom_code_script_timeout_ms: u64,
     /// Control-plane HTTP timeout in ms (`PROBE_API_REQUEST_TIMEOUT_IN_MS`, default `45_000`).
     pub api_request_timeout_ms: u64,
+    /// Threshold in ms above which control-plane requests log a slow-request warning
+    /// (`PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS`, default `10_000`, min `100`, `#14226`).
+    pub api_slow_request_threshold_ms: u64,
+    /// Whether recent WARN/ERROR logs, disconnections, and startup settings are sent in `/alive`
+    /// (`PROBE_SEND_RECENT_LOGS`, default `true`, `#14223`).
+    pub send_recent_logs: bool,
+    /// Operator-configured host IP addresses for containerized probes without host networking
+    /// (`PROBE_HOST_IP_ADDRESSES`, `#10633`, `#14222`).
+    pub host_ip_addresses: Vec<String>,
+    /// Docker Compose `config.env` prefix (`PROBE_CONFIG_ENV_PREFIX`, matching `^GLOBAL_PROBE_[1-9][0-9]{0,2}$`, `#14224`).
+    pub config_env_prefix: Option<String>,
+    /// Helm chart deployment metadata (`PROBE_DEPLOYED_BY=helm`, `PROBE_HELM_VALUES_PATH`,
+    /// `PROBE_AUTOSCALER`, `PROBE_AUTOSCALER_MAX_REPLICAS`, `#12962`, `#14224`).
+    pub helm_deployment: Option<ProbeHelmDeployment>,
+    /// Network device ingest batch size (`PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE`, default `25`).
+    pub network_device_ingest_batch_size: usize,
+    /// Network device ingest flush interval in ms (`PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS`, default `500`).
+    pub network_device_ingest_flush_interval_ms: u64,
+    /// Network device ingest max queue size (`PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE`, default `1000`).
+    pub network_device_ingest_max_queue_size: usize,
+    /// Whether on-demand packet captures are enabled (`PROBE_PACKET_CAPTURE_ENABLED`, default `false`).
+    pub packet_capture_enabled: bool,
+    /// Maximum duration of a single packet capture in seconds (`PROBE_PACKET_CAPTURE_MAX_DURATION_IN_SECONDS`, default `300`).
+    pub packet_capture_max_duration_seconds: u32,
+    /// Maximum capture file size in MiB (`PROBE_PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB`, default `25`).
+    pub packet_capture_max_file_size_mb: u32,
     /// The longest a monitor's whole check may run before the probe abandons it
     /// (`PROBE_MONITOR_CHECK_TIMEOUT_IN_MS`, 1 s to [`MAX_TIMER_DELAY_MS`]). The default is 15
     /// minutes, or the synthetic script timeout plus [`SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS`]
@@ -346,6 +398,83 @@ impl ProbeConfig {
         ))
         .unwrap_or(45_000);
 
+        let api_slow_request_threshold_ms = u64::try_from(env.parse_int(
+            "PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS",
+            10_000,
+            Some(100),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(10_000);
+
+        let send_recent_logs = env.parse_bool("PROBE_SEND_RECENT_LOGS", true, false, &mut warnings);
+
+        let parsed_host_ips =
+            read_host_addresses_setting(env.get_non_empty("PROBE_HOST_IP_ADDRESSES").as_deref());
+        if !parsed_host_ips.invalid.is_empty() {
+            warnings.push(ConfigWarning {
+                key: "PROBE_HOST_IP_ADDRESSES".to_string(),
+                message: format!(
+                    "ignored invalid or local host IP entries: {}",
+                    parsed_host_ips.invalid.join(", ")
+                ),
+            });
+        }
+        let host_ip_addresses = parsed_host_ips.addresses;
+
+        let config_env_prefix = env
+            .get_non_empty("PROBE_CONFIG_ENV_PREFIX")
+            .filter(|prefix| is_valid_config_env_prefix(prefix));
+        let helm_deployment = parse_helm_deployment(env);
+
+        let network_device_ingest_batch_size = usize::try_from(env.parse_int(
+            "PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE",
+            25,
+            Some(1),
+            Some(100),
+            &mut warnings,
+        ))
+        .unwrap_or(25);
+
+        let network_device_ingest_flush_interval_ms = u64::try_from(env.parse_int(
+            "PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS",
+            500,
+            Some(0),
+            Some(10_000),
+            &mut warnings,
+        ))
+        .unwrap_or(500);
+
+        let network_device_ingest_max_queue_size = usize::try_from(env.parse_int(
+            "PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE",
+            1000,
+            Some(1),
+            Some(50_000),
+            &mut warnings,
+        ))
+        .unwrap_or(1000);
+
+        let packet_capture_enabled =
+            env.parse_bool("PROBE_PACKET_CAPTURE_ENABLED", false, false, &mut warnings);
+
+        let packet_capture_max_duration_seconds = u32::try_from(env.parse_int(
+            "PROBE_PACKET_CAPTURE_MAX_DURATION_IN_SECONDS",
+            300,
+            Some(10),
+            Some(3600),
+            &mut warnings,
+        ))
+        .unwrap_or(300);
+
+        let packet_capture_max_file_size_mb = u32::try_from(env.parse_int(
+            "PROBE_PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB",
+            25,
+            Some(1),
+            Some(100),
+            &mut warnings,
+        ))
+        .unwrap_or(25);
+
         let default_check_timeout_ms = (synthetic_script_timeout_ms
             + SYNTHETIC_WORKER_STARTUP_ALLOWANCE_MS)
             .saturating_add(api_request_timeout_ms)
@@ -517,6 +646,17 @@ impl ProbeConfig {
             synthetic_max_screenshot_bytes_per_check,
             custom_code_script_timeout_ms,
             api_request_timeout_ms,
+            api_slow_request_threshold_ms,
+            send_recent_logs,
+            host_ip_addresses,
+            config_env_prefix,
+            helm_deployment,
+            network_device_ingest_batch_size,
+            network_device_ingest_flush_interval_ms,
+            network_device_ingest_max_queue_size,
+            packet_capture_enabled,
+            packet_capture_max_duration_seconds,
+            packet_capture_max_file_size_mb,
             monitor_check_timeout_ms,
             monitor_retry_limit,
             allow_private_network_monitors,
@@ -601,6 +741,36 @@ impl ProbeConfig {
         }
     }
 
+    /// Returns `true` when this probe is an auto-registered global probe on a
+    /// billing-enabled multi-tenant cloud instance.
+    pub fn is_multi_tenant_global_probe(&self) -> bool {
+        self.register_probe_key.is_some() && self.billing_enabled
+    }
+
+    /// Returns a safe, secret-free startup settings JSON object for `recentProblems.startupSettings`.
+    pub fn startup_settings_json(&self) -> Value {
+        json!({
+            "probeIngestUrl": self.probe_ingest_url,
+            "hostname": self.hostname,
+            "probeVersion": self.probe_version,
+            "monitoringWorkers": self.monitoring_workers,
+            "monitorFetchLimit": self.monitor_fetch_limit,
+            "ingestBatchSize": self.ingest_batch_size,
+            "ingestFlushIntervalMs": self.ingest_flush_interval_ms,
+            "networkDevicePollConcurrency": self.network_device_poll_concurrency,
+            "syntheticMaxConcurrency": self.synthetic_max_concurrency,
+            "apiRequestTimeoutMs": self.api_request_timeout_ms,
+            "apiSlowRequestThresholdMs": self.api_slow_request_threshold_ms,
+            "allowPrivateNetworkMonitors": self.allow_private_network_monitors,
+            "holdResultsWhenOffline": self.hold_results_when_offline,
+            "sendRecentLogs": self.send_recent_logs,
+            "configEnvPrefix": self.config_env_prefix,
+            "helmDeployment": self.helm_deployment,
+            "packetCaptureEnabled": self.packet_capture_enabled,
+            "proxyConfigured": self.proxy.is_configured(),
+        })
+    }
+
     /// Returns the distinct non-zero UDP ports the flow collector should bind.
     pub fn netflow_listening_ports(&self) -> Vec<u16> {
         let mut ports = Vec::new();
@@ -615,6 +785,57 @@ impl ProbeConfig {
         }
         ports
     }
+}
+
+fn is_valid_config_env_prefix(prefix: &str) -> bool {
+    let Some(suffix) = prefix.trim().strip_prefix("GLOBAL_PROBE_") else {
+        return false;
+    };
+    !suffix.is_empty()
+        && suffix.len() <= 3
+        && !suffix.starts_with('0')
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_valid_helm_values_path(path: &str) -> bool {
+    let Some(name) = path.strip_prefix("probes.") else {
+        return false;
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && name.len() <= 63
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn parse_helm_deployment(env: &EnvSource) -> Option<ProbeHelmDeployment> {
+    if env.get_non_empty("PROBE_DEPLOYED_BY").as_deref() != Some("helm") {
+        return None;
+    }
+    let values_path = env.get_non_empty("PROBE_HELM_VALUES_PATH")?;
+    if !is_valid_helm_values_path(&values_path) {
+        return None;
+    }
+    let autoscaler = match env.get_non_empty("PROBE_AUTOSCALER").as_deref() {
+        Some("none") => ProbeAutoscaler::None,
+        Some("keda") => ProbeAutoscaler::Keda,
+        Some("hpa") => ProbeAutoscaler::Hpa,
+        _ => return None,
+    };
+    let max_replicas = if autoscaler == ProbeAutoscaler::None {
+        None
+    } else {
+        env.get_non_empty("PROBE_AUTOSCALER_MAX_REPLICAS")
+            .and_then(|raw| raw.parse::<u32>().ok())
+            .filter(|&count| (1..=10_000).contains(&count))
+    };
+    Some(ProbeHelmDeployment {
+        values_path,
+        autoscaler,
+        max_replicas,
+    })
 }
 
 fn normalize_ingest_urls(raw: &str) -> Result<(String, String), ConfigError> {
@@ -944,5 +1165,67 @@ mod tests {
         ]);
         let cfg = ProbeConfig::from_env(&no_id, None);
         assert!(cfg.is_ok_and(|c| c.validate_secrets().is_err()));
+    }
+
+    #[test]
+    fn parses_deployment_metadata_host_ips_slow_threshold_and_recent_logs(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("PROBE_ID", "probe-meta-1"),
+            ("PROBE_KEY", "a-strong-random-key-for-metadata"),
+            ("PROBE_API_SLOW_REQUEST_THRESHOLD_IN_MS", "2500"),
+            ("PROBE_SEND_RECENT_LOGS", "false"),
+            ("PROBE_HOST_IP_ADDRESSES", "10.0.1.5/24, 127.0.0.1, fd00::9"),
+            ("PROBE_CONFIG_ENV_PREFIX", "GLOBAL_PROBE_2"),
+            ("PROBE_DEPLOYED_BY", "helm"),
+            ("PROBE_HELM_VALUES_PATH", "probes.us_east-1"),
+            ("PROBE_AUTOSCALER", "keda"),
+            ("PROBE_AUTOSCALER_MAX_REPLICAS", "12"),
+            ("PROBE_PACKET_CAPTURE_ENABLED", "true"),
+            ("PROBE_PACKET_CAPTURE_MAX_DURATION_IN_SECONDS", "600"),
+            ("PROBE_PACKET_CAPTURE_MAX_FILE_SIZE_IN_MB", "50"),
+            ("PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE", "40"),
+            ("PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS", "200"),
+            ("PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE", "2500"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        assert_eq!(cfg.api_slow_request_threshold_ms, 2500);
+        assert!(!cfg.send_recent_logs);
+        assert_eq!(cfg.host_ip_addresses, vec!["10.0.1.5", "fd00::9"]);
+        assert!(cfg
+            .warnings
+            .iter()
+            .any(|w| w.key == "PROBE_HOST_IP_ADDRESSES"));
+        assert_eq!(cfg.config_env_prefix.as_deref(), Some("GLOBAL_PROBE_2"));
+        assert_eq!(
+            cfg.helm_deployment,
+            Some(ProbeHelmDeployment {
+                values_path: "probes.us_east-1".to_string(),
+                autoscaler: ProbeAutoscaler::Keda,
+                max_replicas: Some(12),
+            })
+        );
+        assert!(cfg.packet_capture_enabled);
+        assert_eq!(cfg.packet_capture_max_duration_seconds, 600);
+        assert_eq!(cfg.packet_capture_max_file_size_mb, 50);
+        assert_eq!(cfg.network_device_ingest_batch_size, 40);
+        assert_eq!(cfg.network_device_ingest_flush_interval_ms, 200);
+        assert_eq!(cfg.network_device_ingest_max_queue_size, 2500);
+
+        // Invalid prefix or non-helm deployment are ignored cleanly.
+        let invalid_meta = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "https://oneuptime.example.com"),
+            ("PROBE_ID", "probe-meta-2"),
+            ("PROBE_KEY", "a-strong-random-key-for-metadata"),
+            ("PROBE_CONFIG_ENV_PREFIX", "GLOBAL_PROBE_0"),
+            ("PROBE_DEPLOYED_BY", "helm"),
+            ("PROBE_HELM_VALUES_PATH", "bad.path"),
+            ("PROBE_AUTOSCALER", "hpa"),
+        ]);
+        let cfg2 = ProbeConfig::from_env(&invalid_meta, None)?;
+        assert_eq!(cfg2.config_env_prefix, None);
+        assert_eq!(cfg2.helm_deployment, None);
+        Ok(())
     }
 }

@@ -9,8 +9,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+
 use crate::console::Console;
-use crate::dumps::{disk_space, human_size};
+use crate::dumps::{day_of_month, disk_space, human_size};
 use crate::runner::{Command, Input, Output, Runner};
 use crate::settings::Environment;
 
@@ -249,25 +251,43 @@ impl ClickHouse {
 
     /// One statement, read from standard input as the scripts pipe it.
     pub async fn statement(&self, runner: &dyn Runner, sql: &str) -> Result<(), String> {
+        self.statement_output(runner, sql).await.map(drop)
+    }
+
+    /// One statement, read from standard input (never the command line, so any
+    /// secret in it stays out of `ps`), returning what ClickHouse answered.
+    pub async fn statement_output(&self, runner: &dyn Runner, sql: &str) -> Result<String, String> {
         match self {
             Self::Compose {
                 folder,
                 env,
                 user,
                 password,
-            } => ran(
-                runner,
-                &client(folder, env, user, password, Vec::new())
-                    .stdin(Input::Bytes(sql.as_bytes().to_vec())),
-            )
-            .map(drop),
+            } => {
+                let finished = runner.run(
+                    &client(folder, env, user, password, Vec::new())
+                        .stdin(Input::Bytes(format!("{sql}\n").into_bytes())),
+                );
+                if finished.succeeded() {
+                    Ok(finished.stdout)
+                } else {
+                    let combined = match (finished.stdout.trim(), finished.stderr.trim()) {
+                        ("", err) => err.to_string(),
+                        (out, "") => out.to_string(),
+                        (out, err) => format!("{out}\n{err}"),
+                    };
+                    let why = finished
+                        .error
+                        .map(|error| format!(" ({error})"))
+                        .unwrap_or_default();
+                    Err(format!("{combined}{why}"))
+                }
+            }
             Self::Http {
                 url,
                 user,
                 password,
-            } => http(url, user, password, None, sql.as_bytes().to_vec(), None)
-                .await
-                .map(drop),
+            } => http(url, user, password, None, sql.as_bytes().to_vec(), None).await,
         }
     }
 
@@ -744,4 +764,575 @@ pub async fn drop_database(
     )
     .await
     .map(drop)
+}
+
+/// `backup_clickhouse_except_clause`: leaves Security Events' vaults out of
+/// native `BACKUP DATABASE` and `RESTORE DATABASE`.
+pub fn except_clause() -> String {
+    let tables = EXCLUDED_TABLES
+        .iter()
+        .map(|table| format!("`{table}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("EXCEPT TABLES {tables}")
+}
+
+/// `backup_clickhouse_is_destination`: whether `destination` is a single
+/// `BACKUP DATABASE` / `RESTORE DATABASE` destination (`S3(...)`, `Disk(...)`,
+/// `File(...)`, `AzureBlobStorage(...)`, or `Null`) with no `;` or newline.
+pub fn is_native_destination(destination: &str) -> bool {
+    let trimmed = destination.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(';')
+        || trimmed.contains('\n')
+        || trimmed.contains('\r')
+    {
+        return false;
+    }
+    if trimmed == "Null" {
+        return true;
+    }
+    for prefix in ["S3(", "Disk(", "File(", "AzureBlobStorage("] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.ends_with(')');
+        }
+    }
+    false
+}
+
+/// `backup_clickhouse_resolve`: fills `{BACKUP}`, `{DAY}`, and `{TIMESTAMP}`.
+pub fn resolve_native_destination(
+    template: &str,
+    backup: &str,
+    day: &str,
+    timestamp: &str,
+) -> String {
+    template
+        .replace("{BACKUP}", backup)
+        .replace("{DAY}", day)
+        .replace("{TIMESTAMP}", timestamp)
+}
+
+/// The engine name of a native destination (`File`, `Disk`, `S3`, `AzureBlobStorage`, `Null`).
+pub fn native_destination_engine(destination: &str) -> &str {
+    destination.split('(').next().unwrap_or(destination).trim()
+}
+
+/// `backup_clickhouse_shown`: whole for `File(...)`, `Disk(...)`, and `Null`;
+/// `<Engine>(...)` for destinations that may carry credentials.
+pub fn shown_native_destination(destination: &str) -> String {
+    if destination.starts_with("File(") || destination.starts_with("Disk(") || destination == "Null"
+    {
+        destination.to_string()
+    } else {
+        format!("{}(...)", native_destination_engine(destination))
+    }
+}
+
+/// `backup_clickhouse_secrets_of`: single-quoted arguments of `S3(...)` or
+/// `AzureBlobStorage(...)` after the first, plus the first when it holds `=`.
+pub fn secrets_of_destination(destination: &str) -> Vec<String> {
+    if !destination.starts_with("S3(") && !destination.starts_with("AzureBlobStorage(") {
+        return Vec::new();
+    }
+    let Some((_, mut rest)) = destination.split_once('(') else {
+        return Vec::new();
+    };
+    let mut secrets = Vec::new();
+    let mut count = 0usize;
+    while let Some(open) = rest.find('\'') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('\'') else {
+            break;
+        };
+        let quoted = &after_open[..close];
+        count += 1;
+        if !quoted.is_empty() && (count > 1 || quoted.contains('=')) {
+            secrets.push(quoted.to_string());
+        }
+        rest = &after_open[close + 1..];
+    }
+    secrets
+}
+
+/// `backup_clickhouse_masked`: removes `(query: ...)` lines and replaces every
+/// secret extracted from `destination` with `[HIDDEN]`.
+pub fn mask_destination_output(output: &str, destination: &str) -> String {
+    let secrets = secrets_of_destination(destination);
+    let mut masked_lines = Vec::new();
+    for line in output.lines() {
+        if line.starts_with("(query: ") {
+            continue;
+        }
+        let mut owned = line.to_string();
+        for secret in &secrets {
+            if !secret.is_empty() {
+                owned = owned.replace(secret, "[HIDDEN]");
+            }
+        }
+        masked_lines.push(owned);
+    }
+    masked_lines.join("\n")
+}
+
+/// `backup_clickhouse_async_id`: extracts the leading UUID from ClickHouse's
+/// `ASYNC` response (`"<uuid>\tCREATING_BACKUP"`).
+pub fn parse_async_id(answer: &str) -> Option<String> {
+    for line in answer.lines() {
+        let trimmed = line.trim_start();
+        let token = trimmed.split_whitespace().next().unwrap_or_default();
+        if is_lowercase_uuid(token) && trimmed.len() > token.len() {
+            return Some(token.to_string());
+        }
+    }
+    None
+}
+
+fn is_lowercase_uuid(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, &byte) in bytes.iter().enumerate() {
+        let is_dash = matches!(idx, 8 | 13 | 18 | 23);
+        if is_dash {
+            if byte != b'-' {
+                return false;
+            }
+        } else if !matches!(byte, b'0'..=b'9' | b'a'..=b'f') {
+            return false;
+        }
+    }
+    true
+}
+
+/// `backup_clickhouse_native_hint`: actionable advice for common ClickHouse
+/// native backup errors.
+pub fn native_hint(error: &str) -> Option<&'static str> {
+    if error.contains("BACKUP_ALREADY_EXISTS") {
+        return Some(
+            "ClickHouse writes over no backup: put {BACKUP}, the dump's name, in CLICKHOUSE_BACKUP_DESTINATION, which gives each backup a place of its own, such as File('clickhouse-{BACKUP}/'). {DAY} comes round again a month later.",
+        );
+    }
+    if error.contains("allowed_disk") {
+        return Some(
+            "Docker Compose's ClickHouse declares no disk for Disk(...) to name: set CLICKHOUSE_BACKUP_DESTINATION to File('clickhouse-{BACKUP}/'), which it writes in its own volume, or to S3(...).",
+        );
+    }
+    None
+}
+
+/// `backup_clickhouse_file_folder`: container path of a relative `File('...')`
+/// backup under `/var/lib/clickhouse/backups/`.
+pub fn file_backup_folder(destination: &str) -> Option<String> {
+    let inner = destination.strip_prefix("File('")?.strip_suffix("')")?;
+    let trimmed = inner.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let first = trimmed.bytes().next()?;
+    if !(first.is_ascii_alphanumeric() || first == b'_') {
+        return None;
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+    {
+        return None;
+    }
+    let wrapped = format!("/{trimmed}/");
+    if wrapped.contains("/../") || wrapped.contains("/./") || wrapped.contains("//") {
+        return None;
+    }
+    Some(format!("/var/lib/clickhouse/backups/{trimmed}"))
+}
+
+/// `backup_clickhouse_record_value`: reads `key=value` from `native-backup.txt`.
+pub fn record_value(record_path: &Path, key: &str) -> Option<String> {
+    let contents = fs::read_to_string(record_path).ok()?;
+    let prefix = format!("{key}=");
+    contents
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix).map(str::to_string))
+}
+
+/// `backup_offsite_native_stays`: when a native backup stays on the server
+/// (`File(...)` or `Disk(...)`), returns the explanation to print.
+pub fn native_backup_stays_message(destination: &str) -> Option<String> {
+    if destination.starts_with("File(") {
+        Some(format!(
+            "ClickHouse's native backup was not copied off this server: ClickHouse wrote it to {destination}, in its own volume, on this server, and npm run backup copies only what is in the backup folder. To have it off the server too, set CLICKHOUSE_BACKUP_DESTINATION to S3(...), or back ClickHouse up with --with-clickhouse, whose export is copied with each backup."
+        ))
+    } else if destination.starts_with("Disk(") {
+        Some(format!(
+            "ClickHouse's native backup was not copied off this server: ClickHouse wrote it to {destination}, a disk of its own, and npm run backup copies only what is in the backup folder. To have it off the server too, set CLICKHOUSE_BACKUP_DESTINATION to S3(...), or back ClickHouse up with --with-clickhouse, whose export is copied with each backup."
+        ))
+    } else {
+        None
+    }
+}
+
+/// `backup_clickhouse_file_room`: checks ClickHouse's `default` disk free space
+/// before running a `File(...)` native backup.
+pub async fn check_file_room(
+    ch: &ClickHouse,
+    runner: &dyn Runner,
+    database: &str,
+) -> Result<(), String> {
+    let digits = |text: String| -> Option<u64> {
+        let filtered: String = text.chars().filter(char::is_ascii_digit).collect();
+        filtered.parse().ok()
+    };
+    let bytes = ch
+        .query(
+            runner,
+            &format!(
+                "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = '{database}'"
+            ),
+        )
+        .await
+        .ok()
+        .and_then(digits);
+    let free = ch
+        .query(
+            runner,
+            "SELECT free_space FROM system.disks WHERE name = 'default'",
+        )
+        .await
+        .ok()
+        .and_then(digits);
+    let (Some(bytes), Some(free)) = (bytes, free) else {
+        return Ok(());
+    };
+    let needed = bytes.saturating_add(bytes / 5);
+    if free < needed {
+        return Err(format!(
+            "ClickHouse native backup refused: ClickHouse's disk has {} free, and its database {database} takes {}, which a File(...) backup copies onto the same disk, so it needs about {}. Free some space there, or back ClickHouse up to S3(...).",
+            human_size(free),
+            human_size(bytes),
+            human_size(needed),
+        ));
+    }
+    Ok(())
+}
+
+/// `backup_clickhouse_wait`: polls `system.backups` for `id` until
+/// `BACKUP_CREATED` or `RESTORED`, masking secrets on failure.
+pub async fn wait_for_backup(
+    ch: &ClickHouse,
+    runner: &dyn Runner,
+    id: &str,
+    destination: &str,
+    pause: &dyn Fn(Duration),
+) -> Result<(), String> {
+    const MAX_POLLS: usize = 43_200; // 24 hours at 2s intervals
+    for _ in 0..MAX_POLLS {
+        let sql =
+            format!("SELECT status, error FROM system.backups WHERE id = '{id}' FORMAT TSVRaw");
+        let answer = match ch.query(runner, &sql).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                let masked = mask_destination_output(&error, destination);
+                let mut msg = String::new();
+                if !masked.trim().is_empty() {
+                    msg.push_str(masked.trim());
+                    msg.push('\n');
+                }
+                msg.push_str(&format!(
+                    "ClickHouse stopped answering while it ran. See how it went with: docker compose exec clickhouse clickhouse-client --query \"SELECT status, error FROM system.backups WHERE id = '{id}'\""
+                ));
+                return Err(msg);
+            }
+        };
+        let trimmed = answer.trim_end_matches(['\r', '\n']);
+        let (status, raw_error) = match trimmed.split_once('\t') {
+            Some((status, error)) => (status.trim(), error),
+            None => (trimmed.trim(), ""),
+        };
+        match status {
+            "BACKUP_CREATED" | "RESTORED" => return Ok(()),
+            "CREATING_BACKUP" | "RESTORING" => pause(Duration::from_secs(2)),
+            "" => {
+                return Err(
+                    "ClickHouse no longer knows of it: was it restarted while it ran?".to_string(),
+                );
+            }
+            other => {
+                let reason = raw_error
+                    .split(", Stack trace")
+                    .next()
+                    .unwrap_or(raw_error)
+                    .trim();
+                let reason = if reason.is_empty() {
+                    "ClickHouse gave no reason."
+                } else {
+                    reason
+                };
+                return Err(mask_destination_output(
+                    &format!("{reason} ({other})"),
+                    destination,
+                ));
+            }
+        }
+    }
+    Err("ClickHouse native backup timed out waiting for completion.".to_string())
+}
+
+/// `backup_clickhouse_native_backup`: runs `BACKUP DATABASE ... ASYNC`, polls
+/// `system.backups`, and writes `<ch_folder>/native-backup.txt` without keys.
+/// Returns `Some(resolved_destination)` on success.
+#[allow(clippy::too_many_arguments)]
+pub async fn native_backup(
+    ch: &ClickHouse,
+    runner: &dyn Runner,
+    pause: &dyn Fn(Duration),
+    database: &str,
+    ch_folder: &Path,
+    backup_stem: &str,
+    template: &str,
+    day: &str,
+    now: DateTime<Utc>,
+    console: &mut Console<'_>,
+) -> Option<String> {
+    if !is_native_destination(template) {
+        console.warn(&format!(
+            "ClickHouse native backup failed: destination is not one BACKUP DATABASE takes (S3(...), Disk(...), File(...), AzureBlobStorage(...), or Null): {}.",
+            shown_native_destination(template)
+        ));
+        return None;
+    }
+    let timestamp = now.format("%Y%m%dT%H%M%SZ").to_string();
+    let destination = resolve_native_destination(template, backup_stem, day, &timestamp);
+    let engine = native_destination_engine(&destination);
+    let shown = shown_native_destination(&destination);
+    console.say(&format!(
+        "Starting native ClickHouse backup for database {database} to {shown}...."
+    ));
+    if engine == "File" {
+        if let Err(error) = check_file_room(ch, runner, database).await {
+            console.warn(&error);
+            return None;
+        }
+    }
+    let sql = format!(
+        "BACKUP DATABASE `{database}` {} TO {destination} ASYNC",
+        except_clause()
+    );
+    let id = match ch.statement_output(runner, &sql).await {
+        Ok(answer) => {
+            let masked = mask_destination_output(&answer, &destination);
+            match parse_async_id(&masked) {
+                Some(id) => id,
+                None => {
+                    if !masked.trim().is_empty() {
+                        console.warn(masked.trim());
+                    }
+                    if let Some(hint) = native_hint(&masked) {
+                        console.warn(hint);
+                    }
+                    console.warn(
+                        "ClickHouse native backup failed: ClickHouse did not answer with the id of a backup it started.",
+                    );
+                    return None;
+                }
+            }
+        }
+        Err(error) => {
+            let masked = mask_destination_output(&error, &destination);
+            if !masked.trim().is_empty() {
+                console.warn(masked.trim());
+            }
+            if let Some(hint) = native_hint(&masked) {
+                console.warn(hint);
+            }
+            console.warn(
+                "ClickHouse native backup failed: ClickHouse did not start it, and says why above.",
+            );
+            return None;
+        }
+    };
+    if let Err(error) = wait_for_backup(ch, runner, &id, &destination, pause).await {
+        console.warn(&error);
+        if let Some(hint) = native_hint(&error) {
+            console.warn(hint);
+        }
+        console.warn(
+            "ClickHouse native backup failed: ClickHouse did not make it, and says why above.",
+        );
+        return None;
+    }
+    let mut record = String::from(
+        "# The native ClickHouse backup made with this dump (#12902), without its keys.\n\
+         # npm run restore -- --clickhouse-native-restore restores it: from the\n\
+         # destination below, else from CLICKHOUSE_BACKUP_DESTINATION with its\n\
+         # placeholders filled in with these values.\n",
+    );
+    record.push_str(&format!("database={database}\n"));
+    record.push_str(&format!("engine={engine}\n"));
+    record.push_str(&format!("backup={backup_stem}\n"));
+    record.push_str(&format!("day={day}\n"));
+    record.push_str(&format!("timestamp={timestamp}\n"));
+    if matches!(engine, "File" | "Disk") {
+        record.push_str(&format!("destination={destination}\n"));
+    }
+    if fs::create_dir_all(ch_folder).is_err()
+        || fs::write(ch_folder.join("native-backup.txt"), record).is_err()
+    {
+        console.warn(&format!(
+            "The native backup was made, but {}/native-backup.txt, which says where, could not be written: restore it with npm run restore -- --clickhouse-native-restore=\"<CLICKHOUSE_BACKUP_DESTINATION, as it was made>\".",
+            ch_folder.display()
+        ));
+    }
+    console.say(&format!(
+        "ClickHouse native backup completed successfully ({engine})."
+    ));
+    Some(destination)
+}
+
+/// `backup_clickhouse_restore_destination`: resolves the destination for a
+/// native ClickHouse restore from `--clickhouse-native-restore=<dest>`, else
+/// `native-backup.txt`, else `CLICKHOUSE_BACKUP_DESTINATION`.
+pub fn resolve_restore_destination(
+    given: &str,
+    template: &str,
+    record: &Path,
+    dump: &str,
+) -> Result<String, String> {
+    let mut backup = dump
+        .strip_prefix("db-")
+        .unwrap_or(dump)
+        .strip_suffix(".backup")
+        .unwrap_or(dump)
+        .to_string();
+    let mut day = day_of_month(dump).unwrap_or_default();
+    let mut timestamp = String::new();
+    if record.is_file() {
+        if given.is_empty() {
+            if let Some(recorded) = record_value(record, "destination") {
+                if !recorded.is_empty() {
+                    return Ok(recorded);
+                }
+            }
+        }
+        if let Some(recorded_backup) = record_value(record, "backup").filter(|v| !v.is_empty()) {
+            backup = recorded_backup;
+        }
+        if let Some(recorded_day) = record_value(record, "day").filter(|v| !v.is_empty()) {
+            day = recorded_day;
+        }
+        if let Some(recorded_ts) = record_value(record, "timestamp") {
+            timestamp = recorded_ts;
+        }
+    }
+    let chosen = if !given.is_empty() { given } else { template };
+    if chosen.is_empty() {
+        return Err(format!(
+            "Nothing says where the native ClickHouse backup of {dump} is: set CLICKHOUSE_BACKUP_DESTINATION in config.env as it was when the backup was made, or name it: npm run restore -- {dump} --clickhouse-native-restore=\"File('clickhouse-...')\"."
+        ));
+    }
+    if chosen.contains("{TIMESTAMP}") && timestamp.is_empty() {
+        return Err(format!(
+            "The destination holds {{TIMESTAMP}}, the time the native ClickHouse backup was made, which nothing beside {dump} records. Name the backup with that time in: npm run restore -- {dump} --clickhouse-native-restore=\"<destination>\"."
+        ));
+    }
+    Ok(resolve_native_destination(
+        chosen, &backup, &day, &timestamp,
+    ))
+}
+
+/// `backup_clickhouse_keep_storage_only`: drops materialized views, non-MergeTree
+/// tables, internal `.` tables, and `EXCLUDED_TABLES` after a native restore.
+pub async fn keep_storage_only(
+    ch: &ClickHouse,
+    runner: &dyn Runner,
+    database: &str,
+) -> Result<(), String> {
+    drop_views(ch, runner, database, None).await?;
+    let listing = ch
+        .query(
+            runner,
+            &format!(
+                "SELECT name, engine FROM system.tables WHERE database = '{database}' AND NOT is_temporary ORDER BY name FORMAT TSV"
+            ),
+        )
+        .await?;
+    for line in listing.lines() {
+        let Some((name, engine)) = line.split_once('\t') else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let keep = engine.ends_with("MergeTree")
+            && !name.starts_with('.')
+            && !EXCLUDED_TABLES.contains(&name);
+        if keep {
+            continue;
+        }
+        ch.query(
+            runner,
+            &format!("DROP TABLE IF EXISTS `{database}`.`{name}` SYNC"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// `backup_clickhouse_native_restore`: runs `RESTORE DATABASE ... AS ... FROM ... ASYNC`,
+/// waits on `system.backups`, and trims non-storage tables via `keep_storage_only`.
+pub async fn native_restore(
+    ch: &ClickHouse,
+    runner: &dyn Runner,
+    pause: &dyn Fn(Duration),
+    destination: &str,
+    source_database: &str,
+    target_database: &str,
+    console: &mut Console<'_>,
+) -> bool {
+    if !is_native_destination(destination) {
+        console.say(&format!(
+            "ClickHouse native restore destination is not valid: {}.",
+            shown_native_destination(destination)
+        ));
+        return false;
+    }
+    let sql = format!(
+        "RESTORE DATABASE `{source_database}` AS `{target_database}` {} FROM {destination} ASYNC",
+        except_clause()
+    );
+    let id = match ch.statement_output(runner, &sql).await {
+        Ok(answer) => {
+            let masked = mask_destination_output(&answer, destination);
+            match parse_async_id(&masked) {
+                Some(id) => id,
+                None => {
+                    if !masked.trim().is_empty() {
+                        console.say(masked.trim());
+                    }
+                    console.say("ClickHouse did not answer with the id of a restore it started.");
+                    return false;
+                }
+            }
+        }
+        Err(error) => {
+            let masked = mask_destination_output(&error, destination);
+            if !masked.trim().is_empty() {
+                console.say(masked.trim());
+            }
+            return false;
+        }
+    };
+    if let Err(error) = wait_for_backup(ch, runner, &id, destination, pause).await {
+        console.say(&error);
+        return false;
+    }
+    if let Err(error) = keep_storage_only(ch, runner, target_database).await {
+        console.say(&mask_destination_output(&error, destination));
+        return false;
+    }
+    console.say(&format!(
+        "Restored {} into {target_database}: each table that holds rows, once.",
+        shown_native_destination(destination)
+    ));
+    true
 }

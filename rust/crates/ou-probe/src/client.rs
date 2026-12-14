@@ -6,6 +6,7 @@
 //!   `Retry-After`, and `Date` clock-skew detection (`> 30s` warning).
 
 use crate::config::ProbeConfig;
+use crate::recent_problems::{ProbeRecentLogLevel, ProbeRecentProblemsTracker};
 use crate::registration::js_trim;
 use crate::wire::{
     build_probe_key_headers, AuthenticatedPayload, ListData, NetworkFlowRecord, ProbeAuthBody,
@@ -41,6 +42,7 @@ const GZIP_REFUSED_WARNING: &str =
     "control plane refused gzip-compressed probe upload; downgrading to uncompressed for 5 minutes";
 const CLOCK_SKEW_WARNING: &str =
     "probe clock differs from OneUptime server Date header by more than 30s; enable NTP";
+const SLOW_REQUEST_WARNING: &str = "slow control-plane request";
 
 /// Errors returned by `ProbeApiClient`.
 #[derive(Debug, Error)]
@@ -199,6 +201,8 @@ pub struct ProbeApiClient {
     http: Client,
     state: Arc<Mutex<ClientRuntimeState>>,
     gzip_refused_for: Duration,
+    slow_request_threshold: Duration,
+    recent_problems: ProbeRecentProblemsTracker,
 }
 
 impl ProbeApiClient {
@@ -246,7 +250,30 @@ impl ProbeApiClient {
                 clock_skew_warned: false,
             })),
             gzip_refused_for: PROBE_UPLOAD_GZIP_REFUSED_FOR,
+            slow_request_threshold: Duration::from_millis(config.api_slow_request_threshold_ms),
+            recent_problems: ProbeRecentProblemsTracker::new(
+                config.send_recent_logs,
+                Some(config.probe_key.clone()),
+            ),
         })
+    }
+
+    /// Attaches a shared [`ProbeRecentProblemsTracker`] so slow-request warnings,
+    /// transport failures, and server contact events are surfaced in `/alive` check-ins.
+    pub fn with_recent_problems(mut self, tracker: ProbeRecentProblemsTracker) -> Self {
+        self.recent_problems = tracker;
+        self
+    }
+
+    /// Returns a handle to the client's [`ProbeRecentProblemsTracker`].
+    pub fn recent_problems(&self) -> &ProbeRecentProblemsTracker {
+        &self.recent_problems
+    }
+
+    /// Overrides the slow-request warning threshold (useful in tests).
+    pub fn with_slow_request_threshold(mut self, threshold: Duration) -> Self {
+        self.slow_request_threshold = threshold;
+        self
     }
 
     /// Overrides the gzip refusal window (useful in tests).
@@ -572,6 +599,394 @@ impl ProbeApiClient {
         Ok(())
     }
 
+    /// Posts an authenticated JSON payload to `route` under `PROBE_INGEST_URL` and returns the
+    /// parsed JSON body. Used by network-device, diagnostic, discovery, packet-capture, and
+    /// agentless polling loops.
+    pub async fn post_authenticated_json(
+        &self,
+        route: &str,
+        extra: Value,
+        allow_gzip: bool,
+    ) -> Result<ControlPlaneResponse, ProbeClientError> {
+        let payload = AuthenticatedPayload {
+            auth: self.auth_body()?,
+            payload: extra,
+        };
+        self.post_raw(route, &payload, allow_gzip).await
+    }
+
+    /// Claims due network devices (`POST /probe/network-device/list`).
+    pub async fn fetch_network_device_list(&self, limit: usize) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/network-device/list",
+                json!({ "limit": limit }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Uploads a batch of network device poll reports (`POST /probe/network-device/response/ingest-batch`).
+    pub async fn ingest_network_device_batch(
+        &self,
+        responses: &[Value],
+    ) -> Result<(), ProbeClientError> {
+        let _ = self
+            .post_authenticated_json(
+                "/probe/network-device/response/ingest-batch",
+                json!({ "responses": responses }),
+                true,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Uploads a single network device poll report (`POST /probe/network-device/response/ingest`).
+    pub async fn ingest_network_device_single(
+        &self,
+        report: &Value,
+    ) -> Result<(), ProbeClientError> {
+        let _ = self
+            .post_authenticated_json(
+                "/probe/network-device/response/ingest",
+                report.clone(),
+                true,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Claims pending on-demand network device diagnostics (`POST /probe/network-device-diagnostic/list`).
+    pub async fn fetch_network_device_diagnostics(
+        &self,
+        limit: usize,
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/network-device-diagnostic/list",
+                json!({ "limit": limit }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Reports one network device diagnostic outcome (`POST /probe/network-device-diagnostic/response/ingest`).
+    pub async fn ingest_network_device_diagnostic(
+        &self,
+        report: Value,
+    ) -> Result<(), ProbeClientError> {
+        let _ = self
+            .post_authenticated_json(
+                "/probe/network-device-diagnostic/response/ingest",
+                report,
+                true,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Claims pending network discovery scans (`POST /probe/discovery-scan/list`).
+    pub async fn fetch_discovery_scans(
+        &self,
+        exclude_scan_ids: &[String],
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/discovery-scan/list",
+                json!({ "excludeScanIds": exclude_scan_ids }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Reports a discovery scan progress or completion payload (`POST /probe/discovery-scan/result`).
+    pub async fn ingest_discovery_scan_result(
+        &self,
+        report: Value,
+    ) -> Result<(), ProbeClientError> {
+        let _ = self
+            .post_authenticated_json("/probe/discovery-scan/result", report, true)
+            .await?;
+        Ok(())
+    }
+
+    /// Reports this probe's packet capture capability (`POST /probe/packet-capture/capability`).
+    pub async fn report_packet_capture_capability(
+        &self,
+        capability: Value,
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/packet-capture/capability",
+                json!({ "packetCaptureCapability": capability }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Claims pending packet captures and stop requests (`POST /probe/packet-capture/list`).
+    pub async fn fetch_packet_captures(
+        &self,
+        limit: usize,
+        running_packet_capture_ids: &[String],
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/packet-capture/list",
+                json!({
+                    "limit": limit,
+                    "runningPacketCaptureIds": running_packet_capture_ids,
+                }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Reports a finished/failed packet capture (`POST /probe/packet-capture/response/ingest`).
+    pub async fn ingest_packet_capture_result(
+        &self,
+        report: Value,
+    ) -> Result<(), ProbeClientError> {
+        let _ = self
+            .post_authenticated_json("/probe/packet-capture/response/ingest", report, true)
+            .await?;
+        Ok(())
+    }
+
+    /// Claims agentless host collection & connection-test jobs (`POST /probe/host/work`).
+    pub async fn fetch_host_work(
+        &self,
+        running_host_ids: &[String],
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/host/work",
+                json!({ "runningHostIds": running_host_ids }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts an agentless host collection report (`POST /probe/host/collection`).
+    pub async fn ingest_host_collection(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/host/collection", report, true)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts an agentless host connection test report (`POST /probe/host/test`).
+    pub async fn ingest_host_test(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/host/test", report, false)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Claims Data Security scan work (`POST /probe/data-security/work`).
+    pub async fn fetch_data_security_work(&self) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/data-security/work", json!({}), false)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts a Data Security scan report (`POST /probe/data-security/result`).
+    pub async fn ingest_data_security_result(&self, report: Value) -> Result<(), ProbeClientError> {
+        let _ = self
+            .post_authenticated_json("/probe/data-security/result", report, true)
+            .await?;
+        Ok(())
+    }
+
+    /// Claims Data Observability table-health work (`POST /probe/data-observability/work`).
+    pub async fn fetch_data_observability_work(&self) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/data-observability/work", json!({}), false)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts a Data Observability table-health report (`POST /probe/data-observability/result`).
+    pub async fn ingest_data_observability_result(
+        &self,
+        report: Value,
+    ) -> Result<(), ProbeClientError> {
+        let _ = self
+            .post_authenticated_json("/probe/data-observability/result", report, true)
+            .await?;
+        Ok(())
+    }
+
+    /// Claims VMware vCenter collections & connection tests (`POST /probe/vmware/work`).
+    pub async fn fetch_vmware_work(
+        &self,
+        running_vcenter_ids: &[String],
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/vmware/work",
+                json!({ "runningVMwareVCenterIds": running_vcenter_ids }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts a VMware vCenter collection report (`POST /probe/vmware/collection`).
+    pub async fn ingest_vmware_collection(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/vmware/collection", report, true)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts a VMware vCenter connection test report (`POST /probe/vmware/test`).
+    pub async fn ingest_vmware_test(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/vmware/test", report, false)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Claims XCP-ng collections & connection tests (`POST /probe/xcp-ng/work`).
+    pub async fn fetch_xcp_ng_work(
+        &self,
+        running_connection_ids: &[String],
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/xcp-ng/work",
+                json!({ "runningXcpNgConnectionIds": running_connection_ids }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts an XCP-ng collection report (`POST /probe/xcp-ng/collection`).
+    pub async fn ingest_xcp_ng_collection(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/xcp-ng/collection", report, true)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts an XCP-ng connection test report (`POST /probe/xcp-ng/test`).
+    pub async fn ingest_xcp_ng_test(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/xcp-ng/test", report, false)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Claims storage array collections & connection tests (`POST /probe/storage-array/work`).
+    pub async fn fetch_storage_array_work(
+        &self,
+        running_connection_ids: &[String],
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/storage-array/work",
+                json!({ "runningStorageArrayConnectionIds": running_connection_ids }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts a storage array collection report (`POST /probe/storage-array/collection`).
+    pub async fn ingest_storage_array_collection(
+        &self,
+        report: Value,
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/storage-array/collection", report, true)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts a storage array connection test report (`POST /probe/storage-array/test`).
+    pub async fn ingest_storage_array_test(
+        &self,
+        report: Value,
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/storage-array/test", report, false)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Claims OpenStack cloud collections & connection tests (`POST /probe/openstack/work`).
+    pub async fn fetch_openstack_work(
+        &self,
+        running_cloud_ids: &[String],
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/openstack/work",
+                json!({ "runningOpenStackCloudIds": running_cloud_ids }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts an OpenStack cloud collection report (`POST /probe/openstack/collection`).
+    pub async fn ingest_openstack_collection(
+        &self,
+        report: Value,
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/openstack/collection", report, true)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts an OpenStack cloud connection test report (`POST /probe/openstack/test`).
+    pub async fn ingest_openstack_test(&self, report: Value) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/openstack/test", report, false)
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Claims OpenStack API & lifecycle check work (`POST /probe/openstack/checks/work`).
+    pub async fn fetch_openstack_checks_work(
+        &self,
+        running_api_check_ids: &[String],
+        running_lifecycle_check_ids: &[String],
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json(
+                "/probe/openstack/checks/work",
+                json!({
+                    "runningApiCheckIds": running_api_check_ids,
+                    "runningLifecycleCheckIds": running_lifecycle_check_ids,
+                }),
+                false,
+            )
+            .await?;
+        Ok(resp.json)
+    }
+
+    /// Posts an OpenStack API or lifecycle check report (`POST /probe/openstack/checks/report`).
+    pub async fn ingest_openstack_checks_report(
+        &self,
+        report: Value,
+    ) -> Result<Value, ProbeClientError> {
+        let resp = self
+            .post_authenticated_json("/probe/openstack/checks/report", report, true)
+            .await?;
+        Ok(resp.json)
+    }
+
     /// Executes an HTTP POST against `route` under `PROBE_INGEST_URL`, handling
     /// auth headers, optional gzip compression (`>= 8192` bytes), and automatic
     /// 5-minute downgrade on HTTP 400/415.
@@ -650,6 +1065,8 @@ impl ProbeApiClient {
             );
         }
 
+        let started_wall = Utc::now();
+        let started = Instant::now();
         let resp = self
             .http
             .post(url)
@@ -658,12 +1075,47 @@ impl ProbeApiClient {
             .send()
             .await
             .map_err(|e| {
-                ProbeClientError::Transport(scrub_secret(&error_chain(&e), &self.probe_key))
+                let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);
+                let phase = if e.is_timeout() {
+                    "response"
+                } else if e.is_connect() {
+                    "connect"
+                } else {
+                    "unknown"
+                };
+                self.recent_problems
+                    .record_request_failure(started_wall, phase, Some(&scrubbed));
+                ProbeClientError::Transport(scrubbed)
             })?;
 
         let status = resp.status();
         let resp_headers = resp.headers().clone();
-        let body_bytes = resp.bytes().await.map_err(transport_error)?;
+        let body_bytes = resp.bytes().await.map_err(|e| {
+            let scrubbed = scrub_secret(&error_chain(&e), &self.probe_key);
+            self.recent_problems
+                .record_request_failure(started_wall, "response", Some(&scrubbed));
+            ProbeClientError::Transport(scrubbed)
+        })?;
+        let elapsed = started.elapsed();
+        self.recent_problems.record_server_contact(Utc::now());
+
+        if elapsed >= self.slow_request_threshold {
+            let elapsed_ms = elapsed.as_millis();
+            let threshold_ms = self.slow_request_threshold.as_millis();
+            let msg = format!(
+                "{SLOW_REQUEST_WARNING}: POST {url} took {elapsed_ms}ms (threshold {threshold_ms}ms, HTTP {})",
+                status.as_u16()
+            );
+            tracing::warn!(
+                url,
+                elapsed_ms = elapsed_ms as u64,
+                threshold_ms = threshold_ms as u64,
+                status = status.as_u16(),
+                "{SLOW_REQUEST_WARNING}"
+            );
+            self.recent_problems
+                .record_log(ProbeRecentLogLevel::Warn, msg, Utc::now());
+        }
 
         if !status.is_success() {
             let msg = extract_error_message(&body_bytes, &self.probe_key);
@@ -1632,6 +2084,31 @@ mod tests {
             "{error}"
         );
         assert!(error.contains("Connection refused"), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn slow_control_plane_request_logs_warning_and_records_recent_problem() -> TestResult {
+        let app = Router::new().route(
+            "/probe-ingest/alive",
+            post(|| async {
+                tokio::time::sleep(Duration::from_millis(35)).await;
+                Json(json!({ "ok": true }))
+            }),
+        );
+        let client = probe_client(&format!("http://{}", serve(app).await?))?
+            .with_slow_request_threshold(Duration::from_millis(10));
+        let (logs, _guard) = capture_logs();
+        let _ = client.send_alive(json!({})).await?;
+        assert_eq!(logs.count(SLOW_REQUEST_WARNING), 1);
+        let problems = client
+            .recent_problems()
+            .read_for_check_in("inst-slow", "host-slow", Utc::now())
+            .ok_or("expected slow-request warning in recentProblems")?;
+        assert!(problems
+            .lines
+            .iter()
+            .any(|line| line.message.contains(SLOW_REQUEST_WARNING)));
         Ok(())
     }
 }
