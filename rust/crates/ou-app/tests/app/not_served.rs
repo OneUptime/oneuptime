@@ -18,6 +18,9 @@ use crate::support::{post_json, request, send, Answer, TestResult};
 /// A record's id, in a path.
 const ID: &str = "0198c2a0-7d6e-7000-8000-000000000001";
 
+/// The incidents' routes, under `/api`.
+const INCIDENTS: &str = "/api/incident";
+
 /// Routes as `BaseApiRouter` mounts them under `/api`: a table's path, and
 /// the paths under it.
 fn crud_routes() -> Router {
@@ -32,31 +35,30 @@ fn crud_routes() -> Router {
         .route("/api/monitor/get-list", post(|| async { "monitors" }))
 }
 
-/// Every route `BaseApiRouter` mounts for a table, at the incidents' path,
-/// each answering that it is served.
-fn every_crud_route() -> Router {
+/// Every route `BaseApiRouter` mounts for a table, at the table's path
+/// `base`, each answering that it is served.
+fn every_crud_route(base: &str) -> Router {
     let served = || async { "served" };
     Router::new()
-        .route("/api/incident", post(served))
-        .route("/api/incident/get-list", get(served).post(served))
-        .route("/api/incident/count", post(served))
-        .route("/api/incident/count-by-group", post(served))
-        .route("/api/incident/{id}/get-item", get(served).post(served))
-        .route("/api/incident/{id}", put(served).delete(served))
-        .route("/api/incident/{id}/update-item", post(served))
-        .route("/api/incident/{id}/delete-item", post(served))
+        .route(base, post(served))
+        .route(&format!("{base}/get-list"), get(served).post(served))
+        .route(&format!("{base}/count"), post(served))
+        .route(&format!("{base}/count-by-group"), post(served))
+        .route(&format!("{base}/{{id}}/get-item"), get(served).post(served))
+        .route(&format!("{base}/{{id}}"), put(served).delete(served))
+        .route(&format!("{base}/{{id}}/update-item"), post(served))
+        .route(&format!("{base}/{{id}}/delete-item"), post(served))
         .route(
-            "/api/incident/{id}/markdown-files",
+            &format!("{base}/{{id}}/markdown-files"),
             get(served).post(served),
         )
-        .route("/api/incident/record-ownership", post(served))
-        .route("/api/incident/{id}/move", post(served))
+        .route(&format!("{base}/record-ownership"), post(served))
+        .route(&format!("{base}/{{id}}/move"), post(served))
 }
 
-/// A request for each of [`every_crud_route`], with the operation it is of:
-/// none for `record-ownership`.
-fn crud_requests() -> Vec<(Method, String, Option<Operation>)> {
-    let base = "/api/incident";
+/// A request for each of [`every_crud_route`] at `base`, with the operation
+/// it is of: none for `record-ownership`.
+fn crud_requests(base: &str) -> Vec<(Method, String, Option<Operation>)> {
     vec![
         (Method::POST, base.to_string(), Some(Operation::Create)),
         (
@@ -174,8 +176,8 @@ async fn the_routes_of_a_table_not_served_answer_that_it_is_not_served() -> Test
 async fn a_table_served_in_part_refuses_the_routes_of_its_operations_not_served() -> TestResult {
     for refused in EVERY_OPERATION {
         let table = NotServedTable::only("Incident", std::slice::from_ref(refused));
-        let router = refuse(every_crud_route(), "/api", &[table]);
-        for (method, uri, operation) in crud_requests() {
+        let router = refuse(every_crud_route(INCIDENTS), "/api", &[table]);
+        for (method, uri, operation) in crud_requests(INCIDENTS) {
             let answer = send(&router, request(method.clone(), &uri, &[])?).await?;
             // The operation's routes are refused, and `record-ownership`,
             // which is of none, while any operation of the table is.
@@ -196,11 +198,11 @@ async fn a_table_served_in_part_refuses_the_routes_of_its_operations_not_served(
     }
     // A table with no operation not served is served whole.
     let router = refuse(
-        every_crud_route(),
+        every_crud_route(INCIDENTS),
         "/api",
         &[NotServedTable::only("Incident", &[])],
     );
-    for (method, uri, _) in crud_requests() {
+    for (method, uri, _) in crud_requests(INCIDENTS) {
         let answer = send(&router, request(method.clone(), &uri, &[])?).await?;
         assert!(is_served(&answer), "{method} {uri}: {answer:?}");
     }
@@ -250,6 +252,32 @@ async fn a_router_nested_under_the_api_refuses_its_routes_under_a_table_not_serv
         (counted.status.as_u16(), counted.body.as_str()),
         (200, "counted")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn runners_are_refused_create_and_update_until_they_run_nodes_runner_service_checks(
+) -> TestResult {
+    let runners = "/api/runner";
+    let router = refuse(every_crud_route(runners), "/api", NOT_SERVED);
+    for (method, uri, operation) in crud_requests(runners) {
+        let answer = send(&router, request(method.clone(), &uri, &[])?).await?;
+        // `record-ownership`, which is of no operation, is refused while any
+        // operation of the table is.
+        if matches!(
+            operation,
+            None | Some(Operation::Create | Operation::Update)
+        ) {
+            assert_eq!(answer.status, 400, "{method} {uri}");
+            assert_eq!(
+                answer.json()?,
+                json!({ "message": "Runner is not served by this OneUptime server yet." }),
+                "{method} {uri}"
+            );
+        } else {
+            assert!(is_served(&answer), "{method} {uri}: {answer:?}");
+        }
+    }
     Ok(())
 }
 

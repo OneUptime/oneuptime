@@ -137,6 +137,8 @@ pub const NOT_SERVED: &[NotServedTable] = &[
     ),
     NotServedTable::whole("PushNotificationLog"),
     NotServedTable::whole("RunbookExecution"),
+    // Until its create and update run Node's RunnerService checks.
+    NotServedTable::only("Runner", &[Operation::Create, Operation::Update]),
     NotServedTable::whole("RunnerJob"),
     NotServedTable::whole("SecurityBlocklistFeed"),
     NotServedTable::whole("SmsLog"),
