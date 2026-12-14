@@ -8,6 +8,8 @@ pub mod fire_drill;
 pub mod grouping;
 pub mod hooks;
 pub mod incidents_api;
+pub mod live_ai;
+pub mod live_notifications;
 pub mod oncall_api;
 pub mod page_links;
 pub mod pg;
@@ -22,6 +24,9 @@ pub mod state_timeline;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod twilio;
+
+pub use live_ai::LiveAiDraftProvider;
+pub use live_notifications::LiveNotificationDispatcher;
 
 use axum::Router;
 use ou_workers::catalog::DomainExecutorRegistry;

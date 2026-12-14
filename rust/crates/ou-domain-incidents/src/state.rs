@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
+use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{validate_uuid, DbError, InteractionProps, UserType};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::RwLock;
@@ -3768,6 +3769,9 @@ pub struct IncidentsDomainState {
     /// The products switched off on this server, by key (`ServerProducts`, read by
     /// `ServerProductRoutes.refuseWhileOff`).
     pub server_disabled_products: RwLock<HashSet<String>>,
+    /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
+    /// (`set_server_products`).
+    server_products: RwLock<Option<ServerProducts>>,
     /// Per-user test page rate tracking for basic abuse protection.
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
 }
@@ -3848,6 +3852,7 @@ impl IncidentsDomainState {
             approval_engine,
             escalation_engine,
             server_disabled_products: RwLock::new(HashSet::new()),
+            server_products: RwLock::new(None),
             extra_metadata: RwLock::new(BTreeMap::new()),
         })
     }
@@ -3933,10 +3938,17 @@ impl IncidentsDomainState {
         self.public_base_url.read().clone()
     }
 
+    /// Wires the live server-wide [`ServerProducts`] reader (backed by
+    /// `GlobalConfig.serverProducts`) so [`Self::assert_product_enabled`] enforces
+    /// admin product switches in addition to [`Self::server_disabled_products`].
+    pub fn set_server_products(&self, products: ServerProducts) {
+        *self.server_products.write() = Some(products);
+    }
+
     /// Refuses what cannot be done while `product` (`"Incidents"`, `"Alerts"`, `"OnCall"`,
-    /// `"ScheduledMaintenance"`) is switched off on this server, as Node's
-    /// `ServerProductRoutes.refuseWhileOff` does (`ServerProducts.assertProductIsOn`): a 403
-    /// (`ProductSwitchedOffException`) in `getProductOffMessage`'s words.
+    /// `"ScheduledMaintenance"`, or kebab-case equivalents) is switched off on this server,
+    /// as Node's `ServerProductRoutes.refuseWhileOff` does (`ServerProducts.assertProductIsOn`):
+    /// a 403 (`ProductSwitchedOffException`) in `getProductOffMessage`'s words.
     ///
     /// A project switches no product off - its product settings only hide one from its
     /// menus, and a hidden product still works - so the project is not asked.
@@ -3951,7 +3963,26 @@ impl IncidentsDomainState {
                 product_title(product)
             )));
         }
+        let server_products = self.server_products.read().clone();
+        if let Some(sp) = server_products {
+            if let Some(key) = product_key_of(product) {
+                sp.assert_product_is_on(key)
+                    .await
+                    .map_err(DomainError::from)?;
+            }
+        }
         Ok(())
+    }
+}
+
+/// Maps both PascalCase names used inside this crate and kebab-case keys to [`ProductKey`].
+fn product_key_of(product: &str) -> Option<ProductKey> {
+    match product {
+        "Incidents" | "incidents" => Some(ProductKey::Incidents),
+        "Alerts" | "alerts" => Some(ProductKey::Alerts),
+        "OnCall" | "on-call" => Some(ProductKey::OnCall),
+        "ScheduledMaintenance" | "scheduled-maintenance" => Some(ProductKey::ScheduledMaintenance),
+        other => ProductKey::parse(other),
     }
 }
 
@@ -3959,8 +3990,13 @@ impl IncidentsDomainState {
 /// by key.
 fn product_title(product: &str) -> &str {
     match product {
-        "OnCall" => "On-Call",
-        "ScheduledMaintenance" => "Scheduled Maintenance",
-        other => other,
+        "OnCall" | "on-call" => "On-Call",
+        "ScheduledMaintenance" | "scheduled-maintenance" => "Scheduled Maintenance",
+        "incidents" => "Incidents",
+        "alerts" => "Alerts",
+        other => match ProductKey::parse(other) {
+            Some(key) => key.title(),
+            None => other,
+        },
     }
 }

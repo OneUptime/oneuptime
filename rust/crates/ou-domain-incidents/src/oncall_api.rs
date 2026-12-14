@@ -926,6 +926,8 @@ async fn override_add_access(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     let can_add_for_others = holds_any_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
     Ok(json_no_cache(&json!({
@@ -944,6 +946,8 @@ async fn override_end_now(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
     let override_id = parse_uuid(&id, "Invalid override ID.")?;
@@ -1074,6 +1078,23 @@ async fn page_caller(
     Ok((project_id, user_id, kind, rid))
 }
 
+/// Same as [`page_caller`], enforcing that the server's On-Call product is switched on
+/// before mutating page state.
+async fn page_write_caller(
+    state: &IncidentsDomainState,
+    headers: &HeaderMap,
+    record_type: &str,
+    record_id: &str,
+) -> Result<(String, String, TriggeredRecordKind, String), DomainError> {
+    let props = resolve_auth(state, headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
+    let (project_id, user_id) = assert_authenticated_project_member(&props)?;
+    let kind = TriggeredRecordKind::from_route_slug(record_type)?;
+    let rid = parse_uuid(record_id, "The record id is not a valid id.")?;
+    Ok((project_id, user_id, kind, rid))
+}
+
 /// `GET /on-call-page/pass-on/:recordType/:recordId`: the caller's own pages about the
 /// record that they can pass on, each with what passing it on would do; none when they are
 /// not paged about it.
@@ -1107,7 +1128,7 @@ async fn post_pass_on(
     body: Option<Json<PassOnRequest>>,
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
-        page_caller(&state, &headers, &record_type, &record_id).await?;
+        page_write_caller(&state, &headers, &record_type, &record_id).await?;
     let req = body.map(|b| b.0).unwrap_or_default();
     let mut run_ids = runs_paging_caller(&state, &project_id, kind, &rid, &user_id).await?;
     if let Some(raw) = req.execution_log_id.as_deref() {
@@ -1157,7 +1178,7 @@ async fn post_acknowledge_page(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
-        page_caller(&state, &headers, &record_type, &record_id).await?;
+        page_write_caller(&state, &headers, &record_type, &record_id).await?;
     let open_pages: Vec<UserOnCallLogRecord> = state
         .oncall_store
         .list_user_on_call_logs(&project_id)
@@ -1230,7 +1251,7 @@ async fn post_mark_seen(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let (project_id, user_id, kind, rid) =
-        page_caller(&state, &headers, &record_type, &record_id).await?;
+        page_write_caller(&state, &headers, &record_type, &record_id).await?;
 
     let outcome = state
         .escalation_engine
@@ -1400,6 +1421,8 @@ async fn readiness_send_setup_reminder(
     Json(body): Json<SendSetupReminderRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
     if !holds_any_permission(&props, &project_id, ACT_ON_MEMBER_PERMS) {
         return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
@@ -1696,6 +1719,8 @@ async fn test_page_person(
     Json(body): Json<PagePersonRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
     let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
@@ -1833,6 +1858,8 @@ async fn test_page_policy(
     Json(body): Json<PagePolicyRequest>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
     let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
     let pid = parse_uuid(&body.on_call_duty_policy_id, "Invalid policy ID.")?;
@@ -2472,6 +2499,8 @@ async fn holiday_calendar_read_now(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
+    assert_credentials_present(&props)?;
+    state.assert_product_enabled(None, "OnCall").await?;
     let project_id = assert_authenticated_project_principal(&props)?;
     assert_credential_can_write(&props)?;
     let cal_id = parse_uuid(&id, HOLIDAY_CALENDAR_NOT_FOUND)?;

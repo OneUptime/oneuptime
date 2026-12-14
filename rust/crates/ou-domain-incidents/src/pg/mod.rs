@@ -14,8 +14,8 @@ mod incidents;
 mod oncall;
 mod twilio;
 
-pub use incidents::{PgIncidentsStore, NOT_PORTED_MESSAGE};
-pub use oncall::{PgOnCallStore, READINESS_NOT_PORTED_MESSAGE};
+pub use incidents::PgIncidentsStore;
+pub use oncall::PgOnCallStore;
 pub use twilio::{PgTwilioAccounts, ServerTwilioEnvironment};
 
 use crate::state::DomainError;

@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
+use url::Url;
 use uuid::Uuid;
 
 /// The color Node gives a feed item it has no other color for (`Gray500`).
@@ -31,13 +32,6 @@ const FEED_COLOR: &str = "#6b7280";
 /// The color a state or severity this store writes is shown in, when it writes one: Node
 /// requires one (`color`), and the record of this crate carries none.
 const DEFAULT_COLOR: &str = "#6b7280";
-
-/// What a read of the records Node derives from logs of other kinds answers on Postgres:
-/// who was told (`WhoWasToldService`, from the call, SMS, email, push, WhatsApp, Telegram,
-/// webhook and workspace logs), what OneUptime AI did (`IncidentAlertAiLogsReader`) and the
-/// resources an incident can name (`AffectedResourceSearch`) are not ported yet.
-pub const NOT_PORTED_MESSAGE: &str =
-    "This is not available here yet. Please use the OneUptime dashboard served by Node.";
 
 /// [`IncidentsStore`] over Node's tables, through `pool`.
 #[derive(Debug, Clone)]
@@ -2366,18 +2360,201 @@ impl IncidentsStore for PgIncidentsStore {
         tx.commit().await.map_err(failed)
     }
 
+    /// Lists affected resources across Node's 18 resource tables (`AffectedResourceSearch`).
+    /// All tables filter `"isArchived" = false` except `"NetworkSite"` which has no
+    /// `"isArchived"` column. `"NetworkDevice"` derives its subtitle from `hostname` when
+    /// non-empty and case-insensitively different from `name`; other tables read `description`.
     async fn list_affected_resources(
         &self,
-        _project_id: &str,
+        project_id: &str,
     ) -> Result<Vec<AffectedResourceEntry>, DomainError> {
-        Err(not_ported())
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let branches: Vec<String> = AFFECTED_RESOURCE_TABLES
+            .iter()
+            .map(|spec| {
+                let archived_filter = if spec.has_archived {
+                    r#" AND r."isArchived" = false"#
+                } else {
+                    ""
+                };
+                let subtitle_expr = if spec.table == "NetworkDevice" {
+                    r#"CASE WHEN btrim(COALESCE(r."hostname", '')) <> ''
+                            AND lower(btrim(r."hostname")) <> lower(btrim(r."name"))
+                        THEN btrim(r."hostname")
+                        ELSE NULL END"#
+                } else {
+                    r#"NULLIF(btrim(COALESCE(r."description", '')), '')"#
+                };
+                format!(
+                    r#"SELECT r."_id", r."projectId", '{kind}'::text AS kind, r."name",
+                           {subtitle_expr} AS subtitle
+                       FROM "{table}" r
+                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL{archived_filter}"#,
+                    kind = spec.canonical_kind,
+                    table = spec.table,
+                )
+            })
+            .collect();
+        let sql = format!(
+            r#"SELECT jsonb_build_object('id', q."_id", 'projectId', q."projectId",
+                   'kind', q.kind, 'name', q."name", 'subtitle', q.subtitle)
+               FROM ({}) q
+               ORDER BY q.kind, q."name", q."_id""#,
+            branches.join(" UNION ALL ")
+        );
+        decode_all(self.all(&sql, project_id).await?)
     }
 
+    /// Upserts an affected resource row into the matching Node resource table.
     async fn upsert_affected_resource(
         &self,
-        _entry: AffectedResourceEntry,
+        entry: AffectedResourceEntry,
     ) -> Result<(), DomainError> {
-        Err(not_ported())
+        let id = id_to_write(&entry.id)?;
+        let project_id = id_to_write(&entry.project_id)?;
+        let spec = affected_resource_spec(&entry.kind).ok_or_else(|| {
+            DomainError::BadData(format!("Unknown affected resource kind: {}", entry.kind))
+        })?;
+        let name = fit(&entry.name, 100);
+        let slug = unique_slug(&entry.name, id);
+        let description: Option<String> = entry
+            .subtitle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| fit(s, 500));
+
+        match spec.insert_kind {
+            ResourceInsertKind::Monitor => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "description",
+                           "monitorType", "currentMonitorStatusId", "version", "createdByActorType",
+                           "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, 'Manual',
+                           (SELECT s."_id" FROM "MonitorStatus" s
+                            WHERE s."projectId" = $2 AND s."deletedAt" IS NULL
+                            ORDER BY s."priority", s."_id" LIMIT 1),
+                           1, '{SYSTEM_ACTOR}', now(), now())
+                       ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                           "description" = EXCLUDED."description",
+                           "isArchived" = false, "deletedAt" = NULL,
+                           "version" = "Monitor"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(&name)
+                .bind(&slug)
+                .bind(&description)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            ResourceInsertKind::NetworkDevice => {
+                let hostname = entry
+                    .subtitle
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map_or_else(|| fit(&entry.name, 100), |s| fit(s, 100));
+                sqlx::query(&format!(
+                    r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug",
+                           "description", "hostname", "version", "createdByActorType",
+                           "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, $6, 1, '{SYSTEM_ACTOR}', now(), now())
+                       ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                           "description" = EXCLUDED."description",
+                           "hostname" = EXCLUDED."hostname",
+                           "isArchived" = false, "deletedAt" = NULL,
+                           "version" = "NetworkDevice"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(&name)
+                .bind(&slug)
+                .bind(&description)
+                .bind(&hostname)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            ResourceInsertKind::DatabaseServer => {
+                let db_identifier = id.to_string();
+                sqlx::query(&format!(
+                    r#"INSERT INTO "DatabaseServer" ("_id", "projectId", "name", "slug",
+                           "description", "databaseIdentifier", "dbSystem", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, $6, 'postgresql', 1, '{SYSTEM_ACTOR}', now(), now())
+                       ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                           "description" = EXCLUDED."description",
+                           "isArchived" = false, "deletedAt" = NULL,
+                           "version" = "DatabaseServer"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(&name)
+                .bind(&slug)
+                .bind(&description)
+                .bind(&db_identifier)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            ResourceInsertKind::WithIdentifier(ident_col) => {
+                let ident_val = id.to_string();
+                let archived_set = if spec.has_archived {
+                    r#""isArchived" = false, "#
+                } else {
+                    ""
+                };
+                sqlx::query(&format!(
+                    r#"INSERT INTO "{table}" ("_id", "projectId", "name", "slug", "description",
+                           "{ident_col}", "version", "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, $6, 1, '{SYSTEM_ACTOR}', now(), now())
+                       ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                           "description" = EXCLUDED."description",
+                           {archived_set}"deletedAt" = NULL,
+                           "version" = "{table}"."version" + 1, "updatedAt" = now()"#,
+                    table = spec.table,
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(&name)
+                .bind(&slug)
+                .bind(&description)
+                .bind(&ident_val)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            ResourceInsertKind::Standard => {
+                let archived_set = if spec.has_archived {
+                    r#""isArchived" = false, "#
+                } else {
+                    ""
+                };
+                sqlx::query(&format!(
+                    r#"INSERT INTO "{table}" ("_id", "projectId", "name", "slug", "description",
+                           "version", "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, 1, '{SYSTEM_ACTOR}', now(), now())
+                       ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                           "description" = EXCLUDED."description",
+                           {archived_set}"deletedAt" = NULL,
+                           "version" = "{table}"."version" + 1, "updatedAt" = now()"#,
+                    table = spec.table,
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(&name)
+                .bind(&slug)
+                .bind(&description)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+        }
+        Ok(())
     }
 
     async fn get_monitor(&self, monitor_id: &str) -> Result<Option<MonitorSummary>, DomainError> {
@@ -2526,34 +2703,821 @@ impl IncidentsStore for PgIncidentsStore {
         Ok(())
     }
 
+    /// Lists notification audit entries across Node's 8 notification log tables
+    /// (`WhoWasToldService`), excluding status page subscriber logs (`statusPageId IS NULL`).
     async fn list_who_was_told(
         &self,
-        _project_id: &str,
-        _record_kind: &str,
-        _record_id: &str,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
     ) -> Result<Vec<WhoWasToldEntry>, DomainError> {
-        Err(not_ported())
+        let (Some(project_id), Some(record_id)) = (uuid_of(project_id), uuid_of(record_id)) else {
+            return Ok(Vec::new());
+        };
+        let (record_col, canonical_kind) = if record_kind.eq_ignore_ascii_case("incident") {
+            ("incidentId", "incident")
+        } else if record_kind.eq_ignore_ascii_case("alert") {
+            ("alertId", "alert")
+        } else {
+            return Ok(Vec::new());
+        };
+        let sql = format!(
+            r#"SELECT jsonb_build_object(
+                   'id', q."_id",
+                   'projectId', q."projectId",
+                   'channel', q.channel,
+                   'userName', q.user_name,
+                   'userEmail', q.user_email,
+                   'destination', q.destination,
+                   'isWebhook', q.is_webhook,
+                   'status', q.status,
+                   'sentAt', q."createdAt"
+               )
+               FROM (
+                   SELECT l."_id", l."projectId", 'Email'::text AS channel,
+                          u."name" AS user_name, u."email" AS user_email,
+                          l."toEmail"::text AS destination, false AS is_webhook,
+                          l."status"::text AS status, l."createdAt"
+                   FROM "EmailLog" l
+                   LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
+                   WHERE l."projectId" = $1 AND l."{record_col}" = $2
+                     AND l."statusPageId" IS NULL AND l."deletedAt" IS NULL
+
+                   UNION ALL
+
+                   SELECT l."_id", l."projectId", 'SMS'::text AS channel,
+                          u."name" AS user_name, u."email" AS user_email,
+                          l."toNumber"::text AS destination, false AS is_webhook,
+                          l."status"::text AS status, l."createdAt"
+                   FROM "SmsLog" l
+                   LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
+                   WHERE l."projectId" = $1 AND l."{record_col}" = $2
+                     AND l."statusPageId" IS NULL AND l."deletedAt" IS NULL
+
+                   UNION ALL
+
+                   SELECT l."_id", l."projectId", 'Call'::text AS channel,
+                          u."name" AS user_name, u."email" AS user_email,
+                          l."toNumber"::text AS destination, false AS is_webhook,
+                          l."status"::text AS status, l."createdAt"
+                   FROM "CallLog" l
+                   LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
+                   WHERE l."projectId" = $1 AND l."{record_col}" = $2
+                     AND l."statusPageId" IS NULL AND l."deletedAt" IS NULL
+
+                   UNION ALL
+
+                   SELECT l."_id", l."projectId", 'Push'::text AS channel,
+                          u."name" AS user_name, u."email" AS user_email,
+                          l."deviceName"::text AS destination, false AS is_webhook,
+                          l."status"::text AS status, l."createdAt"
+                   FROM "PushNotificationLog" l
+                   LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
+                   WHERE l."projectId" = $1 AND l."{record_col}" = $2
+                     AND l."statusPageId" IS NULL AND l."deletedAt" IS NULL
+
+                   UNION ALL
+
+                   SELECT l."_id", l."projectId", 'WhatsApp'::text AS channel,
+                          u."name" AS user_name, u."email" AS user_email,
+                          l."toNumber"::text AS destination, false AS is_webhook,
+                          l."status"::text AS status, l."createdAt"
+                   FROM "WhatsAppLog" l
+                   LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
+                   WHERE l."projectId" = $1 AND l."{record_col}" = $2
+                     AND l."statusPageId" IS NULL AND l."deletedAt" IS NULL
+
+                   UNION ALL
+
+                   SELECT l."_id", l."projectId", 'Telegram'::text AS channel,
+                          u."name" AS user_name, u."email" AS user_email,
+                          l."toChatId"::text AS destination, false AS is_webhook,
+                          l."status"::text AS status, l."createdAt"
+                   FROM "TelegramLog" l
+                   LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
+                   WHERE l."projectId" = $1 AND l."{record_col}" = $2
+                     AND l."statusPageId" IS NULL AND l."deletedAt" IS NULL
+
+                   UNION ALL
+
+                   SELECT l."_id", l."projectId", 'Webhook'::text AS channel,
+                          u."name" AS user_name, u."email" AS user_email,
+                          l."webhookUrl"::text AS destination, true AS is_webhook,
+                          l."status"::text AS status, l."createdAt"
+                   FROM "WebhookLog" l
+                   LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
+                   WHERE l."projectId" = $1 AND l."{record_col}" = $2
+                     AND l."statusPageId" IS NULL AND l."deletedAt" IS NULL
+
+                   UNION ALL
+
+                   SELECT l."_id", l."projectId", l."workspaceType"::text AS channel,
+                          u."name" AS user_name, u."email" AS user_email,
+                          COALESCE(NULLIF(btrim(l."channelName"), ''), NULLIF(btrim(l."channelId"), '')) AS destination,
+                          false AS is_webhook,
+                          l."status"::text AS status, l."createdAt"
+                   FROM "WorkspaceNotificationLog" l
+                   LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
+                   WHERE l."projectId" = $1 AND l."{record_col}" = $2
+                     AND l."statusPageId" IS NULL AND l."actionType" = 'SendMessage'
+                     AND l."deletedAt" IS NULL
+               ) q
+               ORDER BY q."createdAt" DESC, q."_id" ASC"#
+        );
+        let raw_rows: Vec<Value> = sqlx::query_scalar::<_, Value>(&sql)
+            .bind(project_id)
+            .bind(record_id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        let rows: Vec<WhoWasToldRow> = decode_all(raw_rows)?;
+        let record_id_str = record_id.to_string();
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                let recipient_label = resolve_who_was_told_recipient(
+                    row.user_name.as_deref(),
+                    row.user_email.as_deref(),
+                    row.destination.as_deref(),
+                    row.is_webhook,
+                );
+                WhoWasToldEntry {
+                    id: row.id,
+                    project_id: row.project_id,
+                    record_kind: canonical_kind.to_string(),
+                    record_id: record_id_str.clone(),
+                    channel: row.channel,
+                    recipient_label,
+                    status: row.status,
+                    sent_at: row.sent_at,
+                    restricted: false,
+                }
+            })
+            .collect())
     }
 
-    async fn add_who_was_told(&self, _entry: WhoWasToldEntry) -> Result<(), DomainError> {
-        Err(not_ported())
+    /// Inserts or updates a notification audit row in the matching Node notification log table.
+    async fn add_who_was_told(&self, entry: WhoWasToldEntry) -> Result<(), DomainError> {
+        let id = id_to_write(&entry.id)?;
+        let project_id = id_to_write(&entry.project_id)?;
+        let record_id = id_to_write(&entry.record_id)?;
+        let (incident_id, alert_id) = if entry.record_kind.eq_ignore_ascii_case("incident") {
+            (Some(record_id), None)
+        } else if entry.record_kind.eq_ignore_ascii_case("alert") {
+            (None, Some(record_id))
+        } else {
+            return Err(DomainError::BadData(format!(
+                "Unsupported record kind for who-was-told: {}",
+                entry.record_kind
+            )));
+        };
+        let status = fit(&entry.status, 100);
+        let channel_key = entry.channel.trim().to_ascii_lowercase();
+        match channel_key.as_str() {
+            "email" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "EmailLog" ("_id", "projectId", "incidentId", "alertId",
+                           "toEmail", "subject", "status", "version", "createdByActorType",
+                           "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, 'Notification', $6, 1, '{SYSTEM_ACTOR}', $7, $7)
+                       ON CONFLICT ("_id") DO UPDATE SET "toEmail" = EXCLUDED."toEmail",
+                           "status" = EXCLUDED."status", "deletedAt" = NULL,
+                           "version" = "EmailLog"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(fit(&entry.recipient_label, 100))
+                .bind(&status)
+                .bind(entry.sent_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "sms" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "SmsLog" ("_id", "projectId", "incidentId", "alertId",
+                           "toNumber", "status", "smsCostInUSDCents", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, $6, 0, 1, '{SYSTEM_ACTOR}', $7, $7)
+                       ON CONFLICT ("_id") DO UPDATE SET "toNumber" = EXCLUDED."toNumber",
+                           "status" = EXCLUDED."status", "deletedAt" = NULL,
+                           "version" = "SmsLog"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(fit(&entry.recipient_label, 30))
+                .bind(&status)
+                .bind(entry.sent_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "call" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "CallLog" ("_id", "projectId", "incidentId", "alertId",
+                           "toNumber", "callData", "status", "callCostInUSDCents", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, '{{}}'::jsonb, $6, 0, 1, '{SYSTEM_ACTOR}', $7, $7)
+                       ON CONFLICT ("_id") DO UPDATE SET "toNumber" = EXCLUDED."toNumber",
+                           "status" = EXCLUDED."status", "deletedAt" = NULL,
+                           "version" = "CallLog"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(fit(&entry.recipient_label, 30))
+                .bind(&status)
+                .bind(entry.sent_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "push" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "PushNotificationLog" ("_id", "projectId", "incidentId",
+                           "alertId", "title", "deviceName", "status", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, 'Notification', $5, $6, 1, '{SYSTEM_ACTOR}', $7, $7)
+                       ON CONFLICT ("_id") DO UPDATE SET "deviceName" = EXCLUDED."deviceName",
+                           "status" = EXCLUDED."status", "deletedAt" = NULL,
+                           "version" = "PushNotificationLog"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(fit(&entry.recipient_label, 100))
+                .bind(&status)
+                .bind(entry.sent_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "whatsapp" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "WhatsAppLog" ("_id", "projectId", "incidentId", "alertId",
+                           "toNumber", "status", "whatsAppCostInUSDCents", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, $6, 0, 1, '{SYSTEM_ACTOR}', $7, $7)
+                       ON CONFLICT ("_id") DO UPDATE SET "toNumber" = EXCLUDED."toNumber",
+                           "status" = EXCLUDED."status", "deletedAt" = NULL,
+                           "version" = "WhatsAppLog"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(fit(&entry.recipient_label, 30))
+                .bind(&status)
+                .bind(entry.sent_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "telegram" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "TelegramLog" ("_id", "projectId", "incidentId", "alertId",
+                           "toChatId", "status", "telegramCostInUSDCents", "version",
+                           "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, $6, 0, 1, '{SYSTEM_ACTOR}', $7, $7)
+                       ON CONFLICT ("_id") DO UPDATE SET "toChatId" = EXCLUDED."toChatId",
+                           "status" = EXCLUDED."status", "deletedAt" = NULL,
+                           "version" = "TelegramLog"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(fit(&entry.recipient_label, 100))
+                .bind(&status)
+                .bind(entry.sent_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "webhook" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "WebhookLog" ("_id", "projectId", "incidentId", "alertId",
+                           "webhookUrl", "status", "version", "createdByActorType",
+                           "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, $6, 1, '{SYSTEM_ACTOR}', $7, $7)
+                       ON CONFLICT ("_id") DO UPDATE SET "webhookUrl" = EXCLUDED."webhookUrl",
+                           "status" = EXCLUDED."status", "deletedAt" = NULL,
+                           "version" = "WebhookLog"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(fit(&entry.recipient_label, 500))
+                .bind(&status)
+                .bind(entry.sent_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            _ => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "WorkspaceNotificationLog" ("_id", "projectId", "incidentId",
+                           "alertId", "workspaceType", "channelName", "actionType", "status",
+                           "version", "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, $6, 'SendMessage', $7, 1, '{SYSTEM_ACTOR}', $8, $8)
+                       ON CONFLICT ("_id") DO UPDATE SET "workspaceType" = EXCLUDED."workspaceType",
+                           "channelName" = EXCLUDED."channelName",
+                           "status" = EXCLUDED."status", "deletedAt" = NULL,
+                           "version" = "WorkspaceNotificationLog"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(fit(entry.channel.trim(), 100))
+                .bind(fit(&entry.recipient_label, 500))
+                .bind(&status)
+                .bind(entry.sent_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+        }
+        Ok(())
     }
 
+    /// Lists AI activity logs across `"AIRun"`, `"AutoRemediationSuggestion"`, and
+    /// `"RunnerJob"` (`IncidentAlertAiLogsReader`), enforcing incident-over-alert precedence.
     async fn list_ai_activity_logs(
         &self,
-        _project_id: &str,
+        project_id: &str,
     ) -> Result<Vec<AiActivityLogEntry>, DomainError> {
-        Err(not_ported())
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = self
+            .all(
+                r#"SELECT jsonb_build_object(
+                       'id', q."_id",
+                       'projectId', q."projectId",
+                       'subjectKind', q.subject_kind,
+                       'subjectId', q.subject_id,
+                       'kind', q.kind,
+                       'outcome', q.outcome,
+                       'model', q.model,
+                       'summary', q.summary,
+                       'createdAt', q."createdAt"
+                   )
+                   FROM (
+                       -- Investigations (AIRun.runType = 'Investigation')
+                       SELECT r."_id", r."projectId",
+                              CASE WHEN r."triggeredByIncidentId" IS NOT NULL THEN 'incident' ELSE 'alert' END AS subject_kind,
+                              COALESCE(r."triggeredByIncidentId", r."triggeredByAlertId")::text AS subject_id,
+                              'Investigation'::text AS kind,
+                              COALESCE(NULLIF(btrim(r."humanVerdict"), ''), NULLIF(btrim(r."autoGrade"), ''), r."status", '') AS outcome,
+                              COALESCE(r."modelName", '') AS model,
+                              COALESCE(NULLIF(btrim(r."analysisTldr"), ''), NULLIF(btrim(r."title"), ''), '') AS summary,
+                              r."createdAt"
+                       FROM "AIRun" r
+                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
+                         AND r."runType" = 'Investigation'
+                         AND (r."triggeredByIncidentId" IS NOT NULL OR r."triggeredByAlertId" IS NOT NULL)
+
+                       UNION ALL
+
+                       -- FixTasks (AIRun.runType = 'CodeFix' AND codeTaskId IS NULL)
+                       SELECT r."_id", r."projectId",
+                              CASE WHEN r."triggeredByIncidentId" IS NOT NULL THEN 'incident' ELSE 'alert' END AS subject_kind,
+                              COALESCE(r."triggeredByIncidentId", r."triggeredByAlertId")::text AS subject_id,
+                              'FixTask'::text AS kind,
+                              COALESCE(NULLIF(btrim(pr."productionStatus"), ''), NULLIF(btrim(r."humanVerdict"), ''), r."status", '') AS outcome,
+                              COALESCE(r."modelName", '') AS model,
+                              COALESCE(NULLIF(btrim(r."analysisTldr"), ''), NULLIF(btrim(pr."productionSummary"), ''), NULLIF(btrim(r."title"), ''), NULLIF(btrim(pr."title"), ''), '') AS summary,
+                              r."createdAt"
+                       FROM "AIRun" r
+                       LEFT JOIN LATERAL (
+                           SELECT p."productionStatus", p."productionSummary", p."title"
+                           FROM "AIAgentTaskPullRequest" p
+                           WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
+                             AND (p."aiRunId" = r."_id" OR p."aiRunId" IN (
+                                 SELECT reply."_id" FROM "AIRun" reply
+                                 WHERE reply."codeTaskId" = r."_id" AND reply."deletedAt" IS NULL
+                             ))
+                           ORDER BY p."createdAt" DESC, p."_id" DESC
+                           LIMIT 1
+                       ) pr ON true
+                       WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
+                         AND r."runType" = 'CodeFix' AND r."codeTaskId" IS NULL
+                         AND (r."triggeredByIncidentId" IS NOT NULL OR r."triggeredByAlertId" IS NOT NULL)
+
+                       UNION ALL
+
+                       -- Fixes (AutoRemediationSuggestion)
+                       SELECT s."_id", s."projectId",
+                              CASE WHEN s."incidentId" IS NOT NULL THEN 'incident' ELSE 'alert' END AS subject_kind,
+                              COALESCE(s."incidentId", s."alertId")::text AS subject_id,
+                              'Fix'::text AS kind,
+                              COALESCE(NULLIF(btrim(s."verificationStatus"), ''), s."status", '') AS outcome,
+                              COALESCE(NULLIF(btrim(s."ruleNameSnapshot"), ''), NULLIF(btrim(s."runbookNameSnapshot"), ''), '') AS model,
+                              COALESCE(NULLIF(btrim(s."rationaleMarkdown"), ''), NULLIF(btrim(s."runbookNameSnapshot"), ''), '') AS summary,
+                              s."createdAt"
+                       FROM "AutoRemediationSuggestion" s
+                       WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
+                         AND (s."incidentId" IS NOT NULL OR s."alertId" IS NOT NULL)
+
+                       UNION ALL
+
+                       -- Commands (RunnerJob with origin IN ('AiInvestigation', 'AiRemediation'))
+                       SELECT cmd."_id", cmd."projectId",
+                              CASE WHEN cmd.inc_id IS NOT NULL THEN 'incident' ELSE 'alert' END AS subject_kind,
+                              COALESCE(cmd.inc_id, cmd.alt_id) AS subject_id,
+                              'Command'::text AS kind,
+                              cmd.outcome,
+                              cmd.model,
+                              cmd.summary,
+                              cmd."createdAt"
+                       FROM (
+                           SELECT j."_id", j."projectId",
+                                  COALESCE(
+                                      s."incidentId"::text,
+                                      r."triggeredByIncidentId"::text,
+                                      NULLIF(btrim(j."payload"->>'incidentId'), '')
+                                  ) AS inc_id,
+                                  COALESCE(
+                                      s."alertId"::text,
+                                      r."triggeredByAlertId"::text,
+                                      NULLIF(btrim(j."payload"->>'alertId'), '')
+                                  ) AS alt_id,
+                                  COALESCE(j."status", '') AS outcome,
+                                  COALESCE(
+                                      NULLIF(btrim(r."modelName"), ''),
+                                      NULLIF(btrim(j."payload"->>'model'), ''),
+                                      ''
+                                  ) AS model,
+                                  COALESCE(
+                                      NULLIF(btrim(j."payload"->>'displayCommand'), ''),
+                                      NULLIF(btrim(j."payload"->>'command'), ''),
+                                      NULLIF(btrim(j."script"), ''),
+                                      ''
+                                  ) AS summary,
+                                  j."createdAt"
+                           FROM "RunnerJob" j
+                           LEFT JOIN "AutoRemediationSuggestion" s
+                             ON s."_id" = j."autoRemediationSuggestionId" AND s."deletedAt" IS NULL
+                           LEFT JOIN "AIRun" r
+                             ON r."_id" = j."aiRunId" AND r."deletedAt" IS NULL
+                           WHERE j."projectId" = $1 AND j."deletedAt" IS NULL
+                             AND j."origin" IN ('AiInvestigation', 'AiRemediation')
+                       ) cmd
+                       WHERE cmd.inc_id IS NOT NULL OR cmd.alt_id IS NOT NULL
+                   ) q
+                   ORDER BY q."createdAt" DESC, q."_id" ASC"#,
+                project_id,
+            )
+            .await?;
+        decode_all(rows)
     }
 
-    async fn add_ai_activity_log(&self, _entry: AiActivityLogEntry) -> Result<(), DomainError> {
-        Err(not_ported())
+    /// Inserts or updates an AI activity log entry in `"AIRun"`, `"AutoRemediationSuggestion"`,
+    /// or `"RunnerJob"`.
+    async fn add_ai_activity_log(&self, entry: AiActivityLogEntry) -> Result<(), DomainError> {
+        let id = id_to_write(&entry.id)?;
+        let project_id = id_to_write(&entry.project_id)?;
+        let subject_id = id_to_write(&entry.subject_id)?;
+        let (incident_id, alert_id) = if entry.subject_kind.eq_ignore_ascii_case("incident") {
+            (Some(subject_id), None)
+        } else if entry.subject_kind.eq_ignore_ascii_case("alert") {
+            (None, Some(subject_id))
+        } else {
+            return Err(DomainError::BadData(format!(
+                "Unsupported AI activity subject kind: {}",
+                entry.subject_kind
+            )));
+        };
+        let outcome = fit(&entry.outcome, 100);
+        let model = fit(&entry.model, 100);
+        let summary_short = fit(&entry.summary, 500);
+        match entry.kind.trim().to_ascii_lowercase().as_str() {
+            "investigation" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "humanVerdict",
+                           "modelName", "analysisTldr", "triggeredByIncidentId", "triggeredByAlertId",
+                           "version", "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, 'Investigation', 'Completed', NULLIF($3, ''), NULLIF($4, ''),
+                           NULLIF($5, ''), $6, $7, 1, '{SYSTEM_ACTOR}', $8, $8)
+                       ON CONFLICT ("_id") DO UPDATE SET "humanVerdict" = EXCLUDED."humanVerdict",
+                           "modelName" = EXCLUDED."modelName",
+                           "analysisTldr" = EXCLUDED."analysisTldr",
+                           "triggeredByIncidentId" = EXCLUDED."triggeredByIncidentId",
+                           "triggeredByAlertId" = EXCLUDED."triggeredByAlertId",
+                           "deletedAt" = NULL,
+                           "version" = "AIRun"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(&outcome)
+                .bind(&model)
+                .bind(&summary_short)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(entry.created_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "fixtask" | "pullrequest" | "codefix" => {
+                sqlx::query(&format!(
+                    r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "humanVerdict",
+                           "modelName", "analysisTldr", "title", "triggeredByIncidentId",
+                           "triggeredByAlertId", "version", "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, 'CodeFix', 'Completed', NULLIF($3, ''), NULLIF($4, ''),
+                           NULLIF($5, ''), NULLIF($5, ''), $6, $7, 1, '{SYSTEM_ACTOR}', $8, $8)
+                       ON CONFLICT ("_id") DO UPDATE SET "humanVerdict" = EXCLUDED."humanVerdict",
+                           "modelName" = EXCLUDED."modelName",
+                           "analysisTldr" = EXCLUDED."analysisTldr",
+                           "title" = EXCLUDED."title",
+                           "triggeredByIncidentId" = EXCLUDED."triggeredByIncidentId",
+                           "triggeredByAlertId" = EXCLUDED."triggeredByAlertId",
+                           "deletedAt" = NULL,
+                           "version" = "AIRun"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(&outcome)
+                .bind(&model)
+                .bind(&summary_short)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(entry.created_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "fix" => {
+                let status = if outcome.is_empty() {
+                    "Suggested".to_string()
+                } else {
+                    outcome.clone()
+                };
+                sqlx::query(&format!(
+                    r#"INSERT INTO "AutoRemediationSuggestion" ("_id", "projectId", "incidentId",
+                           "alertId", "status", "executionMode", "verificationStatus",
+                           "rationaleMarkdown", "ruleNameSnapshot", "version", "createdByActorType",
+                           "createdAt", "updatedAt")
+                       VALUES ($1, $2, $3, $4, $5, 'ManualApproval', NULLIF($6, ''), NULLIF($7, ''),
+                           NULLIF($8, ''), 1, '{SYSTEM_ACTOR}', $9, $9)
+                       ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
+                           "verificationStatus" = EXCLUDED."verificationStatus",
+                           "rationaleMarkdown" = EXCLUDED."rationaleMarkdown",
+                           "ruleNameSnapshot" = EXCLUDED."ruleNameSnapshot",
+                           "deletedAt" = NULL,
+                           "version" = "AutoRemediationSuggestion"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(incident_id)
+                .bind(alert_id)
+                .bind(&status)
+                .bind(&outcome)
+                .bind(&entry.summary)
+                .bind(&model)
+                .bind(entry.created_at)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            "command" => {
+                let status = if outcome.is_empty() {
+                    "Completed".to_string()
+                } else {
+                    outcome.clone()
+                };
+                let mut payload = serde_json::Map::new();
+                if let Some(inc) = incident_id {
+                    payload.insert("incidentId".to_string(), json!(inc.to_string()));
+                }
+                if let Some(alt) = alert_id {
+                    payload.insert("alertId".to_string(), json!(alt.to_string()));
+                }
+                if !entry.summary.is_empty() {
+                    payload.insert("displayCommand".to_string(), json!(entry.summary));
+                }
+                if !model.is_empty() {
+                    payload.insert("model".to_string(), json!(model));
+                }
+                sqlx::query(&format!(
+                    r#"INSERT INTO "RunnerJob" ("_id", "projectId", "stepId", "status", "script",
+                           "timeoutInMs", "claimDeadlineAt", "stepType", "payload", "origin",
+                           "version", "createdByActorType", "createdAt", "updatedAt")
+                       VALUES ($1, $2, 'ai-command', $3, $4, 60000, $5, 'CustomScript', $6,
+                           'AiInvestigation', 1, '{SYSTEM_ACTOR}', $5, $5)
+                       ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
+                           "script" = EXCLUDED."script", "payload" = EXCLUDED."payload",
+                           "deletedAt" = NULL,
+                           "version" = "RunnerJob"."version" + 1, "updatedAt" = now()"#
+                ))
+                .bind(id)
+                .bind(project_id)
+                .bind(&status)
+                .bind(&entry.summary)
+                .bind(entry.created_at)
+                .bind(Value::Object(payload))
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            _ => {
+                return Err(DomainError::BadData(format!(
+                    "Unsupported AI activity log kind: {}",
+                    entry.kind
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
-/// A read this store does not answer on Postgres yet.
-fn not_ported() -> DomainError {
-    DomainError::ServiceUnavailable(NOT_PORTED_MESSAGE.to_string())
+#[derive(Clone, Copy)]
+enum ResourceInsertKind {
+    Monitor,
+    NetworkDevice,
+    DatabaseServer,
+    WithIdentifier(&'static str),
+    Standard,
+}
+
+struct AffectedResourceTableSpec {
+    canonical_kind: &'static str,
+    table: &'static str,
+    has_archived: bool,
+    insert_kind: ResourceInsertKind,
+}
+
+const AFFECTED_RESOURCE_TABLES: [AffectedResourceTableSpec; 18] = [
+    AffectedResourceTableSpec {
+        canonical_kind: "monitor",
+        table: "Monitor",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Monitor,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "host",
+        table: "Host",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::WithIdentifier("hostIdentifier"),
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "networkDevice",
+        table: "NetworkDevice",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::NetworkDevice,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "kubernetesCluster",
+        table: "KubernetesCluster",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::WithIdentifier("clusterIdentifier"),
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "databaseServer",
+        table: "DatabaseServer",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::DatabaseServer,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "cloudResource",
+        table: "CloudResource",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::WithIdentifier("resourceIdentifier"),
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "service",
+        table: "Service",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "dockerHost",
+        table: "DockerHost",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::WithIdentifier("hostIdentifier"),
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "podmanHost",
+        table: "PodmanHost",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::WithIdentifier("hostIdentifier"),
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "proxmoxCluster",
+        table: "ProxmoxCluster",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "openStackCloud",
+        table: "OpenStackCloud",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "vmwareVCenter",
+        table: "VMwareVCenter",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "xcpNgPool",
+        table: "XcpNgPool",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::WithIdentifier("poolIdentifier"),
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "cephCluster",
+        table: "CephCluster",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "storageArray",
+        table: "StorageArray",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "dockerSwarmCluster",
+        table: "DockerSwarmCluster",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "iotFleet",
+        table: "IoTFleet",
+        has_archived: true,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+    AffectedResourceTableSpec {
+        canonical_kind: "networkSite",
+        table: "NetworkSite",
+        has_archived: false,
+        insert_kind: ResourceInsertKind::Standard,
+    },
+];
+
+fn affected_resource_spec(kind: &str) -> Option<&'static AffectedResourceTableSpec> {
+    let trimmed = kind.trim();
+    AFFECTED_RESOURCE_TABLES.iter().find(|spec| {
+        spec.canonical_kind.eq_ignore_ascii_case(trimmed)
+            || spec.table.eq_ignore_ascii_case(trimmed)
+    })
+}
+
+fn unique_slug(name: &str, id: Uuid) -> String {
+    let base = Slug::get_slug(name, Some(100));
+    if base.is_empty() {
+        id.to_string()
+    } else {
+        base
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhoWasToldRow {
+    id: String,
+    project_id: String,
+    channel: String,
+    user_name: Option<String>,
+    user_email: Option<String>,
+    destination: Option<String>,
+    is_webhook: bool,
+    status: String,
+    sent_at: DateTime<Utc>,
+}
+
+fn resolve_who_was_told_recipient(
+    user_name: Option<&str>,
+    user_email: Option<&str>,
+    destination: Option<&str>,
+    is_webhook: bool,
+) -> String {
+    if let Some(name) = user_name.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_string();
+    }
+    if let Some(email) = user_email.map(str::trim).filter(|s| !s.is_empty()) {
+        return email.to_string();
+    }
+    let dest = destination.map(str::trim).unwrap_or("");
+    if is_webhook && !dest.is_empty() {
+        if let Ok(parsed) = Url::parse(dest) {
+            if let Some(host) = parsed.host_str() {
+                return host.to_string();
+            }
+        }
+    }
+    dest.to_string()
 }
 
 /// An episode's members of a kind, in the order they were added.
