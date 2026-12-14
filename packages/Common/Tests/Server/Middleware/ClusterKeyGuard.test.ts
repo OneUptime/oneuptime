@@ -1085,14 +1085,25 @@ function filesBesidesTheProductTypeScript(): Array<string> {
 }
 
 /*
+ * The image checks CI runs (rust/scripts/check_image_*.py): each starts an
+ * image beside stand-ins for the servers it talks to, and never ships. The
+ * ingress's (check_image_ingress_certificates.py) reads the key the image's
+ * certificate sidecar presents to its stand-in for the app, and presents
+ * none itself.
+ */
+const IMAGE_CHECK: RegExp = /^rust\/scripts\/check_image_[a-z_]+\.py$/;
+
+/*
  * A test, or a test's fixture or helper: a file in a Tests, tests or
- * __tests__ folder, a *.test.* or *.spec.* file, or a file of packages/E2E.
+ * __tests__ folder, a *.test.* or *.spec.* file, a file of packages/E2E, or
+ * one of CI's image checks.
  */
 function isTestFile(relativePath: string): boolean {
   const parts: Array<string> = relativePath.split("/");
 
   return (
     relativePath.startsWith("packages/E2E/") ||
+    IMAGE_CHECK.test(relativePath) ||
     TEST_FILE_NAME.test(parts[parts.length - 1]!) ||
     parts.slice(0, -1).some((folder: string): boolean => {
       return TEST_FOLDER_NAMES.includes(folder);

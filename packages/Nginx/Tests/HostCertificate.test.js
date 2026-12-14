@@ -10,8 +10,12 @@
  *
  * Here: the checks, against certificates openssl makes; where the ingress
  * reads the files from on Docker Compose and on Kubernetes; the copy into
- * ServerCerts it serves HOST from; the command line run.sh and diagnose.sh
- * run; and the HTTPS server envsubst-on-templates.sh renders for it.
+ * ServerCerts it serves HOST from; its command line; where run.sh copies
+ * the pair, with the ingress's own port of this file (oneuptime-ingress
+ * host-certificate, rust/crates/ou-ingress); and the HTTPS server
+ * envsubst-on-templates.sh renders for it. The installer
+ * (Scripts/Install/OwnCertificate.js) checks a pair with this file on the
+ * host.
  */
 
 const assert = require("node:assert/strict");
@@ -736,7 +740,7 @@ describe("the HTTPS server nginx gets for HOST", { skip: envsubstSkip }, () => {
 test("run.sh copies your own certificate before nginx's configuration is rendered, and starts nginx whatever it holds", () => {
   const script = fs.readFileSync(RUN_PATH, "utf8");
   const install = script.indexOf(
-    "node HostCertificate.js --install /etc/nginx/certs || true",
+    "oneuptime-ingress host-certificate --install /etc/nginx/certs || true",
   );
   const render = script.indexOf("\n/etc/nginx/envsubst-on-templates.sh\n");
 
@@ -747,6 +751,6 @@ test("run.sh copies your own certificate before nginx's configuration is rendere
   );
   assert.match(
     script,
-    /if \[ -n "\$\{SSL_CERTIFICATE_FILE:-\}\$\{SSL_CERTIFICATE_KEY_FILE:-\}" \]; then\n {2}node HostCertificate\.js --install \/etc\/nginx\/certs \|\| true\nfi/,
+    /if \[ -n "\$\{SSL_CERTIFICATE_FILE:-\}\$\{SSL_CERTIFICATE_KEY_FILE:-\}" \]; then\n {2}oneuptime-ingress host-certificate --install \/etc\/nginx\/certs \|\| true\nfi/,
   );
 });

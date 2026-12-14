@@ -705,8 +705,9 @@ jobs:
           command: docker build --no-cache -f ./packages/TestServer/Dockerfile .
 
   # The ingress image (packages/Nginx), built whole for the Vulnerability gate
-  # alone (see the top): Nginx Test builds only its base stage
-  # (test.nginx.yaml), and only the release builds the rest.
+  # alone (see the top): Nginx Test builds only its test stage
+  # (test.nginx.yaml), Rust Test builds it to check its certificate sidecar
+  # (rust.yml), and only the release builds and ships it.
   docker-build-nginx:
     if: github.base_ref == 'release' || contains(github.event.pull_request.labels.*.name, 'vulnerability-gate')
     runs-on: ubuntu-latest
@@ -732,9 +733,8 @@ jobs:
           max_attempts: 3
           command: npm run prerun
 
-      # Seeds the Node.js donor stage's public.ecr.aws image into the local
-      # store first, from Docker Hub if ECR will not serve it; see
-      # docker-build-kubernetes-ai-agent above.
+      # Seeds the base images into the local store first, from Docker Hub if
+      # ECR will not serve one; see docker-build-kubernetes-ai-agent above.
       - name: Warm base images
         run: bash ./Scripts/GHA/warm_base_images.sh ./packages/Nginx/Dockerfile
 

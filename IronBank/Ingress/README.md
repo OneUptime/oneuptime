@@ -5,18 +5,19 @@ uptime and API monitoring, status pages, incident management, on-call
 scheduling, logs, metrics and traces in one place.
 
 This image is OneUptime's ingress: nginx in front of the OneUptime App and its
-status pages. It terminates TLS, routes requests, and provisions Let's Encrypt
-certificates for custom status page domains with a small Node.js sidecar. It
+status pages. It terminates TLS, routes requests, and serves the Let's Encrypt
+certificates of custom status page domains, which a small sidecar written in
+Rust, `oneuptime-ingress`, copies to disk for nginx. It
 is the image every OneUptime release publishes on Docker Hub as
 `oneuptime/nginx`, on Iron Bank's nginx 1.30 image. It is licensed under the
 Apache License 2.0 ([LICENSE](LICENSE)).
 
 ## How it is built
 
-The Dockerfile copies the release's nginx configuration, the certificate
-sidecar in `/usr/src` and the Node.js that runs it out of the release's image,
-which `hardening_manifest.yaml` pins by digest, onto Iron Bank's nginx 1.30
-image. Both images are nginx 1.30 from nginx.org on Alpine 3.24, with the same
+The Dockerfile copies the release's nginx configuration, its start script in
+`/usr/src` and the certificate sidecar, a static binary, out of the release's
+image, which `hardening_manifest.yaml` pins by digest, onto Iron Bank's nginx
+1.30 image. Both images are nginx 1.30 from nginx.org on Alpine 3.24, with the same
 modules, `njs` included. It then adds the release's Alpine packages, and sets
 the release's environment and start command. The source is
 [IronBank/Ingress](https://github.com/OneUptime/oneuptime/tree/main/IronBank/Ingress)

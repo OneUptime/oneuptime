@@ -96,6 +96,10 @@ const MIRRORED_JOBS = {
   // Starts postgres, clickhouse and valkey to run the Node migrate job in,
   // and compares what it made with the Rust baseline.
   "rust-baseline.yml: baseline-is-current": "GenerateDatabaseBaseline.js",
+  // Builds the ingress image, FROM nginx, and runs its certificate sidecar
+  // against a stand-in for the app (check_image_ingress_certificates.py).
+  "rust.yml: image-ingress-certificates":
+    "docker build -f packages/Nginx/Dockerfile.tpl",
 };
 
 /*

@@ -1,14 +1,14 @@
 /**
  * nginx and the certificate sidecar in one container (#12140).
  *
- * run.sh starts nginx and, beside it, the Node.js sidecar that copies the
- * certificates from the database to disk for nginx. It used to wait for
- * either of them to exit and then exit itself, as PID 1, so the sidecar's
- * exit ended the container, and nginx and all traffic with it. The sidecar
- * exits when PostgreSQL does not answer as it starts, so with PostgreSQL down
- * the ingress restarted every 50 seconds, and was down for 6 to 9 seconds each
- * time. The kernel kills it first when the container runs out of memory, as
- * it is the larger of the two.
+ * run.sh starts nginx and, beside it, the sidecar that copies the
+ * certificates to disk for nginx. It used to wait for either of them to exit
+ * and then exit itself, as PID 1, so the sidecar's exit ended the container,
+ * and nginx and all traffic with it. The sidecar, then a Node.js program that
+ * read the database, exited when PostgreSQL did not answer as it started, so
+ * with PostgreSQL down the ingress restarted every 50 seconds, and was down
+ * for 6 to 9 seconds each time. The kernel killed it first when the container
+ * ran out of memory, as it was the larger of the two.
  *
  * Now the container lives as long as nginx: it exits when nginx exits, with
  * nginx's status. When the sidecar exits, nginx keeps serving with the
@@ -16,11 +16,11 @@
  * later, then 10, 20, 40, and every 60 after that, and 5 again once a run
  * has lasted five minutes.
  *
- * The sidecar copies the certificates from the app (CertificateFetch.js)
- * first. When that one cannot ask the app, it exits with
- * SIDECAR_FALL_BACK_STATUS, and run.sh starts the sidecar that copies them
- * from the database (Index.ts) instead, at once, for as long as the
- * container runs.
+ * The sidecar (oneuptime-ingress, rust/crates/ou-ingress) copies the
+ * certificates from the app first. When it cannot ask the app, it exits with
+ * SIDECAR_FALL_BACK_STATUS, and run.sh starts it to copy them from the
+ * database (oneuptime-ingress --from-database) instead, at once, for as long
+ * as the container runs.
  *
  * These run run.sh's own functions in bash, with small scripts in place of
  * nginx, the sidecar and the wait before a restart, which records the delay
@@ -38,6 +38,17 @@ const { NGINX_DIRECTORY } = require("./NginxConfigParser");
 const { wait } = require("./RealNginx");
 
 const RUN_SCRIPT_PATH = path.join(NGINX_DIRECTORY, "run.sh");
+// The certificate sidecar run.sh starts: its exit statuses.
+const SIDECAR_LIB_PATH = path.join(
+  NGINX_DIRECTORY,
+  "..",
+  "..",
+  "rust",
+  "crates",
+  "ou-ingress",
+  "src",
+  "lib.rs",
+);
 
 // run.sh tells which child exited with `wait -n -p`, which bash has had
 // since 5.1. The image's bash is 5.3.
@@ -545,10 +556,10 @@ test(
 );
 
 /*
- * The two sidecars (#12140): from the app, CertificateFetch.js, which run.sh
- * starts first, and from the database, Index.ts through package.json's start
- * script, which it starts instead once the first exits with
- * SIDECAR_FALL_BACK_STATUS: it cannot ask the app.
+ * The two sidecars (#12140): from the app, oneuptime-ingress, which run.sh
+ * starts first, and from the database, oneuptime-ingress --from-database,
+ * which it starts instead once the first exits with SIDECAR_FALL_BACK_STATUS:
+ * it cannot ask the app.
  */
 const FALL_BACK_STATUS = (() => {
   const match = /^SIDECAR_FALL_BACK_STATUS=(\d+)$/m.exec(
@@ -692,26 +703,27 @@ test(
   },
 );
 
-test("run.sh ends by running nginx and the sidecar, from the app first, and from package.json's start script once CertificateFetch.js exits with its fall-back status", () => {
+test("run.sh ends by running nginx and the sidecar, from the app first, and from the database once it exits with its fall-back status", () => {
   const source = fs.readFileSync(RUN_SCRIPT_PATH, "utf8");
   const lines = source.split("\n").filter((line) => {
     return line.trim() && !line.trim().startsWith("#");
   });
   assert.deepEqual(lines.slice(-5), [
-    'SIDECAR_FROM_APP_START_CMD="exec node CertificateFetch.js"',
-    `SIDECAR_FROM_DATABASE_START_CMD=$(node -e 'process.stdout.write(require("./package.json").scripts.start)')`,
+    'SIDECAR_FROM_APP_START_CMD="exec oneuptime-ingress"',
+    'SIDECAR_FROM_DATABASE_START_CMD="exec oneuptime-ingress --from-database"',
     `SIDECAR_FALL_BACK_STATUS=${FALL_BACK_STATUS}`,
     "SIDECAR_START_CMD=$SIDECAR_FROM_APP_START_CMD",
     "run_nginx_and_sidecar",
   ]);
 
-  // The status CertificateFetch.js exits with when it cannot ask the app.
-  const CertificateFetch = require(
-    path.join(NGINX_DIRECTORY, "CertificateFetch.js"),
-  );
-  assert.equal(
-    String(CertificateFetch.FALL_BACK_EXIT_STATUS),
-    FALL_BACK_STATUS,
+  // The status oneuptime-ingress exits with when it cannot ask the app.
+  const sidecar = fs.readFileSync(SIDECAR_LIB_PATH, "utf8");
+  assert.match(
+    sidecar,
+    new RegExp(
+      `^pub const FALL_BACK_EXIT_STATUS: i32 = ${FALL_BACK_STATUS};$`,
+      "m",
+    ),
   );
 
   // Outside the function, nothing waits on the children, as `wait -n` did.
@@ -719,12 +731,22 @@ test("run.sh ends by running nginx and the sidecar, from the app first, and from
   assert.doesNotMatch(outside, /^\s*wait\b/m);
 });
 
-test("the ingress image holds CertificateFetch.js where run.sh starts it: the package's folder, whole", () => {
+test("the ingress image holds oneuptime-ingress where run.sh starts it, on PATH, and run.sh in its working directory", () => {
   const dockerfile = fs.readFileSync(
     path.join(NGINX_DIRECTORY, "Dockerfile.tpl"),
     "utf8",
   );
-  assert.match(dockerfile, /^COPY \.\/packages\/Nginx \/usr\/src\/app$/m);
+  assert.match(
+    dockerfile,
+    /^COPY --from=rust-build \/src\/rust\/target\/release\/oneuptime-ingress \/usr\/local\/bin\/oneuptime-ingress$/m,
+  );
+  assert.match(
+    dockerfile,
+    /^RUN cargo build --release --bin oneuptime-ingress$/m,
+  );
+  assert.match(
+    dockerfile,
+    /^COPY \.\/packages\/Nginx\/run\.sh \/usr\/src\/app\/run\.sh$/m,
+  );
   assert.match(dockerfile, /^WORKDIR \/usr\/src\/app$/m);
-  assert.doesNotMatch(dockerfile, /CertificateFetch/);
 });

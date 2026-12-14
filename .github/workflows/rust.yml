@@ -19,6 +19,12 @@ on:
       - "packages/SDK/**"
       - "docker-compose.rust.yml"
       - ".github/workflows/rust.yml"
+      # The ingress image the image-ingress-certificates job builds.
+      - "packages/Nginx/Dockerfile.tpl"
+      - "packages/Nginx/run.sh"
+      - "packages/Nginx/envsubst-on-templates.sh"
+      - "packages/Nginx/default.conf.template"
+      - "packages/Nginx/nginx.conf"
   schedule:
     - cron: "19 1 * * *"
   workflow_dispatch:
@@ -559,3 +565,27 @@ jobs:
 
       - name: Its pg_dump and pg_restore 16, 17 and 18 run, and dump and restore
         run: python3 rust/scripts/check_image_postgres_tools.py oneuptime-app-postgres-tools-check:ci
+
+  # The ingress image (packages/Nginx/Dockerfile.tpl, oneuptime/nginx), whose
+  # certificate sidecar is oneuptime-ingress (rust/bins/oneuptime-ingress),
+  # beside a stand-in for the app that answers /api/ingress/certificates: the
+  # sidecar copies the primary host's and a custom domain's certificates to
+  # disk, and nginx serves each for its name
+  # (rust/scripts/check_image_ingress_certificates.py).
+  image-ingress-certificates:
+    name: Rust Image (Ingress Certificates)
+    runs-on: ubuntu-latest
+    # The image's release build of the sidecar takes most of it.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The image is built FROM nginx's own image, on Docker Hub: pull it
+      # through mirror.gcr.io (.github/actions/docker-hub-mirror).
+      - uses: ./.github/actions/docker-hub-mirror
+
+      - name: Build the ingress image
+        run: docker build -f packages/Nginx/Dockerfile.tpl -t oneuptime-nginx:ci .
+
+      - name: Its sidecar copies the app's certificates, and nginx serves them by name
+        run: python3 rust/scripts/check_image_ingress_certificates.py oneuptime-nginx:ci

@@ -1,8 +1,9 @@
 "use strict";
 
 /**
- * Scripts/Docker/PruneUnreachablePackages.js - how the Nginx, Runner and App
- * images keep only the packages their programs reach.
+ * Scripts/Docker/PruneUnreachablePackages.js - how the Runner and App images
+ * keep only the packages their programs reach, as the Nginx image did while
+ * its certificate sidecar ran on Node.js.
  *
  * The sidecar (packages/Nginx/Index.ts) imports part of Common, and Common's
  * package.json lists every package any part of OneUptime needs: installed as
@@ -78,7 +79,7 @@
  *    reaches what it runs on and none of the Dashboard's packages, and every
  *    package any of them finds missing is one of the optional ones below.
  *
- * ContainerImageHardening.test.js holds the Nginx, Runner and App Dockerfiles'
+ * ContainerImageHardening.test.js holds the Runner and App Dockerfiles'
  * stages to the script (where it runs, and that only what it leaves ships),
  * and RunnerImageRuntime.test.js starts the Runner image and has it run steps.
  */

@@ -13,9 +13,8 @@
  * the JavaScript after Common's PrecompiledSourceMaps.js, which gives stack
  * traces their TypeScript lines and refuses to load TypeScript.
  *
- * So this holds, for every server image - the App (both editions), Home, the
- * ingress sidecar (packages/Nginx), the Probe, the Runner and the test server
- * - from the files that make it:
+ * So this holds, for every Node.js server image - the App (both editions),
+ * the Probe, the Runner and the test server - from the files that make it:
  *
  *   - its start script (package.json's start, and the App's migrate, which
  *     the Helm chart's migrate job runs) execs node on the entry's JavaScript,
@@ -26,7 +25,7 @@
  *   - its build compiles the package and Common with Precompile.js and the
  *     package's tsconfig, after the type-check, in a stage its /usr/src comes
  *     from, and before its development packages are pruned;
- *   - the images that prune their packages (App, Runner, ingress) keep what
+ *   - the images that prune their packages (App, Runner) keep what
  *     PrecompiledSourceMaps.js requires, prune ts-node and TypeScript, and
  *     fail their build when either is still there; the check itself fails on
  *     a tree that has them;
@@ -89,7 +88,8 @@ function isPrecompile(line) {
   return line === PRECOMPILE || line === PRECOMPILE_EE;
 }
 // Node.js server images (Home's production image runs the compiled Rust
-// `oneuptime-home` binary directly, with no Node.js runtime).
+// `oneuptime-home` binary directly, with no Node.js runtime, and the ingress
+// image its Rust certificate sidecar, `oneuptime-ingress`).
 const SERVERS = [
   {
     name: "App",
@@ -97,12 +97,6 @@ const SERVERS = [
     finalStages: ["enterprise", "community"],
     prunes: true,
     typeCheckCommand: "RUN npm run compile-server",
-  },
-  {
-    name: "Nginx",
-    scripts: { start: "Index" },
-    finalStages: [null],
-    prunes: true,
   },
   { name: "Probe", scripts: { start: "Index" }, finalStages: [null] },
   {

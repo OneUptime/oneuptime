@@ -114,31 +114,55 @@ mod tests {
     use serde_json::json;
     use std::time::Duration;
 
-    /// A cache that counts its reads: the key is there, or it does not answer.
-    #[derive(Default)]
+    /// A local cache that counts its reads, or one that does not answer.
     struct CountedCache {
+        inner: LocalCacheBackend,
         reads: Mutex<usize>,
         fails: bool,
     }
 
-    #[async_trait]
-    impl CacheBackend for CountedCache {
-        async fn get(&self, _key: &str) -> Result<Option<String>, CacheError> {
-            *self.reads.lock() += 1;
-            if self.fails {
-                Err(CacheError::Backend("no answer".to_string()))
-            } else {
-                Ok(Some("1765584000000".to_string()))
+    impl CountedCache {
+        fn new(fails: bool) -> Self {
+            Self {
+                inner: LocalCacheBackend::new(10),
+                reads: Mutex::new(0),
+                fails,
             }
         }
 
-        async fn set(&self, _key: &str, _value: String, _ttl: Duration) -> Result<(), CacheError> {
-            Ok(())
+        fn reads(&self) -> usize {
+            *self.reads.lock()
+        }
+    }
+
+    #[async_trait]
+    impl CacheBackend for CountedCache {
+        async fn get(&self, key: &str) -> Result<Option<String>, CacheError> {
+            *self.reads.lock() += 1;
+            if self.fails {
+                return Err(CacheError::Backend("no answer".to_string()));
+            }
+            self.inner.get(key).await
         }
 
-        async fn delete(&self, _key: &str) -> Result<(), CacheError> {
-            Ok(())
+        async fn set(&self, key: &str, value: String, ttl: Duration) -> Result<(), CacheError> {
+            self.inner.set(key, value, ttl).await
         }
+
+        async fn delete(&self, key: &str) -> Result<(), CacheError> {
+            self.inner.delete(key).await
+        }
+    }
+
+    /// Says ClickHouse pushes back, as an inserting process does.
+    async fn push_back(cache: &dyn CacheBackend) -> Result<(), CacheError> {
+        cache
+            .set(
+                TELEMETRY_INSERT_BACKPRESSURE_KEY,
+                "1765584000000".to_string(),
+                Duration::from_secs(120),
+            )
+            .await
     }
 
     #[tokio::test]
@@ -154,43 +178,37 @@ mod tests {
             QueueName::AuditLogWrite,
             QueueName::Worker,
         ];
-        let cache = LocalCacheBackend::new(10);
+        let cache = CountedCache::new(false);
         assert_eq!(backlog_of(backend.as_ref(), &every, Some(&cache)).await?, 4);
-        cache
-            .set(
-                TELEMETRY_INSERT_BACKPRESSURE_KEY,
-                "1765584000000".to_string(),
-                Duration::from_secs(120),
-            )
-            .await?;
+        push_back(&cache).await?;
         assert!(is_clickhouse_pushing_back(&cache).await);
         assert_eq!(backlog_of(backend.as_ref(), &every, Some(&cache)).await?, 1);
         assert_eq!(backlog_of(backend.as_ref(), &every, None).await?, 4);
 
         // Read only by a process that works a queue inserting into ClickHouse.
-        let counted = CountedCache::default();
+        let reads = cache.reads();
         assert_eq!(
-            backlog_of(backend.as_ref(), &[QueueName::Worker], Some(&counted)).await?,
+            backlog_of(backend.as_ref(), &[QueueName::Worker], Some(&cache)).await?,
             1
         );
-        assert_eq!(*counted.reads.lock(), 0);
-        assert_eq!(
-            backlog_of(backend.as_ref(), &every, Some(&counted)).await?,
-            1
-        );
-        assert_eq!(*counted.reads.lock(), 1);
+        assert_eq!(cache.reads(), reads);
+        assert_eq!(backlog_of(backend.as_ref(), &every, Some(&cache)).await?, 1);
+        assert_eq!(cache.reads(), reads + 1);
+
+        // Once the key is gone, the queues that insert into ClickHouse count again.
+        cache.delete(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
+        assert!(!is_clickhouse_pushing_back(&cache).await);
+        assert_eq!(backlog_of(backend.as_ref(), &every, Some(&cache)).await?, 4);
 
         // A cache that does not answer: ClickHouse is not known to push back.
-        let silent = CountedCache {
-            fails: true,
-            ..CountedCache::default()
-        };
+        let silent = CountedCache::new(true);
         assert!(!is_clickhouse_pushing_back(&silent).await);
         assert_eq!(
             backlog_of(backend.as_ref(), &every, Some(&silent)).await?,
             4
         );
 
+        push_back(&cache).await?;
         let served = WorkerQueueBacklog::new(
             Arc::clone(&backend) as Arc<dyn WorkerQueueBackend>,
             every.to_vec(),
