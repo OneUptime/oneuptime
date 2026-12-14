@@ -1865,3 +1865,103 @@ async fn incoming_request_incident_grouping_lifecycle() -> TestResult {
 
     Ok(())
 }
+
+/// Regression test for MODERATE #1: Project A's `ProbeStatus` monitor specifying
+/// `probeIds` MUST NOT observe Project B's private probe status, while still
+/// observing global probes (`isGlobalProbe = true`) and its own probes.
+#[tokio::test]
+async fn probe_status_monitor_enforces_tenant_isolation_for_scoped_probe_ids() -> TestResult {
+    let Some((_pg_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_a = seed_project_fixture(&pool).await?;
+    let project_b = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let now = Utc::now();
+
+    // Project B owns a private disconnected probe (isGlobalProbe = false).
+    let foreign_private_probe = seed_probe_row(
+        &pool,
+        project_b.project_id,
+        "ProjectBPrivateProbe",
+        "disconnected",
+        true,
+    )
+    .await?;
+
+    // Project A creates a ProbeStatus monitor targeting Project B's private probe ID.
+    let cross_tenant_steps = single_criteria_steps(
+        "step-cross",
+        "crit-cross",
+        &project_a,
+        json!([
+            { "checkOn": "Disconnected Probes", "filterType": "Greater Than Or Equal To", "value": 1 }
+        ]),
+        Some((
+            "probeStatusMonitor",
+            json!({ "probeIds": [foreign_private_probe.to_string()] }),
+        )),
+    );
+    let cross_mon_id = seed_monitor(
+        &pool,
+        &store,
+        &project_a,
+        monitor_type::PROBE_STATUS,
+        cross_tenant_steps,
+        None,
+        true,
+    )
+    .await?;
+
+    let ps_eval = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator);
+    let cross_result = ps_eval.evaluate_monitor(cross_mon_id, now).await?;
+    assert_eq!(
+        cross_result.status_changed_to, None,
+        "Project A must not observe Project B's private probe status"
+    );
+
+    // A global probe (isGlobalProbe = true) remains observable by Project A.
+    let global_probe = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "key", "name", "slug", "probeVersion",
+               "projectId", "isGlobalProbe", "connectionStatus")
+           VALUES ($1, 1, $2, 'GlobalOfflineProbe', $3, '1.0.0', NULL, true, 'disconnected')"#,
+    )
+    .bind(global_probe)
+    .bind(format!("key-{global_probe}"))
+    .bind(format!("global-probe-{global_probe}"))
+    .execute(&pool)
+    .await?;
+
+    let global_steps = single_criteria_steps(
+        "step-global",
+        "crit-global",
+        &project_a,
+        json!([
+            { "checkOn": "Disconnected Probes", "filterType": "Greater Than Or Equal To", "value": 1 }
+        ]),
+        Some((
+            "probeStatusMonitor",
+            json!({ "probeIds": [global_probe.to_string()] }),
+        )),
+    );
+    let global_mon_id = seed_monitor(
+        &pool,
+        &store,
+        &project_a,
+        monitor_type::PROBE_STATUS,
+        global_steps,
+        None,
+        true,
+    )
+    .await?;
+    let global_result = ps_eval.evaluate_monitor(global_mon_id, now).await?;
+    assert_eq!(
+        global_result.status_changed_to.as_deref(),
+        Some(project_a.offline_status_id.to_string().as_str()),
+        "Project A should still observe global probes"
+    );
+
+    Ok(())
+}

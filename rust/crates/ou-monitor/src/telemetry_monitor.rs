@@ -1028,9 +1028,12 @@ impl ProbeStatusMonitorEvaluator {
             sqlx::query(
                 r#"SELECT "connectionStatus", "checksLateSince", "devicePollsLateSince"
                    FROM "Probe"
-                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+                   WHERE "_id" = ANY($1::uuid[])
+                     AND ("projectId" = $2 OR "isGlobalProbe" = true)
+                     AND "deletedAt" IS NULL"#,
             )
             .bind(&scoped_probe_ids)
+            .bind(project_id)
             .fetch_all(&self.pool)
             .await?
         };
