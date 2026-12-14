@@ -725,7 +725,9 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         auth_resolver: Arc::clone(&resolver),
         service_config: context.database.config(),
         hooks: HashMap::new(),
-        markdown_files_resolver: None,
+        markdown_files_resolver: Some(Arc::new(ou_base_api::PgMarkdownFilesResolver::new(
+            context.datastores.postgres.clone(),
+        ))),
         mount_prefix: prefix.to_string(),
     };
     builder.mount(
@@ -737,11 +739,6 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         feature_set,
         NOT_SERVED_ROUTES,
         "this server serving those tables as Node does: until it does, their routes answer that they are not served yet",
-    );
-    builder.lacks(
-        feature_set,
-        "the inline images ou_base_api's /api/<model>/:id/markdown-files hands out",
-        "an ou_base_api::MarkdownFilesResolver on the file store: without one each image is answered as left out",
     );
     builder.mount(
         feature_set,
