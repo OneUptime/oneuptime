@@ -535,3 +535,27 @@ jobs:
 
       - name: Its probe pings with no capability and no new privileges, over an ICMP socket
         run: python3 rust/scripts/check_image_probe_pings.py oneuptime-rust:ci --cap-drop ALL --security-opt no-new-privileges
+
+  # The Rust app image's pg_dump and pg_restore 16, 17 and 18, for Admin
+  # Dashboard > Settings > Backups (rust/Dockerfile.app's postgres-tools
+  # stage): each runs on distroless, with the libraries the stage copies, and
+  # dumps and restores a database of a server of its major
+  # (rust/scripts/check_image_postgres_tools.py). The stage's files are laid
+  # on the image's distroless base as its runtime stage lays them, without the
+  # release build and the frontends, which the tools need nothing of.
+  image-postgres-tools:
+    name: Rust App Image (PostgreSQL Tools)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the image's PostgreSQL tools on its distroless base
+        run: |
+          docker build -f rust/Dockerfile.app --target postgres-tools -t oneuptime-app-postgres-tools:ci .
+          printf 'FROM oneuptime-app-postgres-tools:ci AS tools\nFROM %s\nCOPY --from=tools /out/ /\n' \
+            "$(sed -n 's/^ARG DISTROLESS_IMAGE=//p' rust/Dockerfile.app)" \
+            | docker build -t oneuptime-app-postgres-tools-check:ci -
+
+      - name: Its pg_dump and pg_restore 16, 17 and 18 run, and dump and restore
+        run: python3 rust/scripts/check_image_postgres_tools.py oneuptime-app-postgres-tools-check:ci

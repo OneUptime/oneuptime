@@ -13,6 +13,7 @@
 ARG NODE_IMAGE=public.ecr.aws/docker/library/node:26-alpine3.24
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
 ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian12:nonroot
+ARG POSTGRES_TOOLS_IMAGE=mirror.gcr.io/library/postgres:18-bookworm
 
 # ---------------------------------------------------------------------------
 # The frontends: packages/App/Dockerfile.tpl's base and community-build
@@ -131,6 +132,40 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp target/release/oneuptime target/release/oneuptime-healthcheck /usr/local/bin/
 
 # ---------------------------------------------------------------------------
+# pg_dump and pg_restore 16, 17 and 18, for Admin Dashboard > Settings >
+# Backups: pg_dump must be at least as new as the server it dumps, so one set
+# per PostgreSQL major a server may run, as packages/App/Dockerfile.tpl
+# installs Alpine's. These are Debian's, from PostgreSQL's own apt repository,
+# which the postgres image has: in /usr/lib/postgresql/<major>/bin, where
+# ee/Server/Backup/Postgres/PostgresTools.ts looks for them too. Each is
+# copied with the libraries it loads onto distroless, as
+# rust/Dockerfile.oneuptime copies ping, but for those distroless has
+# (glibc's, libgcc's, libstdc++ and OpenSSL), which stay as it has them: the
+# binary loads them as well.
+# ---------------------------------------------------------------------------
+FROM ${POSTGRES_TOOLS_IMAGE} AS postgres-tools
+
+RUN set -eu; \
+    apt-get update -qq; \
+    apt-get install -y -qq --no-install-recommends postgresql-client-16 postgresql-client-17; \
+    rm -rf /var/lib/apt/lists/*; \
+    for major in 16 17 18; do \
+      for tool in pg_dump pg_restore; do \
+        bin="/usr/lib/postgresql/$major/bin/$tool"; \
+        mkdir -p "/out$(dirname "$bin")"; \
+        cp "$bin" "/out$bin"; \
+        for lib in $(ldd "$bin" | awk '$3 ~ /^\// { print $3 }'); do \
+          case "$lib" in \
+            */libc.so.*|*/libm.so.*|*/libdl.so.*|*/libpthread.so.*|*/librt.so.*|*/libresolv.so.*) continue ;; \
+            */libgcc_s.so.*|*/libstdc++.so.*|*/libssl.so.*|*/libcrypto.so.*) continue ;; \
+          esac; \
+          mkdir -p "/out$(dirname "$lib")"; \
+          cp -L "$lib" "/out$lib"; \
+        done; \
+      done; \
+    done
+
+# ---------------------------------------------------------------------------
 # The image: the binary, and what it serves where the Node image keeps it.
 # ---------------------------------------------------------------------------
 FROM ${DISTROLESS_IMAGE} AS runtime
@@ -149,6 +184,9 @@ LABEL org.opencontainers.image.version="${APP_VERSION}"
 
 COPY --from=binary /usr/local/bin/oneuptime /usr/local/bin/oneuptime
 COPY --from=binary /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
+
+# pg_dump and pg_restore 16, 17 and 18, with their libraries.
+COPY --from=postgres-tools /out/ /
 
 # The frontends: their built files and rendered pages.
 COPY --from=frontends /usr/src/app/FeatureSet/Accounts/public /usr/src/app/FeatureSet/Accounts/public
