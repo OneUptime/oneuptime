@@ -10,7 +10,7 @@ use crate::hooks::{
 use crate::metadata::{
     find_column, find_link_table_relation, find_relation, find_table, is_server_owned_on_create,
     is_server_owned_on_update, join_table_columns, list_order_spec, list_relation_columns,
-    operational_wildcard_for, table_name_to_join_fk, target_table_of, OwnerTableRegistry,
+    operational_wildcard_for, target_table_of, OwnerTableRegistry,
 };
 use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -3937,13 +3937,17 @@ impl PgService {
             .iter()
             .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
             .collect();
-        let many_to_many = plan
-            .m2m_relations
-            .iter()
-            .filter_map(|rel| Some((rel, rel.join_table?, find_table(rel.target_table)?)));
-        for (rel, join_table, target) in many_to_many {
-            let src_col = table_name_to_join_fk(table.table_name);
-            let dst_col = table_name_to_join_fk(rel.target_table);
+        let many_to_many = plan.m2m_relations.iter().filter_map(|rel| {
+            let relation = find_relation(table, rel.property_name)?;
+            Some((
+                rel,
+                relation,
+                rel.join_table?,
+                find_table(rel.target_table)?,
+            ))
+        });
+        for (rel, relation, join_table, target) in many_to_many {
+            let (src_col, dst_col) = join_table_columns(table, relation);
             let pairs = self
                 .executor
                 .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)

@@ -1467,11 +1467,167 @@ pub fn table_name_to_join_fk(table_name: &str) -> String {
     out
 }
 
-/// Computes `(source_fk_col, target_fk_col)` for a `many-to-many` join table.
+/// The lists whose join table names its columns otherwise than `table_name_to_join_fk` would
+/// (`@JoinTable({ joinColumn, inverseJoinColumn })`): the model, the relation, the column naming
+/// the model's record and the one naming the related record. A test holds every list to Node's
+/// model files.
+const JOIN_COLUMNS_NAMED_BY_NODE: &[(&str, &str, &str, &str)] = &[
+    ("Alert", "vmwareVCenters", "alertId", "vmwareVCenterId"),
+    ("Alert", "iotFleets", "alertId", "iotFleetId"),
+    (
+        "GlobalOIDCProject",
+        "teams",
+        "globalOidcProjectId",
+        "teamId",
+    ),
+    ("GlobalSSOProject", "teams", "globalSsoProjectId", "teamId"),
+    (
+        "Incident",
+        "vmwareVCenters",
+        "incidentId",
+        "vmwareVCenterId",
+    ),
+    ("Incident", "iotFleets", "incidentId", "iotFleetId"),
+    ("IoTFleet", "labels", "iotFleetId", "labelId"),
+    (
+        "IoTFleetLabelRule",
+        "iotFleetLabels",
+        "iotFleetLabelRuleId",
+        "labelId",
+    ),
+    (
+        "IoTFleetLabelRule",
+        "labelsToAdd",
+        "iotFleetLabelRuleId",
+        "labelId",
+    ),
+    (
+        "IoTFleetOwnerRule",
+        "iotFleetLabels",
+        "iotFleetOwnerRuleId",
+        "labelId",
+    ),
+    (
+        "IoTFleetOwnerRule",
+        "ownerUsers",
+        "iotFleetOwnerRuleId",
+        "userId",
+    ),
+    (
+        "IoTFleetOwnerRule",
+        "ownerTeams",
+        "iotFleetOwnerRuleId",
+        "teamId",
+    ),
+    (
+        "Monitor",
+        "dependsOnMonitors",
+        "monitorId",
+        "dependsOnMonitorId",
+    ),
+    ("Monitor", "vmwareVCenters", "monitorId", "vmwareVCenterId"),
+    ("Monitor", "iotFleets", "monitorId", "iotFleetId"),
+    ("ProjectOIDC", "teams", "projectOidcId", "teamId"),
+    ("ProjectOIDC", "domains", "projectOidcId", "domainId"),
+    ("ProjectSCIM", "teams", "projectScimId", "teamId"),
+    ("ProjectSSO", "teams", "projectSsoId", "teamId"),
+    ("ProjectSSO", "domains", "projectSsoId", "domainId"),
+    (
+        "ScheduledMaintenance",
+        "vmwareVCenters",
+        "scheduledMaintenanceId",
+        "vmwareVCenterId",
+    ),
+    (
+        "ScheduledMaintenance",
+        "iotFleets",
+        "scheduledMaintenanceId",
+        "iotFleetId",
+    ),
+    (
+        "ScheduledMaintenanceTemplate",
+        "vmwareVCenters",
+        "scheduledMaintenanceTemplateId",
+        "vmwareVCenterId",
+    ),
+    (
+        "ScheduledMaintenanceTemplate",
+        "iotFleets",
+        "scheduledMaintenanceTemplateId",
+        "iotFleetId",
+    ),
+    (
+        "StatusPageAnnouncement",
+        "statusPages",
+        "announcementId",
+        "statusPageId",
+    ),
+    (
+        "StatusPageAnnouncement",
+        "monitors",
+        "announcementId",
+        "monitorId",
+    ),
+    (
+        "StatusPageAnnouncementTemplate",
+        "statusPages",
+        "announcementTemplateId",
+        "statusPageId",
+    ),
+    (
+        "StatusPageAnnouncementTemplate",
+        "monitors",
+        "announcementTemplateId",
+        "monitorId",
+    ),
+    ("VMwareVCenter", "labels", "vmwareVCenterId", "labelId"),
+    (
+        "VMwareVCenterLabelRule",
+        "vmwareVCenterLabels",
+        "vmwareVCenterLabelRuleId",
+        "labelId",
+    ),
+    (
+        "VMwareVCenterLabelRule",
+        "labelsToAdd",
+        "vmwareVCenterLabelRuleId",
+        "labelId",
+    ),
+    (
+        "VMwareVCenterOwnerRule",
+        "vmwareVCenterLabels",
+        "vmwareVCenterOwnerRuleId",
+        "labelId",
+    ),
+    (
+        "VMwareVCenterOwnerRule",
+        "ownerUsers",
+        "vmwareVCenterOwnerRuleId",
+        "userId",
+    ),
+    (
+        "VMwareVCenterOwnerRule",
+        "ownerTeams",
+        "vmwareVCenterOwnerRuleId",
+        "teamId",
+    ),
+];
+
+/// Computes `(source_fk_col, target_fk_col)` for a `many-to-many` join table: the columns its
+/// model names (`JOIN_COLUMNS_NAMED_BY_NODE`), or else the ones its tables' names give.
 pub fn join_table_columns(
     source_table: &PgTableDescriptor,
     rel: &PgRelationDescriptor,
 ) -> (String, String) {
+    if let Some(&(_, _, src, dst)) =
+        JOIN_COLUMNS_NAMED_BY_NODE
+            .iter()
+            .find(|(table, relation, _, _)| {
+                *table == source_table.table_name && *relation == rel.property_name
+            })
+    {
+        return (src.to_string(), dst.to_string());
+    }
     let src = table_name_to_join_fk(source_table.table_name);
     let dst = table_name_to_join_fk(rel.target_table);
     (src, dst)
@@ -1504,6 +1660,13 @@ mod tests {
         assert_eq!(
             join_table_columns(incident, labels_rel),
             ("incidentId".to_string(), "labelId".to_string())
+        );
+        // A list whose join table names its columns its own way.
+        let fleets = find_pg_table("IoTFleet").ok_or("missing IoTFleet")?;
+        let fleet_labels = find_relation(fleets, "labels").ok_or("missing labels rel")?;
+        assert_eq!(
+            join_table_columns(fleets, fleet_labels),
+            ("iotFleetId".to_string(), "labelId".to_string())
         );
         assert_eq!(
             target_table_of(labels_rel).map(|t| t.table_name),
