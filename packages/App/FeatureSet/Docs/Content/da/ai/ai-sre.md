@@ -128,7 +128,7 @@ Clusterets **Oversigt** slutter med et kort **AI-agent**, der opsummerer AI-agen
 
 ### Kubernetes-AI-agenten: slået fra som standard, skrivebeskyttet
 
-Chartet til [OneUptimes Kubernetes-agent](/docs/telemetry/kubernetes-agent) kører Kubernetes-AI-agenten, når `aiAgent.enabled` er true, som hver installationskommando i denne dokumentation og i dashboardet sætter den, eller med `profile=full`: én lille pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) med en **skrivebeskyttet** ServiceAccount. Den forbinder med den API-nøgle, chartet allerede bruger, så der er intet at sætte op i dashboardet: inden for et minut viser clusterets AI-agentside den som **Forbundet**, og **Undersøg med kubectl** er slået til, medmindre nogen allerede har valgt AI-indstillinger for clusteret der, som så bevares, som de er.
+Chartet til [OneUptimes Kubernetes-agent](/docs/telemetry/kubernetes-agent) kører Kubernetes-AI-agenten, når `aiAgent.enabled` er true, som hver installationskommando i denne dokumentation og i dashboardet sætter den, eller med `profile=full`: én lille pod (`component=ai-agent`, image `oneuptime/agent`) med en **skrivebeskyttet** ServiceAccount. Den forbinder med den API-nøgle, chartet allerede bruger, så der er intet at sætte op i dashboardet: inden for et minut viser clusterets AI-agentside den som **Forbundet**, og **Undersøg med kubectl** er slået til, medmindre nogen allerede har valgt AI-indstillinger for clusteret der, som så bevares, som de er.
 
 På en agent, der blev installeret uden den eller før Kubernetes-AI-agenten fandtes, skal du først opdatere dit chartindeks og derefter opgradere:
 

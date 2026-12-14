@@ -1239,14 +1239,10 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
     expect(at(chartValues, "aiAgent.enabled")).toBe(false);
     expect(rowOf(KUBERNETES_PAGE, "`aiAgent.enabled`")[1]).toBe("`false`");
 
-    expect(at(chartValues, "aiAgent.image.repository")).toBe(
-      "oneuptime/kubernetes-ai-agent",
-    );
-    expect(template).toContain(
-      '$image.repository | default "oneuptime/kubernetes-ai-agent"',
-    );
+    expect(at(chartValues, "aiAgent.image.repository")).toBe("oneuptime/agent");
+    expect(template).toContain('$image.repository | default "oneuptime/agent"');
     expect(rowOf(KUBERNETES_PAGE, "`aiAgent.image.repository`")[1]).toBe(
-      "`oneuptime/kubernetes-ai-agent`",
+      "`oneuptime/agent`",
     );
 
     // An empty tag defaults to the chart's appVersion on published releases, or release on dev builds.
@@ -1268,11 +1264,11 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
     );
 
     expect(at(chartValues, "aiAgent.resources")).toEqual({
-      requests: { cpu: "50m", memory: "64Mi" },
-      limits: { cpu: "500m", memory: "256Mi" },
+      requests: { cpu: "25m", memory: "32Mi" },
+      limits: { cpu: "250m", memory: "128Mi" },
     });
     expect(rowOf(KUBERNETES_PAGE, "`aiAgent.resources`")[1]).toBe(
-      "`50m` / `64Mi` requests, `500m` / `256Mi` limits",
+      "`25m` / `32Mi` requests, `250m` / `128Mi` limits",
     );
   });
 

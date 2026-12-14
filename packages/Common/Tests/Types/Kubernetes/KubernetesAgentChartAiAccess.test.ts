@@ -574,8 +574,8 @@ describe("the kubernetes-agent chart's aiAgent values and schema", () => {
       },
       imagePullSecrets: [],
       resources: {
-        requests: { cpu: "50m", memory: "64Mi" },
-        limits: { cpu: "500m", memory: "256Mi" },
+        requests: { cpu: "25m", memory: "32Mi" },
+        limits: { cpu: "250m", memory: "128Mi" },
       },
     });
   });

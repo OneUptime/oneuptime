@@ -2642,7 +2642,7 @@ again or age out.
 
 The `kubernetes-agent` chart now runs the **Kubernetes AI agent** by default:
 one small, read-only pod (`component=ai-agent`, image
-`oneuptime/kubernetes-ai-agent`) that lets OneUptime AI run `kubectl` while it
+`oneuptime/agent`) that lets OneUptime AI run `kubectl` while it
 investigates an incident or alert on that cluster. It replaces the in-cluster
 Runner that `aiAccess.enabled=true` installed. It is not related to the AI
 Agent retired in OneUptime 12
@@ -2655,7 +2655,7 @@ Agent retired in OneUptime 12
   you can upgrade the server, install the chart version that matches it
   (`--version <your OneUptime version>`).
 - **Mirror the image, or opt out, if your upgrades wait.** The chart upgrade
-  adds a pod that pulls `docker.io/oneuptime/kubernetes-ai-agent`. If your
+  adds a pod that pulls `docker.io/oneuptime/agent`. If your
   nodes pull through a mirror or an image allowlist and you upgrade with
   `--wait` or `--atomic`, with Terraform or with Flux, mirror the image and set
   `aiAgent.image.repository` (and `aiAgent.imagePullSecrets` for a private

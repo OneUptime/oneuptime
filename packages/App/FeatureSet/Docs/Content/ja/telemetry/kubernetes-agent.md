@@ -849,7 +849,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 このクラスターでインシデントやアラートが発生すると、OneUptime AI がそれを調査します。チャートの **Kubernetes AI エージェント** は AI に端末を与えます。オンコールのエンジニアと同じように読み取り専用の `kubectl` を実行し (失敗している Pod を describe し、そのイベントを読み、クラッシュしているコンテナのログを追い、ノードの容量を確認します)、実行したすべてのコマンドをインシデントのページに示します。
 
-エージェントは **デフォルトで無効** で、**読み取り専用** です。上のどのインストールコマンドも有効にし (`--set aiAgent.enabled=true`)、`profile=full` でも有効になります。小さな Deployment が 1 つ (`kubernetes-agent-ai-agent`、Pod のラベルは `component=ai-agent`、イメージは `oneuptime/kubernetes-ai-agent`) で、その ServiceAccount は読み取りしかできません。Collector と同じ `oneuptime.ingestionKey` (または旧 `oneuptime.apiKey`) と `clusterName` で自身を登録するため、ダッシュボードで設定することはありません。クラスターの **AI エージェント** ページ (Kubernetes → クラスター → AI → エージェント) に 1 分以内に接続済みと表示され、その状態の横にある **⋯** メニューの **接続をテスト** で、エージェント経由で `kubectl version` と `kubectl auth can-i --list` を実行できます。AI がエージェントで行ったことはすべてクラスターの **AI ログ** ページ (AI → ログ) にあり、クラスターについて知っておくべきこと (繰り返し発生する問題とその理由、その大半の背後にあるノードやワークロード、AI が修正したもの) は **AI インサイト** ページ (AI → インサイト) にあります。エージェントには固定版の kubectl (v1.36.8) が同梱されています。これは Runner ではなく、Runbooks → Runners の下に表示されることもありません。OneUptime がエージェントに認証情報を渡すことも、Runbook を実行させることもなく、AI ルールのコマンド用 Runner として受け付けられることもありません。
+エージェントは **デフォルトで無効** で、**読み取り専用** です。上のどのインストールコマンドも有効にし (`--set aiAgent.enabled=true`)、`profile=full` でも有効になります。小さな Deployment が 1 つ (`kubernetes-agent-ai-agent`、Pod のラベルは `component=ai-agent`、イメージは `oneuptime/agent`) で、その ServiceAccount は読み取りしかできません。Collector と同じ `oneuptime.ingestionKey` (または旧 `oneuptime.apiKey`) と `clusterName` で自身を登録するため、ダッシュボードで設定することはありません。クラスターの **AI エージェント** ページ (Kubernetes → クラスター → AI → エージェント) に 1 分以内に接続済みと表示され、その状態の横にある **⋯** メニューの **接続をテスト** で、エージェント経由で `kubectl version` と `kubectl auth can-i --list` を実行できます。AI がエージェントで行ったことはすべてクラスターの **AI ログ** ページ (AI → ログ) にあり、クラスターについて知っておくべきこと (繰り返し発生する問題とその理由、その大半の背後にあるノードやワークロード、AI が修正したもの) は **AI インサイト** ページ (AI → インサイト) にあります。エージェントには固定版の kubectl (v1.36.8) が同梱されています。これは Runner ではなく、Runbooks → Runners の下に表示されることもありません。OneUptime がエージェントに認証情報を渡すことも、Runbook を実行させることもなく、AI ルールのコマンド用 Runner として受け付けられることもありません。
 
 AI エージェントが登場する前にインストールしたエージェントでは、まずチャートのインデックスを更新してからアップグレードしてください (セルフホストの OneUptime では、先に OneUptime をアップグレードします。[エージェントのアップグレード](#エージェントのアップグレード) を参照):
 
@@ -922,11 +922,11 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `aiAgent.remediation.enabled` | `false` | `aiAgent.fixes` により非推奨となり、それが未設定の間だけ読み取られます。OneUptime AI の修正が使う書き込み動詞も付与します。Deployments、StatefulSets、DaemonSets、ReplicaSets (とその scale サブリソース)、Jobs、CronJobs、Pods、HPA に対する patch/update、Jobs と HPA に対する create、Pods と Jobs に限った delete です。Secrets、`exec`、`attach`、`port-forward`、CRD、RBAC への書き込みは決して付与しないため、ほかの種類の変更 (Deployment の削除、Service や ConfigMap へのラベル付け) は承認されても `Forbidden` で失敗します。 |
 | `aiAgent.remediation.namespaces` | `[]` | 書き込みロールをこれらの namespace にだけ、namespace ごとの RoleBinding でバインドします。それ以外の場所への書き込みは、提案時や承認時、そして AI エージェントで拒否されます。それぞれが事前に存在している必要があり、ないとアップグレードが失敗します。空の場合はクラスター全体にバインドされます。`--set-json 'aiAgent.remediation.namespaces=[]'` で保存済みのリストをリセットできます (`--reuse-values` では `--set aiAgent.remediation.namespaces=null` で保存済みのリストはリセットされません)。エージェント自身の namespace は列挙できません。 |
 | `aiAgent.remediation.nodeOperations` | `true` | `remediation.enabled` の場合に、cordon/uncordon/taint (ノードへの patch) と drain (Pod の退避) もクラスター全体に付与します。修正をノードに及ばせないには `false` に設定します。ノードの RBAC は付与されず、ノードの操作は提案時や承認時に拒否され、AI エージェントも拒否します (`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`)。 |
-| `aiAgent.image.repository` | `oneuptime/kubernetes-ai-agent` | エージェントのイメージ。ノードが Docker Hub からプルできない場合は、ミラーを指定してください。 |
+| `aiAgent.image.repository` | `oneuptime/agent` | エージェントのイメージ。ノードが Docker Hub からプルできない場合は、ミラーを指定してください。 |
 | `aiAgent.image.tag` | チャートの `appVersion` (開発ビルドでは `release`) | 公開チャートでは既定でチャートの OneUptime リリースバージョン、開発ビルドでは `release` を使います。上書きするにはバージョンを指定してください。 |
 | `aiAgent.image.pullPolicy` | `release` では `Always`、固定したタグでは `IfNotPresent` | この既定値にするには空のままにします。ノードにキャッシュされたエージェントがアップグレード後に残ることはありません。 |
 | `aiAgent.imagePullSecrets` | `[]` | プライベートレジストリやミラーのプルシークレット (`[{name: <secret>}]` の形式)。 |
-| `aiAgent.resources` | requests は `50m` / `64Mi`、limits は `500m` / `256Mi` | エージェントはコマンドの合間はアイドル状態です。 |
+| `aiAgent.resources` | requests は `25m` / `32Mi`、limits は `250m` / `128Mi` | エージェントはコマンドの合間はアイドル状態です。 |
 | `aiAgent.extraEnv` | `[]` | エージェントのコンテナに追加する `EnvVar` オブジェクト。たとえば送信プロキシの背後での `HTTPS_PROXY` / `NO_PROXY` で、エージェントはこれに従います。チャート自身が設定する名前 (`ONEUPTIME_KUBECTL_ALLOW_WRITES`、`ONEUPTIME_KUBECTL_WRITE_NAMESPACES`、`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`、`ONEUPTIME_KUBERNETES_CLUSTER_NAME` など) は、チャートの値を黙って置き換えるのではなく、レンダリングを失敗させます。 |
 
 ### AI エージェントが接続しない場合
@@ -978,7 +978,7 @@ helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.ya
 チャートは、`aiAgent.enabled` が true のとき、または `profile=full` のときに [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。アップグレードに `--set aiAgent.enabled=true` を追加してください。これは、以前のバージョンで `aiAccess.enabled=true` がインストールしていたクラスター内 Runner (`component=ai-runner`) を置き換えるものです。アップグレードの前に:
 
 - **セルフホストの OneUptime: 先に OneUptime サーバーをアップグレードしてください**。AI エージェントには、古いサーバーにはない API が必要です。そのようなサーバーに対しては "This OneUptime server does not have the Kubernetes AI agent API" とログに出して 5 分ごとに再試行しますが、アップグレードによってすでに古いクラスター内 Runner は削除されているため、サーバーをアップグレードするまで OneUptime AI は kubectl にアクセスできません。まだサーバーをアップグレードできない場合は、サーバーに合ったチャートのバージョン (`--version <your OneUptime version>`) をインストールしてください。
-- **アップグレードで `docker.io/oneuptime/kubernetes-ai-agent` をプルする Pod が追加されます**。ノードがミラーやイメージの許可リストを通してプルしていて、`--wait` や `--atomic`、Terraform、Flux (どちらも既定で待機します) でアップグレードする場合は、先にイメージをミラーして `aiAgent.image.repository` (プライベートレジストリでは `aiAgent.imagePullSecrets` も) を設定するか、`--set aiAgent.enabled=false` を渡してください。そうしないと Pod が準備完了にならず、アップグレードがタイムアウトし、`--atomic` が Collector を含むリリース全体をロールバックします。
+- **アップグレードで `docker.io/oneuptime/agent` をプルする Pod が追加されます**。ノードがミラーやイメージの許可リストを通してプルしていて、`--wait` や `--atomic`、Terraform、Flux (どちらも既定で待機します) でアップグレードする場合は、先にイメージをミラーして `aiAgent.image.repository` (プライベートレジストリでは `aiAgent.imagePullSecrets` も) を設定するか、`--set aiAgent.enabled=false` を渡してください。そうしないと Pod が準備完了にならず、アップグレードがタイムアウトし、`--atomic` が Collector を含むリリース全体をロールバックします。
 
 `aiAccess` の設定は引き継がれます:
 

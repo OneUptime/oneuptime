@@ -128,7 +128,7 @@ La **Vue d'ensemble** du cluster se termine par une carte **Agent IA** qui résu
 
 ### L'agent IA Kubernetes — désactivé par défaut, en lecture seule
 
-Le chart de l'[agent Kubernetes de OneUptime](/docs/telemetry/kubernetes-agent) exécute l'agent IA Kubernetes lorsque `aiAgent.enabled` vaut true, comme le définit chaque commande d'installation de cette documentation et du tableau de bord, ou avec `profile=full` : un petit pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) avec un ServiceAccount en **lecture seule**. Il se connecte avec la clé API que le chart utilise déjà, il n'y a donc rien à configurer dans le tableau de bord : en une minute, la page de l'agent IA du cluster l'affiche comme **Connecté** et **Investiguer avec kubectl** est activé — sauf si quelqu'un a déjà choisi des paramètres IA pour le cluster sur cette page, qui sont conservés tels quels.
+Le chart de l'[agent Kubernetes de OneUptime](/docs/telemetry/kubernetes-agent) exécute l'agent IA Kubernetes lorsque `aiAgent.enabled` vaut true, comme le définit chaque commande d'installation de cette documentation et du tableau de bord, ou avec `profile=full` : un petit pod (`component=ai-agent`, image `oneuptime/agent`) avec un ServiceAccount en **lecture seule**. Il se connecte avec la clé API que le chart utilise déjà, il n'y a donc rien à configurer dans le tableau de bord : en une minute, la page de l'agent IA du cluster l'affiche comme **Connecté** et **Investiguer avec kubectl** est activé — sauf si quelqu'un a déjà choisi des paramètres IA pour le cluster sur cette page, qui sont conservés tels quels.
 
 Pour un agent installé sans lui, ou avant l'existence de l'agent IA Kubernetes, actualisez d'abord l'index de vos charts, puis faites la mise à niveau :
 

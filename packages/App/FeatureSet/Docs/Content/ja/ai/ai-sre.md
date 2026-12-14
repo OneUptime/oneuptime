@@ -128,7 +128,7 @@ AI がオフだったために OneUptime AI が調査も修正もしなかった
 
 ### Kubernetes AI エージェント — 既定でオフ、読み取り専用
 
-[OneUptime Kubernetes エージェント](/docs/telemetry/kubernetes-agent) のチャートは、`aiAgent.enabled` が true のとき (このドキュメントとダッシュボードのどのインストールコマンドもそう設定します)、または `profile=full` のときに Kubernetes AI エージェントを実行します。**読み取り専用** の ServiceAccount を持つ小さなポッド一つ(`component=ai-agent`、イメージ `oneuptime/kubernetes-ai-agent`)です。チャートがすでに使っている API キーで接続するため、ダッシュボードで設定することは何もありません。1 分以内にクラスターの AI エージェントのページに **接続済み** と表示され、**kubectl で調査** がオンになります。ただし、誰かがすでにそこでクラスターの AI 設定を選んでいる場合は、その設定がそのまま維持されます。
+[OneUptime Kubernetes エージェント](/docs/telemetry/kubernetes-agent) のチャートは、`aiAgent.enabled` が true のとき (このドキュメントとダッシュボードのどのインストールコマンドもそう設定します)、または `profile=full` のときに Kubernetes AI エージェントを実行します。**読み取り専用** の ServiceAccount を持つ小さなポッド一つ(`component=ai-agent`、イメージ `oneuptime/agent`)です。チャートがすでに使っている API キーで接続するため、ダッシュボードで設定することは何もありません。1 分以内にクラスターの AI エージェントのページに **接続済み** と表示され、**kubectl で調査** がオンになります。ただし、誰かがすでにそこでクラスターの AI 設定を選んでいる場合は、その設定がそのまま維持されます。
 
 Kubernetes AI エージェントなしで、または Kubernetes AI エージェントが登場する前にインストールしたエージェントでは、まずチャートのインデックスを更新してから、アップグレードします:
 

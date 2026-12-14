@@ -689,8 +689,7 @@ export const AI_AGENT_POD_NAMESPACE_ENV: string =
 // The chart labels the agent's Deployment and pod `component: ai-agent`.
 export const KUBERNETES_AI_AGENT_COMPONENT: string = "ai-agent";
 
-export const KUBERNETES_AI_AGENT_IMAGE_REPOSITORY: string =
-  "oneuptime/kubernetes-ai-agent";
+export const KUBERNETES_AI_AGENT_IMAGE_REPOSITORY: string = "oneuptime/agent";
 
 // How the agent is named wherever a Runner name would otherwise appear.
 export const KUBERNETES_AI_AGENT_DISPLAY_NAME: string = "Kubernetes AI agent";
