@@ -1601,23 +1601,26 @@ pub fn validate_readonly_query(query: &str) -> Result<String, &'static str> {
         }
         if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
             i += 2;
-            while i < bytes.len() && bytes[i] != b'\n' {
+            while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
                 i += 1;
             }
             continue;
         }
         if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
             i += 2;
-            let mut closed = false;
-            while i + 1 < bytes.len() {
-                if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            let mut depth: usize = 1;
+            while i + 1 < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
                     i += 2;
-                    closed = true;
-                    break;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
                 }
-                i += 1;
             }
-            if !closed {
+            if depth > 0 {
                 return Err("Unterminated SQL block comment");
             }
             continue;

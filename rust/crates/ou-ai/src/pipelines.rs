@@ -1912,11 +1912,44 @@ async fn chat_respond_to_approval(
                 &run.project_id,
                 PipelineAccess::Write,
             )?;
+            if let Some(ref existing_pid) = authorized_pid {
+                if !existing_pid.eq_ignore_ascii_case(&run.project_id) {
+                    return Err(AiError::Forbidden(
+                        NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+                    ));
+                }
+            }
             authorized_pid = Some(run.project_id);
         }
     }
+    if let Some(message_id) = opt_str(&body, "messageId") {
+        if let Some(msg) = state
+            .pipeline_store
+            .get_conversation_message(message_id)
+            .await?
+        {
+            authorize_resource_project(
+                Some(&body),
+                caller.as_ref(),
+                &msg.project_id,
+                PipelineAccess::Write,
+            )?;
+            if let Some(ref existing_pid) = authorized_pid {
+                if !existing_pid.eq_ignore_ascii_case(&msg.project_id) {
+                    return Err(AiError::Forbidden(
+                        NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+                    ));
+                }
+            }
+            authorized_pid = Some(msg.project_id);
+        }
+    }
     if caller.is_some() && authorized_pid.is_none() {
-        return Err(AiError::BadData("projectId is required".to_string()));
+        authorized_pid = Some(require_authorized_project_id(
+            &body,
+            caller.as_ref(),
+            PipelineAccess::Write,
+        )?);
     }
     let rec = state
         .pipeline_store
@@ -1954,8 +1987,9 @@ async fn chat_cancel_run(
             &run.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    } else if caller.is_some() {
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!("run '{run_id}' not found")));
     }
     state.pipeline_store.cancel_run(run_id).await?;
     Ok(Json(json!({ "runId": run_id, "cancelled": true })))
@@ -1980,8 +2014,11 @@ async fn chat_message_feedback(
             &msg.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    } else if caller.is_some() {
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "message '{message_id}' not found"
+        )));
     }
     let rating = opt_str(&body, "rating").unwrap_or("up");
     state
@@ -2024,8 +2061,11 @@ async fn chat_rename_conversation(
             &conv.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    } else if caller.is_some() {
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "conversation '{conv_id}' not found"
+        )));
     }
     let safe_title = untrusted_line(title, 100);
     state
@@ -2399,7 +2439,7 @@ async fn first_responder_page_now(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
-    authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    let _project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
     let subject_id = opt_str(&body, "incidentId")
         .or_else(|| opt_str(&body, "alertId"))
         .ok_or_else(|| AiError::BadData("incidentId or alertId is required".to_string()))?;
@@ -2557,8 +2597,11 @@ async fn ai_insight_verdict(
             &insight.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    } else if caller.is_some() {
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "insight '{insight_id}' not found"
+        )));
     }
     let verdict = opt_str(&body, "verdict").unwrap_or("Confirmed").to_string();
     state
@@ -2589,8 +2632,11 @@ async fn ai_insight_resolve(
             &insight.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    } else if caller.is_some() {
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "insight '{insight_id}' not found"
+        )));
     }
     state
         .pipeline_store
@@ -2614,8 +2660,11 @@ async fn ai_insight_reopen(
             &insight.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    } else if caller.is_some() {
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "insight '{insight_id}' not found"
+        )));
     }
     state
         .pipeline_store
@@ -2640,8 +2689,11 @@ async fn ai_insight_deploy_regression_revert(
             &insight.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(Some(&body), caller.as_ref(), PipelineAccess::Write)?;
+    } else if caller.is_some() {
+        require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "insight '{insight_id}' not found"
+        )));
     }
     state
         .pipeline_store
@@ -2924,6 +2976,19 @@ async fn security_case_triage(
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    if let Some(existing) = state.pipeline_store.get_security_case_ai(&case_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &existing.project_id,
+            PipelineAccess::Write,
+        )?;
+        if !existing.project_id.eq_ignore_ascii_case(&project_id) {
+            return Err(AiError::Forbidden(
+                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+            ));
+        }
+    }
     // Enforce strict security-case privacy boundary (`postsOnlyWhereTheSubjectIsRead = true`)
     let subject_aud =
         ReadAudience::restricted(vec![format!("case:{case_id}")], Vec::new(), Vec::new());
@@ -2985,6 +3050,19 @@ async fn security_case_response(
 ) -> Result<Json<Value>, AiError> {
     let caller = authenticate_user(&state, &headers, Some(&body)).await?;
     let project_id = require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
+    if let Some(existing) = state.pipeline_store.get_security_case_ai(&case_id).await? {
+        authorize_resource_project(
+            Some(&body),
+            caller.as_ref(),
+            &existing.project_id,
+            PipelineAccess::Write,
+        )?;
+        if !existing.project_id.eq_ignore_ascii_case(&project_id) {
+            return Err(AiError::Forbidden(
+                NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+            ));
+        }
+    }
     let plan = state
         .generate_text(
             &project_id,
@@ -3010,8 +3088,14 @@ async fn security_case_take_over(
             &existing.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(None, caller.as_ref(), PipelineAccess::Write)?;
+    } else if let Some(props) = caller.as_ref() {
+        let project_id = props
+            .normalized_tenant_id()
+            .ok_or_else(|| AiError::BadData("projectId is required".to_string()))?;
+        authorize_project(props, &project_id, PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "security case '{case_id}' not found"
+        )));
     }
     let acting_user = caller.as_ref().and_then(|c| c.user_id.as_deref());
     state
@@ -3034,8 +3118,14 @@ async fn security_case_page_now(
             &existing.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(None, caller.as_ref(), PipelineAccess::Write)?;
+    } else if let Some(props) = caller.as_ref() {
+        let project_id = props
+            .normalized_tenant_id()
+            .ok_or_else(|| AiError::BadData("projectId is required".to_string()))?;
+        authorize_project(props, &project_id, PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "security case '{case_id}' not found"
+        )));
     }
     let acting_user = caller.as_ref().and_then(|c| c.user_id.as_deref());
     state
@@ -3058,8 +3148,14 @@ async fn security_case_action_decision(
             &existing.project_id,
             PipelineAccess::Write,
         )?;
-    } else {
-        authorize_optional_project(None, caller.as_ref(), PipelineAccess::Write)?;
+    } else if let Some(props) = caller.as_ref() {
+        let project_id = props
+            .normalized_tenant_id()
+            .ok_or_else(|| AiError::BadData("projectId is required".to_string()))?;
+        authorize_project(props, &project_id, PipelineAccess::Write)?;
+        return Err(AiError::NotFound(format!(
+            "security case '{case_id}' not found"
+        )));
     }
     if !matches!(decision.as_str(), "approve" | "reject") {
         return Err(AiError::BadData(

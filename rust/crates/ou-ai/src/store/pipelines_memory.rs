@@ -430,6 +430,11 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         &self,
         input: ApprovalDecisionInput,
     ) -> Result<ApprovalDecisionRecord, DbError> {
+        if !matches!(input.decision.as_str(), "approve" | "reject") {
+            return Err(DbError::BadData(
+                "decision must be 'approve' or 'reject'".to_string(),
+            ));
+        }
         let event_type = if input.decision == "approve" {
             "ActionExecuted"
         } else {
@@ -441,38 +446,97 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
             "denied"
         };
         let mut tables = self.tables.write();
+        let scoped_project_id = input
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let mut resolved_run_id = input.ai_run_id.clone();
+        let mut resolved_project_id = scoped_project_id;
+
+        if let Some(ref run_id) = resolved_run_id {
+            if let Some(run) = tables.runs.get(run_id) {
+                if let Some(ref pid) = resolved_project_id {
+                    if !run.project_id.eq_ignore_ascii_case(pid) {
+                        return Err(DbError::Forbidden(
+                            "You are not authorized to access this project's data.".to_string(),
+                        ));
+                    }
+                } else {
+                    resolved_project_id = Some(run.project_id.clone());
+                }
+            }
+        }
+
+        let target_msg_id = if let Some(ref msg_id) = input.message_id {
+            if let Some(msg) = tables.messages.get(msg_id) {
+                if let Some(ref pid) = resolved_project_id {
+                    if !msg.project_id.eq_ignore_ascii_case(pid) {
+                        return Err(DbError::Forbidden(
+                            "You are not authorized to access this project's data.".to_string(),
+                        ));
+                    }
+                } else {
+                    resolved_project_id = Some(msg.project_id.clone());
+                }
+                if resolved_run_id.is_none() {
+                    if let Some(ref mrun_id) = msg.ai_run_id {
+                        if let Some(run) = tables.runs.get(mrun_id) {
+                            if let Some(ref pid) = resolved_project_id {
+                                if !run.project_id.eq_ignore_ascii_case(pid) {
+                                    return Err(DbError::Forbidden(
+                                        "You are not authorized to access this project's data."
+                                            .to_string(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(msg_id.clone())
+        } else {
+            resolved_run_id.as_ref().and_then(|run_id| {
+                tables
+                    .messages
+                    .values()
+                    .find(|m| {
+                        m.ai_run_id.as_deref() == Some(run_id.as_str())
+                            && resolved_project_id
+                                .as_deref()
+                                .is_none_or(|pid| m.project_id.eq_ignore_ascii_case(pid))
+                    })
+                    .map(|m| m.id.clone())
+            })
+        };
+
         tables
             .approvals
             .insert(input.approval_id.clone(), input.decision.clone());
 
         let mut message_updated = false;
-        let target_msg_id = input.message_id.clone().or_else(|| {
-            input.ai_run_id.as_ref().and_then(|run_id| {
-                tables
-                    .messages
-                    .values()
-                    .find(|m| m.ai_run_id.as_deref() == Some(run_id.as_str()))
-                    .map(|m| m.id.clone())
-            })
-        });
-        let mut resolved_run_id = input.ai_run_id.clone();
-        let mut resolved_project_id = input.project_id.clone();
         if let Some(msg_id) = target_msg_id {
             if let Some(msg) = tables.messages.get_mut(&msg_id) {
-                if resolved_run_id.is_none() {
-                    resolved_run_id = msg.ai_run_id.clone();
+                if resolved_project_id
+                    .as_deref()
+                    .is_none_or(|pid| msg.project_id.eq_ignore_ascii_case(pid))
+                {
+                    if resolved_run_id.is_none() {
+                        resolved_run_id = msg.ai_run_id.clone();
+                    }
+                    if resolved_project_id.is_none() {
+                        resolved_project_id = Some(msg.project_id.clone());
+                    }
+                    let updated = apply_tool_action_decision(
+                        msg.tool_actions.take(),
+                        &input.approval_id,
+                        tool_status,
+                        input.tool_name.as_deref(),
+                    );
+                    msg.tool_actions = Some(updated);
+                    message_updated = true;
                 }
-                if resolved_project_id.is_none() {
-                    resolved_project_id = Some(msg.project_id.clone());
-                }
-                let updated = apply_tool_action_decision(
-                    msg.tool_actions.take(),
-                    &input.approval_id,
-                    tool_status,
-                    input.tool_name.as_deref(),
-                );
-                msg.tool_actions = Some(updated);
-                message_updated = true;
             }
         }
 
@@ -1338,21 +1402,24 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         _ai_verdict: Option<&str>,
     ) -> Result<Option<SecurityCaseAiRecord>, DbError> {
         let mut tables = self.tables.write();
-        let rec = tables
+        if let Some(existing) = tables.security_cases.get_mut(case_id) {
+            if !existing.project_id.eq_ignore_ascii_case(project_id) {
+                return Ok(None);
+            }
+            existing.triage_summary = triage_summary.to_string();
+            return Ok(Some(existing.clone()));
+        }
+        let rec = SecurityCaseAiRecord {
+            case_id: case_id.to_string(),
+            project_id: project_id.to_string(),
+            triage_summary: triage_summary.to_string(),
+            actions: HashMap::new(),
+            taken_over: false,
+            paged: false,
+        };
+        tables
             .security_cases
-            .entry(case_id.to_string())
-            .and_modify(|existing| {
-                existing.triage_summary = triage_summary.to_string();
-            })
-            .or_insert_with(|| SecurityCaseAiRecord {
-                case_id: case_id.to_string(),
-                project_id: project_id.to_string(),
-                triage_summary: triage_summary.to_string(),
-                actions: HashMap::new(),
-                taken_over: false,
-                paged: false,
-            })
-            .clone();
+            .insert(case_id.to_string(), rec.clone());
         Ok(Some(rec))
     }
 

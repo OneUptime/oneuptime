@@ -449,6 +449,38 @@ async fn pg_conversations_messages_runs_events_and_approvals() -> TestResult {
     assert!(denied.event_id.is_some());
     assert!(denied.message_updated);
 
+    let other_project_id = seed_project(&pool).await?;
+    // Cross-tenant record_approval_decision with another project's projectId is rejected with Forbidden
+    // and leaves the victim's message toolActions and run events untouched.
+    assert!(matches!(
+        store
+            .record_approval_decision(ApprovalDecisionInput {
+                approval_id: "ap-1".to_string(),
+                decision: "reject".to_string(),
+                project_id: Some(other_project_id.to_string()),
+                ai_run_id: None,
+                message_id: Some(assistant_msg.id.clone()),
+                tool_name: Some("restart_pod".to_string()),
+                user_id: None,
+            })
+            .await,
+        Err(DbError::Forbidden(_))
+    ));
+    assert!(matches!(
+        store
+            .record_approval_decision(ApprovalDecisionInput {
+                approval_id: "ap-1".to_string(),
+                decision: "reject".to_string(),
+                project_id: Some(other_project_id.to_string()),
+                ai_run_id: Some(run_id.clone()),
+                message_id: Some(assistant_msg.id.clone()),
+                tool_name: Some("restart_pod".to_string()),
+                user_id: None,
+            })
+            .await,
+        Err(DbError::Forbidden(_))
+    ));
+
     let events = store.list_run_events(&run_id).await?;
     assert_eq!(events.len(), 4);
     assert_eq!(
@@ -1092,6 +1124,18 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
     );
 
     // SecurityCase triage, evidence, action approval/denial, take-over, and page-now.
+    assert!(
+        store
+            .record_security_case_triage(
+                &case_id.to_string(),
+                &other_project_id.to_string(),
+                "Cross-tenant overwrite attempt",
+                Some("Benign"),
+            )
+            .await?
+            .is_none(),
+        "cross-project record_security_case_triage must not update another tenant's SecurityCase"
+    );
     let triaged = store
         .record_security_case_triage(
             &case_id.to_string(),
@@ -1102,6 +1146,20 @@ async fn pg_insights_security_cases_global_llms_and_external_mcp_servers() -> Te
         .await?
         .ok_or("missing security case")?;
     assert!(triaged.triage_summary.contains("198.51.100.10"));
+    assert!(store
+        .record_security_case_triage(
+            &case_id.to_string(),
+            &other_project_id.to_string(),
+            "Second cross-tenant overwrite attempt",
+            Some("Benign"),
+        )
+        .await?
+        .is_none());
+    let intact_case = store
+        .get_security_case_ai(&case_id.to_string())
+        .await?
+        .ok_or("missing intact security case")?;
+    assert!(intact_case.triage_summary.contains("198.51.100.10"));
 
     store
         .add_security_case_evidence(SecurityCaseEvidenceRecord {

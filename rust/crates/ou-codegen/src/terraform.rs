@@ -181,7 +181,7 @@ pub struct TerraformModelSpec {
     pub table_name: String,
     /// Terraform snake_case type suffix (e.g. `monitor` -> `oneuptime_monitor`).
     pub tf_name: String,
-    /// CRUD API base path (e.g. `/api/monitor`).
+    /// CRUD API base path (e.g. `/monitor`).
     pub api_base_path: String,
     /// Whether this model is telemetry (`x-oneuptime-telemetry: true` -> data source only!).
     pub is_telemetry: bool,
@@ -361,7 +361,7 @@ pub fn discover_terraform_models(
         // Locate base API path from OpenAPI paths matching this tag
         let api_base_path = find_base_path_for_tag(paths, tag_name)
             .or_else(|| find_base_path_for_tag(paths, table_name))
-            .unwrap_or_else(|| format!("/api/{}", tf_name.replace('_', "-")));
+            .unwrap_or_else(|| format!("/{}", tf_name.replace('_', "-")));
         let has_resource = !is_telemetry && create_schema.is_some() && has_writable_non_id;
         let has_data_source = read_schema.is_some();
         let former_name = tag
@@ -896,7 +896,7 @@ mod tests {
         // Written but never read: a resource without a data source.
         let gizmo = &models[0];
         assert!(gizmo.has_resource && !gizmo.has_data_source);
-        assert_eq!(gizmo.api_base_path, "/api/gizmo");
+        assert_eq!(gizmo.api_base_path, "/gizmo");
         let widget = &models[1];
         assert_eq!(widget.api_base_path, "/api/widget");
         assert_eq!(widget.former_name.as_deref(), Some("gadget_thing"));
@@ -1017,6 +1017,16 @@ mod tests {
 
         // 3. Full Schema-IR -> OpenAPI -> 32-shard Terraform provider generation & byte-for-byte determinism
         let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        let discovered = discover_terraform_models(&spec.document, &BTreeMap::new())?;
+        assert!(!discovered.is_empty());
+        for model in &discovered {
+            assert!(
+                model.api_base_path.starts_with('/') && !model.api_base_path.starts_with("/api/"),
+                "expected normalized path for {}, got {}",
+                model.table_name,
+                model.api_base_path
+            );
+        }
         let tf_opts = TerraformGenerateOptions {
             version: "18.8.0".to_string(),
             root_license_text: root_lic.to_string(),

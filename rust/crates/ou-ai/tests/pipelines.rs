@@ -191,6 +191,12 @@ async fn each_route_refuses_what_it_lacks() -> TestResult {
             "/ai-first-responder/page-now",
             json!({}),
             bad,
+            "projectId is required",
+        ),
+        (
+            "/ai-first-responder/page-now",
+            json!({"projectId": "p1"}),
+            bad,
             "incidentId or alertId is required",
         ),
         (
