@@ -18,6 +18,7 @@ hex.workspace = true
 http.workspace = true
 hyper.workspace = true
 md-5.workspace = true
+ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
@@ -38,6 +39,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
+sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -55,8 +57,8 @@ ou-db-pg = { workspace = true, features = ["testing"] }
 # A CA made at run time, and tests run again in a child process.
 ou-http-kit = { workspace = true, features = ["testing"] }
 ou-schema-ir.workspace = true
+ou-testkit.workspace = true
 rcgen.workspace = true
-sqlx.workspace = true
 tempfile.workspace = true
 tower.workspace = true
 webpki-roots.workspace = true

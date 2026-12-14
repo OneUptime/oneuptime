@@ -1,0 +1,496 @@
+//! Persistent WhatsApp delivery status tracking backed by Node's `"WhatsAppLog"` table
+//! in PostgreSQL (`PgWhatsAppStatusStore`), plus an in-memory implementation
+//! (`InMemoryWhatsAppStatusStore`) for unit tests.
+
+use std::collections::HashMap;
+use std::fmt;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use parking_lot::Mutex;
+use serde_json::Value;
+use sqlx::PgPool;
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::messaging_push::{can_transition_whatsapp_status, WhatsAppDeliveryStatus};
+
+/// Maximum length of `"WhatsAppLog"."statusMessage"` (Node's `MAX_STATUS_MESSAGE_LENGTH`).
+pub const MAX_WHATSAPP_STATUS_MESSAGE_LENGTH: usize = 500;
+
+/// Maximum CAS retry attempts when updating a `"WhatsAppLog"` row's delivery status
+/// (`MAX_STATUS_WRITE_ATTEMPTS` in Node's `API/WhatsApp.ts`).
+pub const MAX_WHATSAPP_STATUS_WRITE_ATTEMPTS: usize = 3;
+
+/// Errors returned by a [`WhatsAppStatusStore`].
+#[derive(Debug, Error)]
+pub enum WhatsAppStatusStoreError {
+    /// Underlying PostgreSQL query or connection failure.
+    #[error("whatsapp status store database error: {0}")]
+    Database(#[from] sqlx::Error),
+}
+
+/// Outcome of attempting to transition a WhatsApp message's delivery status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhatsAppStatusTransition {
+    /// The message record was found and atomically advanced to the new status.
+    Updated,
+    /// The message record was found, but the transition was stale or already at/past this state.
+    Stale,
+    /// No record exists for the given Meta WhatsApp message ID.
+    NotFound,
+}
+
+/// Metadata recorded when Meta accepts a WhatsApp send request.
+#[derive(Debug, Clone)]
+pub struct WhatsAppSentRecord<'a> {
+    /// Meta Graph API message ID (e.g. `wamid.HBgM...`).
+    pub message_id: &'a str,
+    /// Initial delivery status (typically [`WhatsAppDeliveryStatus::Sent`]).
+    pub status: WhatsAppDeliveryStatus,
+    /// Existing `"WhatsAppLog"` row ID, when a `Queued` log row was created before sending.
+    pub whats_app_log_id: Option<Uuid>,
+    /// Project owning the notification, when a new `"WhatsAppLog"` row should be inserted.
+    pub project_id: Option<Uuid>,
+    /// Recipient phone number (required if inserting a new `"WhatsAppLog"` row).
+    pub to_number: Option<&'a str>,
+    /// Sender phone number or phone number ID.
+    pub from_number: Option<&'a str>,
+    /// Rendered message text or template summary.
+    pub message_text: Option<&'a str>,
+}
+
+impl<'a> WhatsAppSentRecord<'a> {
+    /// Minimal record with only the message ID and initial status.
+    pub fn minimal(message_id: &'a str, status: WhatsAppDeliveryStatus) -> Self {
+        Self {
+            message_id,
+            status,
+            whats_app_log_id: None,
+            project_id: None,
+            to_number: None,
+            from_number: None,
+            message_text: None,
+        }
+    }
+}
+
+/// Pluggable store for WhatsApp message delivery statuses.
+#[async_trait]
+pub trait WhatsAppStatusStore: Send + Sync + fmt::Debug {
+    /// Reads the current delivery status of `message_id`, if tracked.
+    async fn get_status(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<WhatsAppDeliveryStatus>, WhatsAppStatusStoreError>;
+
+    /// Records a sent WhatsApp message's initial status.
+    async fn record_sent(
+        &self,
+        record: &WhatsAppSentRecord<'_>,
+    ) -> Result<(), WhatsAppStatusStoreError>;
+
+    /// Monotonically transitions `message_id` to `next` if permitted by
+    /// [`can_transition_whatsapp_status`], optionally saving a human-readable `status_message`.
+    async fn transition_status(
+        &self,
+        message_id: &str,
+        next: WhatsAppDeliveryStatus,
+        status_message: Option<&str>,
+    ) -> Result<WhatsAppStatusTransition, WhatsAppStatusStoreError>;
+
+    /// Returns `true` if the backing store has a recently-queued WhatsApp send whose Meta
+    /// message ID has not yet been recorded (Node's `isSendOnItsWay`).
+    async fn has_send_on_its_way(&self) -> Result<bool, WhatsAppStatusStoreError> {
+        Ok(false)
+    }
+}
+
+/// Maps a [`WhatsAppDeliveryStatus`] to the TitleCase value stored in Node's `"WhatsAppLog"` table.
+pub const fn whatsapp_status_db_value(status: WhatsAppDeliveryStatus) -> &'static str {
+    match status {
+        WhatsAppDeliveryStatus::Sent => "Sent",
+        WhatsAppDeliveryStatus::Delivered => "Delivered",
+        WhatsAppDeliveryStatus::Read => "Read",
+        WhatsAppDeliveryStatus::Failed => "Failed",
+    }
+}
+
+/// Parses a `"WhatsAppLog"."status"` column value into a [`WhatsAppDeliveryStatus`].
+///
+/// Pre-delivery or non-webhook states such as `"Queued"`, `"Success"`, or `"Unknown"` return
+/// `None`, allowing any valid Meta webhook status to advance them.
+pub fn parse_whatsapp_db_status(raw: &str) -> Option<WhatsAppDeliveryStatus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "sent" => Some(WhatsAppDeliveryStatus::Sent),
+        "delivered" => Some(WhatsAppDeliveryStatus::Delivered),
+        "read" => Some(WhatsAppDeliveryStatus::Read),
+        "failed" => Some(WhatsAppDeliveryStatus::Failed),
+        _ => None,
+    }
+}
+
+/// Formats a Meta webhook status object into Node's `"WhatsAppLog"."statusMessage"` summary
+/// (up to [`MAX_WHATSAPP_STATUS_MESSAGE_LENGTH`] characters).
+pub fn build_whatsapp_status_message(payload: &Value) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+
+    if let Some(raw_status) = payload.get("status").and_then(value_as_non_empty_string) {
+        parts.push(format!("Status: {raw_status}"));
+    }
+
+    if let Some(ts) = payload.get("timestamp").and_then(value_as_non_empty_string) {
+        if let Ok(secs) = ts.parse::<i64>() {
+            if let Some(dt) = DateTime::<Utc>::from_timestamp(secs, 0) {
+                parts.push(format!("Timestamp: {}", dt.to_rfc3339()));
+            } else {
+                parts.push(format!("Timestamp: {ts}"));
+            }
+        } else {
+            parts.push(format!("Timestamp: {ts}"));
+        }
+    }
+
+    if let Some(conversation) = payload.get("conversation").and_then(Value::as_object) {
+        if let Some(id) = conversation.get("id").and_then(value_as_non_empty_string) {
+            parts.push(format!("Conversation: {id}"));
+        }
+        if let Some(origin_type) = conversation
+            .get("origin")
+            .and_then(|o| o.get("type"))
+            .and_then(value_as_non_empty_string)
+        {
+            parts.push(format!("Origin: {origin_type}"));
+        }
+    }
+
+    if let Some(errors) = payload.get("errors").and_then(Value::as_array) {
+        if let Some(first) = errors.first().and_then(Value::as_object) {
+            let mut err_parts: Vec<String> = Vec::new();
+            if let Some(title) = first.get("title").and_then(value_as_non_empty_string) {
+                err_parts.push(title);
+            }
+            if let Some(code) = first.get("code").and_then(value_as_non_empty_string) {
+                err_parts.push(format!("code={code}"));
+            }
+            if let Some(detail) = first.get("detail").and_then(value_as_non_empty_string) {
+                err_parts.push(detail);
+            }
+            if !err_parts.is_empty() {
+                parts.push(format!("Error: {}", err_parts.join(" - ")));
+            }
+        }
+    }
+
+    if parts.is_empty() {
+        return None;
+    }
+
+    let message = parts.join(" | ");
+    Some(truncate_status_message(&message))
+}
+
+fn value_as_non_empty_string(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+fn truncate_status_message(message: &str) -> String {
+    if message.chars().count() <= MAX_WHATSAPP_STATUS_MESSAGE_LENGTH {
+        return message.to_owned();
+    }
+    let prefix: String = message
+        .chars()
+        .take(MAX_WHATSAPP_STATUS_MESSAGE_LENGTH - 3)
+        .collect();
+    format!("{prefix}...")
+}
+
+/// In-memory [`WhatsAppStatusStore`] for unit tests and single-process fixtures.
+#[derive(Debug, Default)]
+pub struct InMemoryWhatsAppStatusStore {
+    statuses: Mutex<HashMap<String, WhatsAppDeliveryStatus>>,
+}
+
+impl InMemoryWhatsAppStatusStore {
+    /// Creates an empty in-memory store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an in-memory store pre-populated with `(message_id, status)` pairs.
+    pub fn with_statuses<'a>(
+        entries: impl IntoIterator<Item = (&'a str, WhatsAppDeliveryStatus)>,
+    ) -> Self {
+        let map = entries
+            .into_iter()
+            .map(|(id, status)| (id.to_owned(), status))
+            .collect();
+        Self {
+            statuses: Mutex::new(map),
+        }
+    }
+
+    /// Directly inserts or replaces a message's status (convenience for tests).
+    pub fn insert(&self, message_id: impl Into<String>, status: WhatsAppDeliveryStatus) {
+        self.statuses.lock().insert(message_id.into(), status);
+    }
+
+    /// Reads the current status synchronously (convenience for tests).
+    pub fn get(&self, message_id: &str) -> Option<WhatsAppDeliveryStatus> {
+        self.statuses.lock().get(message_id).copied()
+    }
+
+    /// Clones the full map of tracked statuses (convenience for tests).
+    pub fn snapshot(&self) -> HashMap<String, WhatsAppDeliveryStatus> {
+        self.statuses.lock().clone()
+    }
+}
+
+#[async_trait]
+impl WhatsAppStatusStore for InMemoryWhatsAppStatusStore {
+    async fn get_status(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<WhatsAppDeliveryStatus>, WhatsAppStatusStoreError> {
+        Ok(self.statuses.lock().get(message_id).copied())
+    }
+
+    async fn record_sent(
+        &self,
+        record: &WhatsAppSentRecord<'_>,
+    ) -> Result<(), WhatsAppStatusStoreError> {
+        self.statuses
+            .lock()
+            .insert(record.message_id.to_owned(), record.status);
+        Ok(())
+    }
+
+    async fn transition_status(
+        &self,
+        message_id: &str,
+        next: WhatsAppDeliveryStatus,
+        _status_message: Option<&str>,
+    ) -> Result<WhatsAppStatusTransition, WhatsAppStatusStoreError> {
+        let mut guard = self.statuses.lock();
+        let Some(&current) = guard.get(message_id) else {
+            return Ok(WhatsAppStatusTransition::NotFound);
+        };
+        if can_transition_whatsapp_status(Some(current), next) {
+            guard.insert(message_id.to_owned(), next);
+            Ok(WhatsAppStatusTransition::Updated)
+        } else {
+            Ok(WhatsAppStatusTransition::Stale)
+        }
+    }
+}
+
+/// PostgreSQL-backed [`WhatsAppStatusStore`] over Node's `"WhatsAppLog"` table.
+///
+/// Uses atomic compare-and-set updates keyed on the previously observed `status` column
+/// (matching Node's `WhatsAppLogService.compareAndSetColumnsByIdWithoutHooks`) so concurrent
+/// or out-of-order Meta webhook deliveries never downgrade a terminal status.
+#[derive(Debug, Clone)]
+pub struct PgWhatsAppStatusStore {
+    pool: PgPool,
+}
+
+impl PgWhatsAppStatusStore {
+    /// Creates a PostgreSQL WhatsApp status store backed by `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Returns the underlying PostgreSQL connection pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+#[async_trait]
+impl WhatsAppStatusStore for PgWhatsAppStatusStore {
+    async fn get_status(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<WhatsAppDeliveryStatus>, WhatsAppStatusStoreError> {
+        let row: Option<(String,)> = sqlx::query_as(
+            r#"
+            SELECT status
+            FROM "WhatsAppLog"
+            WHERE "whatsAppMessageId" = $1
+              AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(message_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.and_then(|(status,)| parse_whatsapp_db_status(&status)))
+    }
+
+    async fn record_sent(
+        &self,
+        record: &WhatsAppSentRecord<'_>,
+    ) -> Result<(), WhatsAppStatusStoreError> {
+        let db_status = whatsapp_status_db_value(record.status);
+
+        if let Some(log_id) = record.whats_app_log_id {
+            sqlx::query(
+                r#"
+                UPDATE "WhatsAppLog"
+                SET "whatsAppMessageId" = $1,
+                    status = $2,
+                    "updatedAt" = NOW()
+                WHERE _id = $3
+                  AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(record.message_id)
+            .bind(db_status)
+            .bind(log_id)
+            .execute(&self.pool)
+            .await?;
+            return Ok(());
+        }
+
+        if let Some(project_id) = record.project_id {
+            let to_number: String = record
+                .to_number
+                .unwrap_or("unknown")
+                .chars()
+                .take(30)
+                .collect();
+            let from_number: Option<String> =
+                record.from_number.map(|s| s.chars().take(30).collect());
+            let row_id = Uuid::new_v4();
+            sqlx::query(
+                r#"
+                INSERT INTO "WhatsAppLog" (
+                    _id,
+                    version,
+                    "projectId",
+                    "toNumber",
+                    "fromNumber",
+                    "messageText",
+                    status,
+                    "whatsAppMessageId",
+                    "whatsAppCostInUSDCents"
+                )
+                VALUES ($1, 1, $2, $3, $4, $5, $6, $7, 0)
+                "#,
+            )
+            .bind(row_id)
+            .bind(project_id)
+            .bind(to_number)
+            .bind(from_number)
+            .bind(record.message_text)
+            .bind(db_status)
+            .bind(record.message_id)
+            .execute(&self.pool)
+            .await?;
+            return Ok(());
+        }
+
+        // Unlogged send (e.g. direct/admin test without projectId): update an existing log row
+        // if one already carries this message ID, otherwise leave the table untouched.
+        sqlx::query(
+            r#"
+            UPDATE "WhatsAppLog"
+            SET status = $2,
+                "updatedAt" = NOW()
+            WHERE "whatsAppMessageId" = $1
+              AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(record.message_id)
+        .bind(db_status)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    async fn transition_status(
+        &self,
+        message_id: &str,
+        next: WhatsAppDeliveryStatus,
+        status_message: Option<&str>,
+    ) -> Result<WhatsAppStatusTransition, WhatsAppStatusStoreError> {
+        let next_db = whatsapp_status_db_value(next);
+        let truncated_message = status_message.map(truncate_status_message);
+
+        for _ in 0..MAX_WHATSAPP_STATUS_WRITE_ATTEMPTS {
+            let row: Option<(Uuid, String)> = sqlx::query_as(
+                r#"
+                SELECT _id, status
+                FROM "WhatsAppLog"
+                WHERE "whatsAppMessageId" = $1
+                  AND "deletedAt" IS NULL
+                ORDER BY "createdAt" DESC
+                LIMIT 1
+                "#,
+            )
+            .bind(message_id)
+            .fetch_optional(&self.pool)
+            .await?;
+
+            let Some((log_id, current_raw)) = row else {
+                return Ok(WhatsAppStatusTransition::NotFound);
+            };
+
+            let current_parsed = parse_whatsapp_db_status(&current_raw);
+            if !can_transition_whatsapp_status(current_parsed, next) {
+                return Ok(WhatsAppStatusTransition::Stale);
+            }
+
+            let updated = sqlx::query(
+                r#"
+                UPDATE "WhatsAppLog"
+                SET status = $2,
+                    "statusMessage" = COALESCE($3, "statusMessage"),
+                    "updatedAt" = NOW()
+                WHERE _id = $1
+                  AND status = $4
+                  AND "deletedAt" IS NULL
+                "#,
+            )
+            .bind(log_id)
+            .bind(next_db)
+            .bind(truncated_message.as_deref())
+            .bind(&current_raw)
+            .execute(&self.pool)
+            .await?;
+
+            if updated.rows_affected() > 0 {
+                return Ok(WhatsAppStatusTransition::Updated);
+            }
+        }
+
+        Ok(WhatsAppStatusTransition::Stale)
+    }
+
+    async fn has_send_on_its_way(&self) -> Result<bool, WhatsAppStatusStoreError> {
+        let (exists,): (bool,) = sqlx::query_as(
+            r#"
+            SELECT EXISTS(
+                SELECT 1
+                FROM "WhatsAppLog"
+                WHERE status = 'Queued'
+                  AND "whatsAppMessageId" IS NULL
+                  AND "deletedAt" IS NULL
+                  AND "createdAt" > NOW() - INTERVAL '5 minutes'
+            )
+            "#,
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists)
+    }
+}

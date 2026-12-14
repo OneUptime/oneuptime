@@ -10,6 +10,7 @@ use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
 use ou_notifications::messaging_push::{TelegramClient, WhatsAppClient, WhatsAppDeliveryStatus};
 use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::TwilioClient;
+use ou_notifications::whatsapp_store::InMemoryWhatsAppStatusStore;
 use router_support::{
     assert_unexplained, keyed_router, post_json, router, send, serve, FakeProvider,
     RecordingMailTransport, Reply, TestResult,
@@ -195,7 +196,7 @@ async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_i
         "Checkout API is down"
     );
     assert_eq!(
-        state.whatsapp_statuses.lock().get("wamid.1").copied(),
+        state.whatsapp_statuses.get_status("wamid.1").await?,
         Some(WhatsAppDeliveryStatus::Sent)
     );
     Ok(())
@@ -333,14 +334,14 @@ fn signed(body: &str) -> Option<String> {
 }
 
 fn whatsapp_state(known: &[(&str, WhatsAppDeliveryStatus)]) -> Arc<NotificationRouterState> {
+    let store = Arc::new(InMemoryWhatsAppStatusStore::with_statuses(
+        known.iter().copied(),
+    ));
     let state = NotificationRouterState {
         whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
+        whatsapp_statuses: store,
         ..NotificationRouterState::default()
     };
-    state
-        .whatsapp_statuses
-        .lock()
-        .extend(known.iter().map(|(id, status)| ((*id).to_owned(), *status)));
     Arc::new(state)
 }
 
@@ -360,10 +361,18 @@ async fn whatsapp_event_advances_known_messages_and_never_downgrades_them() -> T
 
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.json()?, json!({ "ok": true, "updated": 2 }));
-    let statuses = state.whatsapp_statuses.lock().clone();
-    assert_eq!(statuses.get("wamid.a"), Some(&Delivered));
-    assert_eq!(statuses.get("wamid.b"), Some(&Read));
-    assert_eq!(statuses.get("wamid.c"), Some(&Read));
+    assert_eq!(
+        state.whatsapp_statuses.get_status("wamid.a").await?,
+        Some(Delivered)
+    );
+    assert_eq!(
+        state.whatsapp_statuses.get_status("wamid.b").await?,
+        Some(Read)
+    );
+    assert_eq!(
+        state.whatsapp_statuses.get_status("wamid.c").await?,
+        Some(Read)
+    );
     Ok(())
 }
 
@@ -384,7 +393,7 @@ async fn whatsapp_event_of_another_object_or_shape_changes_nothing() -> TestResu
         assert_eq!(reply.json()?, json!({ "ok": true, "updated": 0 }));
     }
     assert_eq!(
-        state.whatsapp_statuses.lock().get("wamid.a").copied(),
+        state.whatsapp_statuses.get_status("wamid.a").await?,
         Some(WhatsAppDeliveryStatus::Sent)
     );
     Ok(())
@@ -438,15 +447,16 @@ fn statuses_now(statuses: &[(&str, &str)]) -> String {
 async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_is_on_its_way(
 ) -> TestResult {
     let meta = HeldMeta::start(r#"{"messages":[{"id":"wamid.late"}]}"#).await?;
+    let statuses = Arc::new(InMemoryWhatsAppStatusStore::with_statuses([(
+        "wamid.known",
+        WhatsAppDeliveryStatus::Sent,
+    )]));
     let state = Arc::new(NotificationRouterState {
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
         whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
+        whatsapp_statuses: statuses,
         ..NotificationRouterState::default()
     });
-    state
-        .whatsapp_statuses
-        .lock()
-        .insert("wamid.known".to_owned(), WhatsAppDeliveryStatus::Sent);
     let app = keyed_router(Arc::clone(&state));
     let sending = tokio::spawn(async move {
         post_json(&app, "/whatsapp/send", &whatsapp_send_body())
@@ -462,7 +472,7 @@ async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_i
     assert_eq!(reply.json()?, json!({ "retry": true, "updated": 1 }));
     // The status Meta will send again changes nothing yet; the known one is applied now.
     assert_eq!(
-        state.whatsapp_statuses.lock().get("wamid.known").copied(),
+        state.whatsapp_statuses.get_status("wamid.known").await?,
         Some(WhatsAppDeliveryStatus::Delivered)
     );
 
@@ -476,7 +486,7 @@ async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_i
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.json()?, json!({ "ok": true, "updated": 1 }));
     assert_eq!(
-        state.whatsapp_statuses.lock().get("wamid.late").copied(),
+        state.whatsapp_statuses.get_status("wamid.late").await?,
         Some(WhatsAppDeliveryStatus::Delivered)
     );
     // The send is over: a status of a message no log has is not asked for again.
@@ -500,7 +510,7 @@ async fn whatsapp_event_answers_200_for_a_recent_unknown_status_while_nothing_is
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.json()?, json!({ "ok": true, "updated": 1 }));
     assert_eq!(
-        state.whatsapp_statuses.lock().get("wamid.known").copied(),
+        state.whatsapp_statuses.get_status("wamid.known").await?,
         Some(WhatsAppDeliveryStatus::Delivered)
     );
     Ok(())
@@ -608,7 +618,7 @@ async fn whatsapp_event_without_a_valid_signature_is_refused() -> TestResult {
         assert_eq!(reply.error()?, "invalid whatsapp signature");
     }
     assert_eq!(
-        state.whatsapp_statuses.lock().get("wamid.a").copied(),
+        state.whatsapp_statuses.get_status("wamid.a").await?,
         Some(WhatsAppDeliveryStatus::Sent)
     );
     Ok(())

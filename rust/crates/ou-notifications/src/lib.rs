@@ -22,6 +22,7 @@ pub mod slack;
 pub mod smtp_egress;
 pub mod teams;
 pub mod voice_sms;
+pub mod whatsapp_store;
 
 pub use email::{
     build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
@@ -46,7 +47,8 @@ pub use messaging_push::{
     WHATSAPP_AUTHENTICATION_TEMPLATES,
 };
 pub use router::{
-    notification_router, server_notification_router, EmailEventSecrets, NotificationRouterState,
+    notification_router, server_notification_router, AuthResolverSessions, EmailEventSecrets,
+    NotificationRouterState, RequestSession, RequestSessions,
 };
 pub use rules::{
     does_condition_match, does_condition_value_match, evaluate_merged_page_standing,
@@ -88,4 +90,9 @@ pub use voice_sms::{
     CallAndSmsGatewayClient, CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage,
     GatewayPayloadInput, GatewaySendOutcome, ProviderDispatchResult, PurchasedPhoneNumber,
     SpokenVoice, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
+};
+pub use whatsapp_store::{
+    build_whatsapp_status_message, parse_whatsapp_db_status, whatsapp_status_db_value,
+    InMemoryWhatsAppStatusStore, PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusStore,
+    WhatsAppStatusStoreError, WhatsAppStatusTransition,
 };
