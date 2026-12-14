@@ -10,6 +10,7 @@ pub mod hooks;
 pub mod list_order;
 pub mod metadata;
 pub mod migration_lock;
+pub mod monitor_metric_retention;
 pub mod owned_scope;
 pub mod permission_refresh;
 pub mod project_people;

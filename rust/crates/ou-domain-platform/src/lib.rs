@@ -18,6 +18,7 @@
 pub mod caller;
 pub mod custom_domain_readiness;
 pub mod dashboards_integrations;
+pub mod data_observability;
 pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod not_served;

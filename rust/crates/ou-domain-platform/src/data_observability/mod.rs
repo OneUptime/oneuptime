@@ -1,0 +1,49 @@
+//! Data Observability's background work, as Node's
+//! `Workers/Jobs/DataObservability` does it.
+//!
+//! The five-minute and fifteen-minute checks that turn what was collected
+//! into the metrics its monitors read:
+//!
+//! - [`product_check`]: every data product against its SLA
+//!   (`DataObservability:CheckDataProducts`);
+//! - [`pipeline_schedule_check`]: every pipeline's schedule and circuit
+//!   breaker (`DataObservability:CheckPipelineSchedules`);
+//! - [`reconciliation_compare`]: every reconciliation's two sides
+//!   (`DataObservability:CompareReconciliations`);
+//! - [`bi_refresh_check`]: every Power BI dataset whose refresh failed
+//!   (`DataObservability:CheckBiRefreshes`).
+//!
+//! Each writes its rows through a [`metric_rows::MetricRowsWriter`], with the
+//! days the server keeps OneUptime's own metric rows
+//! (`ou_db_pg::monitor_metric_retention`).
+
+pub mod bi_refresh;
+pub mod bi_refresh_check;
+pub mod js;
+pub mod metric_rows;
+pub mod pipeline_schedule;
+pub mod pipeline_schedule_check;
+pub mod product_check;
+pub mod product_freshness;
+pub mod reconciliation;
+pub mod reconciliation_compare;
+
+use crate::data_observability::metric_rows::MetricWriteError;
+
+/// Why a check stopped, or why one of its records could not be checked: the
+/// database, or the metric rows' write.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct CheckError(pub String);
+
+impl From<sqlx::Error> for CheckError {
+    fn from(error: sqlx::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
+impl From<MetricWriteError> for CheckError {
+    fn from(error: MetricWriteError) -> Self {
+        Self(error.0)
+    }
+}
