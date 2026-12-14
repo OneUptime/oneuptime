@@ -140,6 +140,7 @@ packages/App/FeatureSet/Dashboard npm ci
 packages/App/FeatureSet/MobileRecorder npm ci
 packages/App/FeatureSet/PublicDashboard npm ci
 packages/App/FeatureSet/StatusPage npm ci
+packages/BrowserRunner npm ci
 packages/CLI npm ci
 packages/Home npm ci
 packages/Nginx npm ci
@@ -181,9 +182,9 @@ packages/Common npm run compile
 packages/App npm run build-frontends:prod
 packages/App npm run compile
 packages/App/FeatureSet/MobileRecorder npm run build
+packages/BrowserRunner npm run compile
 packages/CLI npm run compile
 packages/Home npm run compile
-packages/Nginx npm run compile
 packages/Probe npm run compile
 packages/Runner npm run compile
 packages/SipVoiceGateway npm run compile

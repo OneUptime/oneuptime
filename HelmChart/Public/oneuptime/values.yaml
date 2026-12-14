@@ -3321,8 +3321,8 @@ probes:
     # PROBE_BROWSER_RUNNER_URL with the key written to
     # PROBE_BROWSER_RUNNER_KEY_FILE. The probe has no browsers of its own, so
     # without it synthetic checks fail. The syntheticMonitor* limits above
-    # are passed to it. templates/_browser-runner.tpl says why it is a
-    # sidecar rather than a Deployment of its own.
+    # are passed to it. charts/oneuptime-partials/templates/_browser-runner.tpl
+    # says why it is a sidecar rather than a Deployment of its own.
     browserRunner:
       enabled: true
       port: 4100

@@ -128,9 +128,10 @@ probes.<name>.browserRunner:
     - name: browser-runner-key
       mountPath: /run/oneuptime-browser-runner
     {{- with include "oneuptime.trustedCa.entries" (dict "Root" $root "Kind" "volumeMount") }}{{ . | trim | nindent 4 }}{{- end }}
-  {{- with $runner.resources }}
+  {{- $browserRunnerResources := include "oneuptime.effectiveResources" (dict "Service" "browserRunner" "Configured" $runner.resources "Values" $root.Values) | trim }}
+  {{- if $browserRunnerResources }}
   resources:
-    {{- toYaml . | nindent 4 }}
+    {{- $browserRunnerResources | nindent 4 }}
   {{- end }}
 {{- end }}
 {{- end -}}

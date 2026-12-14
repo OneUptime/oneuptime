@@ -799,12 +799,24 @@ describe("npm start", () => {
       "http://app:${APP_PORT}",
     );
 
+    // browser-runner shares the host network with probe-1/probe-2 so they
+    // reach it on 127.0.0.1:4100 over loopback, and reads no ONEUPTIME_URL.
+    expect(base.services["browser-runner"].network_mode).toBe("host");
+    expect(
+      base.services["browser-runner"].environment.ONEUPTIME_URL,
+    ).toBeUndefined();
+
     // And no other service is on the host's network.
     const onTheHostsNetwork = Object.keys(base.services).filter((name) => {
       return base.services[name].network_mode === "host";
     });
 
-    expect(onTheHostsNetwork.sort()).toEqual(["e2e", "probe-1", "probe-2"]);
+    expect(onTheHostsNetwork.sort()).toEqual([
+      "browser-runner",
+      "e2e",
+      "probe-1",
+      "probe-2",
+    ]);
   });
 });
 

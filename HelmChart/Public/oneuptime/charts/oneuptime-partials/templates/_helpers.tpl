@@ -722,6 +722,12 @@ probe:
     memory: 256Mi
   limits:
     memory: 4Gi
+browserRunner:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 2Gi
 globalRunner:
   requests:
     cpu: 100m
