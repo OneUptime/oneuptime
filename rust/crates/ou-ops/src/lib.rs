@@ -4,8 +4,12 @@
 //! `backup.sh`, `restore.sh`). Each module names its Node or bash twin; what
 //! they say, write and exit with is theirs, so an install can move between
 //! them in either direction.
+//!
+//! And what the Helm chart runs inside the app image, which holds no
+//! shell or Node.js: `oneuptime wait-for`, `sleep` and `backup-check-in`.
 
 pub mod backup;
+pub mod backup_check_in;
 pub mod clickhouse;
 pub mod compose;
 pub mod console;
@@ -23,6 +27,9 @@ pub mod runner;
 pub mod secrets;
 pub mod settings;
 pub mod verify;
+pub mod wait_for;
+
+use std::time::Duration;
 
 /// `oneuptime init`, `doctor`, `backup` and `restore`.
 #[derive(Debug, clap::Subcommand)]
@@ -35,6 +42,20 @@ pub enum OpsCommand {
     Backup(backup::BackupArgs),
     /// Restore a backup into this Docker Compose install, as `npm run restore` (restore.sh) does.
     Restore(restore::RestoreArgs),
+    /// Wait until a datastore takes TCP connections, as the Helm chart's migrate Job does before it migrates.
+    WaitFor(wait_for::WaitForArgs),
+    /// Wait some seconds, as a pod's preStop hook does while its endpoints drain.
+    Sleep(SleepArgs),
+    /// Tell OneUptime how a backup went, as `node scripts/backup-check-in.js` does in the app's pod.
+    #[command(disable_help_flag = true)]
+    BackupCheckIn(backup_check_in::BackupCheckInArgs),
+}
+
+/// `oneuptime sleep`'s options.
+#[derive(Debug, Clone, clap::Args)]
+pub struct SleepArgs {
+    /// How many seconds.
+    pub seconds: u64,
 }
 
 /// Runs `command` on this server's terminal: its exit code.
@@ -44,6 +65,12 @@ pub async fn run(command: OpsCommand) -> i32 {
         OpsCommand::Doctor(args) => doctor::main(&args).await,
         OpsCommand::Backup(args) => backup::main(&args).await,
         OpsCommand::Restore(args) => restore::main(&args).await,
+        OpsCommand::WaitFor(args) => wait_for::main(&args).await,
+        OpsCommand::BackupCheckIn(args) => backup_check_in::main(&args).await,
+        OpsCommand::Sleep(args) => {
+            tokio::time::sleep(Duration::from_secs(args.seconds)).await;
+            0
+        }
     }
 }
 

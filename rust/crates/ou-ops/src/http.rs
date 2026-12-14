@@ -6,7 +6,7 @@ use std::error::Error as _;
 use std::io::ErrorKind;
 use std::time::Duration;
 
-use reqwest::header::{HeaderName, HeaderValue, HOST};
+use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
 
 /// How long the scripts wait for an answer.
@@ -43,21 +43,48 @@ pub struct Request {
     pub limit: usize,
     /// How long to wait.
     pub timeout: Duration,
+    /// The one certificate authority an `https` answer is trusted by, as
+    /// PEM, in place of the system's: a Kubernetes cluster's own.
+    pub ca: Option<String>,
+}
+
+/// Why a request got no answer.
+#[derive(Debug)]
+pub enum NoAnswer {
+    /// It could not be made: this header's name or value cannot be sent.
+    BadHeader(String),
+    /// It was made, and failed.
+    Failed(reqwest::Error),
 }
 
 /// Asks, and never fails: an error is said by its Node code.
 pub async fn ask(request: &Request) -> Asked {
-    let client = reqwest::Client::builder()
+    exchange(request)
+        .await
+        .map_err(|no_answer| match no_answer {
+            NoAnswer::BadHeader(_) => "EINVAL".to_string(),
+            NoAnswer::Failed(error) => code_of(&error),
+        })
+}
+
+/// Asks: the answer, or why there was none.
+pub async fn exchange(request: &Request) -> Result<Answer, NoAnswer> {
+    let mut client = reqwest::Client::builder()
         .redirect(Policy::none())
-        .timeout(request.timeout)
-        .build()
-        .map_err(code_of_owned)?;
-    let mut builder = client
-        .request(request.method.clone(), &request.url)
-        .header(HOST, header_value(&request.host)?);
-    for (name, value) in &request.headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "EINVAL".to_string())?;
-        builder = builder.header(name, header_value(value)?);
+        .timeout(request.timeout);
+    if let Some(ca) = &request.ca {
+        client = client.tls_built_in_root_certs(false);
+        for ca in reqwest::Certificate::from_pem_bundle(ca.as_bytes()).map_err(NoAnswer::Failed)? {
+            client = client.add_root_certificate(ca);
+        }
+    }
+    let client = client.build().map_err(NoAnswer::Failed)?;
+    let mut builder = client.request(request.method.clone(), &request.url);
+    let host = ("Host".to_string(), request.host.clone());
+    for (name, value) in std::iter::once(&host).chain(&request.headers) {
+        let bad = || NoAnswer::BadHeader(name.clone());
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| bad())?;
+        builder = builder.header(name, HeaderValue::from_str(value).map_err(|_| bad())?);
     }
     builder = match &request.body {
         Some(body) => builder
@@ -66,24 +93,16 @@ pub async fn ask(request: &Request) -> Asked {
         None if request.method == reqwest::Method::GET => builder,
         None => builder.header("Content-Length", "0"),
     };
-    let mut response = builder.send().await.map_err(code_of_owned)?;
+    let mut response = builder.send().await.map_err(NoAnswer::Failed)?;
     let status = response.status().as_u16();
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(code_of_owned)? {
+    while let Some(chunk) = response.chunk().await.map_err(NoAnswer::Failed)? {
         let room = request.limit.saturating_sub(bytes.len());
         bytes.extend_from_slice(&chunk[..chunk.len().min(room)]);
     }
     let body = String::from_utf8_lossy(&bytes).into_owned();
     let json = serde_json::from_str(&body).ok();
     Ok(Answer { status, body, json })
-}
-
-fn header_value(value: &str) -> Result<HeaderValue, String> {
-    HeaderValue::from_str(value).map_err(|_| "EINVAL".to_string())
-}
-
-fn code_of_owned(error: reqwest::Error) -> String {
-    code_of(&error)
 }
 
 /// The Node error code of a failed request.

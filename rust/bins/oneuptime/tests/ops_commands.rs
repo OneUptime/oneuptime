@@ -2,6 +2,17 @@
 
 use std::process::Command;
 
+/// `command` without this process's environment, but with its coverage
+/// profile file where it has one, so a coverage run counts what `command`
+/// runs instead of leaving a `default_*.profraw` where it runs.
+fn without_environment(command: &mut Command) -> &mut Command {
+    command.env_clear();
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    command
+}
+
 #[test]
 fn doctor_runs_and_exits_as_npm_run_doctor() -> Result<(), Box<dyn std::error::Error>> {
     let bin = env!("CARGO_BIN_EXE_oneuptime");
@@ -71,5 +82,50 @@ fn backup_and_restore_run_and_exit_as_the_scripts() -> Result<(), Box<dyn std::e
         std::fs::read_to_string(folder.path().join("config.env"))?,
         "HOST=example.com\n"
     );
+    Ok(())
+}
+
+#[test]
+fn what_the_chart_runs_in_the_app_image_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_oneuptime");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let open = listener.local_addr()?.port().to_string();
+    let wait = Command::new(bin)
+        .args([
+            "wait-for",
+            "postgres",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &open,
+        ])
+        .output()?;
+    assert_eq!(wait.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(wait.stdout)?,
+        format!("postgres reachable at 127.0.0.1:{open}\n")
+    );
+    drop(listener);
+    let sleep = Command::new(bin).args(["sleep", "0"]).output()?;
+    assert_eq!(sleep.status.code(), Some(0));
+    // backup-check-in reads its words as the script did: --help is not one of them.
+    for words in [&["backup-check-in"][..], &["backup-check-in", "--help"]] {
+        let usage = without_environment(Command::new(bin).args(words)).output()?;
+        assert_eq!(usage.status.code(), Some(1));
+        assert!(String::from_utf8(usage.stdout)?
+            .starts_with("Say how the backup went: oneuptime backup-check-in succeeded"));
+    }
+    let shipped = without_environment(Command::new(bin).args([
+        "backup-check-in",
+        "failed",
+        "--finished-at",
+        "2026-12-04T03:00:00Z",
+    ]))
+    .env("ONEUPTIME_SECRET", "secret")
+    .output()?;
+    assert_eq!(shipped.status.code(), Some(1));
+    assert!(String::from_utf8(shipped.stdout)?.starts_with(
+        "OneUptime was not told that a backup failed at 2026-12-04T03:00:00.000Z: the cluster key this pod holds (oneuptimeSecret)"
+    ));
     Ok(())
 }

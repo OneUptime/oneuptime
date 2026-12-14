@@ -320,6 +320,7 @@ fn request(
         body: None,
         limit: 4 * 1024 * 1024,
         timeout: REQUEST_TIMEOUT,
+        ca: None,
     }
 }
 

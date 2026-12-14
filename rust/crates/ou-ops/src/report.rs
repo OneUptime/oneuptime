@@ -115,6 +115,7 @@ pub async fn tell(env: &Environment, ran: &Ran) -> String {
         body: Some(outcome.clone()),
         limit: 64 * 1024,
         timeout: REQUEST_TIMEOUT,
+        ca: None,
     })
     .await;
     describe_answer(&asked, &outcome, &url).1

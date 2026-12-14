@@ -1,6 +1,8 @@
-//! `oneuptime init`, `doctor`, `backup` and `restore` (ou-ops): run before
-//! anything reads OneUptime's own configuration, as the scripts they replace
-//! run before OneUptime starts, and exit with the scripts' own codes.
+//! `oneuptime init`, `doctor`, `backup` and `restore` (ou-ops), and what the
+//! Helm chart runs inside the app image (`wait-for`, `sleep`,
+//! `backup-check-in`): run before anything reads OneUptime's own
+//! configuration, as the scripts they replace run before OneUptime starts,
+//! and exit with the scripts' own codes.
 
 use std::ffi::OsString;
 
@@ -23,7 +25,7 @@ pub async fn run_ops_command(args: Vec<OsString>) -> Option<u8> {
 
 /// What `run_cli` says of an ou-ops command, which `main` runs first.
 pub fn refused() -> String {
-    "oneuptime init, doctor, backup and restore run from the command line only.".to_string()
+    "oneuptime init, doctor, backup, restore, wait-for, sleep and backup-check-in run from the command line only.".to_string()
 }
 
 #[cfg(test)]

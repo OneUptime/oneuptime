@@ -1,10 +1,12 @@
 //! ou-ops' tests: one binary, so that every helper is used.
 
 mod backup;
+mod backup_check_in;
 mod clickhouse;
 mod common;
 mod doctor;
 mod dumps;
+mod image;
 mod init;
 mod restore;
 mod roundtrip;

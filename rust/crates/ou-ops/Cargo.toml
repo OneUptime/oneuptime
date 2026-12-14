@@ -24,5 +24,8 @@ tokio.workspace = true
 [dev-dependencies]
 axum.workspace = true
 ou-testkit.workspace = true
+rcgen.workspace = true
 regex-automata.workspace = true
+rustls.workspace = true
 tempfile.workspace = true
+tokio-rustls.workspace = true

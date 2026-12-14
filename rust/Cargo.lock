@@ -2940,12 +2940,15 @@ dependencies = [
  "ou-http-kit",
  "ou-testkit",
  "rand 0.8.8",
+ "rcgen",
  "regex-automata",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
