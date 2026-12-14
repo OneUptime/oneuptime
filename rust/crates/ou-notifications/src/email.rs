@@ -16,7 +16,7 @@ use chrono::{DateTime, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use ou_cache::CacheBackend;
 use ou_http_kit::{
-    parse_retry_after, trusting_process_roots, verify_standard_webhook,
+    parse_retry_after, trusting_process_roots, verify_standard_webhook, TrustRoots,
     DEFAULT_TIMESTAMP_TOLERANCE_SECS,
 };
 use ou_markdown::{
@@ -24,7 +24,7 @@ use ou_markdown::{
 };
 use parking_lot::Mutex;
 use reqwest::{redirect, Client};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -1266,7 +1266,8 @@ fn auth_xoauth2(username: &str, token: &str) -> String {
 
 /// A TLS client on aws-lc-rs named outright (with both of rustls' crypto providers
 /// built into the workspace, ring coming with reqwest, `ClientConfig::builder()`
-/// cannot pick one and panics). With `verify` it trusts the web PKI roots; without,
+/// cannot pick one and panics). With `verify` it trusts this process's roots (the web
+/// PKI's and those of the file `NODE_EXTRA_CA_CERTS` names, as nodemailer's do); without,
 /// it takes any certificate, as nodemailer does for a server whose settings do not
 /// ask for a secure connection (`tls: { rejectUnauthorized: false }`) - the
 /// handshake's signatures are still checked.
@@ -1275,9 +1276,9 @@ fn build_tls_connector(verify: bool) -> Result<TlsConnector, rustls::Error> {
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()?;
     let cfg = if verify {
-        let mut roots = RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        builder.with_root_certificates(roots).with_no_client_auth()
+        builder
+            .with_root_certificates(TrustRoots::of_process().store())
+            .with_no_client_auth()
     } else {
         builder
             .dangerous()
@@ -2609,7 +2610,10 @@ pub async fn send_broadcast_email(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_http_kit::testing::{run_again, TestCa, TestError};
+    use rustls::RootCertStore;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use std::ffi::OsString;
     use tokio::net::TcpListener;
     use tokio_rustls::TlsAcceptor;
 
@@ -2660,6 +2664,102 @@ mod tests {
         let reply = smtp_read_reply(&mut conn).await?;
         assert_eq!(reply, (220, "220 secure ESMTP".to_owned()));
         served.await??;
+        Ok(())
+    }
+
+    /// Set in the child: the port of the SMTP server the test's CA signed for,
+    /// and whether its certificate must be trusted.
+    const CHILD_SMTP_PORT: &str = "OU_NOTIFICATIONS_SMTP_TRUST_CHILD_PORT";
+    const CHILD_SMTP_TRUSTED: &str = "OU_NOTIFICATIONS_SMTP_TRUST_CHILD_TRUSTED";
+
+    /// A server on 127.0.0.1 that greets each of the next `connections`
+    /// connections over TLS in turn, presenting a certificate `ca` signed for
+    /// 127.0.0.1; its port, and its task, which ends once they have come.
+    async fn greeting_over_tls(
+        ca: &TestCa,
+        connections: usize,
+    ) -> Result<(u16, tokio::task::JoinHandle<std::io::Result<()>>), TestError> {
+        let acceptor = TlsAcceptor::from(Arc::new(ca.server_config(&["127.0.0.1"])?));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let greeting = tokio::spawn(async move {
+            for _ in 0..connections {
+                let (tcp, _) = listener.accept().await?;
+                // A client that refuses the certificate is not greeted.
+                if let Ok(mut tls) = acceptor.accept(tcp).await {
+                    let _ = tls.write_all(b"220 secure ESMTP\r\n").await;
+                    let _ = tls.shutdown().await;
+                }
+            }
+            Ok(())
+        });
+        Ok((port, greeting))
+    }
+
+    #[tokio::test]
+    async fn smtp_trusts_the_certificates_node_extra_ca_certs_names_beside_the_web_pkis(
+    ) -> Result<(), TestError> {
+        if let Some(port) = std::env::var_os(CHILD_SMTP_PORT) {
+            let port: u16 = port.into_string().map_err(|_| "not text")?.parse()?;
+            let tcp: Box<dyn SmtpStream> = Box::new(TcpStream::connect(("127.0.0.1", port)).await?);
+            let name = ServerName::try_from("127.0.0.1")?;
+            let ten_seconds = Duration::from_secs(10);
+            let deadline = Instant::now() + ten_seconds;
+            let connector = build_tls_connector(true);
+            let greeted = async {
+                let mut conn = smtp_tls(connector, name, tcp, "TLS", deadline, ten_seconds).await?;
+                smtp_read_reply(&mut conn).await
+            }
+            .await
+            .map_err(|error| error.to_string());
+            if std::env::var_os(CHILD_SMTP_TRUSTED).is_some() {
+                assert_eq!(greeted, Ok((220, "220 secure ESMTP".to_owned())));
+            } else {
+                let refusal = greeted.err().unwrap_or_default();
+                assert!(refusal.contains("UnknownIssuer"), "{refusal}");
+            }
+            // The web PKI's roots are all still there.
+            let extra = usize::from(std::env::var_os(CHILD_SMTP_TRUSTED).is_some());
+            assert_eq!(
+                TrustRoots::of_process().store().len(),
+                webpki_roots::TLS_SERVER_ROOTS.len() + extra
+            );
+            return Ok(());
+        }
+        let ca = TestCa::new("Internal SMTP Root")?;
+        let file = ca.pem_file()?;
+        // Three children connect, one of them trusting the server.
+        let (port, greeting) = greeting_over_tls(&ca, 3).await?;
+        let port = OsString::from(port.to_string());
+        let test = "email::tests::smtp_trusts_the_certificates_node_extra_ca_certs_names_beside_the_web_pkis";
+        run_again(
+            test,
+            &[
+                (CHILD_SMTP_PORT, port.clone()),
+                (CHILD_SMTP_TRUSTED, OsString::from("1")),
+                ("NODE_EXTRA_CA_CERTS", file.path().into()),
+            ],
+            &[],
+        )
+        .await?;
+        run_again(
+            test,
+            &[(CHILD_SMTP_PORT, port.clone())],
+            &["NODE_EXTRA_CA_CERTS"],
+        )
+        .await?;
+        // A file that cannot be read leaves the web PKI's roots alone.
+        let gone = tempfile::tempdir()?;
+        run_again(
+            test,
+            &[
+                (CHILD_SMTP_PORT, port),
+                ("NODE_EXTRA_CA_CERTS", gone.path().join("ca.pem").into()),
+            ],
+            &[],
+        )
+        .await?;
+        greeting.await??;
         Ok(())
     }
 

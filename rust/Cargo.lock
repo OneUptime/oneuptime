@@ -2929,6 +2929,7 @@ dependencies = [
  "sha2",
  "sqlx",
  "subtle",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",
