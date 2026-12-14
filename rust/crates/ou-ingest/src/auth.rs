@@ -1,7 +1,11 @@
 //! Shared authentication, shedding, deduplication, job-queue, and ClickHouse
 //! buffer abstractions for `ou-ingest`.
 
-use crate::dsym::DsymStore;
+use crate::dsym::{DsymStore, DsymStoreBackend, PgDsymStore};
+use crate::secondary_stores::{
+    AnalyticsAppStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgAnalyticsAppStore,
+    PgSecondaryFeedStore, SecondaryFeedStore, ValkeyDedupStore,
+};
 use crate::wire::{
     ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, sha256_hex,
     UNEXPLAINED_SERVER_ERROR_MESSAGE,
@@ -1333,8 +1337,16 @@ pub struct TelemetryState {
     pub side_effects: Arc<Mutex<Vec<SideEffectRecord>>>,
     /// Configured product analytics application gates keyed by lowercase `appIdentifier`.
     pub analytics_apps: Arc<RwLock<HashMap<String, ProductAnalyticsAppPolicy>>>,
-    /// The dSYMs each project uploaded, by binary UUID.
+    /// The dSYMs each project uploaded, by binary UUID (in-memory fallback / tests).
     pub dsyms: Arc<DsymStore>,
+    /// Optional production dSYM backend (e.g. [`PgDsymStore`]); overrides `dsyms` when set.
+    pub dsym_store: Option<Arc<dyn DsymStoreBackend>>,
+    /// Optional production Product Analytics app store (e.g. [`PgAnalyticsAppStore`]); overrides `analytics_apps` when set.
+    pub analytics_app_store: Option<Arc<dyn AnalyticsAppStore>>,
+    /// Optional distributed deduplication store (e.g. [`ValkeyDedupStore`]); overrides in-memory ledgers when set.
+    pub distributed_dedup: Option<Arc<dyn DedupStore>>,
+    /// Optional production specialized-feed store (e.g. [`PgSecondaryFeedStore`]); overrides `side_effects` when set.
+    pub feed_store: Option<Arc<dyn SecondaryFeedStore>>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1399,11 +1411,87 @@ impl TelemetryState {
             side_effects: Arc::new(Mutex::new(Vec::new())),
             analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
+            dsym_store: None,
+            analytics_app_store: None,
+            distributed_dedup: None,
+            feed_store: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
 
-    /// Records a specialized-feed side effect.
+    /// Constructs a production `TelemetryState` backed by PostgreSQL (`PgJobEnqueuer`,
+    /// `PgDsymStore`, `PgAnalyticsAppStore`, `PgSecondaryFeedStore`) and Valkey
+    /// (`ValkeyDedupStore`) with zero in-memory production stores.
+    pub fn postgres(
+        key_store: Arc<dyn TelemetryKeyStore>,
+        ingest_buffer: Arc<dyn IngestBuffer>,
+        pool: PgPool,
+        valkey: Option<fred::prelude::Client>,
+        gcp_oidc: Arc<dyn GcpOidcVerifier>,
+        shedding: Arc<SheddingController>,
+    ) -> Self {
+        let distributed_dedup: Option<Arc<dyn DedupStore>> = valkey
+            .as_ref()
+            .map(|c| Arc::new(ValkeyDedupStore::new(c.clone())) as Arc<dyn DedupStore>);
+        let analytics_app_store: Arc<dyn AnalyticsAppStore> =
+            Arc::new(PgAnalyticsAppStore::from_pool(pool.clone(), valkey));
+        let dsym_store: Arc<dyn DsymStoreBackend> = Arc::new(PgDsymStore::new(pool.clone()));
+        let feed_store: Arc<dyn SecondaryFeedStore> =
+            Arc::new(PgSecondaryFeedStore::new(pool.clone()));
+        let job_enqueuer: Arc<dyn JobEnqueuer> = Arc::new(PgJobEnqueuer::new(pool));
+        Self {
+            key_store,
+            ingest_buffer,
+            job_enqueuer,
+            shedding,
+            gcp_oidc,
+            firehose_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
+            pubsub_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(3600), 10_000)),
+            analytics_dedup: Arc::new(DeduplicationLedger::new(Duration::from_secs(600), 10_000)),
+            side_effects: Arc::new(Mutex::new(Vec::new())),
+            analytics_apps: Arc::new(RwLock::new(HashMap::new())),
+            dsyms: Arc::new(DsymStore::new()),
+            dsym_store: Some(dsym_store),
+            analytics_app_store: Some(analytics_app_store),
+            distributed_dedup,
+            feed_store: Some(feed_store),
+        }
+    }
+
+    /// Claims a deduplication key using `distributed_dedup` (Valkey) when configured,
+    /// falling back to the per-feed in-memory [`DeduplicationLedger`] otherwise.
+    pub async fn claim_dedup(&self, namespace: DedupNamespace, key: &str) -> DedupClaimOutcome {
+        if let Some(ref store) = self.distributed_dedup {
+            return store.claim(namespace, key, namespace.default_ttl()).await;
+        }
+        let ledger = match namespace {
+            DedupNamespace::Firehose => &self.firehose_dedup,
+            DedupNamespace::PubSub => &self.pubsub_dedup,
+            DedupNamespace::ProductAnalytics => &self.analytics_dedup,
+        };
+        if ledger.claim(key) {
+            DedupClaimOutcome::Claimed
+        } else {
+            DedupClaimOutcome::Duplicate
+        }
+    }
+
+    /// Releases a claimed deduplication key in `distributed_dedup` (Valkey) or the
+    /// in-memory fallback ledger.
+    pub async fn release_dedup(&self, namespace: DedupNamespace, key: &str) {
+        if let Some(ref store) = self.distributed_dedup {
+            store.release(namespace, key).await;
+            return;
+        }
+        let ledger = match namespace {
+            DedupNamespace::Firehose => &self.firehose_dedup,
+            DedupNamespace::PubSub => &self.pubsub_dedup,
+            DedupNamespace::ProductAnalytics => &self.analytics_dedup,
+        };
+        ledger.release(key);
+    }
+
+    /// Records a specialized-feed side effect (in-memory fallback / tests).
     pub fn record_side_effect(
         &self,
         kind: impl Into<String>,

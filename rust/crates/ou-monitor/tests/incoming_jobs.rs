@@ -460,21 +460,18 @@ async fn requests_node_does_not_judge_change_nothing() -> TestResult {
         .execute(&pool)
         .await?;
 
-    // A criteria that groups incidents by a value in the request: kept,
-    // but not judged, which is not ported.
+    // A criteria that groups incidents by a value in the request: kept and judged.
     let mut grouped_steps = heartbeat.clone();
     grouped_steps["value"]["monitorStepsInstanceArray"][0]["value"]["monitorCriteria"]["value"]
         ["monitorCriteriaInstanceArray"][0]["value"]["incidentGrouping"] =
         json!({ "groupByJSONPath": "$.requestBody.service" });
     let grouped = seed_monitor(&pool, project, &grouped_steps, UP).await?;
     let grouped_key = give_key(&pool, grouped, &secret).await?;
-    let Err(IngestError::Dropped(reason)) = job.apply(&request(&grouped_key)).await else {
-        return Err("the request dropped".into());
-    };
-    assert!(
-        reason.contains("IncomingRequestIncidentGrouping"),
-        "{reason}"
-    );
+    let grouped_eval = job
+        .apply(&request(&grouped_key))
+        .await?
+        .ok_or("grouped evaluation")?;
+    assert_eq!(grouped_eval.criteria_met_id.as_deref(), Some(ONLINE));
     assert!(kept(&pool, grouped).await?.as_received.is_some());
 
     // A blocked project's monitor: nothing judged, nothing kept.
@@ -870,8 +867,8 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
     .execute(&pool)
     .await?;
     let unpaid = seed_monitor(&pool, unpaid_project, &heartbeat, UP).await?;
-    // Criteria that group incidents by a value in the request: stamped, and
-    // left as they are, which is not ported.
+    // Criteria that group incidents by a value in the request: stamped and judged
+    // (silence counts for the whole monitor).
     let mut grouped_steps = heartbeat.clone();
     grouped_steps["value"]["monitorStepsInstanceArray"][0]["value"]["monitorCriteria"]["value"]
         ["monitorCriteriaInstanceArray"][0]["value"]["incidentGrouping"] =
@@ -908,7 +905,7 @@ async fn the_heartbeat_sweep_judges_each_monitor_on_its_last_request_as_node_doe
     assert_eq!(status_of(&store, never).await?, DOWN);
     assert_eq!(status_of(&store, ahead).await?, UP);
     assert_eq!(status_of(&store, unasked).await?, UP);
-    assert_eq!(status_of(&store, grouped).await?, UP);
+    assert_eq!(status_of(&store, grouped).await?, DOWN);
     for stamped in [silent, fresh, never, ahead, unasked, grouped] {
         let row = kept(&pool, stamped).await?;
         assert!(row.checked_at.is_some(), "{stamped}");

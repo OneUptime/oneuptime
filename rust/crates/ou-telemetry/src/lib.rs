@@ -3,6 +3,8 @@
 //! Canonical Entity Correlation, and Exception Fingerprinting (`ou-telemetry`).
 
 pub mod auth;
+pub mod billing_admission;
+pub mod budget_gate;
 pub mod cache_generations;
 pub mod container_stats_percent_unit;
 pub mod correlation;
@@ -17,10 +19,12 @@ pub mod otlp_grpc;
 pub mod otlp_http;
 pub mod pipeline_config;
 pub mod pipelines;
+pub mod production;
 pub mod scrub_rules;
 pub mod service_resolution;
 pub mod telemetry_config;
 pub mod ttl_cache;
+pub mod valkey_gates;
 pub mod wal_writer;
 pub mod wall_clock;
 
@@ -34,6 +38,19 @@ pub use auth::{
     QueueShedder, RefusalField, RpmDecision, RpmRateLimiter, TelemetryIngestSurface,
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
     ValidateTokenResponse,
+};
+pub use billing_admission::{
+    shared_generation_key, shared_verdict_key, PaymentAuthorization, PgBillingProjectAdmission,
+    AUTHORIZATION_CACHE_TTL, BILLING_ADMISSION_NAMESPACE, DENIAL_CACHE_TTL,
+    KEPT_NO_PAYMENT_METHOD_MAX_AGE, KEPT_PAYMENT_METHOD_MAX_AGE, SHARED_APPROVAL_TTL,
+    SHARED_DENIAL_TTL, SHARED_GENERATION_TTL,
+};
+pub use budget_gate::{
+    budget_active_set_key, budget_day_key, budget_rate_key, compute_budget_day, BudgetDay,
+    InstanceBudgetSettings, PgValkeyBudgetGate, ProjectBudgetOverrides, StoredLimitPair,
+    StoredSignalLimits, BUDGET_ACTIVE_SET_KEY_PREFIX, BUDGET_DAY_KEY_PREFIX, BUDGET_LUA_SCRIPT,
+    BUDGET_RATE_KEY_PREFIX, BUDGET_RECONCILE_LUA_SCRIPT, BUDGET_SETTINGS_TTL,
+    BUDGET_TOTAL_SIGNAL_SLUG, GLOBAL_CONFIG_ID,
 };
 pub use cache_generations::CacheGenerations;
 pub use correlation::{
@@ -110,10 +127,23 @@ pub use pipelines::{
     SpanNameMapping, SpanStatusMapping, TraceDropFilterService, TracePipeline,
     TracePipelineProcessor, TracePipelineService, TraceScrubRuleService,
 };
+pub use production::{
+    build_production_otlp_router, spawn_production_otlp_grpc_server, ProductionOtlpConfig,
+    ProductionOtlpRuntime,
+};
 pub use service_resolution::{
     rum_client_kind_of_resource, service_name_header, PgTelemetryServiceStore, PrimaryEntity,
     RequestFiling, RumClientKind, ServiceResolution, ServiceResolutionError,
     TelemetryServiceResolver, TelemetryServiceStore, SERVICE_ENTITY_TYPE, UNKNOWN_ENTITY_TYPE,
 };
 pub use ttl_cache::{CacheClock, ManualClock, SystemClock, TtlCache};
+pub use valkey_gates::{
+    budget_signal_for_job_type, is_retryable_clickhouse_insert_error, is_valkey_over_memory_limit,
+    parse_queued_telemetry_job_key, parse_valkey_info, rpm_rate_key, QueueShedderSettings,
+    SheddingSnapshot, TelemetryInsertBackpressure, ValkeyQueueShedder, ValkeyRpmLimiter,
+    ATOMIC_INCR_WITH_EXPIRE_LUA, BACKPRESSURE_RECORD_INTERVAL, BACKPRESSURE_WINDOW,
+    DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_SHED_REFRESH_INTERVAL, DEFAULT_SHED_RETRY_AFTER_SECONDS,
+    DEFAULT_SHED_STALE_AFTER, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT, RPM_RATE_KEY_PREFIX,
+    RPM_RATE_TTL_SECONDS, RPM_RETRY_AFTER_JITTER_MAX_SECONDS, SHEDDING_RELEASE_SHARE,
+};
 pub use wal_writer::{WalBatchWriter, WalBatcherConfig, WalBatcherStats, WalWriterError};

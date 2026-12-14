@@ -9,7 +9,8 @@ use crate::auth::{
     TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
-use crate::dsym::{self, DsymUpload};
+use crate::dsym::{self, DsymStoreBackend, DsymUpload};
+use crate::secondary_stores::{AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace};
 use crate::wire::{
     decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded, header_str,
     is_gzip_magic, json_error, json_refusal, map_wire_codec_error, parse_multipart_form,
@@ -1980,8 +1981,13 @@ async fn handle_firehose(
         hdr_request_id
     };
 
-    let dedup_key = format!("firehose:{}:{request_id}", conn.connection_id);
-    if !request_id.is_empty() && !state.firehose_dedup.claim(&dedup_key) {
+    let dedup_key = format!("{}:{request_id}", conn.connection_id);
+    if !request_id.is_empty()
+        && state
+            .claim_dedup(DedupNamespace::Firehose, &dedup_key)
+            .await
+            == DedupClaimOutcome::Duplicate
+    {
         return firehose_response(StatusCode::OK, &request_id, None);
     }
 
@@ -1992,7 +1998,9 @@ async fn handle_firehose(
 
     for rec in &envelope.records {
         let Ok(raw_rec) = BASE64_STD.decode(rec.data.trim()) else {
-            state.firehose_dedup.release(&dedup_key);
+            state
+                .release_dedup(DedupNamespace::Firehose, &dedup_key)
+                .await;
             return firehose_response(
                 StatusCode::BAD_REQUEST,
                 &request_id,
@@ -2003,7 +2011,9 @@ async fn handle_firehose(
             match gunzip_bounded(&raw_rec, FIREHOSE_MAX_RECORD_BYTES) {
                 Ok(b) => b,
                 Err(WireCodecError::TooLarge { .. }) => {
-                    state.firehose_dedup.release(&dedup_key);
+                    state
+                        .release_dedup(DedupNamespace::Firehose, &dedup_key)
+                        .await;
                     return firehose_response(
                         StatusCode::PAYLOAD_TOO_LARGE,
                         &request_id,
@@ -2011,7 +2021,9 @@ async fn handle_firehose(
                     );
                 }
                 Err(_) => {
-                    state.firehose_dedup.release(&dedup_key);
+                    state
+                        .release_dedup(DedupNamespace::Firehose, &dedup_key)
+                        .await;
                     return firehose_response(
                         StatusCode::BAD_REQUEST,
                         &request_id,
@@ -2021,7 +2033,9 @@ async fn handle_firehose(
             }
         } else {
             if raw_rec.len() > FIREHOSE_MAX_RECORD_BYTES {
-                state.firehose_dedup.release(&dedup_key);
+                state
+                    .release_dedup(DedupNamespace::Firehose, &dedup_key)
+                    .await;
                 return firehose_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     &request_id,
@@ -2033,7 +2047,9 @@ async fn handle_firehose(
 
         total_decoded = total_decoded.saturating_add(rec_bytes.len());
         if total_decoded > FIREHOSE_MAX_DECODED_BYTES {
-            state.firehose_dedup.release(&dedup_key);
+            state
+                .release_dedup(DedupNamespace::Firehose, &dedup_key)
+                .await;
             return firehose_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &request_id,
@@ -2099,7 +2115,9 @@ async fn handle_firehose(
         if let Err(err) =
             write_ch_rows(state.ingest_buffer.as_ref(), "MetricItemV3", &metric_rows).await
         {
-            state.firehose_dedup.release(&dedup_key);
+            state
+                .release_dedup(DedupNamespace::Firehose, &dedup_key)
+                .await;
             return firehose_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &request_id,
@@ -2110,7 +2128,9 @@ async fn handle_firehose(
     if !log_rows.is_empty() {
         if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &log_rows).await
         {
-            state.firehose_dedup.release(&dedup_key);
+            state
+                .release_dedup(DedupNamespace::Firehose, &dedup_key)
+                .await;
             return firehose_response(
                 StatusCode::SERVICE_UNAVAILABLE,
                 &request_id,
@@ -2213,11 +2233,8 @@ async fn gcp_pubsub_ingest(
         );
     }
 
-    let dedup_key = format!(
-        "pubsub:{}:{}",
-        conn.connection_id, envelope.message.message_id
-    );
-    if !state.pubsub_dedup.claim(&dedup_key) {
+    let dedup_key = format!("{}:{}", conn.connection_id, envelope.message.message_id);
+    if state.claim_dedup(DedupNamespace::PubSub, &dedup_key).await == DedupClaimOutcome::Duplicate {
         return StatusCode::NO_CONTENT.into_response();
     }
 
@@ -2270,7 +2287,9 @@ async fn gcp_pubsub_ingest(
     };
 
     if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &[row]).await {
-        state.pubsub_dedup.release(&dedup_key);
+        state
+            .release_dedup(DedupNamespace::PubSub, &dedup_key)
+            .await;
         return map_wire_codec_error(WireCodecError::Buffer(err));
     }
 
@@ -3174,29 +3193,50 @@ async fn openlineage_ingest(
         Value::Object(_) => vec![val],
         _ => Vec::new(),
     };
-    let mut accepted = 0usize;
-    for ev in list {
-        let valid = ev.get("job").and_then(Value::as_object).is_some_and(|job| {
-            job.get("namespace")
-                .and_then(Value::as_str)
-                .is_some_and(|s| !s.trim().is_empty())
-                && job
-                    .get("name")
+    let valid_events: Vec<Value> = list
+        .into_iter()
+        .filter(|ev| {
+            ev.get("job").and_then(Value::as_object).is_some_and(|job| {
+                job.get("namespace")
                     .and_then(Value::as_str)
                     .is_some_and(|s| !s.trim().is_empty())
-        });
-        if valid {
-            state.record_side_effect("openlineage", &policy.project_id, ev);
-            accepted += 1;
-        }
-    }
+                    && job
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.trim().is_empty())
+            })
+        })
+        .collect();
 
-    if accepted == 0 {
+    if valid_events.is_empty() {
         return Err(json_refusal(
             StatusCode::BAD_REQUEST,
             "The request holds no OpenLineage event with a job namespace and name.",
         ));
     }
+
+    let accepted = if let Some(ref feed_store) = state.feed_store {
+        feed_store
+            .record_openlineage(&policy.project_id, &valid_events)
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    project_id = %policy.project_id,
+                    error = %err,
+                    "openlineage feed persistence failed"
+                );
+                json_refusal(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                )
+            })?
+    } else {
+        let count = valid_events.len();
+        for ev in valid_events {
+            state.record_side_effect("openlineage", &policy.project_id, ev);
+        }
+        count
+    };
 
     Ok((StatusCode::OK, Json(json!({ "accepted": accepted }))).into_response())
 }
@@ -3241,30 +3281,53 @@ async fn dbt_artifacts_ingest(
         ));
     }
 
-    let models_count = manifest
-        .and_then(|m| m.get("nodes"))
-        .and_then(Value::as_object)
-        .map_or(0, Map::len);
-    let sources_count = manifest
-        .and_then(|m| m.get("sources"))
-        .and_then(Value::as_object)
-        .map_or(0, Map::len);
-    let results_count = run_results
-        .and_then(|r| r.get("results"))
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
     let project_name = obj
         .get("project")
         .and_then(Value::as_str)
         .map(|s| s.trim().chars().take(200).collect::<String>());
 
-    let summary = json!({
-        "project": project_name,
-        "modelsMatched": models_count,
-        "sourcesMatched": sources_count,
-        "resultsRecorded": results_count,
-    });
-    state.record_side_effect("dbt", &policy.project_id, summary.clone());
+    let summary = if let Some(ref feed_store) = state.feed_store {
+        feed_store
+            .record_dbt_artifacts(
+                &policy.project_id,
+                project_name.as_deref(),
+                manifest,
+                run_results,
+            )
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    project_id = %policy.project_id,
+                    error = %err,
+                    "dbt artifacts persistence failed"
+                );
+                json_refusal(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                )
+            })?
+    } else {
+        let models_count = manifest
+            .and_then(|m| m.get("nodes"))
+            .and_then(Value::as_object)
+            .map_or(0, Map::len);
+        let sources_count = manifest
+            .and_then(|m| m.get("sources"))
+            .and_then(Value::as_object)
+            .map_or(0, Map::len);
+        let results_count = run_results
+            .and_then(|r| r.get("results"))
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
+        let summary = json!({
+            "project": project_name,
+            "modelsMatched": models_count,
+            "sourcesMatched": sources_count,
+            "resultsRecorded": results_count,
+        });
+        state.record_side_effect("dbt", &policy.project_id, summary.clone());
+        summary
+    };
 
     Ok((StatusCode::OK, Json(summary)).into_response())
 }
@@ -3438,11 +3501,27 @@ async fn product_analytics_events_ingest(
             .into_response());
     };
 
-    let app_policy = state
-        .analytics_apps
-        .read()
-        .get(&app_id.to_ascii_lowercase())
-        .cloned();
+    let app_policy = if let Some(ref store) = state.analytics_app_store {
+        match store.resolve(&policy.project_id, app_id).await {
+            AnalyticsAppResolution::Allowed(app) => Some(app),
+            AnalyticsAppResolution::Disabled(reason) => {
+                return Ok(product_analytics_204(reason));
+            }
+            AnalyticsAppResolution::Unavailable(_) => {
+                return Ok((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "reason": "policy-unavailable" })),
+                )
+                    .into_response());
+            }
+        }
+    } else {
+        state
+            .analytics_apps
+            .read()
+            .get(&app_id.to_ascii_lowercase())
+            .cloned()
+    };
     if let Some(app) = app_policy {
         if !app.enabled {
             return Ok(product_analytics_204("disabled"));
@@ -3480,14 +3559,29 @@ async fn product_analytics_events_ingest(
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or("");
-    if !batch_id.is_empty() {
-        let dedup_key = format!("pa:{}:{batch_id}", policy.project_id);
-        if !state.analytics_dedup.claim(&dedup_key) {
-            return Ok(
-                (StatusCode::ACCEPTED, Json(json!({ "reason": "duplicate" }))).into_response(),
-            );
+    let dedup_key = if !batch_id.is_empty() {
+        let key = format!("{}:{batch_id}", policy.project_id);
+        match state
+            .claim_dedup(DedupNamespace::ProductAnalytics, &key)
+            .await
+        {
+            DedupClaimOutcome::Claimed => Some(key),
+            DedupClaimOutcome::Duplicate => {
+                return Ok(
+                    (StatusCode::ACCEPTED, Json(json!({ "reason": "duplicate" }))).into_response(),
+                );
+            }
+            DedupClaimOutcome::Unavailable => {
+                return Ok((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "reason": "dedup-unavailable" })),
+                )
+                    .into_response());
+            }
         }
-    }
+    } else {
+        None
+    };
 
     let now_iso = Utc::now().to_rfc3339();
     let events = obj
@@ -3508,12 +3602,20 @@ async fn product_analytics_events_ingest(
         })
         .collect();
 
-    write_rows_http(
+    if let Err(resp) = write_rows_http(
         state.ingest_buffer.as_ref(),
         "RumProductAnalyticsEventV1",
         &rows,
     )
-    .await?;
+    .await
+    {
+        if let Some(ref key) = dedup_key {
+            state
+                .release_dedup(DedupNamespace::ProductAnalytics, key)
+                .await;
+        }
+        return Err(resp);
+    }
 
     Ok((StatusCode::ACCEPTED, Json(json!({ "reason": "accepted" }))).into_response())
 }
@@ -3572,7 +3674,24 @@ async fn fivetran_webhook_ingest(
     .await?;
 
     let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
-    state.record_side_effect("fivetran", &policy.project_id, payload);
+    if let Some(ref feed_store) = state.feed_store {
+        feed_store
+            .record_fivetran_webhook(&policy.project_id, &payload)
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    project_id = %policy.project_id,
+                    error = %err,
+                    "fivetran webhook persistence failed"
+                );
+                json_refusal(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                )
+            })?;
+    } else {
+        state.record_side_effect("fivetran", &policy.project_id, payload);
+    }
     Ok((StatusCode::OK, Json(json!({ "accepted": 1 }))).into_response())
 }
 
@@ -3597,7 +3716,24 @@ async fn airbyte_webhook_ingest(
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let payload: Value = serde_json::from_slice(&decoded).unwrap_or_else(|_| json!({}));
-    state.record_side_effect("airbyte", &policy.project_id, payload);
+    if let Some(ref feed_store) = state.feed_store {
+        feed_store
+            .record_airbyte_webhook(&policy.project_id, &payload)
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    project_id = %policy.project_id,
+                    error = %err,
+                    "airbyte webhook persistence failed"
+                );
+                json_refusal(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                )
+            })?;
+    } else {
+        state.record_side_effect("airbyte", &policy.project_id, payload);
+    }
     Ok((StatusCode::OK, Json(json!({ "accepted": 1 }))).into_response())
 }
 
@@ -3673,19 +3809,59 @@ async fn opamp_ingest(
         ));
     }
 
-    state.record_side_effect(
-        "opamp",
-        &policy.project_id,
-        json!({
-            "instanceUid": hex::encode(&instance_uid),
-            "sequenceNum": sequence_num,
-        }),
-    );
+    let mut capabilities: u64 = 0x03;
+    let mut remote_config: Option<(String, Option<String>)> = None;
+    if let Some(ref feed_store) = state.feed_store {
+        let resp_data = feed_store
+            .record_opamp(&policy.project_id, &decoded, &instance_uid, sequence_num)
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    project_id = %policy.project_id,
+                    error = %err,
+                    "opamp persistence failed"
+                );
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                )
+            })?;
+        capabilities = resp_data.capabilities;
+        if let Some(yaml) = resp_data.remote_config_yaml {
+            remote_config = Some((yaml, resp_data.remote_config_hash));
+        }
+    } else {
+        state.record_side_effect(
+            "opamp",
+            &policy.project_id,
+            json!({
+                "instanceUid": hex::encode(&instance_uid),
+                "sequenceNum": sequence_num,
+            }),
+        );
+    }
 
-    // Encode OpAMP ServerToAgent (field 1: bytes instance_uid, field 3: uint64 capabilities = AcceptsStatus|OffersRemoteConfig)
+    // Encode OpAMP ServerToAgent (field 1: bytes instance_uid, field 3: uint64 capabilities, optional field 4: remote_config)
     let mut writer = ProtoWriter::new();
     writer.write_bytes_field(1, &instance_uid);
-    writer.write_varint_field(3, 0x03);
+    writer.write_varint_field(3, capabilities);
+    if let Some((yaml, config_hash)) = remote_config {
+        let mut config_file = ProtoWriter::new();
+        config_file.write_bytes_field(1, yaml.as_bytes());
+        config_file.write_bytes_field(2, b"text/yaml");
+        let mut map_entry = ProtoWriter::new();
+        map_entry.write_bytes_field(1, b"");
+        map_entry.write_bytes_field(2, &config_file.into_bytes());
+        let mut config_map = ProtoWriter::new();
+        config_map.write_bytes_field(1, &map_entry.into_bytes());
+        let mut remote_cfg = ProtoWriter::new();
+        remote_cfg.write_bytes_field(1, &config_map.into_bytes());
+        let hash_bytes = config_hash
+            .map(|h| h.into_bytes())
+            .unwrap_or_else(|| crate::wire::sha256_hex(yaml.as_bytes()).into_bytes());
+        remote_cfg.write_bytes_field(2, &hash_bytes);
+        writer.write_bytes_field(4, &remote_cfg.into_bytes());
+    }
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/x-protobuf")],
@@ -3724,7 +3900,12 @@ async fn dsyms_upload(
     } else {
         dsym::read_json_upload(ct, &decoded).map_err(IntoResponse::into_response)?
     };
-    dsym::upload_dsyms(&state.dsyms, &policy, &upload)
+    let store_ref: &dyn DsymStoreBackend = match state.dsym_store.as_deref() {
+        Some(backend) => backend,
+        None => state.dsyms.as_ref(),
+    };
+    dsym::upload_dsyms_async(store_ref, &policy, &upload)
+        .await
         .map(|answer| Json(answer).into_response())
         .map_err(IntoResponse::into_response)
 }
@@ -3761,6 +3942,25 @@ async fn android_agent_log_sessions(
             StatusCode::BAD_REQUEST,
             "Send the device's host name (hostName) and the sessions it has, as JSON.",
         ));
+    }
+
+    if let Some(ref feed_store) = state.feed_store {
+        let answer = feed_store
+            .exchange_android_log_sessions(&policy.project_id, &host_name, &val)
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    project_id = %policy.project_id,
+                    host_name = %host_name,
+                    error = %err,
+                    "android log sessions exchange failed"
+                );
+                json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+                )
+            })?;
+        return Ok((StatusCode::OK, Json(answer)).into_response());
     }
 
     state.record_side_effect("android-log-sessions", &policy.project_id, val);

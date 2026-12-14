@@ -494,24 +494,34 @@ async fn reports_node_refuses_are_dropped_and_completed() -> TestResult {
         assert_eq!(job_state(&pool, id).await?, ("completed".to_string(), 1));
     }
 
-    // A check this port cannot judge as Node does changes nothing either.
+    // A check this port cannot judge (JavaScript Expression sandbox filter) is dropped cleanly.
     let second = seed(&pool, 1).await?;
-    let mut two_probes = check.clone();
-    two_probes["monitorId"] = json!(second.monitor_id.to_string());
-    sqlx::query(
-        r#"INSERT INTO "MonitorProbe" ("version", "projectId", "probeId", "monitorId", "isEnabled")
-           VALUES (1, $1, $2, $3, true)"#,
-    )
-    .bind(uuid(PROJECT))
-    .bind(seeded.probes[0])
-    .bind(second.monitor_id)
-    .execute(&pool)
-    .await?;
-    let data = json!({ "probeId": sender, "probeMonitorResponse": two_probes });
+    let mut js_steps: Value =
+        sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(second.monitor_id)
+            .fetch_one(&pool)
+            .await?;
+    js_steps["value"]["monitorStepsInstanceArray"][0]["value"]["monitorCriteria"]["value"]
+        ["monitorCriteriaInstanceArray"][0]["value"]["filters"] = json!([{
+        "checkOn": "JavaScript Expression",
+        "filterType": "True",
+        "value": "true",
+    }]);
+    sqlx::query(r#"UPDATE "Monitor" SET "monitorSteps" = $2 WHERE "_id" = $1"#)
+        .bind(second.monitor_id)
+        .bind(js_steps)
+        .execute(&pool)
+        .await?;
+    let mut unjudged = check.clone();
+    unjudged["monitorId"] = json!(second.monitor_id.to_string());
+    let data = json!({
+        "probeId": second.probes[0].to_string(),
+        "probeMonitorResponse": unjudged,
+    });
     let Err(IngestError::Dropped(reason)) = job.apply(&data).await else {
         return Err("the check dropped".into());
     };
-    assert!(reason.contains("2 probes"), "{reason}");
+    assert!(reason.contains("JavaScript expression"), "{reason}");
     // A job queued with nothing in it is refused the same way.
     let id = PgJobQueue::new(pool.clone())
         .enqueue(&ou_jobs::EnqueueJob::new(

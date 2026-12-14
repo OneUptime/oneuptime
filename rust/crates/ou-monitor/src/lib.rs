@@ -23,19 +23,25 @@
 
 pub mod claimed_monitor;
 pub mod criteria;
+pub mod criteria_types;
 pub mod edge;
 pub mod evaluator;
+pub mod grouping;
 pub mod incoming_jobs;
 pub mod incoming_request;
 pub mod incoming_secrets;
 pub mod incoming_signature;
 pub mod ingest_jobs;
 pub mod json;
+pub mod lock_renewal;
 pub mod monitor_keys;
+pub mod monitor_log;
+pub mod probe_agreement;
 pub mod probe_store;
 pub mod record_text;
 pub mod records;
 pub mod retry_hints;
 pub mod schedule;
 pub mod server_process_watch;
+pub mod telemetry_monitor;
 pub mod url_in_text;

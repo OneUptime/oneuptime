@@ -1,0 +1,615 @@
+//! Multi-probe agreement (`MonitorResource.checkProbeAgreement`) and Valkey
+//! compact verdict caching (`MonitorProbeVerdictStore`).
+//!
+//! When a monitor is assigned to multiple probes, each probe's latest result is
+//! stored in `"MonitorProbe"."lastMonitoringLog"` (and cached as a compact
+//! verdict in Valkey under `monitor-probe-verdict-<monitorId>:<stepId>:<probeId>`).
+//! Agreement evaluates all active (enabled & connected) probes and requires
+//! `effective_threshold` probes to agree on the winning criteria (and
+//! independently on the winning status-changing criteria):
+//!
+//! - `minimumProbeAgreement` unset (`None` or `<= 0`): **all** active probes must agree.
+//! - `minimumProbeAgreement = 1`: **any** active probe suffices.
+//! - `minimumProbeAgreement = k`: **quorum** of `min(k, active_probes.len())` probes.
+
+use crate::criteria::{judge_step, stored_id, JudgedMonitor, StepVerdict};
+use crate::json::truthy;
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use fred::prelude::{Client, ClientLike, Expiration, KeysInterface};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
+use std::collections::HashMap;
+use std::fmt;
+use uuid::Uuid;
+
+/// Valkey GlobalCache namespace matching Node's `MonitorProbeVerdictStore.NAMESPACE`.
+pub const PROBE_VERDICT_NAMESPACE: &str = "monitor-probe-verdict";
+/// 24-hour TTL matching Node's `MonitorProbeVerdictStore.TTL_SECONDS`.
+pub const PROBE_VERDICT_TTL_SECONDS: i64 = 24 * 60 * 60;
+
+/// Compact per-probe evaluation verdict cached in Valkey (`CompactProbeVerdict`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactProbeVerdict {
+    pub probe_id: String,
+    pub monitor_id: String,
+    pub step_id: String,
+    pub criteria_hash: String,
+    pub has_result: bool,
+    pub criteria_met_id: Option<String>,
+    pub status_criteria_id: Option<String>,
+    pub root_cause: Option<String>,
+    pub status_root_cause: Option<String>,
+    pub checked_at: i64,
+}
+
+/// Computes the exact Valkey cache key used by Node's `GlobalCache` for a compact probe verdict:
+/// `monitor-probe-verdict-<monitorId>:<stepId>:<probeId>`.
+pub fn probe_verdict_cache_key(monitor_id: &str, step_id: &str, probe_id: &str) -> String {
+    format!(
+        "{PROBE_VERDICT_NAMESPACE}-{}:{}:{}",
+        monitor_id.trim().to_ascii_lowercase(),
+        step_id.trim().to_ascii_lowercase(),
+        probe_id.trim().to_ascii_lowercase(),
+    )
+}
+
+/// Deterministic 24-char SHA-256 hex fingerprint of a step's `monitorCriteria` JSON
+/// (matching `MonitorProbeVerdictStore.getCriteriaHash`).
+pub fn criteria_hash_of_step(step: &Map<String, Value>) -> String {
+    let serialized = step
+        .get("monitorCriteria")
+        .map(Value::to_string)
+        .unwrap_or_else(|| "null".to_string());
+    let digest = Sha256::digest(serialized.as_bytes());
+    let mut hex = String::with_capacity(24);
+    for byte in &digest[..12] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Whether a step's per-probe verdict is pure (no over-time windows, recovery conditions,
+/// active-hours schedules, or wall-clock expiry countdowns) and safe to cache in Valkey.
+pub fn can_reuse_compact_verdict(step: &Map<String, Value>) -> bool {
+    let Some(arr) = step
+        .get("monitorCriteria")
+        .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
+        .and_then(Value::as_array)
+    else {
+        return true;
+    };
+    for raw in arr {
+        let Some(criteria) = raw.get("value").and_then(Value::as_object) else {
+            continue;
+        };
+        if criteria.get("isEnabled") == Some(&Value::Bool(false)) {
+            continue;
+        }
+        if truthy(criteria.get("activeHours")) {
+            return false;
+        }
+        if criteria
+            .get("recoveryFilters")
+            .and_then(Value::as_array)
+            .is_some_and(|r| !r.is_empty())
+        {
+            return false;
+        }
+        if let Some(filters) = criteria.get("filters").and_then(Value::as_array) {
+            for f in filters {
+                let Some(fobj) = f.as_object() else {
+                    continue;
+                };
+                if truthy(fobj.get("evaluateOverTime")) {
+                    return false;
+                }
+                if matches!(
+                    fobj.get("checkOn").and_then(Value::as_str),
+                    Some("Expires In Hours" | "Expires In Days" | "Domain Expires In Days")
+                ) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Computes how many active probes must agree (matching Node's `getProbeAgreementRequiredCount`):
+/// - `None` or `<= 0`: all active probes must agree.
+/// - `Some(k)`: `min(k, active_probe_count)`.
+pub fn required_probe_agreement_count(
+    minimum_probe_agreement: Option<i32>,
+    active_probe_count: usize,
+) -> usize {
+    if active_probe_count == 0 {
+        return 0;
+    }
+    match minimum_probe_agreement {
+        Some(min) if min > 0 => usize::try_from(min)
+            .unwrap_or(active_probe_count)
+            .min(active_probe_count),
+        _ => active_probe_count,
+    }
+}
+
+/// Pluggable cache for compact per-probe verdicts (Valkey in production, best-effort fail-open).
+#[async_trait]
+pub trait ProbeVerdictStore: Send + Sync + fmt::Debug {
+    /// Reads cached compact verdicts matching `expected_criteria_hash` for `probe_ids`.
+    async fn get_verdicts(
+        &self,
+        monitor_id: &str,
+        step_id: &str,
+        probe_ids: &[String],
+        expected_criteria_hash: &str,
+    ) -> HashMap<String, CompactProbeVerdict>;
+
+    /// Stores one or more compact verdicts.
+    async fn set_verdicts(&self, verdicts: &[CompactProbeVerdict]);
+}
+
+/// Valkey-backed [`ProbeVerdictStore`] matching Node's `MonitorProbeVerdictStore`.
+#[derive(Clone)]
+pub struct ValkeyProbeVerdictStore {
+    client: Client,
+}
+
+impl fmt::Debug for ValkeyProbeVerdictStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValkeyProbeVerdictStore")
+            .field("connected", &self.client.is_connected())
+            .finish()
+    }
+}
+
+impl ValkeyProbeVerdictStore {
+    /// Creates a Valkey probe verdict store backed by `client`.
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+}
+
+#[async_trait]
+impl ProbeVerdictStore for ValkeyProbeVerdictStore {
+    async fn get_verdicts(
+        &self,
+        monitor_id: &str,
+        step_id: &str,
+        probe_ids: &[String],
+        expected_criteria_hash: &str,
+    ) -> HashMap<String, CompactProbeVerdict> {
+        let mut out = HashMap::new();
+        if !self.client.is_connected() || probe_ids.is_empty() {
+            return out;
+        }
+        let keys: Vec<String> = probe_ids
+            .iter()
+            .map(|pid| probe_verdict_cache_key(monitor_id, step_id, pid))
+            .collect();
+        let values: Vec<Option<String>> = match self.client.mget(keys).await {
+            Ok(v) => v,
+            Err(err) => {
+                tracing::debug!(error = %err, "ValkeyProbeVerdictStore mget failed");
+                return out;
+            }
+        };
+        for (pid, raw_opt) in probe_ids.iter().zip(values) {
+            let Some(raw) = raw_opt else {
+                continue;
+            };
+            if let Ok(parsed) = serde_json::from_str::<CompactProbeVerdict>(&raw) {
+                if parsed.criteria_hash == expected_criteria_hash && parsed.step_id == step_id {
+                    out.insert(pid.to_ascii_lowercase(), parsed);
+                }
+            }
+        }
+        out
+    }
+
+    async fn set_verdicts(&self, verdicts: &[CompactProbeVerdict]) {
+        if !self.client.is_connected() || verdicts.is_empty() {
+            return;
+        }
+        for verdict in verdicts {
+            let key =
+                probe_verdict_cache_key(&verdict.monitor_id, &verdict.step_id, &verdict.probe_id);
+            if let Ok(payload) = serde_json::to_string(verdict) {
+                if let Err(err) = self
+                    .client
+                    .set::<(), _, _>(
+                        &key,
+                        payload,
+                        Some(Expiration::EX(PROBE_VERDICT_TTL_SECONDS)),
+                        None,
+                        false,
+                    )
+                    .await
+                {
+                    tracing::debug!(key = %key, error = %err, "ValkeyProbeVerdictStore set failed");
+                }
+            }
+        }
+    }
+}
+
+/// One probe assignment row read from `"MonitorProbe"` joined with `"Probe"`.
+#[derive(Debug, Clone)]
+pub struct AssignedProbeRow {
+    pub probe_id: Uuid,
+    pub probe_name: String,
+    pub is_enabled: bool,
+    /// `Probe.connectionStatus` (`"connected"`, `"disconnected"`, or `None`).
+    pub connection_status: Option<String>,
+    /// `MonitorProbe.lastMonitoringLog` JSONB map (`{ [stepId]: ProbeMonitorResponse }`).
+    pub last_monitoring_log: Option<Value>,
+}
+
+impl AssignedProbeRow {
+    /// Whether this probe participates in multi-probe agreement: enabled and connected
+    /// (treating an unset `connectionStatus` as connected for newly seeded/legacy probes,
+    /// while explicitly excluding `"disconnected"` probes).
+    pub fn is_active(&self) -> bool {
+        self.is_enabled
+            && self
+                .connection_status
+                .as_deref()
+                .is_none_or(|status| status.eq_ignore_ascii_case("connected"))
+    }
+}
+
+/// Reads all `"MonitorProbe"` rows for `monitor_id` joined with `"Probe"`.
+pub async fn read_assigned_probes(
+    pool: &PgPool,
+    monitor_id: Uuid,
+) -> Result<Vec<AssignedProbeRow>, sqlx::Error> {
+    let rows = sqlx::query(
+        r#"SELECT mp."probeId" AS probe_id,
+                  COALESCE(mp."isEnabled", true) AS is_enabled,
+                  mp."lastMonitoringLog" AS last_monitoring_log,
+                  COALESCE(p."name", 'Unknown Probe') AS probe_name,
+                  p."connectionStatus" AS connection_status
+           FROM "MonitorProbe" mp
+           LEFT JOIN "Probe" p ON p."_id" = mp."probeId" AND p."deletedAt" IS NULL
+           WHERE mp."monitorId" = $1
+             AND mp."deletedAt" IS NULL
+             AND mp."probeId" IS NOT NULL
+           ORDER BY mp."createdAt" ASC, mp."_id" ASC"#,
+    )
+    .bind(monitor_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(AssignedProbeRow {
+            probe_id: row.try_get("probe_id")?,
+            probe_name: row.try_get("probe_name")?,
+            is_enabled: row.try_get("is_enabled")?,
+            connection_status: row.try_get("connection_status")?,
+            last_monitoring_log: row.try_get("last_monitoring_log")?,
+        });
+    }
+    Ok(out)
+}
+
+/// Winning verdict among counted probes for either primary criteria or status criteria.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerdictAgreement {
+    pub has_agreement: bool,
+    pub agreement_count: usize,
+    pub agreed_criteria_id: Option<String>,
+    pub agreed_root_cause: Option<String>,
+    pub agreed_probe_names: Vec<String>,
+}
+
+/// Full multi-probe agreement decision matching Node's `ProbeAgreementResult`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeAgreementResult {
+    pub has_agreement: bool,
+    pub agreement_count: usize,
+    pub required_count: usize,
+    pub total_active_probes: usize,
+    pub agreed_criteria_id: Option<String>,
+    pub agreed_root_cause: Option<String>,
+    pub agreed_probe_names: Vec<String>,
+    /// Independent status agreement when the first-met criteria does not set status.
+    pub status_agreement: VerdictAgreement,
+}
+
+#[derive(Debug, Clone)]
+struct VoteBucket {
+    criteria_id: Option<String>,
+    count: usize,
+    root_cause: Option<String>,
+    probe_names: Vec<String>,
+}
+
+fn record_vote(
+    order: &mut Vec<String>,
+    buckets: &mut HashMap<String, VoteBucket>,
+    criteria_id: Option<&str>,
+    root_cause: Option<&str>,
+    probe_name: &str,
+) {
+    let key = criteria_id.unwrap_or("none").to_string();
+    if let Some(existing) = buckets.get_mut(&key) {
+        existing.count += 1;
+        existing.probe_names.push(probe_name.to_string());
+    } else {
+        order.push(key.clone());
+        buckets.insert(
+            key,
+            VoteBucket {
+                criteria_id: criteria_id.map(ToString::to_string),
+                count: 1,
+                root_cause: root_cause.map(ToString::to_string),
+                probe_names: vec![probe_name.to_string()],
+            },
+        );
+    }
+}
+
+fn pick_winner(
+    order: &[String],
+    buckets: &HashMap<String, VoteBucket>,
+    required_count: usize,
+) -> VerdictAgreement {
+    let mut best: Option<&VoteBucket> = None;
+    for key in order {
+        if let Some(bucket) = buckets.get(key) {
+            if best.is_none_or(|b| bucket.count > b.count) {
+                best = Some(bucket);
+            }
+        }
+    }
+    match best {
+        Some(winner) if winner.count >= required_count => VerdictAgreement {
+            has_agreement: true,
+            agreement_count: winner.count,
+            agreed_criteria_id: winner.criteria_id.clone(),
+            agreed_root_cause: winner.root_cause.clone(),
+            agreed_probe_names: winner.probe_names.clone(),
+        },
+        Some(winner) => VerdictAgreement {
+            has_agreement: false,
+            agreement_count: winner.count,
+            agreed_criteria_id: None,
+            agreed_root_cause: None,
+            agreed_probe_names: Vec::new(),
+        },
+        None => VerdictAgreement {
+            has_agreement: required_count == 0,
+            agreement_count: 0,
+            agreed_criteria_id: None,
+            agreed_root_cause: None,
+            agreed_probe_names: Vec::new(),
+        },
+    }
+}
+
+/// Evaluates multi-probe agreement across `assigned_probes` for `step`, reusing cached
+/// compact verdicts in `verdict_store` (Valkey) whenever safe and falling back to
+/// judging peer probes' `lastMonitoringLog[step_id]` rows from PostgreSQL.
+#[allow(clippy::too_many_arguments)]
+pub async fn check_probe_agreement(
+    monitor_id: Uuid,
+    monitor_type: &str,
+    minimum_probe_agreement: Option<i32>,
+    step: &Map<String, Value>,
+    reporting_probe_id: Uuid,
+    current_verdict: &StepVerdict,
+    assigned_probes: &[AssignedProbeRow],
+    verdict_store: Option<&dyn ProbeVerdictStore>,
+    now: DateTime<Utc>,
+) -> ProbeAgreementResult {
+    let step_id = stored_id(step.get("id")).unwrap_or_else(|| "default".to_string());
+    let active_probes: Vec<&AssignedProbeRow> =
+        assigned_probes.iter().filter(|p| p.is_active()).collect();
+
+    let current_criteria_id = current_verdict
+        .first_met
+        .as_ref()
+        .filter(|m| !m.criteria_id.is_empty())
+        .map(|m| m.criteria_id.clone());
+    let current_root_cause = current_verdict
+        .first_met
+        .as_ref()
+        .map(|m| m.root_cause.clone());
+    let current_status_id = current_verdict
+        .status_met
+        .as_ref()
+        .filter(|m| !m.criteria_id.is_empty())
+        .map(|m| m.criteria_id.clone());
+    let current_status_root_cause = current_verdict
+        .status_met
+        .as_ref()
+        .map(|m| m.root_cause.clone());
+
+    if active_probes.is_empty() {
+        return ProbeAgreementResult {
+            has_agreement: true,
+            agreement_count: 0,
+            required_count: 0,
+            total_active_probes: 0,
+            agreed_criteria_id: current_criteria_id,
+            agreed_root_cause: current_root_cause,
+            agreed_probe_names: Vec::new(),
+            status_agreement: VerdictAgreement {
+                has_agreement: true,
+                agreement_count: 0,
+                agreed_criteria_id: current_status_id,
+                agreed_root_cause: current_status_root_cause,
+                agreed_probe_names: Vec::new(),
+            },
+        };
+    }
+
+    let required_count =
+        required_probe_agreement_count(minimum_probe_agreement, active_probes.len());
+    let monitor_id_str = monitor_id.to_string();
+    let can_reuse = verdict_store.is_some() && can_reuse_compact_verdict(step);
+    let criteria_hash = can_reuse.then(|| criteria_hash_of_step(step));
+
+    let cached_peers: HashMap<String, CompactProbeVerdict> =
+        if let (Some(store), Some(hash)) = (verdict_store, criteria_hash.as_deref()) {
+            let peer_ids: Vec<String> = active_probes
+                .iter()
+                .filter(|p| p.probe_id != reporting_probe_id)
+                .map(|p| p.probe_id.to_string())
+                .collect();
+            store
+                .get_verdicts(&monitor_id_str, &step_id, &peer_ids, hash)
+                .await
+        } else {
+            HashMap::new()
+        };
+
+    let mut criteria_order = Vec::new();
+    let mut criteria_buckets = HashMap::new();
+    let mut status_order = Vec::new();
+    let mut status_buckets = HashMap::new();
+    let mut verdicts_to_cache = Vec::new();
+
+    for probe in &active_probes {
+        let probe_id_lower = probe.probe_id.to_string().to_ascii_lowercase();
+        let is_current = probe.probe_id == reporting_probe_id;
+
+        let (cid, rc, scid, src) = if is_current {
+            if let Some(ref hash) = criteria_hash {
+                verdicts_to_cache.push(CompactProbeVerdict {
+                    probe_id: probe_id_lower,
+                    monitor_id: monitor_id_str.to_ascii_lowercase(),
+                    step_id: step_id.clone(),
+                    criteria_hash: hash.clone(),
+                    has_result: true,
+                    criteria_met_id: current_criteria_id.clone(),
+                    status_criteria_id: current_status_id.clone(),
+                    root_cause: current_root_cause.clone(),
+                    status_root_cause: current_status_root_cause.clone(),
+                    checked_at: now.timestamp_millis(),
+                });
+            }
+            (
+                current_criteria_id.clone(),
+                current_root_cause.clone(),
+                current_status_id.clone(),
+                current_status_root_cause.clone(),
+            )
+        } else {
+            let peer_log = probe
+                .last_monitoring_log
+                .as_ref()
+                .and_then(|log| log.get(&step_id).or_else(|| log.get("default")));
+
+            // Use cached verdict if present and not strictly older than the DB log's monitoredAt.
+            let mut cached = cached_peers.get(&probe_id_lower);
+            if let (Some(cv), Some(log_val)) = (cached, peer_log) {
+                if let Some(monitored_ms) = log_val
+                    .get("monitoredAt")
+                    .and_then(Value::as_str)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.timestamp_millis())
+                {
+                    if monitored_ms > cv.checked_at {
+                        cached = None;
+                    }
+                }
+            }
+
+            if let Some(cv) = cached {
+                if !cv.has_result {
+                    continue;
+                }
+                (
+                    cv.criteria_met_id.clone(),
+                    cv.root_cause.clone(),
+                    cv.status_criteria_id.clone(),
+                    cv.status_root_cause.clone(),
+                )
+            } else if let Some(peer_response) = peer_log {
+                let judged = JudgedMonitor { monitor_type, now };
+                let Ok(peer_verdict) = judge_step(judged, step, peer_response) else {
+                    continue;
+                };
+                let p_cid = peer_verdict
+                    .first_met
+                    .as_ref()
+                    .filter(|m| !m.criteria_id.is_empty())
+                    .map(|m| m.criteria_id.clone());
+                let p_rc = peer_verdict
+                    .first_met
+                    .as_ref()
+                    .map(|m| m.root_cause.clone());
+                let p_scid = peer_verdict
+                    .status_met
+                    .as_ref()
+                    .filter(|m| !m.criteria_id.is_empty())
+                    .map(|m| m.criteria_id.clone());
+                let p_src = peer_verdict
+                    .status_met
+                    .as_ref()
+                    .map(|m| m.root_cause.clone());
+
+                if let Some(ref hash) = criteria_hash {
+                    verdicts_to_cache.push(CompactProbeVerdict {
+                        probe_id: probe_id_lower,
+                        monitor_id: monitor_id_str.to_ascii_lowercase(),
+                        step_id: step_id.clone(),
+                        criteria_hash: hash.clone(),
+                        has_result: true,
+                        criteria_met_id: p_cid.clone(),
+                        status_criteria_id: p_scid.clone(),
+                        root_cause: p_rc.clone(),
+                        status_root_cause: p_src.clone(),
+                        checked_at: now.timestamp_millis(),
+                    });
+                }
+                (p_cid, p_rc, p_scid, p_src)
+            } else {
+                // Peer probe has not reported a check for this step yet.
+                continue;
+            }
+        };
+
+        record_vote(
+            &mut criteria_order,
+            &mut criteria_buckets,
+            cid.as_deref(),
+            rc.as_deref(),
+            &probe.probe_name,
+        );
+        record_vote(
+            &mut status_order,
+            &mut status_buckets,
+            scid.as_deref(),
+            src.as_deref(),
+            &probe.probe_name,
+        );
+    }
+
+    if let Some(store) = verdict_store {
+        if !verdicts_to_cache.is_empty() {
+            store.set_verdicts(&verdicts_to_cache).await;
+        }
+    }
+
+    let winning = pick_winner(&criteria_order, &criteria_buckets, required_count);
+    let winning_status = pick_winner(&status_order, &status_buckets, required_count);
+
+    ProbeAgreementResult {
+        has_agreement: winning.has_agreement,
+        agreement_count: winning.agreement_count,
+        required_count,
+        total_active_probes: active_probes.len(),
+        agreed_criteria_id: winning.agreed_criteria_id,
+        agreed_root_cause: winning.agreed_root_cause,
+        agreed_probe_names: winning.agreed_probe_names,
+        status_agreement: winning_status,
+    }
+}

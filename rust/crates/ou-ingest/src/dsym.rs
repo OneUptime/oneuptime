@@ -12,14 +12,18 @@
 //! multipart file parts. This port does not read those yet, and says so.
 
 use crate::auth::TelemetryKeyPolicy;
+use crate::wire::UNEXPLAINED_SERVER_ERROR_MESSAGE;
+use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use thiserror::Error;
 use uuid::Uuid;
 
 /// The first line of every symbol table.
@@ -195,6 +199,269 @@ impl DsymStore {
     }
 }
 
+/// Error returned by a [`DsymStoreBackend`] implementation.
+#[derive(Debug, Error)]
+pub enum DsymStoreError {
+    /// Underlying database failure.
+    #[error("dSYM database error: {0}")]
+    Database(String),
+}
+
+impl From<sqlx::Error> for DsymStoreError {
+    fn from(err: sqlx::Error) -> Self {
+        Self::Database(err.to_string())
+    }
+}
+
+/// Async persistence backend for Apple dSYM symbol tables (`TelemetryDsym`).
+#[async_trait]
+pub trait DsymStoreBackend: Send + Sync + std::fmt::Debug {
+    /// Replaces any existing dSYM rows for `(project_id, file.debug_id)` with `file`.
+    async fn replace_symbol_file(
+        &self,
+        project_id: &str,
+        file: &StoredAppleSymbolFile,
+        app_name: Option<&str>,
+    ) -> Result<TelemetryDsym, DsymStoreError>;
+
+    /// Looks up the latest dSYM row for `(project_id, debug_id)`.
+    async fn find(
+        &self,
+        project_id: &str,
+        debug_id: &str,
+    ) -> Result<Option<TelemetryDsym>, DsymStoreError>;
+
+    /// Loads decoded [`AppleSymbolTable`]s for a batch of binary UUIDs.
+    async fn find_symbol_tables(
+        &self,
+        project_id: &str,
+        debug_ids: &[&str],
+    ) -> Result<HashMap<String, AppleSymbolTable>, DsymStoreError>;
+}
+
+#[async_trait]
+impl DsymStoreBackend for DsymStore {
+    async fn replace_symbol_file(
+        &self,
+        project_id: &str,
+        file: &StoredAppleSymbolFile,
+        app_name: Option<&str>,
+    ) -> Result<TelemetryDsym, DsymStoreError> {
+        Ok(DsymStore::replace_symbol_file(
+            self, project_id, file, app_name,
+        ))
+    }
+
+    async fn find(
+        &self,
+        project_id: &str,
+        debug_id: &str,
+    ) -> Result<Option<TelemetryDsym>, DsymStoreError> {
+        Ok(DsymStore::find(self, project_id, debug_id))
+    }
+
+    async fn find_symbol_tables(
+        &self,
+        project_id: &str,
+        debug_ids: &[&str],
+    ) -> Result<HashMap<String, AppleSymbolTable>, DsymStoreError> {
+        Ok(DsymStore::find_symbol_tables(self, project_id, debug_ids))
+    }
+}
+
+/// Production PostgreSQL implementation of [`DsymStoreBackend`] reading and
+/// writing `"TelemetryDsym"` (matching Node's `TelemetryDsymService`).
+#[derive(Debug, Clone)]
+pub struct PgDsymStore {
+    pool: PgPool,
+}
+
+impl PgDsymStore {
+    /// Creates a new PostgreSQL dSYM store backed by `pool`.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Returns a reference to the PostgreSQL pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+#[async_trait]
+impl DsymStoreBackend for PgDsymStore {
+    async fn replace_symbol_file(
+        &self,
+        project_id: &str,
+        file: &StoredAppleSymbolFile,
+        app_name: Option<&str>,
+    ) -> Result<TelemetryDsym, DsymStoreError> {
+        let debug_id =
+            normalize_apple_debug_id(&file.debug_id).unwrap_or_else(|| file.debug_id.clone());
+        let binary_name = js_slice(js_trim(&file.binary_name), SHORT_TEXT);
+        let architecture = js_slice(js_trim(&file.architecture), SHORT_TEXT);
+        let app_name_trimmed = app_name
+            .map(|name| js_slice(js_trim(name), SHORT_TEXT))
+            .filter(|name| !name.is_empty());
+        let size_in_bytes = file.symbols.len();
+        let symbol_count = count_stored_apple_symbols(&file.symbols);
+        let row_id = Uuid::new_v4();
+        let now = Utc::now();
+
+        let mut tx = self.pool.begin().await?;
+        // Hard-delete replaced rows so CI re-runs converge on one row (matching Node).
+        sqlx::query(
+            r#"DELETE FROM "TelemetryDsym"
+               WHERE "projectId" = $1::uuid AND "debugId" = $2"#,
+        )
+        .bind(project_id)
+        .bind(&debug_id)
+        .execute(&mut *tx)
+        .await?;
+
+        let size_i32 = i32::try_from(size_in_bytes).unwrap_or(i32::MAX);
+        let count_i32 = i32::try_from(symbol_count).unwrap_or(i32::MAX);
+
+        sqlx::query(
+            r#"INSERT INTO "TelemetryDsym"
+                 ("_id", "createdAt", "updatedAt", "version", "projectId", "debugId", "binaryName", "architecture", "appName", "symbols", "symbolCount", "sizeInBytes", "createdByActorType")
+               VALUES ($1, $2, $2, 1, $3::uuid, $4, $5, $6, $7, $8, $9, $10, 'System')"#,
+        )
+        .bind(row_id)
+        .bind(now)
+        .bind(project_id)
+        .bind(&debug_id)
+        .bind(&binary_name)
+        .bind(&architecture)
+        .bind(&app_name_trimmed)
+        .bind(&file.symbols)
+        .bind(count_i32)
+        .bind(size_i32)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        Ok(TelemetryDsym {
+            id: row_id.to_string(),
+            project_id: project_id.to_string(),
+            debug_id,
+            binary_name,
+            architecture,
+            app_name: app_name_trimmed,
+            symbols: file.symbols.clone(),
+            size_in_bytes,
+            symbol_count,
+            created_at: now,
+        })
+    }
+
+    async fn find(
+        &self,
+        project_id: &str,
+        debug_id: &str,
+    ) -> Result<Option<TelemetryDsym>, DsymStoreError> {
+        let Some(normalized) = normalize_apple_debug_id(debug_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id"::text AS id,
+                      "projectId"::text AS project_id,
+                      "debugId" AS debug_id,
+                      "binaryName" AS binary_name,
+                      "architecture" AS architecture,
+                      "appName" AS app_name,
+                      "symbols" AS symbols,
+                      "symbolCount" AS symbol_count,
+                      "sizeInBytes" AS size_in_bytes,
+                      "createdAt" AS created_at
+               FROM "TelemetryDsym"
+               WHERE "projectId" = $1::uuid
+                 AND "debugId" = $2
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(&normalized)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let symbols: String = row.try_get("symbols")?;
+        let size_in_bytes: Option<i32> = row.try_get("size_in_bytes")?;
+        let symbol_count: Option<i32> = row.try_get("symbol_count")?;
+        Ok(Some(TelemetryDsym {
+            id: row.try_get("id")?,
+            project_id: row.try_get("project_id")?,
+            debug_id: row.try_get("debug_id")?,
+            binary_name: row.try_get("binary_name")?,
+            architecture: row.try_get("architecture")?,
+            app_name: row.try_get("app_name")?,
+            size_in_bytes: size_in_bytes
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(symbols.len()),
+            symbol_count: symbol_count
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or_else(|| count_stored_apple_symbols(&symbols)),
+            symbols,
+            created_at: row.try_get("created_at")?,
+        }))
+    }
+
+    async fn find_symbol_tables(
+        &self,
+        project_id: &str,
+        debug_ids: &[&str],
+    ) -> Result<HashMap<String, AppleSymbolTable>, DsymStoreError> {
+        let mut normalized: Vec<String> = Vec::new();
+        for id in debug_ids {
+            if let Some(norm) = normalize_apple_debug_id(id) {
+                if !normalized.contains(&norm) {
+                    normalized.push(norm);
+                }
+            }
+        }
+        if normalized.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let limit = i64::try_from(normalized.len().saturating_mul(2)).unwrap_or(i64::MAX);
+        let rows = sqlx::query(
+            r#"SELECT "debugId" AS debug_id, "symbols" AS symbols
+               FROM "TelemetryDsym"
+               WHERE "projectId" = $1::uuid
+                 AND "debugId" = ANY($2)
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT $3"#,
+        )
+        .bind(project_id)
+        .bind(&normalized)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tables = HashMap::new();
+        for row in rows {
+            let raw_id: String = row.try_get("debug_id")?;
+            let Some(debug_id) = normalize_apple_debug_id(&raw_id) else {
+                continue;
+            };
+            if tables.contains_key(&debug_id) {
+                continue;
+            }
+            let symbols: String = row.try_get("symbols")?;
+            if let Some(table) = decode_apple_symbols(&symbols) {
+                tables.insert(debug_id, table);
+            }
+        }
+        Ok(tables)
+    }
+}
+
 /// What a dSYM upload asked for, once its body is read.
 #[derive(Debug)]
 pub enum DsymUpload {
@@ -273,6 +540,65 @@ pub fn upload_dsyms(
             })
         })
         .collect();
+    Ok(json!({ "appName": app_name, "dsyms": dsyms }))
+}
+
+/// Async variant of [`upload_dsyms`] persisting uploaded symbol files to any
+/// [`DsymStoreBackend`] (such as [`PgDsymStore`]).
+pub async fn upload_dsyms_async(
+    store: &dyn DsymStoreBackend,
+    key: &TelemetryKeyPolicy,
+    upload: &DsymUpload,
+) -> Result<Value, DsymRefusal> {
+    if key.pinned_service_name.is_some() {
+        return Err(DsymRefusal {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: PINNED_KEY_DSYM_REFUSAL.to_string(),
+        });
+    }
+    let body = match upload {
+        DsymUpload::Json(body) => body,
+        DsymUpload::Parts => {
+            return Err(DsymRefusal {
+                status: StatusCode::NOT_IMPLEMENTED,
+                message: DSYM_PARTS_NOT_READ_MESSAGE.to_string(),
+            })
+        }
+    };
+    let app_name = js_slice(
+        js_trim(body.get("appName").and_then(Value::as_str).unwrap_or("")),
+        SHORT_TEXT,
+    );
+    let files = read_symbol_files_from_json(body).map_err(DsymRefusal::bad_data)?;
+    let mut dsyms = Vec::with_capacity(files.len());
+    for file in &files {
+        let row = store
+            .replace_symbol_file(
+                &key.project_id,
+                file,
+                Some(app_name.as_str()).filter(|name| !name.is_empty()),
+            )
+            .await
+            .map_err(|err| {
+                tracing::warn!(
+                    project_id = %key.project_id,
+                    debug_id = %file.debug_id,
+                    error = %err,
+                    "failed to store dSYM symbol file"
+                );
+                DsymRefusal {
+                    status: StatusCode::INTERNAL_SERVER_ERROR,
+                    message: UNEXPLAINED_SERVER_ERROR_MESSAGE.to_string(),
+                }
+            })?;
+        dsyms.push(json!({
+            "_id": row.id,
+            "debugId": file.debug_id,
+            "architecture": file.architecture,
+            "binaryName": file.binary_name,
+            "symbolCount": row.symbol_count,
+        }));
+    }
     Ok(json!({ "appName": app_name, "dsyms": dsyms }))
 }
 

@@ -1,0 +1,1867 @@
+//! End-to-end integration tests for Wave 2D `ou-monitor` completion against live
+//! PostgreSQL, ClickHouse, and Valkey (DB 4):
+//!
+//! 1. Multi-probe agreement (ALL, QUORUM, ANY, disconnected probe exclusion, and
+//!    Valkey compact verdict caching).
+//! 2. ClickHouse `MonitorLogV4` writes (`monitorSummary` & `evaluationDetails`),
+//!    `keepResponseContent = false` redaction, `MonitorStatusTimeline.statusChangeLog`,
+//!    and `MonitorProbe.lastMonitoringLog` persistence.
+//! 3. All remaining probed types (`Synthetic Monitor`, `Custom JavaScript Code`,
+//!    `DNS`, `DNSSEC`, `NTP`, `Domain`, `SQL Query`, `Database`, `External Status Page`)
+//!    and operational types (`Server`, `Incoming Email`, `Network Device`, `Probe Status`).
+//! 4. `TelemetryMonitorEvaluator` live ClickHouse queries (`Logs`, `Traces`, `Exceptions`,
+//!    `Profiles`, `Security Events`, `AI / LLM`, `Metrics`, `Kubernetes`, `Host`) +
+//!    `TelemetryMonitorEvaluation` worker job execution on `QueueName::TelemetryMonitorEvaluation`.
+//! 5. Background evaluation lock lease renewal (`EvaluationLockGuard` + `ValkeyLockRenewer`)
+//!    and lost-lock detection on live Valkey.
+//! 6. `IncomingRequestIncidentGrouping` full lifecycle: per-key incident creation,
+//!    deduplication, partial recovery, and final recovery back to default status.
+
+use async_trait::async_trait;
+use chrono::{Duration as ChronoDuration, Utc};
+use fred::prelude::KeysInterface;
+use ou_base_api::InMemoryAuthResolver;
+use ou_cache::{DistributedLock, LocalCacheBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
+use ou_db_ch::testing::fresh_clickhouse;
+use ou_db_pg::testing::fresh_pool;
+use ou_db_pg::{
+    CreateBy, DbError, HookContext, ModelHooks, OnCreate, PgHookRegistry, PgRow, PgService,
+    PgServiceConfig, SqlxPgExecutor,
+};
+use ou_domain_core::{
+    CoreDomainConfig, CoreDomainState, InMemoryCoreStore, MonitorRecord, MonitorStore,
+};
+use ou_jobs::PgJobQueue;
+use ou_monitor::criteria_types::monitor_type;
+use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator, EVALUATION_LOCK_TTL};
+use ou_monitor::grouping::compute_series_fingerprint;
+use ou_monitor::incoming_request::INCOMING_REQUEST;
+use ou_monitor::lock_renewal::{
+    EvaluationLockGuard, ValkeyLockRenewer, MONITOR_EVALUATION_LOCK_LOST_MESSAGE,
+};
+use ou_monitor::monitor_log::{ClickHouseMonitorLogWriter, MONITOR_LOG_TABLE};
+use ou_monitor::probe_agreement::probe_verdict_cache_key;
+use ou_monitor::records::{MonitorRecords, RecordKind};
+use ou_monitor::telemetry_monitor::{
+    register_telemetry_monitor_evaluation, telemetry_evaluation_job, ProbeStatusMonitorEvaluator,
+    TelemetryMonitorEvaluator, TELEMETRY_EVALUATION_QUEUE, TELEMETRY_MONITOR_EVALUATION_JOB,
+};
+use ou_workers::execution::{
+    InMemoryCronLeaseStore, InMemoryProcessRegistry, InMemoryRunRecorder, NoopBootMigrationHooks,
+};
+use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
+use ou_workers::{JobProcessOutcome, PgQueueBackend, WorkerConfig, WorkerRuntime};
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::error::Error;
+use std::sync::Arc;
+use std::time::Duration;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
+
+/// Minimal `ModelHooks` stand-in setting initial created state on `Incident`/`Alert`
+/// and advancing current state when `IncidentStateTimeline`/`AlertStateTimeline` rows
+/// are written (matching Node's service hooks).
+#[derive(Debug)]
+struct RecordStateHooks {
+    pool: PgPool,
+}
+
+impl RecordStateHooks {
+    fn kind_of(table: &str) -> Option<(RecordKind, bool)> {
+        match table {
+            "Incident" => Some((RecordKind::Incident, false)),
+            "Alert" => Some((RecordKind::Alert, false)),
+            "IncidentStateTimeline" => Some((RecordKind::Incident, true)),
+            "AlertStateTimeline" => Some((RecordKind::Alert, true)),
+            _ => None,
+        }
+    }
+
+    fn id_in(row: &PgRow, key: &str) -> Option<Uuid> {
+        row.get(key)
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+    }
+}
+
+#[async_trait]
+impl ModelHooks for RecordStateHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let Some((kind, is_timeline)) = Self::kind_of(ctx.table.table_name) else {
+            return Ok(OnCreate::new(create_by));
+        };
+        if !is_timeline {
+            let state_table = match kind {
+                RecordKind::Incident => "IncidentState",
+                RecordKind::Alert => "AlertState",
+            };
+            let created: Option<Uuid> = sqlx::query_scalar(&format!(
+                r#"SELECT "_id" FROM "{state_table}" WHERE "projectId" = $1 AND "isCreatedState" = true LIMIT 1"#
+            ))
+            .bind(Self::id_in(&create_by.data, "projectId"))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+            create_by
+                .data
+                .insert(kind.current_state_column().to_string(), json!(created));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let Some((kind, true)) = Self::kind_of(ctx.table.table_name) {
+            sqlx::query(&format!(
+                r#"UPDATE "{}" SET "{}" = $1 WHERE "_id" = $2"#,
+                kind.table(),
+                kind.current_state_column()
+            ))
+            .bind(Self::id_in(&created, kind.timeline_state_column()))
+            .bind(Self::id_in(&created, kind.timeline_record_column()))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+        }
+        Ok(created)
+    }
+}
+
+struct SeededProject {
+    project_id: Uuid,
+    online_status_id: Uuid,
+    offline_status_id: Uuid,
+    incident_severity_id: Uuid,
+    incident_created_state_id: Uuid,
+    incident_resolved_state_id: Uuid,
+}
+
+async fn seed_project_fixture(pool: &PgPool) -> Result<SeededProject, sqlx::Error> {
+    let project_id = Uuid::new_v4();
+    let online_status_id = Uuid::new_v4();
+    let offline_status_id = Uuid::new_v4();
+    let incident_severity_id = Uuid::new_v4();
+    let incident_created_state_id = Uuid::new_v4();
+    let incident_resolved_state_id = Uuid::new_v4();
+    let alert_severity_id = Uuid::new_v4();
+    let alert_created_state_id = Uuid::new_v4();
+    let alert_resolved_state_id = Uuid::new_v4();
+
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Wave2D Project', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("wave2d-{project_id}"))
+    .execute(pool)
+    .await?;
+
+    for (id, name, operational, offline, priority) in [
+        (online_status_id, "Operational", true, false, 1i16),
+        (offline_status_id, "Offline", false, true, 2i16),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "version", "projectId", "name", "slug", "color", "priority", "isOperationalState", "isOfflineState")
+               VALUES ($1, 1, $2, $3, $4, '#00ff00', $5, $6, $7)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("{name}-{id}"))
+        .bind(priority)
+        .bind(operational)
+        .bind(offline)
+        .execute(pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived")
+           VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1, false)"#,
+    )
+    .bind(incident_severity_id)
+    .bind(project_id)
+    .bind(format!("crit-{incident_severity_id}"))
+    .execute(pool)
+    .await?;
+
+    for (id, name, order, is_created, is_resolved) in [
+        (
+            incident_created_state_id,
+            "Investigating",
+            1i16,
+            true,
+            false,
+        ),
+        (incident_resolved_state_id, "Resolved", 2i16, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentState" ("_id", "version", "projectId", "name", "slug", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES ($1, 1, $2, $3, $4, '#ff0000', $5, $6, false, $7)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(format!("{name}-{id}"))
+        .bind(order)
+        .bind(is_created)
+        .bind(is_resolved)
+        .execute(pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order", "isArchived")
+           VALUES ($1, 1, $2, 'Critical', $3, '#ff0000', 1, false)"#,
+    )
+    .bind(alert_severity_id)
+    .bind(project_id)
+    .bind(format!("acrit-{alert_severity_id}"))
+    .execute(pool)
+    .await?;
+
+    for (id, name, order, is_created, is_resolved) in [
+        (alert_created_state_id, "Triggered", 1i16, true, false),
+        (alert_resolved_state_id, "Resolved", 2i16, false, true),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+               VALUES ($1, 1, $2, $3, '#ff0000', $4, $5, false, $6)"#,
+        )
+        .bind(id)
+        .bind(project_id)
+        .bind(name)
+        .bind(order)
+        .bind(is_created)
+        .bind(is_resolved)
+        .execute(pool)
+        .await?;
+    }
+
+    Ok(SeededProject {
+        project_id,
+        online_status_id,
+        offline_status_id,
+        incident_severity_id,
+        incident_created_state_id,
+        incident_resolved_state_id,
+    })
+}
+
+fn build_evaluator_and_store(
+    pool: &PgPool,
+    lock: Arc<dyn DistributedLock>,
+) -> Result<(PgMonitorEvaluator, Arc<InMemoryCoreStore>), Box<dyn Error + Send + Sync>> {
+    let store = Arc::new(InMemoryCoreStore::new());
+    let resolver = Arc::new(InMemoryAuthResolver::new(concat!(
+        "wave2d",
+        "-monitor-test"
+    )));
+    let domain_state = Arc::new(CoreDomainState::with_in_memory_providers(
+        CoreDomainConfig::default(),
+        resolver,
+        store.clone(),
+    ));
+    let mut hooks = PgHookRegistry::new();
+    let hook_impl = Arc::new(RecordStateHooks { pool: pool.clone() });
+    for table in [
+        "Incident",
+        "Alert",
+        "IncidentStateTimeline",
+        "AlertStateTimeline",
+    ] {
+        hooks.register(table, hook_impl.clone())?;
+    }
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    ));
+    let records = MonitorRecords::new(pool.clone(), service, &EnvSource::new());
+    let evaluator = PgMonitorEvaluator::new(
+        pool.clone(),
+        Arc::new(CoreStatusWriter::new(domain_state)),
+        records,
+        lock,
+    );
+    Ok((evaluator, store))
+}
+
+async fn seed_monitor(
+    pool: &PgPool,
+    store: &Arc<InMemoryCoreStore>,
+    seeded: &SeededProject,
+    mtype: &str,
+    steps: Value,
+    minimum_probe_agreement: Option<i32>,
+    keep_response_content: bool,
+) -> Result<Uuid, Box<dyn Error + Send + Sync>> {
+    let monitor_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType",
+               "currentMonitorStatusId", "monitorSteps", "minimumProbeAgreement",
+               "keepResponseContent", "monitoringInterval")
+           VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, '* * * * *')"#,
+    )
+    .bind(monitor_id)
+    .bind(seeded.project_id)
+    .bind(format!("Mon {mtype}"))
+    .bind(format!("mon-{monitor_id}"))
+    .bind(mtype)
+    .bind(seeded.online_status_id)
+    .bind(steps)
+    .bind(minimum_probe_agreement)
+    .bind(keep_response_content)
+    .execute(pool)
+    .await?;
+
+    store
+        .upsert_monitor(MonitorRecord {
+            id: monitor_id.to_string(),
+            project_id: seeded.project_id.to_string(),
+            name: format!("Mon {mtype}"),
+            monitor_type: mtype.to_string(),
+            current_monitor_status_id: seeded.online_status_id.to_string(),
+            is_active: true,
+            is_monitoring_off: false,
+            ..MonitorRecord::default()
+        })
+        .await?;
+
+    Ok(monitor_id)
+}
+
+async fn seed_probe_row(
+    pool: &PgPool,
+    project_id: Uuid,
+    name: &str,
+    connection_status: &str,
+    behind: bool,
+) -> Result<Uuid, sqlx::Error> {
+    let probe_id = Uuid::new_v4();
+    let late_since = behind.then(Utc::now);
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "version", "key", "name", "slug", "probeVersion",
+               "projectId", "connectionStatus", "checksLateSince")
+           VALUES ($1, 1, $2, $3, $4, '1.0.0', $5, $6, $7)"#,
+    )
+    .bind(probe_id)
+    .bind(format!("key-{probe_id}"))
+    .bind(name)
+    .bind(format!("probe-{probe_id}"))
+    .bind(project_id)
+    .bind(connection_status)
+    .bind(late_since)
+    .execute(pool)
+    .await?;
+    Ok(probe_id)
+}
+
+async fn attach_probe(
+    pool: &PgPool,
+    project_id: Uuid,
+    monitor_id: Uuid,
+    probe_id: Uuid,
+    is_enabled: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO "MonitorProbe" ("version", "projectId", "probeId", "monitorId", "isEnabled")
+           VALUES (1, $1, $2, $3, $4)"#,
+    )
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(monitor_id)
+    .bind(is_enabled)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn single_criteria_steps(
+    step_id: &str,
+    criteria_id: &str,
+    seeded: &SeededProject,
+    filters: Value,
+    extra_step_fields: Option<(&str, Value)>,
+) -> Value {
+    let criteria_val = json!({
+        "id": criteria_id,
+        "name": "Trigger Offline",
+        "description": "Triggered",
+        "filterCondition": "All",
+        "filters": filters,
+        "changeMonitorStatus": true,
+        "monitorStatusId": seeded.offline_status_id.to_string(),
+        "createIncidents": true,
+        "incidents": [{
+            "id": "tpl-inc-1",
+            "title": "Monitor down",
+            "description": "Auto-created",
+            "incidentSeverityId": seeded.incident_severity_id.to_string(),
+            "autoResolveIncident": true,
+        }],
+        "createAlerts": false,
+        "alerts": [],
+    });
+
+    let mut step_val = json!({
+        "id": step_id,
+        "monitorCriteria": {
+            "_type": "MonitorCriteria",
+            "value": {
+                "monitorCriteriaInstanceArray": [{
+                    "_type": "MonitorCriteriaInstance",
+                    "value": criteria_val,
+                }],
+            }
+        }
+    });
+    if let Some((k, v)) = extra_step_fields {
+        if let Some(obj) = step_val.as_object_mut() {
+            obj.insert(k.to_string(), v);
+        }
+    }
+
+    json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "defaultMonitorStatusId": seeded.online_status_id.to_string(),
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": step_val,
+            }],
+        }
+    })
+}
+
+async fn connect_valkey() -> Result<Option<ValkeyCacheBackend>, Box<dyn Error + Send + Sync>> {
+    let url = match std::env::var("OU_TEST_VALKEY_URL") {
+        Ok(u) if !u.trim().is_empty() => u,
+        _ => {
+            if std::env::var("OU_TEST_REQUIRE_SERVICES").as_deref() == Ok("1") {
+                return Err(
+                    "OU_TEST_VALKEY_URL is required when OU_TEST_REQUIRE_SERVICES=1".into(),
+                );
+            }
+            return Ok(None);
+        }
+    };
+    let backend = ValkeyCacheBackend::connect(&url).await?;
+    Ok(Some(backend))
+}
+
+// ============================================================================
+// 1. Multi-probe agreement (ALL, QUORUM, ANY, Disconnected, Valkey verdicts)
+// ============================================================================
+
+#[tokio::test]
+async fn multi_probe_agreement_all_quorum_any_disconnected_and_valkey_verdicts() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    let valkey_client = valkey.client().clone();
+    let lock: Arc<dyn DistributedLock> = Arc::new(valkey);
+    let seeded = seed_project_fixture(&pool).await?;
+    let (base_eval, store) = build_evaluator_and_store(&pool, lock)?;
+    let evaluator = base_eval.with_valkey(valkey_client.clone());
+    let now = Utc::now();
+
+    let step_id = "step-mp";
+    let crit_id = "crit-offline";
+    let steps = single_criteria_steps(
+        step_id,
+        crit_id,
+        &seeded,
+        json!([{ "checkOn": "Is Online", "filterType": "False" }]),
+        None,
+    );
+
+    let mut keys_to_cleanup: Vec<String> = Vec::new();
+
+    // --- Case A: ALL active probes must agree (minimumProbeAgreement = None, 2 probes) ---
+    let mon_all = seed_monitor(&pool, &store, &seeded, "API", steps.clone(), None, true).await?;
+    let p1 = seed_probe_row(&pool, seeded.project_id, "US-East", "connected", false).await?;
+    let p2 = seed_probe_row(&pool, seeded.project_id, "EU-West", "connected", false).await?;
+    attach_probe(&pool, seeded.project_id, mon_all, p1, true).await?;
+    attach_probe(&pool, seeded.project_id, mon_all, p2, true).await?;
+    keys_to_cleanup.push(probe_verdict_cache_key(
+        &mon_all.to_string(),
+        step_id,
+        &p1.to_string(),
+    ));
+    keys_to_cleanup.push(probe_verdict_cache_key(
+        &mon_all.to_string(),
+        step_id,
+        &p2.to_string(),
+    ));
+
+    // Probe 1 offline -> pending agreement (1/2).
+    let r1 = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_all, "probeId": p1, "monitorStepId": step_id, "isOnline": false }),
+            now,
+        )
+        .await?;
+    assert_eq!(r1.status_changed_to, None);
+    assert!(r1.incidents_opened.is_empty());
+
+    // Compact verdict was cached in Valkey for Probe 1.
+    let cached_p1: Option<String> = valkey_client
+        .get(&probe_verdict_cache_key(
+            &mon_all.to_string(),
+            step_id,
+            &p1.to_string(),
+        ))
+        .await?;
+    assert!(cached_p1.is_some(), "expected compact verdict in Valkey");
+
+    // Probe 2 online -> disagreement (1 offline vs 1 online < 2).
+    let r2 = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_all, "probeId": p2, "monitorStepId": step_id, "isOnline": true }),
+            now + ChronoDuration::seconds(5),
+        )
+        .await?;
+    assert_eq!(r2.status_changed_to, None);
+
+    // Probe 2 offline -> 2/2 agreement reached! Status transitions to OFFLINE & opens incident.
+    let r3 = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_all, "probeId": p2, "monitorStepId": step_id, "isOnline": false }),
+            now + ChronoDuration::seconds(10),
+        )
+        .await?;
+    assert_eq!(
+        r3.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+    assert_eq!(r3.incidents_opened.len(), 1);
+    let timeline = store.list_monitor_timeline(&mon_all.to_string()).await?;
+    assert_eq!(timeline.len(), 1);
+    assert!(
+        timeline[0].state_change_log.is_some(),
+        "expected statusChangeLog on timeline entry"
+    );
+
+    // --- Case B: QUORUM (minimumProbeAgreement = 2 of 3 active probes) ---
+    let mon_quorum =
+        seed_monitor(&pool, &store, &seeded, "API", steps.clone(), Some(2), true).await?;
+    let qp1 = seed_probe_row(&pool, seeded.project_id, "Q1", "connected", false).await?;
+    let qp2 = seed_probe_row(&pool, seeded.project_id, "Q2", "connected", false).await?;
+    let qp3 = seed_probe_row(&pool, seeded.project_id, "Q3", "connected", false).await?;
+    for qp in [qp1, qp2, qp3] {
+        attach_probe(&pool, seeded.project_id, mon_quorum, qp, true).await?;
+        keys_to_cleanup.push(probe_verdict_cache_key(
+            &mon_quorum.to_string(),
+            step_id,
+            &qp.to_string(),
+        ));
+    }
+
+    // Q1 offline (1/2) -> no change.
+    let q1_res = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_quorum, "probeId": qp1, "monitorStepId": step_id, "isOnline": false }),
+            now,
+        )
+        .await?;
+    assert_eq!(q1_res.status_changed_to, None);
+
+    // Q2 offline (2/2 quorum) -> transitions OFFLINE without waiting for Q3!
+    let q2_res = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_quorum, "probeId": qp2, "monitorStepId": step_id, "isOnline": false }),
+            now + ChronoDuration::seconds(5),
+        )
+        .await?;
+    assert_eq!(
+        q2_res.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+
+    // Q3 online -> still 2 offline vs 1 online -> stays OFFLINE.
+    let q3_res = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_quorum, "probeId": qp3, "monitorStepId": step_id, "isOnline": true }),
+            now + ChronoDuration::seconds(10),
+        )
+        .await?;
+    assert_eq!(q3_res.status_changed_to, None);
+
+    // Q2 recovers online -> now 2 online vs 1 offline -> quorum agrees Online -> reverts to default!
+    let q2_rec = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_quorum, "probeId": qp2, "monitorStepId": step_id, "isOnline": true }),
+            now + ChronoDuration::seconds(15),
+        )
+        .await?;
+    assert_eq!(
+        q2_rec.status_changed_to.as_deref(),
+        Some(seeded.online_status_id.to_string().as_str())
+    );
+    assert_eq!(q2_rec.incidents_resolved.len(), 1);
+
+    // --- Case C: ANY probe (minimumProbeAgreement = 1 of 2 active probes) ---
+    let mon_any = seed_monitor(&pool, &store, &seeded, "API", steps.clone(), Some(1), true).await?;
+    let ap1 = seed_probe_row(&pool, seeded.project_id, "A1", "connected", false).await?;
+    let ap2 = seed_probe_row(&pool, seeded.project_id, "A2", "connected", false).await?;
+    attach_probe(&pool, seeded.project_id, mon_any, ap1, true).await?;
+    attach_probe(&pool, seeded.project_id, mon_any, ap2, true).await?;
+    keys_to_cleanup.push(probe_verdict_cache_key(
+        &mon_any.to_string(),
+        step_id,
+        &ap1.to_string(),
+    ));
+    let any_res = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_any, "probeId": ap1, "monitorStepId": step_id, "isOnline": false }),
+            now,
+        )
+        .await?;
+    assert_eq!(
+        any_res.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+
+    // --- Case D: Disconnected peer probe excluded from active count ---
+    let mon_disc = seed_monitor(&pool, &store, &seeded, "API", steps, None, true).await?;
+    let dp1 = seed_probe_row(&pool, seeded.project_id, "Live", "connected", false).await?;
+    let dp2 = seed_probe_row(&pool, seeded.project_id, "Dead", "disconnected", false).await?;
+    attach_probe(&pool, seeded.project_id, mon_disc, dp1, true).await?;
+    attach_probe(&pool, seeded.project_id, mon_disc, dp2, true).await?;
+    let disc_res = evaluator
+        .evaluate_probe_response(
+            &json!({ "monitorId": mon_disc, "probeId": dp1, "monitorStepId": step_id, "isOnline": false }),
+            now,
+        )
+        .await?;
+    assert_eq!(
+        disc_res.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+
+    // Cleanup all Valkey keys created during this test.
+    if !keys_to_cleanup.is_empty() {
+        let _: i64 = valkey_client.del(keys_to_cleanup).await?;
+    }
+    Ok(())
+}
+
+// ============================================================================
+// 2. ClickHouse MonitorLogV4 writes, content redaction, & lastMonitoringLog
+// ============================================================================
+
+#[tokio::test]
+async fn clickhouse_monitor_log_writes_and_content_redaction() -> TestResult {
+    let Some((_pg_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch_client)) = fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (base_eval, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let evaluator = base_eval
+        .with_monitor_log_writer(Arc::new(ClickHouseMonitorLogWriter::new(ch_client.clone())));
+    let now = Utc::now();
+
+    let step_id = "step-log";
+    let steps = single_criteria_steps(
+        step_id,
+        "crit-down",
+        &seeded,
+        json!([{ "checkOn": "Is Online", "filterType": "False" }]),
+        None,
+    );
+
+    // A) keepResponseContent = true -> full body preserved in MonitorLogV4 & MonitorProbe.lastMonitoringLog.
+    let mon_keep = seed_monitor(&pool, &store, &seeded, "API", steps.clone(), None, true).await?;
+    let probe = seed_probe_row(&pool, seeded.project_id, "P-Log", "connected", false).await?;
+    attach_probe(&pool, seeded.project_id, mon_keep, probe, true).await?;
+
+    let eval = evaluator
+        .evaluate_probe_response(
+            &json!({
+                "monitorId": mon_keep,
+                "probeId": probe,
+                "monitorStepId": step_id,
+                "isOnline": false,
+                "responseBody": "{\"secret\":\"visible\"}",
+                "responseHeaders": { "x-token": "abc" },
+            }),
+            now,
+        )
+        .await?;
+    assert_eq!(eval.incidents_opened.len(), 1);
+
+    // Verify MonitorProbe.lastMonitoringLog in PG.
+    let last_log: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "lastMonitoringLog" FROM "MonitorProbe" WHERE "monitorId" = $1 AND "probeId" = $2"#,
+    )
+    .bind(mon_keep)
+    .bind(probe)
+    .fetch_one(&pool)
+    .await?;
+    let last_log = last_log.ok_or("missing lastMonitoringLog")?;
+    assert_eq!(last_log[step_id]["isOnline"], json!(false));
+    assert_eq!(
+        last_log[step_id]["responseBody"],
+        json!("{\"secret\":\"visible\"}")
+    );
+
+    // Verify ClickHouse MonitorLogV4 row.
+    let rows: Vec<Value> = ch_client
+        .query_json_rows(&format!(
+            "SELECT projectId, monitorId, logBody FROM {MONITOR_LOG_TABLE} WHERE monitorId = '{mon_keep}'"
+        ))
+        .await?;
+    assert_eq!(rows.len(), 1, "expected 1 MonitorLogV4 row");
+    let body_str = rows[0]["logBody"].as_str().ok_or("logBody string")?;
+    let body: Value = serde_json::from_str(body_str)?;
+    assert_eq!(
+        body["monitorSummary"]["monitorId"],
+        json!(mon_keep.to_string())
+    );
+    assert_eq!(body["monitorSummary"]["monitorType"], json!("API"));
+    assert_eq!(
+        body["evaluationDetails"]["criteriaMetId"],
+        json!("crit-down")
+    );
+    assert_eq!(
+        body["evaluationDetails"]["incidentsOpened"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(body["responseBody"], json!("{\"secret\":\"visible\"}"));
+
+    // B) keepResponseContent = false -> bodies, headers & screenshots stripped.
+    let mon_strip = seed_monitor(&pool, &store, &seeded, "API", steps, None, false).await?;
+    attach_probe(&pool, seeded.project_id, mon_strip, probe, true).await?;
+    evaluator
+        .evaluate_probe_response(
+            &json!({
+                "monitorId": mon_strip,
+                "probeId": probe,
+                "monitorStepId": step_id,
+                "isOnline": false,
+                "responseBody": "sensitive-body",
+                "responseHeaders": { "authorization": "Bearer topsecret" },
+                "syntheticMonitorResponse": [{ "screenshots": { "s1": "base64..." } }],
+            }),
+            now,
+        )
+        .await?;
+
+    let stripped_rows: Vec<Value> = ch_client
+        .query_json_rows(&format!(
+            "SELECT logBody FROM {MONITOR_LOG_TABLE} WHERE monitorId = '{mon_strip}'"
+        ))
+        .await?;
+    assert_eq!(stripped_rows.len(), 1);
+    let stripped_body: Value =
+        serde_json::from_str(stripped_rows[0]["logBody"].as_str().ok_or("logBody")?)?;
+    assert!(stripped_body.get("responseBody").is_none());
+    assert!(stripped_body.get("responseHeaders").is_none());
+    assert_eq!(stripped_body["isResponseContentOmitted"], json!(true));
+    assert!(stripped_body["syntheticMonitorResponse"][0]
+        .get("screenshots")
+        .is_none());
+
+    Ok(())
+}
+
+// ============================================================================
+// 3. Remaining probed types + Server + Incoming Email + Network Device + Probe Status
+// ============================================================================
+
+#[tokio::test]
+async fn remaining_probed_and_operational_monitor_types_end_to_end() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let probe = seed_probe_row(&pool, seeded.project_id, "MultiProbe", "connected", false).await?;
+    let now = Utc::now();
+
+    // All 9 remaining probed monitor types.
+    let probed_cases: Vec<(&str, Value, Value)> = vec![
+        (
+            monitor_type::SYNTHETIC_MONITOR,
+            json!([{ "checkOn": "Error", "filterType": "Contains", "value": "selector timeout" }]),
+            json!({
+                "syntheticMonitorResponse": [{
+                    "scriptError": "Waiting for selector timeout",
+                    "executionTimeInMS": 4200,
+                    "browserType": "Chromium",
+                }]
+            }),
+        ),
+        (
+            monitor_type::CUSTOM_JS_CODE,
+            json!([{
+                "checkOn": "Result Value",
+                "filterType": "Equal To",
+                "value": "degraded",
+                "customCodeMonitorOptions": { "resultValuePath": "health.state" }
+            }]),
+            json!({
+                "customCodeMonitorResponse": {
+                    "result": { "health": { "state": "degraded" } },
+                    "executionTimeInMS": 150
+                }
+            }),
+        ),
+        (
+            monitor_type::DNS,
+            json!([
+                { "checkOn": "DNS Record Value", "filterType": "Contains", "value": "198.51.100.7" },
+                { "checkOn": "DNSSEC Is Valid", "filterType": "False" }
+            ]),
+            json!({
+                "dnsResponse": {
+                    "isOnline": true,
+                    "responseTimeInMs": 42,
+                    "isDnssecValid": false,
+                    "records": [{ "value": "198.51.100.7" }]
+                }
+            }),
+        ),
+        (
+            monitor_type::DNSSEC,
+            json!([
+                { "checkOn": "DNSSEC Chain Is Valid", "filterType": "False" },
+                { "checkOn": "DNSSEC Signature Expires In Days", "filterType": "Less Than", "value": 7 }
+            ]),
+            json!({
+                "dnssecResponse": {
+                    "domainName": "example.com",
+                    "isChainValid": false,
+                    "daysUntilSignatureExpiry": 3
+                }
+            }),
+        ),
+        (
+            monitor_type::NTP,
+            json!([
+                { "checkOn": "NTP Clock Offset (in ms)", "filterType": "Greater Than", "value": 50 },
+                { "checkOn": "NTP Stratum", "filterType": "Equal To", "value": 16 }
+            ]),
+            json!({
+                "ntpResponse": {
+                    "isOnline": true,
+                    "isSynchronized": false,
+                    "stratum": 0,
+                    "clockOffsetInMs": -120.5
+                }
+            }),
+        ),
+        (
+            monitor_type::DOMAIN,
+            json!([
+                { "checkOn": "Domain Expires In Days", "filterType": "Less Than", "value": 30 },
+                { "checkOn": "Domain Registrar", "filterType": "Contains", "value": "Cloudflare" }
+            ]),
+            json!({
+                "domainResponse": {
+                    "daysUntilExpiry": 12,
+                    "registrar": "Cloudflare, Inc.",
+                    "nameServers": ["ns1.cloudflare.com"]
+                }
+            }),
+        ),
+        (
+            monitor_type::SQL_QUERY,
+            json!([
+                { "checkOn": "SQL Query Row Count", "filterType": "Equal To", "value": 1 },
+                { "checkOn": "SQL Query Scalar Value", "filterType": "Greater Than", "value": 500 }
+            ]),
+            json!({
+                "sqlResponse": {
+                    "isOnline": true,
+                    "rowCount": 1,
+                    "scalarValue": 742,
+                    "responseTimeInMs": 88
+                }
+            }),
+        ),
+        (
+            monitor_type::DATABASE,
+            json!([{
+                "checkOn": "Database Metric",
+                "filterType": "Greater Than",
+                "value": 90,
+                "databaseMonitorOptions": { "metricType": "activeConnections" }
+            }]),
+            json!({
+                "databaseResponse": {
+                    "isOnline": true,
+                    "metrics": { "activeConnections": 96 }
+                }
+            }),
+        ),
+        (
+            monitor_type::EXTERNAL_STATUS_PAGE,
+            json!([
+                { "checkOn": "External Status Page Overall Status", "filterType": "Equal To", "value": "major_outage" },
+                { "checkOn": "External Status Page Active Incidents", "filterType": "Greater Than", "value": 0 }
+            ]),
+            json!({
+                "externalStatusPageResponse": {
+                    "isOnline": true,
+                    "overallStatus": "major_outage",
+                    "activeIncidentCount": 2,
+                    "activeIncidentNames": ["US-East Degradation", "Auth Errors"]
+                }
+            }),
+        ),
+    ];
+
+    for (mtype, filters, mut resp) in probed_cases {
+        let steps = single_criteria_steps("step-1", "crit-1", &seeded, filters, None);
+        let mid = seed_monitor(&pool, &store, &seeded, mtype, steps, None, true).await?;
+        attach_probe(&pool, seeded.project_id, mid, probe, true).await?;
+        if let Some(obj) = resp.as_object_mut() {
+            obj.insert("monitorId".to_string(), json!(mid));
+            obj.insert("probeId".to_string(), json!(probe));
+            obj.insert("monitorStepId".to_string(), json!("step-1"));
+        }
+        let eval = evaluator.evaluate_probe_response(&resp, now).await?;
+        assert_eq!(
+            eval.status_changed_to.as_deref(),
+            Some(seeded.offline_status_id.to_string().as_str()),
+            "monitor type {mtype} should trigger OFFLINE"
+        );
+    }
+
+    // --- Server Monitor ---
+    let server_steps = single_criteria_steps(
+        "step-srv",
+        "crit-srv",
+        &seeded,
+        json!([
+            { "checkOn": "CPU Usage (in %)", "filterType": "Greater Than", "value": 80 },
+            { "checkOn": "Disk Usage (in %)", "filterType": "Greater Than", "value": 90, "serverMonitorOptions": { "diskPath": "/var" } },
+            { "checkOn": "Server Process Name", "filterType": "Is Not Executing", "value": "nginx" }
+        ]),
+        None,
+    );
+    let srv_id = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::SERVER,
+        server_steps,
+        None,
+        true,
+    )
+    .await?;
+    let srv_eval = evaluator
+        .evaluate_server_monitor(
+            &json!({
+                "monitorId": srv_id,
+                "basicInfrastructureMetrics": {
+                    "cpuMetrics": { "percentUsed": 92.5 },
+                    "diskMetrics": [{ "diskPath": "/var", "percentUsed": 95.0 }]
+                },
+                "processes": [{ "name": "postgres", "pid": 1001, "command": "/usr/bin/postgres" }]
+            }),
+            None,
+            now,
+        )
+        .await?;
+    assert_eq!(
+        srv_eval.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+    let persisted_srv: Option<Value> =
+        sqlx::query_scalar(r#"SELECT "serverMonitorResponse" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(srv_id)
+            .fetch_one(&pool)
+            .await?;
+    assert!(persisted_srv.is_some());
+
+    // --- Incoming Email Monitor ---
+    let email_steps = single_criteria_steps(
+        "step-email",
+        "crit-email",
+        &seeded,
+        json!([
+            { "checkOn": "Email Subject", "filterType": "Contains", "value": "CRITICAL" },
+            { "checkOn": "Email From Address", "filterType": "Ends With", "value": "@alerts.example.com" }
+        ]),
+        None,
+    );
+    let email_id = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::INCOMING_EMAIL,
+        email_steps,
+        None,
+        true,
+    )
+    .await?;
+    let email_eval = evaluator
+        .evaluate_incoming_email(
+            &json!({
+                "monitorId": email_id,
+                "emailSubject": "[CRITICAL] Backup failed",
+                "emailFrom": "cron@alerts.example.com",
+                "emailBody": "Disk full",
+                "emailReceivedAt": now.to_rfc3339()
+            }),
+            None,
+            now,
+        )
+        .await?;
+    assert_eq!(
+        email_eval.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+    let persisted_email: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "incomingEmailMonitorRequest" FROM "Monitor" WHERE "_id" = $1"#,
+    )
+    .bind(email_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(persisted_email.is_some());
+
+    // --- Network Device Monitor ---
+    let net_steps = single_criteria_steps(
+        "step-net",
+        "crit-net",
+        &seeded,
+        json!([
+            { "checkOn": "SNMP Interface Is Down", "filterType": "True", "snmpMonitorOptions": { "interfaceName": "eth0" } },
+            { "checkOn": "ICMP Packet Loss (in %)", "filterType": "Greater Than", "value": 50 }
+        ]),
+        None,
+    );
+    let net_id = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::NETWORK_DEVICE,
+        net_steps,
+        None,
+        true,
+    )
+    .await?;
+    let net_eval = evaluator
+        .evaluate_network_device(
+            &json!({
+                "monitorId": net_id,
+                "snmpResponse": {
+                    "isOnline": true,
+                    "interfaces": [{ "name": "eth0", "operStatus": "down" }]
+                },
+                "pingResponse": { "packetLossPercent": 75.0 }
+            }),
+            now,
+        )
+        .await?;
+    assert_eq!(
+        net_eval.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+
+    // --- Probe Status Monitor ---
+    let _disc_probe = seed_probe_row(
+        &pool,
+        seeded.project_id,
+        "OfflineProbe",
+        "disconnected",
+        false,
+    )
+    .await?;
+    let _late_probe =
+        seed_probe_row(&pool, seeded.project_id, "SlowProbe", "connected", true).await?;
+    let pstat_steps = single_criteria_steps(
+        "step-ps",
+        "crit-ps",
+        &seeded,
+        json!([
+            { "checkOn": "Disconnected Probes", "filterType": "Greater Than Or Equal To", "value": 1 },
+            { "checkOn": "Probes Behind", "filterType": "Greater Than Or Equal To", "value": 1 }
+        ]),
+        None,
+    );
+    let pstat_id = seed_monitor(
+        &pool,
+        &store,
+        &seeded,
+        monitor_type::PROBE_STATUS,
+        pstat_steps,
+        None,
+        true,
+    )
+    .await?;
+    let ps_eval = ProbeStatusMonitorEvaluator::new(pool.clone(), evaluator)
+        .evaluate_monitor(pstat_id, now)
+        .await?;
+    assert_eq!(
+        ps_eval.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+
+    Ok(())
+}
+
+// ============================================================================
+// 4. TelemetryMonitorEvaluator live ClickHouse + TelemetryMonitorEvaluation job
+// ============================================================================
+
+#[tokio::test]
+async fn telemetry_monitor_evaluator_live_clickhouse_and_worker_job() -> TestResult {
+    let Some((_pg_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch_client)) = fresh_clickhouse().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (base_eval, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let evaluator = base_eval
+        .with_monitor_log_writer(Arc::new(ClickHouseMonitorLogWriter::new(ch_client.clone())));
+    let telemetry_eval = Arc::new(TelemetryMonitorEvaluator::new(
+        pool.clone(),
+        ch_client.clone(),
+        evaluator,
+    ));
+
+    let now = Utc::now();
+    let recent = now - ChronoDuration::seconds(30);
+    let ts_dt64 = recent.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
+    let ts_sec = recent.format("%Y-%m-%d %H:%M:%S").to_string();
+    let ret_sec = (now + ChronoDuration::days(7))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let nanos = recent.timestamp_nanos_opt().unwrap_or(0) as u64;
+    let svc_id = Uuid::new_v4().to_string();
+    let pid = seeded.project_id.to_string();
+
+    // Seed ClickHouse telemetry rows across all 6 tables.
+    let mut log_ndjson = String::new();
+    for i in 0..3 {
+        log_ndjson.push_str(
+            &json!({
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": ts_sec,
+                "projectId": pid,
+                "primaryEntityId": svc_id,
+                "time": ts_dt64,
+                "timeUnixNano": nanos + i,
+                "severityText": "ERROR",
+                "severityNumber": 17,
+                "body": format!("Database timeout #{i}"),
+                "attributes": { "env": "prod" },
+                "retentionDate": ret_sec,
+            })
+            .to_string(),
+        );
+        log_ndjson.push('\n');
+    }
+    ch_client
+        .insert_json_each_row_bytes("LogItemV3", log_ndjson.as_bytes())
+        .await?;
+
+    let mut span_ndjson = String::new();
+    for i in 0..2 {
+        span_ndjson.push_str(
+            &json!({
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": ts_sec,
+                "projectId": pid,
+                "primaryEntityId": svc_id,
+                "startTime": ts_dt64,
+                "endTime": ts_dt64,
+                "startTimeUnixNano": nanos + i,
+                "endTimeUnixNano": nanos + i + 1000,
+                "durationUnixNano": 1000,
+                "traceId": format!("trace-{i}"),
+                "spanId": format!("span-{i}"),
+                "sessionId": "",
+                "statusCode": 2,
+                "name": "POST /checkout",
+                "hasException": true,
+                "isRootSpan": true,
+                "isLlmSpan": false,
+                "llmInputTokens": 0,
+                "llmOutputTokens": 0,
+                "llmTotalTokens": 0,
+                "llmCost": 0.0,
+                "llmConversationId": "",
+                "llmCallKind": "",
+                "llmIssues": [],
+                "llmUserMessagePreview": "",
+                "retentionDate": ret_sec,
+            })
+            .to_string(),
+        );
+        span_ndjson.push('\n');
+    }
+    // Add 2 LLM spans: 1 healthy, 1 with hallucination issue -> 50% bad AI answers.
+    for (idx, issues) in [(0u64, json!([])), (1u64, json!(["hallucination"]))] {
+        span_ndjson.push_str(
+            &json!({
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": ts_sec,
+                "projectId": pid,
+                "primaryEntityId": svc_id,
+                "startTime": ts_dt64,
+                "endTime": ts_dt64,
+                "startTimeUnixNano": nanos + 10 + idx,
+                "endTimeUnixNano": nanos + 20 + idx,
+                "durationUnixNano": 10,
+                "traceId": format!("llm-trace-{idx}"),
+                "spanId": format!("llm-span-{idx}"),
+                "sessionId": "",
+                "statusCode": 1,
+                "name": "llm.chat",
+                "hasException": false,
+                "isRootSpan": true,
+                "isLlmSpan": true,
+                "llmSystem": "openai",
+                "llmRequestModel": "gpt-4o",
+                "llmInputTokens": 100,
+                "llmOutputTokens": 50,
+                "llmTotalTokens": 150,
+                "llmCost": 0.01,
+                "llmConversationId": "",
+                "llmCallKind": "chat",
+                "llmIssues": issues,
+                "llmUserMessagePreview": "hello",
+                "retentionDate": ret_sec,
+            })
+            .to_string(),
+        );
+        span_ndjson.push('\n');
+    }
+    ch_client
+        .insert_json_each_row_bytes("SpanItemV3", span_ndjson.as_bytes())
+        .await?;
+
+    let mut ex_ndjson = String::new();
+    for (i, fp) in ["fp-alpha", "fp-beta"].iter().enumerate() {
+        ex_ndjson.push_str(
+            &json!({
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": ts_sec,
+                "projectId": pid,
+                "primaryEntityId": svc_id,
+                "time": ts_dt64,
+                "timeUnixNano": nanos + i as u64,
+                "exceptionType": "NullPointerException",
+                "message": "deref null",
+                "sessionId": format!("sess-{i}"),
+                "userId": "",
+                "duplicateOf": "",
+                "fingerprint": fp,
+                "retentionDate": ret_sec,
+            })
+            .to_string(),
+        );
+        ex_ndjson.push('\n');
+    }
+    ch_client
+        .insert_json_each_row_bytes("ExceptionItemV3", ex_ndjson.as_bytes())
+        .await?;
+
+    let mut prof_ndjson = String::new();
+    for i in 0..2u64 {
+        prof_ndjson.push_str(
+            &json!({
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": ts_sec,
+                "projectId": pid,
+                "primaryEntityId": svc_id,
+                "profileId": format!("prof-{i}"),
+                "startTime": ts_dt64,
+                "endTime": ts_dt64,
+                "startTimeUnixNano": nanos + i,
+                "endTimeUnixNano": nanos + i + 1000,
+                "durationNano": 1000,
+                "profileType": "cpu",
+                "unit": "nanoseconds",
+                "sampleCount": 100,
+                "retentionDate": ret_sec,
+            })
+            .to_string(),
+        );
+        prof_ndjson.push('\n');
+    }
+    ch_client
+        .insert_json_each_row_bytes("ProfileItemV3", prof_ndjson.as_bytes())
+        .await?;
+
+    let mut sec_ndjson = String::new();
+    for i in 0..2 {
+        sec_ndjson.push_str(
+            &json!({
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": ts_sec,
+                "projectId": pid,
+                "primaryEntityId": svc_id,
+                "time": ts_dt64,
+                "eventUid": format!("evt-{i}"),
+                "categoryUid": 3,
+                "categoryName": "Identity & Access Management",
+                "classUid": 3002,
+                "className": "Authentication",
+                "activityName": "Logon",
+                "severityId": 5,
+                "severityName": "Critical",
+                "statusName": "Failure",
+                "message": "Brute force detected",
+                "vendorName": "Okta",
+                "productName": "SSO",
+                "ruleId": "rule-brute-1",
+                "ruleName": "Brute Force",
+                "retentionDate": ret_sec,
+            })
+            .to_string(),
+        );
+        sec_ndjson.push('\n');
+    }
+    ch_client
+        .insert_json_each_row_bytes("SecurityEventItemV1", sec_ndjson.as_bytes())
+        .await?;
+
+    let mut metric_ndjson = String::new();
+    for (idx, (mname, val)) in [
+        ("cpu.utilization", 85.0),
+        ("cpu.utilization", 95.0),
+        ("k8s.pod.cpu.utilization", 92.0),
+        ("system.cpu.load", 99.0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        metric_ndjson.push_str(
+            &json!({
+                "_id": Uuid::now_v7().to_string(),
+                "createdAt": ts_sec,
+                "projectId": pid,
+                "primaryEntityId": svc_id,
+                "name": mname,
+                "time": ts_dt64,
+                "timeUnixNano": nanos + idx as u64,
+                "value": val,
+                "retentionDate": ret_sec,
+            })
+            .to_string(),
+        );
+        metric_ndjson.push('\n');
+    }
+    ch_client
+        .insert_json_each_row_bytes("MetricItemV3", metric_ndjson.as_bytes())
+        .await?;
+
+    // Evaluate all telemetry & infra monitor types end-to-end against ClickHouse.
+    let cases: Vec<(&str, Value, (&str, Value))> = vec![
+        (
+            monitor_type::LOGS,
+            json!([{ "checkOn": "Log Count", "filterType": "Greater Than", "value": 2 }]),
+            (
+                "logMonitor",
+                json!({
+                    "lastXSecondsOfLogs": 300,
+                    "telemetryServiceIds": [svc_id],
+                    "severityTexts": ["ERROR"],
+                    "body": "timeout",
+                    "attributes": { "env": "prod" }
+                }),
+            ),
+        ),
+        (
+            monitor_type::TRACES,
+            json!([{ "checkOn": "Span Count", "filterType": "Greater Than Or Equal To", "value": 2 }]),
+            (
+                "traceMonitor",
+                json!({
+                    "lastXSecondsOfSpans": 300,
+                    "spanName": "checkout",
+                    "spanStatuses": ["Error"]
+                }),
+            ),
+        ),
+        (
+            monitor_type::EXCEPTIONS,
+            json!([{ "checkOn": "New Exceptions", "filterType": "Greater Than Or Equal To", "value": 2 }]),
+            (
+                "exceptionMonitor",
+                json!({
+                    "lastXSecondsOfExceptions": 300,
+                    "exceptionType": "NullPointer"
+                }),
+            ),
+        ),
+        (
+            monitor_type::PROFILES,
+            json!([{ "checkOn": "Profile Count", "filterType": "Greater Than Or Equal To", "value": 2 }]),
+            (
+                "profileMonitor",
+                json!({
+                    "lastXSecondsOfProfiles": 300,
+                    "profileTypes": ["cpu"]
+                }),
+            ),
+        ),
+        (
+            monitor_type::SECURITY_EVENTS,
+            json!([{ "checkOn": "Security Event Count", "filterType": "Greater Than Or Equal To", "value": 2 }]),
+            (
+                "securityEventsMonitor",
+                json!({
+                    "lastXSecondsOfEvents": 300,
+                    "severityNames": ["Critical"],
+                    "ruleId": "rule-brute-1"
+                }),
+            ),
+        ),
+        (
+            monitor_type::LLM,
+            json!([{ "checkOn": "Bad AI Answers (in %)", "filterType": "Greater Than Or Equal To", "value": 50 }]),
+            (
+                "llmMonitor",
+                json!({
+                    "lastXSecondsOfSpans": 300,
+                    "llmSystems": ["openai"]
+                }),
+            ),
+        ),
+        (
+            monitor_type::METRICS,
+            json!([{
+                "checkOn": "Metric Value",
+                "filterType": "Greater Than",
+                "value": 80,
+                "metricMonitorOptions": { "metricAlias": "cpu", "metricAggregationType": "Average" }
+            }]),
+            (
+                "metricMonitor",
+                json!({
+                    "lastXSecondsOfMetrics": 300,
+                    "metricViewConfig": {
+                        "queryConfigs": [{
+                            "metricAliasData": { "metricVariable": "cpu" },
+                            "metricQueryData": { "filterData": { "metricName": "cpu.utilization" } }
+                        }]
+                    }
+                }),
+            ),
+        ),
+        (
+            monitor_type::KUBERNETES,
+            json!([{
+                "checkOn": "Metric Value",
+                "filterType": "Greater Than",
+                "value": 90,
+                "metricMonitorOptions": { "metricAggregationType": "Maximum Value" }
+            }]),
+            (
+                "kubernetesMonitor",
+                json!({
+                    "lastXSecondsOfMetrics": 300,
+                    "metricName": "k8s.pod.cpu.utilization"
+                }),
+            ),
+        ),
+        (
+            monitor_type::HOST,
+            json!([{
+                "checkOn": "Metric Value",
+                "filterType": "Greater Than",
+                "value": 95,
+                "metricMonitorOptions": { "metricAggregationType": "Average" }
+            }]),
+            (
+                "hostMonitor",
+                json!({
+                    "lastXSecondsOfMetrics": 300,
+                    "metricName": "system.cpu.load"
+                }),
+            ),
+        ),
+    ];
+
+    let mut log_monitor_id = Uuid::nil();
+    for (mtype, filters, extra) in cases {
+        let steps = single_criteria_steps("step-t", "crit-t", &seeded, filters, Some(extra));
+        let mid = seed_monitor(&pool, &store, &seeded, mtype, steps, None, true).await?;
+        if mtype == monitor_type::LOGS {
+            log_monitor_id = mid;
+        }
+        let eval = telemetry_eval.evaluate_monitor(mid, now).await?;
+        assert_eq!(
+            eval.status_changed_to.as_deref(),
+            Some(seeded.offline_status_id.to_string().as_str()),
+            "telemetry monitor {mtype} should transition to OFFLINE"
+        );
+        // Verify telemetry timestamps were advanced in PG.
+        let ts_row = sqlx::query(
+            r#"SELECT "telemetryMonitorLastMonitorAt", "telemetryMonitorNextMonitorAt"
+               FROM "Monitor" WHERE "_id" = $1"#,
+        )
+        .bind(mid)
+        .fetch_one(&pool)
+        .await?;
+        let last_at: Option<chrono::DateTime<Utc>> =
+            ts_row.try_get("telemetryMonitorLastMonitorAt")?;
+        let next_at: Option<chrono::DateTime<Utc>> =
+            ts_row.try_get("telemetryMonitorNextMonitorAt")?;
+        assert!(last_at.is_some());
+        assert!(next_at.is_some_and(|n| n > now));
+    }
+
+    // Verify all remaining 10 infrastructure monitor types evaluate via evaluate_due_monitors.
+    for (mtype, step_key) in [
+        (monitor_type::DOCKER, "dockerMonitor"),
+        (monitor_type::PODMAN, "podmanMonitor"),
+        (monitor_type::DOCKER_SWARM, "dockerSwarmMonitor"),
+        (monitor_type::PROXMOX, "proxmoxMonitor"),
+        (monitor_type::OPENSTACK, "openstackMonitor"),
+        (monitor_type::VMWARE, "vmwareMonitor"),
+        (monitor_type::XCP_NG, "xcpngMonitor"),
+        (monitor_type::CEPH, "cephMonitor"),
+        (monitor_type::STORAGE_ARRAY, "storageArrayMonitor"),
+        (monitor_type::IOT_DEVICE, "iotDeviceMonitor"),
+    ] {
+        let steps = single_criteria_steps(
+            "step-infra",
+            "crit-infra",
+            &seeded,
+            json!([{
+                "checkOn": "Metric Value",
+                "filterType": "Greater Than",
+                "value": 80,
+                "metricMonitorOptions": { "metricAggregationType": "Average" }
+            }]),
+            Some((
+                step_key,
+                json!({ "lastXSecondsOfMetrics": 300, "metricName": "cpu.utilization" }),
+            )),
+        );
+        let _mid = seed_monitor(&pool, &store, &seeded, mtype, steps, None, true).await?;
+    }
+    let due_evaluated = telemetry_eval.evaluate_due_monitors(now, 50).await?;
+    assert_eq!(
+        due_evaluated, 10,
+        "all 10 due infrastructure monitors should evaluate"
+    );
+
+    // Verify WorkerRuntime executes queued TelemetryMonitorEvaluation job off QueueName::TelemetryMonitorEvaluation.
+    let worker_config = WorkerConfig::from_env(&EnvSource::from_pairs([
+        ("APP_VERSION", "18.7.0"),
+        ("WORKER_QUEUES", "all"),
+    ]));
+    let pg_backend = PgQueueBackend::new(pool.clone());
+    pg_backend.ensure_schema().await?;
+    let runtime = WorkerRuntime::new(
+        worker_config,
+        Arc::new(pg_backend),
+        Arc::new(InMemoryCronLeaseStore::new()),
+        Arc::new(LocalCacheBackend::new(100)),
+        Arc::new(InMemoryProcessRegistry::new()),
+        Arc::new(InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            InMemoryOwnerProbeRunner::new(),
+        ))),
+    );
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+    register_telemetry_monitor_evaluation(&runtime, Arc::clone(&telemetry_eval));
+    assert!(runtime
+        .driven_queues()
+        .contains(&TELEMETRY_EVALUATION_QUEUE));
+
+    let queue = PgJobQueue::new(pool.clone());
+    let job_id = queue
+        .enqueue(&telemetry_evaluation_job(log_monitor_id))
+        .await?
+        .ok_or("enqueue telemetry evaluation job")?;
+    let outcome = runtime.process_next_job(TELEMETRY_EVALUATION_QUEUE).await?;
+    match outcome {
+        Some(JobProcessOutcome::OneOff {
+            job_name,
+            succeeded,
+            ..
+        }) => {
+            assert_eq!(job_name, TELEMETRY_MONITOR_EVALUATION_JOB);
+            assert!(succeeded, "expected telemetry evaluation job to succeed");
+        }
+        other => return Err(format!("unexpected worker outcome: {other:?}").into()),
+    }
+    let state: String = sqlx::query_scalar(r#"SELECT "status" FROM "ou_jobs" WHERE "id" = $1"#)
+        .bind(job_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(state, "completed");
+
+    Ok(())
+}
+
+// ============================================================================
+// 5. Background evaluation lock lease renewal & lost-lock detection on Valkey
+// ============================================================================
+
+#[tokio::test]
+async fn background_lock_lease_renewal_and_loss_detection_on_live_valkey() -> TestResult {
+    let Some(valkey) = connect_valkey().await? else {
+        return Ok(());
+    };
+    let client = valkey.client().clone();
+    let lock: Arc<dyn DistributedLock> = Arc::new(valkey);
+    let key = format!("mutex:w2d-lock-renew-test-{}", Uuid::new_v4());
+
+    let lease = lock
+        .acquire(&key, Duration::from_millis(300))
+        .await?
+        .ok_or("acquire initial lease")?;
+    let renewer = Arc::new(ValkeyLockRenewer::new(client.clone()));
+    let guard = EvaluationLockGuard::start(
+        Arc::clone(&lock),
+        lease,
+        Duration::from_millis(300),
+        Duration::from_millis(80),
+        Some(renewer),
+    );
+
+    // Wait longer than initial 300ms TTL: background task must keep renewing the key!
+    tokio::time::sleep(Duration::from_millis(550)).await;
+    assert!(
+        !guard.is_lost(),
+        "lock should stay renewed past initial TTL"
+    );
+    assert!(guard.ensure_held().is_ok());
+    let still_present: Option<String> = client.get(&key).await?;
+    assert!(still_present.is_some(), "key must still exist in Valkey");
+
+    // Simulate lock loss (e.g. Valkey eviction or steal by another worker).
+    let _: () = client
+        .set(&key, "stolen-by-other-worker", None, None, false)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(guard.is_lost(), "guard must detect lost/stolen lock");
+    assert_eq!(
+        guard.ensure_held(),
+        Err(MONITOR_EVALUATION_LOCK_LOST_MESSAGE)
+    );
+
+    guard.release().await;
+    let _: i64 = client.del(&key).await?;
+    assert_eq!(EVALUATION_LOCK_TTL, Duration::from_millis(5000));
+    Ok(())
+}
+
+// ============================================================================
+// 6. IncomingRequestIncidentGrouping full lifecycle
+// ============================================================================
+
+#[tokio::test]
+async fn incoming_request_incident_grouping_lifecycle() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let seeded = seed_project_fixture(&pool).await?;
+    let (evaluator, store) =
+        build_evaluator_and_store(&pool, Arc::new(LocalCacheBackend::new(100)))?;
+    let now = Utc::now();
+
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "defaultMonitorStatusId": seeded.online_status_id.to_string(),
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-grp",
+                    "monitorCriteria": {
+                        "_type": "MonitorCriteria",
+                        "value": {
+                            "monitorCriteriaInstanceArray": [{
+                                "_type": "MonitorCriteriaInstance",
+                                "value": {
+                                    "id": "crit-grp",
+                                    "name": "Grouped Webhook Alerts",
+                                    "filterCondition": "All",
+                                    "filters": [{
+                                        "checkOn": "Request Body",
+                                        "filterType": "Contains",
+                                        "value": "alerts"
+                                    }],
+                                    "changeMonitorStatus": true,
+                                    "monitorStatusId": seeded.offline_status_id.to_string(),
+                                    "createIncidents": true,
+                                    "incidents": [{
+                                        "id": "tpl-grp-1",
+                                        "title": "Alert on {{name}}",
+                                        "description": "Grouped alert",
+                                        "incidentSeverityId": seeded.incident_severity_id.to_string(),
+                                        "autoResolveIncident": true
+                                    }],
+                                    "incidentGrouping": {
+                                        "groupByJSONPath": "$.requestBody.alerts[*].name",
+                                        "recoveryPath": "$.requestBody.alerts[*].status",
+                                        "recoveryValue": "resolved"
+                                    }
+                                }
+                            }]
+                        }
+                    }
+                }
+            }]
+        }
+    });
+
+    let mon_id = seed_monitor(&pool, &store, &seeded, INCOMING_REQUEST, steps, None, true).await?;
+
+    // Webhook 1: two firing keys -> opens 2 distinct fingerprinted incidents.
+    let e1 = evaluator
+        .evaluate_incoming_request(
+            &json!({
+                "monitorId": mon_id,
+                "incomingRequestReceivedAt": now.to_rfc3339(),
+                "requestBody": {
+                    "alerts": [
+                        { "name": "disk-full", "status": "firing" },
+                        { "name": "high-cpu", "status": "firing" }
+                    ]
+                }
+            }),
+            None,
+            now,
+        )
+        .await?;
+    assert_eq!(e1.incidents_opened.len(), 2);
+    assert_eq!(
+        e1.status_changed_to.as_deref(),
+        Some(seeded.offline_status_id.to_string().as_str())
+    );
+
+    let mut disk_labels = Map::new();
+    disk_labels.insert("name".to_string(), json!("disk-full"));
+    let disk_fp = compute_series_fingerprint(&disk_labels);
+
+    let mut cpu_labels = Map::new();
+    cpu_labels.insert("name".to_string(), json!("high-cpu"));
+    let cpu_fp = compute_series_fingerprint(&cpu_labels);
+
+    let inc_rows = sqlx::query(
+        r#"SELECT "_id", "title", "seriesFingerprint", "currentIncidentStateId"
+           FROM "Incident" WHERE "projectId" = $1 ORDER BY "title" ASC"#,
+    )
+    .bind(seeded.project_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(inc_rows.len(), 2);
+    let titles: Vec<String> = inc_rows
+        .iter()
+        .filter_map(|r| r.try_get::<String, _>("title").ok())
+        .collect();
+    assert_eq!(titles, vec!["Alert on disk-full", "Alert on high-cpu"]);
+    let fps: Vec<Option<String>> = inc_rows
+        .iter()
+        .filter_map(|r| r.try_get::<Option<String>, _>("seriesFingerprint").ok())
+        .collect();
+    assert_eq!(fps, vec![Some(disk_fp.clone()), Some(cpu_fp.clone())]);
+
+    let inc_disk_id: Uuid = inc_rows[0].try_get("_id")?;
+    let inc_cpu_id: Uuid = inc_rows[1].try_get("_id")?;
+
+    // Webhook 2: repeat firing for disk-full -> 0 duplicate incidents opened.
+    let e2 = evaluator
+        .evaluate_incoming_request(
+            &json!({
+                "monitorId": mon_id,
+                "incomingRequestReceivedAt": (now + ChronoDuration::seconds(10)).to_rfc3339(),
+                "requestBody": {
+                    "alerts": [{ "name": "disk-full", "status": "firing" }]
+                }
+            }),
+            None,
+            now + ChronoDuration::seconds(10),
+        )
+        .await?;
+    assert!(e2.incidents_opened.is_empty());
+    assert!(e2.incidents_resolved.is_empty());
+
+    // Webhook 3: partial recovery (disk-full resolved, high-cpu still firing) -> resolves ONLY disk-full!
+    let e3 = evaluator
+        .evaluate_incoming_request(
+            &json!({
+                "monitorId": mon_id,
+                "incomingRequestReceivedAt": (now + ChronoDuration::seconds(20)).to_rfc3339(),
+                "requestBody": {
+                    "alerts": [
+                        { "name": "disk-full", "status": "resolved" },
+                        { "name": "high-cpu", "status": "firing" }
+                    ]
+                }
+            }),
+            None,
+            now + ChronoDuration::seconds(20),
+        )
+        .await?;
+    assert_eq!(e3.incidents_resolved, vec![inc_disk_id]);
+    assert!(e3.incidents_opened.is_empty());
+    assert_eq!(e3.status_changed_to, None);
+
+    let disk_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_disk_id)
+            .fetch_one(&pool)
+            .await?;
+    let cpu_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1"#)
+            .bind(inc_cpu_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(disk_state, seeded.incident_resolved_state_id);
+    assert_eq!(cpu_state, seeded.incident_created_state_id);
+
+    // Webhook 4: final recovery (high-cpu resolved) -> resolves high-cpu and reverts monitor to Operational!
+    let e4 = evaluator
+        .evaluate_incoming_request(
+            &json!({
+                "monitorId": mon_id,
+                "incomingRequestReceivedAt": (now + ChronoDuration::seconds(30)).to_rfc3339(),
+                "requestBody": {
+                    "alerts": [{ "name": "high-cpu", "status": "resolved" }]
+                }
+            }),
+            None,
+            now + ChronoDuration::seconds(30),
+        )
+        .await?;
+    assert_eq!(e4.incidents_resolved, vec![inc_cpu_id]);
+    assert!(e4.incidents_opened.is_empty());
+    assert_eq!(
+        e4.status_changed_to.as_deref(),
+        Some(seeded.online_status_id.to_string().as_str())
+    );
+
+    Ok(())
+}

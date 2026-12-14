@@ -1,0 +1,282 @@
+//! Production OTLP HTTP router & gRPC server builder (`production.rs`).
+//!
+//! Assembles the complete PostgreSQL + Valkey + ClickHouse + local-disk WAL
+//! OTLP ingestion stack (zero in-memory-only production gates) ready for
+//! `ou-app` / `bins/oneuptime`:
+//! - [`PgBillingProjectAdmission`] + [`ProjectAdmission`] + [`PgIngestionKeys`]
+//! - [`ValkeyRpmLimiter`] (or fail-open fallback without Valkey)
+//! - [`ValkeyQueueShedder`] reading `ou_jobs` + Valkey memory & backpressure state
+//! - [`PgValkeyBudgetGate`] reading `GlobalConfig`/`Project`/`TelemetryIngestionKey`
+//!   and accounting atomically in Valkey
+//! - [`PgScrubRuleStore`] + [`PgPipelineConfigProvider`] + [`TelemetryServiceResolver`]
+//! - [`WalBatchWriter`] wired with [`TelemetryInsertBackpressure`] so ClickHouse
+//!   insert failures/backpressure mark [`ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY`]
+
+use crate::auth::{
+    InMemoryRpmLimiter, IngestionBudgetGate, KeyLookup, QueueShedder, RpmRateLimiter,
+    TelemetryIngestionSwitch,
+};
+use crate::billing_admission::PgBillingProjectAdmission;
+use crate::budget_gate::PgValkeyBudgetGate;
+use crate::decompress::{MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES};
+use crate::ingestion_keys::{KeySecrets, PgIngestionKeys};
+use crate::otlp_grpc::{spawn_otlp_grpc_server, OtlpGrpcServerHandle};
+use crate::otlp_http::{build_otlp_http_router, OtlpIngestService, PipelineConfigProvider};
+use crate::pipeline_config::PgPipelineConfigProvider;
+use crate::pipelines::ScrubRuleStore;
+use crate::scrub_rules::PgScrubRuleStore;
+use crate::service_resolution::{PgTelemetryServiceStore, TelemetryServiceResolver};
+use crate::telemetry_config::TelemetryConfigVersions;
+use crate::ttl_cache::{CacheClock, SystemClock};
+use crate::valkey_gates::{
+    QueueShedderSettings, TelemetryInsertBackpressure, ValkeyQueueShedder, ValkeyRpmLimiter,
+};
+use crate::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
+use axum::Router;
+use ou_billing::{BillingService, SubscriptionPlans};
+use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_db_ch::ClickHouseClient;
+use sqlx::PgPool;
+use std::fmt;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+/// Dependencies and configuration for [`build_production_otlp_router`].
+pub struct ProductionOtlpConfig {
+    /// PostgreSQL connection pool.
+    pub pool: PgPool,
+    /// Optional multi-replica Valkey backend (powers RPM, budgets, shedding, backpressure, cache invalidation).
+    pub valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// Local-disk WAL batcher settings.
+    pub wal_config: WalBatcherConfig,
+    /// Key secrets (`ENCRYPTION_SECRET` and optional `ENCRYPTION_SECRET_PREVIOUS`).
+    pub key_secrets: KeySecrets,
+    /// Installation encryption secret for keyed exception fingerprints & scrub hash tokens.
+    pub encryption_secret: String,
+    /// Whether `BILLING_ENABLED=true`.
+    pub billing_enabled: bool,
+    /// Configured subscription plans (`SUBSCRIPTION_PLAN_*`).
+    pub subscription_plans: SubscriptionPlans,
+    /// Optional Enterprise billing service for live Free-plan payment-method checks.
+    pub billing_service: Option<Arc<BillingService>>,
+    /// Global kill switch (`DISABLE_TELEMETRY_INGESTION`).
+    pub ingestion_disabled: bool,
+    /// Queue shedder thresholds (`TELEMETRY_INGEST_*`).
+    pub shedder_settings: QueueShedderSettings,
+    /// Wire body ceiling (defaults to [`MAX_OTLP_REQUEST_BYTES`]).
+    pub max_wire_bytes: usize,
+    /// Decompressed body ceiling (defaults to [`MAX_DECOMPRESSED_OTLP_BODY_BYTES`]).
+    pub max_decompressed_bytes: usize,
+}
+
+impl fmt::Debug for ProductionOtlpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProductionOtlpConfig")
+            .field("has_valkey", &self.valkey.is_some())
+            .field("billing_enabled", &self.billing_enabled)
+            .field("ingestion_disabled", &self.ingestion_disabled)
+            .field("shedder_settings", &self.shedder_settings)
+            .field("max_wire_bytes", &self.max_wire_bytes)
+            .field("max_decompressed_bytes", &self.max_decompressed_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProductionOtlpConfig {
+    /// Creates a `ProductionOtlpConfig` with standard production body ceilings and shedder defaults.
+    pub fn new(
+        pool: PgPool,
+        valkey: Option<Arc<ValkeyCacheBackend>>,
+        wal_config: WalBatcherConfig,
+        encryption_secret: impl Into<String>,
+        previous_encryption_secret: Option<String>,
+    ) -> Self {
+        let encryption_secret = encryption_secret.into();
+        let key_secrets = KeySecrets::new(encryption_secret.clone(), previous_encryption_secret);
+        Self {
+            pool,
+            valkey,
+            wal_config,
+            key_secrets,
+            encryption_secret,
+            billing_enabled: false,
+            subscription_plans: SubscriptionPlans::default(),
+            billing_service: None,
+            ingestion_disabled: false,
+            shedder_settings: QueueShedderSettings::default(),
+            max_wire_bytes: MAX_OTLP_REQUEST_BYTES,
+            max_decompressed_bytes: MAX_DECOMPRESSED_OTLP_BODY_BYTES,
+        }
+    }
+}
+
+/// Complete production OTLP HTTP/gRPC runtime returned by [`build_production_otlp_router`].
+pub struct ProductionOtlpRuntime {
+    /// Mounted Axum router (`/otlp/v1/*` and `/telemetry/otlp/v1/*`).
+    pub router: Router,
+    /// Shared [`OtlpIngestService`] consumed by both HTTP and gRPC servers.
+    pub service: Arc<OtlpIngestService>,
+    /// PostgreSQL ingestion keys store.
+    pub ingestion_keys: Arc<PgIngestionKeys>,
+    /// PostgreSQL + Valkey PAYG billing admission gate.
+    pub billing_admission: Arc<PgBillingProjectAdmission>,
+    /// PostgreSQL + Valkey 3-tier ingestion budget gate.
+    pub budget_gate: Arc<PgValkeyBudgetGate>,
+    /// Queue/memory shedder reading `ou_jobs` and Valkey.
+    pub shedder: Arc<ValkeyQueueShedder>,
+    /// ClickHouse insert-backpressure Valkey marker (when Valkey is configured).
+    pub backpressure: Option<Arc<TelemetryInsertBackpressure>>,
+}
+
+impl fmt::Debug for ProductionOtlpRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProductionOtlpRuntime")
+            .field("service", &self.service)
+            .field("shedder", &self.shedder)
+            .field("has_backpressure", &self.backpressure.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProductionOtlpRuntime {
+    /// Starts the background WAL-to-ClickHouse flusher and queue shedder refresher
+    /// until `shutdown` signals `true`.
+    pub fn spawn_background_tasks(
+        &self,
+        clickhouse: ClickHouseClient,
+        shutdown: watch::Receiver<bool>,
+    ) -> Vec<JoinHandle<()>> {
+        let flusher = self
+            .service
+            .wal_writer
+            .spawn_background_flusher(clickhouse, shutdown.clone());
+        let refresher = self.shedder.spawn_background_refresher(shutdown);
+        vec![flusher, refresher]
+    }
+
+    /// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` sharing the
+    /// exact same production [`OtlpIngestService`].
+    pub async fn spawn_grpc_server(
+        &self,
+        addr: SocketAddr,
+    ) -> std::io::Result<OtlpGrpcServerHandle> {
+        spawn_production_otlp_grpc_server(addr, Arc::clone(&self.service)).await
+    }
+}
+
+/// Builds the full production OTLP HTTP router and shared [`OtlpIngestService`]
+/// backed by PostgreSQL, Valkey, and `LocalDiskWal` + ClickHouse backpressure.
+pub fn build_production_otlp_router(
+    config: ProductionOtlpConfig,
+) -> Result<ProductionOtlpRuntime, WalWriterError> {
+    let clock: Arc<dyn CacheClock> = Arc::new(SystemClock);
+    let cache: Option<Arc<dyn CacheBackend>> =
+        config.valkey.clone().map(|v| v as Arc<dyn CacheBackend>);
+    let pubsub: Option<Arc<dyn PubSubBackend>> =
+        config.valkey.clone().map(|v| v as Arc<dyn PubSubBackend>);
+    let valkey_client = config.valkey.as_ref().map(|v| v.client().clone());
+
+    let billing_admission = Arc::new(PgBillingProjectAdmission::new(
+        config.pool.clone(),
+        config.billing_enabled,
+        config.subscription_plans,
+        config.billing_service,
+        cache.clone(),
+        Arc::clone(&clock),
+    ));
+    let project_admission = Arc::new(Arc::clone(&billing_admission).into_project_admission());
+
+    let ingestion_keys = Arc::new(PgIngestionKeys::new(
+        config.pool.clone(),
+        config.key_secrets,
+        cache.clone(),
+        pubsub.clone(),
+        project_admission,
+        Arc::clone(&clock),
+    ));
+
+    let rpm_limiter: Arc<dyn RpmRateLimiter> = match valkey_client.clone() {
+        Some(client) => Arc::new(ValkeyRpmLimiter::new(client)),
+        None => Arc::new(InMemoryRpmLimiter::new()),
+    };
+
+    let shedder = Arc::new(ValkeyQueueShedder::new(
+        Some(config.pool.clone()),
+        valkey_client.clone(),
+        config.shedder_settings,
+    ));
+
+    let budget_gate = Arc::new(PgValkeyBudgetGate::with_clock(
+        config.pool.clone(),
+        valkey_client,
+        Arc::clone(&clock),
+    ));
+
+    let versions = Arc::new(TelemetryConfigVersions::new(
+        cache.clone(),
+        pubsub,
+        Arc::clone(&clock),
+    ));
+    let scrub_store: Arc<dyn ScrubRuleStore> = Arc::new(PgScrubRuleStore::new(
+        config.pool.clone(),
+        Arc::clone(&versions),
+        Arc::clone(&clock),
+    ));
+    let pipeline_config: Arc<dyn PipelineConfigProvider> = Arc::new(PgPipelineConfigProvider::new(
+        config.pool.clone(),
+        versions,
+        clock,
+    ));
+
+    let service_cache: Arc<dyn CacheBackend> = cache
+        .clone()
+        .unwrap_or_else(|| Arc::new(LocalCacheBackend::new(20_000)));
+    let service_resolver = Arc::new(TelemetryServiceResolver::new(
+        Arc::new(PgTelemetryServiceStore::new(config.pool)),
+        service_cache,
+    ));
+
+    let backpressure = cache.map(TelemetryInsertBackpressure::new).map(Arc::new);
+    let mut wal_writer = WalBatchWriter::open(config.wal_config)?;
+    if let Some(bp) = &backpressure {
+        wal_writer = wal_writer.with_backpressure(Arc::clone(bp));
+    }
+
+    let service = Arc::new(OtlpIngestService {
+        switch: Arc::new(TelemetryIngestionSwitch::new(config.ingestion_disabled)),
+        key_lookup: Arc::clone(&ingestion_keys) as Arc<dyn KeyLookup>,
+        rpm_limiter,
+        shedder: Arc::clone(&shedder) as Arc<dyn QueueShedder>,
+        budget_gate: Arc::clone(&budget_gate) as Arc<dyn IngestionBudgetGate>,
+        scrub_store,
+        pipeline_config,
+        wal_writer: Arc::new(wal_writer),
+        encryption_secret: config.encryption_secret,
+        max_wire_bytes: config.max_wire_bytes,
+        max_decompressed_bytes: config.max_decompressed_bytes,
+        service_resolver,
+    });
+
+    let router = build_otlp_http_router(Arc::clone(&service));
+
+    Ok(ProductionOtlpRuntime {
+        router,
+        service,
+        ingestion_keys,
+        billing_admission,
+        budget_gate,
+        shedder,
+        backpressure,
+    })
+}
+
+/// Starts the native HTTP/2 OTLP/gRPC server bound to `addr` for a production
+/// [`OtlpIngestService`].
+pub async fn spawn_production_otlp_grpc_server(
+    addr: SocketAddr,
+    service: Arc<OtlpIngestService>,
+) -> std::io::Result<OtlpGrpcServerHandle> {
+    spawn_otlp_grpc_server(addr, service).await
+}

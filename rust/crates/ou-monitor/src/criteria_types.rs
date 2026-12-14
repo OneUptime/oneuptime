@@ -1,0 +1,1775 @@
+//! Criteria evaluators for all remaining monitor types beyond HTTP/Port/SSL/IncomingRequest:
+//!
+//! - **Probed types**: `Synthetic Monitor`, `Custom JavaScript Code`, `DNS`, `DNSSEC`,
+//!   `NTP`, `Domain`, `SQL Query`, `Database`, `External Status Page`.
+//! - **Operational types**: `Server`, `Incoming Email`, `Network Device`, `Probe Status`.
+//! - **Telemetry & Infrastructure types**: `Logs`, `Traces`, `Exceptions`, `Profiles`,
+//!   `Security Events`, `AI / LLM`, and metric-backed types (`Metrics`, `Kubernetes`,
+//!   `Docker`, `Host`, `Podman`, `Docker Swarm`, `Proxmox`, `OpenStack`, `VMware`,
+//!   `XCP-ng`, `Ceph`, `Storage Array`, `IoT Device`).
+
+use crate::criteria::{
+    convert_to_number, filter_type, heartbeat_minutes, js_number, minutes_between, JudgedMonitor,
+    NotJudged,
+};
+use crate::grouping::deep_find;
+use crate::json::truthy;
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+
+/// Monitor type constants matching Node's `MonitorType` enum values verbatim.
+pub mod monitor_type {
+    pub const SYNTHETIC_MONITOR: &str = "Synthetic Monitor";
+    pub const CUSTOM_JS_CODE: &str = "Custom JavaScript Code";
+    pub const DNS: &str = "DNS";
+    pub const DNSSEC: &str = "DNSSEC";
+    pub const NTP: &str = "NTP";
+    pub const DOMAIN: &str = "Domain";
+    pub const SQL_QUERY: &str = "SQL Query";
+    pub const DATABASE: &str = "Database";
+    pub const EXTERNAL_STATUS_PAGE: &str = "External Status Page";
+    pub const SERVER: &str = "Server";
+    pub const INCOMING_EMAIL: &str = "Incoming Email";
+    pub const NETWORK_DEVICE: &str = "Network Device";
+    pub const PROBE_STATUS: &str = "Probe Status";
+    pub const LOGS: &str = "Logs";
+    pub const METRICS: &str = "Metrics";
+    pub const TRACES: &str = "Traces";
+    pub const EXCEPTIONS: &str = "Exceptions";
+    pub const PROFILES: &str = "Profiles";
+    pub const SECURITY_EVENTS: &str = "Security Events";
+    pub const LLM: &str = "AI / LLM";
+    pub const KUBERNETES: &str = "Kubernetes";
+    pub const DOCKER: &str = "Docker";
+    pub const HOST: &str = "Host";
+    pub const PODMAN: &str = "Podman";
+    pub const DOCKER_SWARM: &str = "Docker Swarm";
+    pub const PROXMOX: &str = "Proxmox";
+    pub const OPENSTACK: &str = "OpenStack";
+    pub const VMWARE: &str = "VMware";
+    pub const XCP_NG: &str = "XCP-ng";
+    pub const CEPH: &str = "Ceph";
+    pub const STORAGE_ARRAY: &str = "Storage Array";
+    pub const IOT_DEVICE: &str = "IoT Device";
+}
+
+/// All 13 metric-backed monitor types (`MonitorTypeHelper.getMetricBackedMonitorTypes`).
+pub const METRIC_BACKED_MONITOR_TYPES: [&str; 13] = [
+    monitor_type::METRICS,
+    monitor_type::KUBERNETES,
+    monitor_type::DOCKER,
+    monitor_type::HOST,
+    monitor_type::PODMAN,
+    monitor_type::DOCKER_SWARM,
+    monitor_type::PROXMOX,
+    monitor_type::OPENSTACK,
+    monitor_type::VMWARE,
+    monitor_type::XCP_NG,
+    monitor_type::CEPH,
+    monitor_type::STORAGE_ARRAY,
+    monitor_type::IOT_DEVICE,
+];
+
+/// All 19 telemetry & infrastructure monitor types evaluated on schedule against ClickHouse.
+pub const TELEMETRY_MONITOR_TYPES: [&str; 19] = [
+    monitor_type::LOGS,
+    monitor_type::TRACES,
+    monitor_type::EXCEPTIONS,
+    monitor_type::PROFILES,
+    monitor_type::SECURITY_EVENTS,
+    monitor_type::LLM,
+    monitor_type::METRICS,
+    monitor_type::KUBERNETES,
+    monitor_type::DOCKER,
+    monitor_type::HOST,
+    monitor_type::PODMAN,
+    monitor_type::DOCKER_SWARM,
+    monitor_type::PROXMOX,
+    monitor_type::OPENSTACK,
+    monitor_type::VMWARE,
+    monitor_type::XCP_NG,
+    monitor_type::CEPH,
+    monitor_type::STORAGE_ARRAY,
+    monitor_type::IOT_DEVICE,
+];
+
+/// Returns `true` if `mt` is a metric-backed monitor type.
+pub fn is_metric_backed_monitor_type(mt: &str) -> bool {
+    METRIC_BACKED_MONITOR_TYPES.contains(&mt)
+}
+
+/// Returns `true` if `mt` is evaluated by `TelemetryMonitorEvaluator` against ClickHouse.
+pub fn is_telemetry_monitor_type(mt: &str) -> bool {
+    TELEMETRY_MONITOR_TYPES.contains(&mt)
+}
+
+/// Additional `FilterType` constants beyond those in `criteria::filter_type`.
+pub mod extra_filter_type {
+    pub const STARTS_WITH: &str = "Starts With";
+    pub const ENDS_WITH: &str = "Ends With";
+    pub const IS_EMPTY: &str = "Is Empty";
+    pub const IS_NOT_EMPTY: &str = "Is Not Empty";
+    pub const IS_EXECUTING: &str = "Is Executing";
+    pub const IS_NOT_EXECUTING: &str = "Is Not Executing";
+}
+
+/// Additional `CheckOn` constants for all remaining monitor types.
+pub mod extra_check_on {
+    // Custom code & Synthetic
+    pub const RESULT_VALUE: &str = "Result Value";
+    pub const ERROR: &str = "Error";
+    pub const EXECUTION_TIME: &str = "Execution Time (in ms)";
+    pub const SCREEN_SIZE_TYPE: &str = "Screen Size";
+    pub const BROWSER_TYPE: &str = "Browser Type";
+
+    // DNS
+    pub const DNS_RESPONSE_TIME: &str = "DNS Response Time (in ms)";
+    pub const DNS_IS_ONLINE: &str = "DNS Is Online";
+    pub const DNS_RECORD_VALUE: &str = "DNS Record Value";
+    pub const DNSSEC_IS_VALID: &str = "DNSSEC Is Valid";
+    pub const DNS_RECORD_EXISTS: &str = "DNS Record Exists";
+
+    // DNSSEC
+    pub const DNSSEC_CHAIN_VALID: &str = "DNSSEC Chain Is Valid";
+    pub const DNSSEC_DNSKEY_EXISTS: &str = "DNSSEC DNSKEY Record Exists";
+    pub const DNSSEC_DS_EXISTS: &str = "DNSSEC DS Record Exists At Parent";
+    pub const DNSSEC_SIGNATURE_EXPIRES_IN_DAYS: &str = "DNSSEC Signature Expires In Days";
+    pub const DNSSEC_RESOLVER_CONSENSUS: &str = "DNSSEC Resolver Consensus (AD Flag)";
+    pub const DNSSEC_NAMESERVER_CONSISTENT: &str = "DNSSEC Nameservers Are Consistent";
+
+    // NTP
+    pub const NTP_IS_ONLINE: &str = "NTP Is Online";
+    pub const NTP_IS_SYNCHRONIZED: &str = "NTP Is Synchronized";
+    pub const NTP_STRATUM: &str = "NTP Stratum";
+    pub const NTP_CLOCK_OFFSET: &str = "NTP Clock Offset (in ms)";
+    pub const NTP_RESPONSE_TIME: &str = "NTP Response Time (in ms)";
+    pub const NTP_ROOT_DISPERSION: &str = "NTP Root Dispersion (in ms)";
+
+    // Domain
+    pub const DOMAIN_EXPIRES_DAYS_IN: &str = "Domain Expires In Days";
+    pub const DOMAIN_REGISTRAR: &str = "Domain Registrar";
+    pub const DOMAIN_NAME_SERVER: &str = "Domain Name Server";
+    pub const DOMAIN_STATUS_CODE: &str = "Domain Status Code";
+    pub const DOMAIN_IS_EXPIRED: &str = "Domain Is Expired";
+
+    // SQL Query
+    pub const SQL_IS_ONLINE: &str = "SQL Is Online";
+    pub const SQL_QUERY_ROW_COUNT: &str = "SQL Query Row Count";
+    pub const SQL_QUERY_SCALAR_VALUE: &str = "SQL Query Scalar Value";
+    pub const SQL_QUERY_EXECUTION_TIME: &str = "SQL Query Execution Time (in ms)";
+    pub const SQL_QUERY_ERROR: &str = "SQL Query Error";
+
+    // Database
+    pub const DATABASE_IS_ONLINE: &str = "Database Is Online";
+    pub const DATABASE_METRIC: &str = "Database Metric";
+    pub const DATABASE_COLLECTION_ERROR: &str = "Database Collection Error";
+
+    // External Status Page
+    pub const EXT_STATUS_IS_ONLINE: &str = "External Status Page Is Online";
+    pub const EXT_STATUS_OVERALL: &str = "External Status Page Overall Status";
+    pub const EXT_STATUS_COMPONENT: &str = "External Status Page Component Status";
+    pub const EXT_STATUS_ACTIVE_INCIDENTS: &str = "External Status Page Active Incidents";
+    pub const EXT_STATUS_RESPONSE_TIME: &str = "External Status Page Response Time (in ms)";
+
+    // Server
+    pub const CPU_USAGE_PERCENT: &str = "CPU Usage (in %)";
+    pub const CPU_IO_WAIT_PERCENT: &str = "CPU IO Wait (in %)";
+    pub const MEMORY_USAGE_PERCENT: &str = "Memory Usage (in %)";
+    pub const SWAP_USAGE_PERCENT: &str = "Swap Usage (in %)";
+    pub const DISK_USAGE_PERCENT: &str = "Disk Usage (in %)";
+    pub const LOAD_AVERAGE_1M: &str = "Load Average (1 minute)";
+    pub const LOAD_AVERAGE_5M: &str = "Load Average (5 minute)";
+    pub const LOAD_AVERAGE_15M: &str = "Load Average (15 minute)";
+    pub const SERVER_PROCESS_NAME: &str = "Server Process Name";
+    pub const SERVER_PROCESS_COMMAND: &str = "Server Process Command";
+    pub const SERVER_PROCESS_PID: &str = "Server Process PID";
+
+    // Incoming Email
+    pub const EMAIL_SUBJECT: &str = "Email Subject";
+    pub const EMAIL_FROM: &str = "Email From Address";
+    pub const EMAIL_BODY: &str = "Email Body";
+    pub const EMAIL_TO: &str = "Email To Address";
+    pub const EMAIL_RECEIVED_AT: &str = "Email Received";
+
+    // Network Device (SNMP / ICMP)
+    pub const SNMP_IS_ONLINE: &str = "SNMP Device Is Online";
+    pub const SNMP_RESPONSE_TIME: &str = "SNMP Response Time (in ms)";
+    pub const SNMP_OID_VALUE: &str = "SNMP OID Value";
+    pub const SNMP_OID_EXISTS: &str = "SNMP OID Exists";
+    pub const SNMP_OID_RATE: &str = "SNMP OID Rate (per second)";
+    pub const SNMP_WALK_SUCCEEDING: &str = "SNMP Walk Is Succeeding";
+    pub const SNMP_INTERFACE_IS_DOWN: &str = "SNMP Interface Is Down";
+    pub const SNMP_INTERFACE_UTILIZATION: &str = "SNMP Interface Utilization (in %)";
+    pub const SNMP_INTERFACE_ERRORS: &str = "SNMP Interface Errors (per second)";
+    pub const SNMP_TRAP_RECEIVED: &str = "SNMP Trap Received (Trap OID)";
+    pub const SNMP_TRAP_VARBIND: &str = "SNMP Trap Varbind Value";
+    pub const SNMP_TABLE_VALUE: &str = "SNMP Table Value";
+    pub const SNMP_TABLE_ROW_COUNT: &str = "SNMP Table Row Count";
+    pub const SNMP_TABLE_ROW_UNHEALTHY: &str = "SNMP Table Row Is Unhealthy";
+    pub const ICMP_IS_REACHABLE: &str = "Device Is Reachable (ICMP)";
+    pub const ICMP_RESPONSE_TIME: &str = "ICMP Response Time (in ms)";
+    pub const ICMP_PACKET_LOSS: &str = "ICMP Packet Loss (in %)";
+
+    // Probe Status
+    pub const CONNECTED_PROBES: &str = "Connected Probes";
+    pub const DISCONNECTED_PROBES: &str = "Disconnected Probes";
+    pub const PROBES_BEHIND: &str = "Probes Behind";
+
+    // Telemetry
+    pub const LOG_COUNT: &str = "Log Count";
+    pub const SPAN_COUNT: &str = "Span Count";
+    pub const SECURITY_EVENT_COUNT: &str = "Security Event Count";
+    pub const EXCEPTION_COUNT: &str = "Exception Count";
+    pub const NEW_EXCEPTION_COUNT: &str = "New Exceptions";
+    pub const REGRESSED_EXCEPTION_COUNT: &str = "Regressed Exceptions";
+    pub const EXCEPTION_INCREASE_PERCENT: &str = "Exception Increase (in %)";
+    pub const SESSIONS_WITH_EXCEPTIONS_PERCENT: &str = "Sessions With Exceptions (in %)";
+    pub const SESSION_COUNT: &str = "Sessions";
+    pub const INSTALLS_WITH_EXCEPTIONS_PERCENT: &str = "Installs With Exceptions (in %)";
+    pub const INSTALL_COUNT: &str = "Installs";
+    pub const PROFILE_COUNT: &str = "Profile Count";
+    pub const PROFILE_FUNCTION_SHARE: &str = "Function Share (in %)";
+    pub const LLM_BAD_ANSWER_PERCENT: &str = "Bad AI Answers (in %)";
+    pub const LLM_BAD_ANSWER_COUNT: &str = "Bad AI Answers";
+    pub const LLM_ANSWER_COUNT: &str = "AI Answers";
+    pub const METRIC_VALUE: &str = "Metric Value";
+}
+
+/// Dispatches filter evaluation for all extended monitor types. Returns `Ok(Some(finding))`
+/// when met, `Ok(None)` when not met, or `Err(NotJudged)` for unsupported types (e.g. `Manual`).
+pub fn judge_extended_filter(
+    monitor: JudgedMonitor<'_>,
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Result<Option<String>, NotJudged> {
+    if filter.get("checkOn").and_then(Value::as_str) == Some("JavaScript Expression") {
+        return Err(NotJudged(
+            "a JavaScript expression filter runs in Node's script sandbox".to_string(),
+        ));
+    }
+    if truthy(filter.get("evaluateOverTime")) && truthy(filter.get("evaluateOverTimeOptions")) {
+        let check_on = filter
+            .get("checkOn")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        return Err(NotJudged(format!(
+            "the \"{check_on}\" filter is evaluated over time, from checks stored in ClickHouse"
+        )));
+    }
+
+    match monitor.monitor_type {
+        monitor_type::CUSTOM_JS_CODE => Ok(judge_custom_code_filter(response, filter)),
+        monitor_type::SYNTHETIC_MONITOR => Ok(judge_synthetic_filter(response, filter)),
+        monitor_type::DNS => Ok(judge_dns_filter(response, filter)),
+        monitor_type::DNSSEC => Ok(judge_dnssec_filter(response, filter)),
+        monitor_type::NTP => Ok(judge_ntp_filter(response, filter)),
+        monitor_type::DOMAIN => Ok(judge_domain_filter(response, filter, monitor.now)),
+        monitor_type::SQL_QUERY => Ok(judge_sql_filter(response, filter)),
+        monitor_type::DATABASE => Ok(judge_database_filter(response, filter)),
+        monitor_type::EXTERNAL_STATUS_PAGE => {
+            Ok(judge_external_status_page_filter(response, filter))
+        }
+        monitor_type::SERVER => Ok(judge_server_filter(response, filter, monitor.now)),
+        monitor_type::INCOMING_EMAIL => {
+            Ok(judge_incoming_email_filter(response, filter, monitor.now))
+        }
+        monitor_type::NETWORK_DEVICE => Ok(judge_network_device_filter(response, filter)),
+        monitor_type::PROBE_STATUS => Ok(judge_probe_status_filter(response, filter)),
+        monitor_type::LOGS => Ok(judge_log_filter(response, filter)),
+        monitor_type::TRACES => Ok(judge_trace_filter(response, filter)),
+        monitor_type::EXCEPTIONS => Ok(judge_exception_filter(response, filter)),
+        monitor_type::PROFILES => Ok(judge_profile_filter(response, filter)),
+        monitor_type::SECURITY_EVENTS => Ok(judge_security_events_filter(response, filter)),
+        monitor_type::LLM => Ok(judge_llm_filter(response, filter)),
+        mt if is_metric_backed_monitor_type(mt) => Ok(judge_metric_filter(response, filter)),
+        other => Err(NotJudged(format!(
+            "checks of {other} monitors are judged by criteria not ported yet"
+        ))),
+    }
+}
+
+// ============================================================================
+// Common comparison helpers
+// ============================================================================
+
+fn text_of<'a>(map: &'a Map<String, Value>, key: &str) -> &'a str {
+    map.get(key).and_then(Value::as_str).unwrap_or_default()
+}
+
+fn val_to_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.as_f64().map(js_number).unwrap_or_else(|| n.to_string()),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_float(value: Option<&Value>) -> Option<f64> {
+    match value? {
+        Value::Number(n) => n.as_f64().filter(|v| v.is_finite()),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .or_else(|| convert_to_number(Some(&Value::String(s.clone()))))
+            }
+        }
+        _ => None,
+    }
+}
+
+fn format_num(value: f64) -> String {
+    if value.fract() == 0.0 {
+        return js_number(value);
+    }
+    format!("{value:.2}")
+        .parse::<f64>()
+        .map(js_number)
+        .unwrap_or_default()
+}
+
+fn cmp_num(label: &str, value: Option<f64>, threshold: Option<f64>, ft: &str) -> Option<String> {
+    let value = value.filter(|v| v.is_finite())?;
+    let threshold = threshold.filter(|v| v.is_finite())?;
+    let (met, phrase) = match ft {
+        filter_type::GREATER_THAN => (value > threshold, "above the"),
+        filter_type::GREATER_THAN_OR_EQUAL_TO => (value >= threshold, "at or above the"),
+        filter_type::LESS_THAN => (value < threshold, "below the"),
+        filter_type::LESS_THAN_OR_EQUAL_TO => (value <= threshold, "at or below the"),
+        filter_type::EQUAL_TO => ((value - threshold).abs() < f64::EPSILON, "equal to the"),
+        filter_type::NOT_EQUAL_TO => (
+            (value - threshold).abs() >= f64::EPSILON,
+            "different from the",
+        ),
+        _ => return None,
+    };
+    met.then(|| {
+        format!(
+            "{label} was {}, {phrase} {} threshold.",
+            format_num(value),
+            format_num(threshold)
+        )
+    })
+}
+
+fn cmp_bool(label: &str, value: Option<bool>, ft: &str) -> Option<String> {
+    let value = value?;
+    let wanted = match ft {
+        filter_type::TRUE => true,
+        filter_type::FALSE => false,
+        _ => return None,
+    };
+    (value == wanted).then(|| format!("{label} is {wanted}."))
+}
+
+fn cmp_empty(label: &str, value: Option<&str>, ft: &str) -> Option<String> {
+    let is_empty = value.is_none_or(|s| s.trim().is_empty());
+    match ft {
+        extra_filter_type::IS_EMPTY if is_empty => Some(format!("{label} is empty.")),
+        extra_filter_type::IS_NOT_EMPTY if !is_empty => Some(format!("{label} is not empty.")),
+        _ => None,
+    }
+}
+
+fn cmp_str(label: &str, actual: &str, threshold: Option<&Value>, ft: &str) -> Option<String> {
+    if let Some(empty_res) = cmp_empty(label, Some(actual), ft) {
+        return Some(empty_res);
+    }
+    let expected = threshold.map(val_to_string).unwrap_or_default();
+    if expected.is_empty() && matches!(ft, filter_type::CONTAINS | filter_type::NOT_CONTAINS) {
+        return None;
+    }
+    let a_low = actual.to_ascii_lowercase();
+    let e_low = expected.to_ascii_lowercase();
+    match ft {
+        filter_type::EQUAL_TO if a_low == e_low => Some(format!("{label} is equal to {expected}.")),
+        filter_type::NOT_EQUAL_TO if a_low != e_low => {
+            Some(format!("{label} is not equal to {expected}."))
+        }
+        filter_type::CONTAINS if a_low.contains(&e_low) => {
+            Some(format!("{label} contains {expected}."))
+        }
+        filter_type::NOT_CONTAINS if !a_low.contains(&e_low) => {
+            Some(format!("{label} does not contain {expected}."))
+        }
+        extra_filter_type::STARTS_WITH if a_low.starts_with(&e_low) => {
+            Some(format!("{label} starts with {expected}."))
+        }
+        extra_filter_type::ENDS_WITH if a_low.ends_with(&e_low) => {
+            Some(format!("{label} ends with {expected}."))
+        }
+        _ => None,
+    }
+}
+
+fn date_at(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let value = value?;
+    let text = value.get("value").unwrap_or(value).as_str()?;
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+// ============================================================================
+// 1. Custom JavaScript Code & Synthetic Monitor
+// ============================================================================
+
+fn judge_single_custom_code(resp: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+
+    match check_on {
+        "Is Online" => cmp_bool(
+            check_on,
+            resp.get("isOnline")
+                .and_then(Value::as_bool)
+                .or_else(|| Some(resp.get("scriptError").is_none_or(Value::is_null))),
+            ft,
+        ),
+        "Is Request Timeout" => {
+            cmp_bool(check_on, resp.get("isTimeout").and_then(Value::as_bool), ft)
+        }
+        extra_check_on::EXECUTION_TIME => cmp_num(
+            check_on,
+            resp.get("executionTimeInMS")
+                .or_else(|| resp.get("executionTimeInMs"))
+                .and_then(Value::as_f64)
+                .or(Some(0.0)),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::ERROR => {
+            let err_str = resp.get("scriptError").and_then(Value::as_str);
+            cmp_empty(check_on, err_str, ft)
+                .or_else(|| err_str.and_then(|s| cmp_str(check_on, s, threshold, ft)))
+        }
+        extra_check_on::RESULT_VALUE => {
+            let result_val = resp.get("result");
+            let path = filter
+                .get("customCodeMonitorOptions")
+                .and_then(|o| o.get("resultValuePath"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let target = match (result_val, path) {
+                (Some(v), Some(p)) => deep_find(v, p),
+                (None, Some(_)) => None,
+                (v, None) => v,
+            };
+            let target_str = target.map(val_to_string);
+            if let Some(res) = cmp_empty(check_on, target_str.as_deref(), ft) {
+                return Some(res);
+            }
+            if let (Some(num_val), Some(num_thresh)) = (parse_float(target), parse_float(threshold))
+            {
+                if let Some(res) = cmp_num(check_on, Some(num_val), Some(num_thresh), ft) {
+                    return Some(res);
+                }
+            }
+            target_str.and_then(|s| cmp_str(check_on, &s, threshold, ft))
+        }
+        _ => None,
+    }
+}
+
+fn judge_custom_code_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let inner = response
+        .get("customCodeMonitorResponse")
+        .filter(|v| v.is_object())
+        .unwrap_or(response);
+    judge_single_custom_code(inner, filter).or_else(|| judge_single_custom_code(response, filter))
+}
+
+fn judge_synthetic_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+
+    if matches!(check_on, "Is Online" | "Is Request Timeout") {
+        let top = judge_single_custom_code(response, filter);
+        if top.is_some() {
+            return top;
+        }
+    }
+
+    let entries: Vec<&Value> = match response.get("syntheticMonitorResponse") {
+        Some(Value::Array(arr)) => arr.iter().collect(),
+        Some(obj @ Value::Object(_)) => vec![obj],
+        _ => vec![response],
+    };
+
+    for entry in entries {
+        if let Some(res) = judge_single_custom_code(entry, filter) {
+            return Some(res);
+        }
+        if check_on == extra_check_on::SCREEN_SIZE_TYPE {
+            if let Some(sz) = entry.get("screenSizeType").and_then(Value::as_str) {
+                if let Some(res) = cmp_str(check_on, sz, threshold, ft) {
+                    return Some(res);
+                }
+            }
+        }
+        if check_on == extra_check_on::BROWSER_TYPE {
+            if let Some(bt) = entry.get("browserType").and_then(Value::as_str) {
+                if let Some(res) = cmp_str(check_on, bt, threshold, ft) {
+                    return Some(res);
+                }
+            }
+        }
+    }
+    None
+}
+
+// ============================================================================
+// 2. DNS & DNSSEC
+// ============================================================================
+
+fn judge_dns_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let dns = response.get("dnsResponse");
+
+    match check_on {
+        extra_check_on::DNS_IS_ONLINE | "Is Online" => {
+            let online = dns
+                .and_then(|d| d.get("isOnline"))
+                .and_then(Value::as_bool)
+                .or_else(|| response.get("isOnline").and_then(Value::as_bool));
+            cmp_bool(check_on, online, ft)
+        }
+        "Is Request Timeout" => cmp_bool(
+            check_on,
+            response.get("isTimeout").and_then(Value::as_bool),
+            ft,
+        ),
+        extra_check_on::DNS_RESPONSE_TIME | "Response Time (in ms)" => {
+            let rt = dns
+                .and_then(|d| d.get("responseTimeInMs"))
+                .and_then(Value::as_f64)
+                .or_else(|| response.get("responseTimeInMs").and_then(Value::as_f64));
+            cmp_num(check_on, rt, parse_float(threshold), ft)
+        }
+        extra_check_on::DNS_RECORD_EXISTS => {
+            let exists = dns
+                .and_then(|d| d.get("records"))
+                .and_then(Value::as_array)
+                .is_some_and(|r| !r.is_empty());
+            cmp_bool(check_on, Some(exists), ft)
+        }
+        extra_check_on::DNSSEC_IS_VALID => {
+            let valid = dns
+                .and_then(|d| d.get("isDnssecValid"))
+                .and_then(Value::as_bool);
+            cmp_bool(check_on, valid, ft)
+        }
+        extra_check_on::DNS_RECORD_VALUE => {
+            let records = dns
+                .and_then(|d| d.get("records"))
+                .and_then(Value::as_array)?;
+            if records.is_empty() {
+                return None;
+            }
+            if ft == filter_type::NOT_CONTAINS || ft == filter_type::NOT_EQUAL_TO {
+                let expected = threshold
+                    .map(val_to_string)
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let matched_any = records.iter().any(|rec| {
+                    let v = rec
+                        .get("value")
+                        .map(val_to_string)
+                        .unwrap_or_else(|| val_to_string(rec))
+                        .to_ascii_lowercase();
+                    if ft == filter_type::NOT_CONTAINS {
+                        v.contains(&expected)
+                    } else {
+                        v == expected
+                    }
+                });
+                return (!matched_any).then(|| format!("No DNS record matches {expected}."));
+            }
+            for rec in records {
+                let rec_val = rec
+                    .get("value")
+                    .map(val_to_string)
+                    .unwrap_or_else(|| val_to_string(rec));
+                if let Some(res) = cmp_str(check_on, &rec_val, threshold, ft) {
+                    return Some(res);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn judge_dnssec_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let dnssec = response.get("dnssecResponse")?;
+    let domain = dnssec
+        .get("domainName")
+        .and_then(Value::as_str)
+        .unwrap_or("domain");
+
+    match check_on {
+        "Is Online" => cmp_bool(
+            check_on,
+            response.get("isOnline").and_then(Value::as_bool),
+            ft,
+        ),
+        extra_check_on::DNSSEC_CHAIN_VALID => {
+            let valid = dnssec.get("isChainValid").and_then(Value::as_bool)?;
+            match (valid, ft) {
+                (true, filter_type::TRUE) => Some(format!("DNSSEC chain is valid for {domain}.")),
+                (false, filter_type::FALSE) => {
+                    Some(format!("DNSSEC chain validation failed for {domain}."))
+                }
+                _ => None,
+            }
+        }
+        extra_check_on::DNSSEC_DNSKEY_EXISTS => {
+            let exists = dnssec
+                .get("dnskeys")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty());
+            match (exists, ft) {
+                (true, filter_type::TRUE) => Some(format!("DNSKEY records present for {domain}.")),
+                (false, filter_type::FALSE) => {
+                    Some(format!("No DNSKEY records found for {domain}."))
+                }
+                _ => None,
+            }
+        }
+        extra_check_on::DNSSEC_DS_EXISTS => {
+            let present = dnssec.get("isParentDsPresent").and_then(Value::as_bool)?;
+            match (present, ft) {
+                (true, filter_type::TRUE) => {
+                    Some(format!("DS records present at parent zone for {domain}."))
+                }
+                (false, filter_type::FALSE) => Some(format!(
+                    "No DS records found at the parent zone for {domain}."
+                )),
+                _ => None,
+            }
+        }
+        extra_check_on::DNSSEC_RESOLVER_CONSENSUS => {
+            let consensus = dnssec.get("resolverConsensusAd").and_then(Value::as_bool)?;
+            match (consensus, ft) {
+                (true, filter_type::TRUE) => Some(format!(
+                    "All resolvers report DNSSEC-valid (AD flag) for {domain}."
+                )),
+                (false, filter_type::FALSE) => Some(format!(
+                    "Resolvers do not agree on DNSSEC validity for {domain}."
+                )),
+                _ => None,
+            }
+        }
+        extra_check_on::DNSSEC_NAMESERVER_CONSISTENT => {
+            let consistent = dnssec
+                .get("isNameserverConsistent")
+                .and_then(Value::as_bool)?;
+            match (consistent, ft) {
+                (true, filter_type::TRUE) => Some(format!(
+                    "Authoritative nameservers are consistent for {domain}."
+                )),
+                (false, filter_type::FALSE) => Some(format!(
+                    "Authoritative nameservers are inconsistent for {domain}."
+                )),
+                _ => None,
+            }
+        }
+        extra_check_on::DNSSEC_SIGNATURE_EXPIRES_IN_DAYS => cmp_num(
+            check_on,
+            dnssec
+                .get("daysUntilSignatureExpiry")
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 3. NTP
+// ============================================================================
+
+fn judge_ntp_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let ntp = response.get("ntpResponse");
+    let is_online = ntp
+        .and_then(|n| n.get("isOnline"))
+        .and_then(Value::as_bool)
+        .or_else(|| response.get("isOnline").and_then(Value::as_bool));
+
+    match check_on {
+        extra_check_on::NTP_IS_ONLINE | "Is Online" => cmp_bool(check_on, is_online, ft),
+        extra_check_on::NTP_IS_SYNCHRONIZED => {
+            let sync = ntp
+                .and_then(|n| n.get("isSynchronized"))
+                .and_then(Value::as_bool);
+            cmp_bool(check_on, sync, ft)
+        }
+        extra_check_on::NTP_STRATUM => {
+            let raw = ntp.and_then(|n| n.get("stratum")).and_then(Value::as_f64)?;
+            // Effective stratum: kiss-o'-death 0 counts as 16 (matching NtpMonitorUtil.getEffectiveStratum).
+            let effective = if raw == 0.0 { 16.0 } else { raw };
+            cmp_num(check_on, Some(effective), parse_float(threshold), ft)
+        }
+        extra_check_on::NTP_CLOCK_OFFSET => {
+            let offset = ntp
+                .and_then(|n| n.get("clockOffsetInMs"))
+                .and_then(Value::as_f64)
+                .map(f64::abs);
+            cmp_num(check_on, offset, parse_float(threshold), ft)
+        }
+        extra_check_on::NTP_RESPONSE_TIME | "Response Time (in ms)" => {
+            let rt = ntp
+                .and_then(|n| n.get("responseTimeInMs"))
+                .and_then(Value::as_f64)
+                .or_else(|| response.get("responseTimeInMs").and_then(Value::as_f64));
+            cmp_num(check_on, rt, parse_float(threshold), ft)
+        }
+        extra_check_on::NTP_ROOT_DISPERSION => {
+            let disp = ntp
+                .and_then(|n| n.get("rootDispersionInMs"))
+                .and_then(Value::as_f64);
+            cmp_num(check_on, disp, parse_float(threshold), ft)
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 4. Domain Registration
+// ============================================================================
+
+fn judge_domain_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let domain = response.get("domainResponse");
+
+    match check_on {
+        "Is Online" => cmp_bool(
+            check_on,
+            response.get("isOnline").and_then(Value::as_bool),
+            ft,
+        ),
+        "Is Request Timeout" => cmp_bool(
+            check_on,
+            response.get("isTimeout").and_then(Value::as_bool),
+            ft,
+        ),
+        extra_check_on::DOMAIN_EXPIRES_DAYS_IN => {
+            let days = domain
+                .and_then(|d| d.get("daysUntilExpiry"))
+                .and_then(Value::as_f64)
+                .or_else(|| {
+                    let exp = date_at(domain.and_then(|d| d.get("expiresDate")))?;
+                    Some(((exp - now).num_milliseconds() / 86_400_000) as f64)
+                });
+            cmp_num(check_on, days, parse_float(threshold), ft)
+        }
+        extra_check_on::DOMAIN_IS_EXPIRED => {
+            let exp_text = domain
+                .and_then(|d| d.get("expiresDate"))
+                .and_then(Value::as_str);
+            let expired = domain
+                .and_then(|d| d.get("isExpired"))
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    date_at(domain.and_then(|d| d.get("expiresDate"))).map(|exp| exp < now)
+                })?;
+            match (expired, ft) {
+                (true, filter_type::TRUE) => Some(match exp_text {
+                    Some(t) => format!("Domain is expired (expired on {t})."),
+                    None => "Domain is expired.".to_string(),
+                }),
+                (false, filter_type::FALSE) => Some(match exp_text {
+                    Some(t) => format!("Domain is not expired (expires on {t})."),
+                    None => "Domain is not expired.".to_string(),
+                }),
+                _ => None,
+            }
+        }
+        extra_check_on::DOMAIN_REGISTRAR => {
+            let registrar = domain
+                .and_then(|d| d.get("registrar"))
+                .and_then(Value::as_str)?;
+            cmp_str(check_on, registrar, threshold, ft)
+        }
+        extra_check_on::DOMAIN_NAME_SERVER => {
+            let list = domain
+                .and_then(|d| d.get("nameServers"))
+                .and_then(Value::as_array)?;
+            for ns in list {
+                if let Some(s) = ns.as_str() {
+                    if let Some(res) = cmp_str(check_on, s, threshold, ft) {
+                        return Some(res);
+                    }
+                }
+            }
+            None
+        }
+        extra_check_on::DOMAIN_STATUS_CODE => {
+            let list = domain
+                .and_then(|d| d.get("domainStatus"))
+                .and_then(Value::as_array)?;
+            for st in list {
+                if let Some(s) = st.as_str() {
+                    if let Some(res) = cmp_str(check_on, s, threshold, ft) {
+                        return Some(res);
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 5. SQL Query & Database Health
+// ============================================================================
+
+fn judge_sql_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let sql = response.get("sqlResponse");
+
+    match check_on {
+        extra_check_on::SQL_IS_ONLINE | "Is Online" => {
+            let online = sql
+                .and_then(|s| s.get("isOnline"))
+                .and_then(Value::as_bool)
+                .or_else(|| response.get("isOnline").and_then(Value::as_bool));
+            cmp_bool(check_on, online, ft)
+        }
+        extra_check_on::SQL_QUERY_ROW_COUNT => cmp_num(
+            check_on,
+            sql.and_then(|s| s.get("rowCount")).and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::SQL_QUERY_EXECUTION_TIME | "Response Time (in ms)" => {
+            let rt = sql
+                .and_then(|s| s.get("responseTimeInMs"))
+                .and_then(Value::as_f64)
+                .or_else(|| response.get("responseTimeInMs").and_then(Value::as_f64));
+            cmp_num(check_on, rt, parse_float(threshold), ft)
+        }
+        extra_check_on::SQL_QUERY_SCALAR_VALUE => {
+            let scalar = sql.and_then(|s| s.get("scalarValue"));
+            if let (Some(n), Some(t)) = (parse_float(scalar), parse_float(threshold)) {
+                if let Some(res) = cmp_num(check_on, Some(n), Some(t), ft) {
+                    return Some(res);
+                }
+            }
+            let text = scalar.map(val_to_string);
+            cmp_empty(check_on, text.as_deref(), ft)
+                .or_else(|| text.and_then(|s| cmp_str(check_on, &s, threshold, ft)))
+        }
+        extra_check_on::SQL_QUERY_ERROR => {
+            let err_str = sql
+                .and_then(|s| s.get("queryError"))
+                .and_then(Value::as_str);
+            cmp_empty(check_on, err_str, ft)
+                .or_else(|| err_str.and_then(|s| cmp_str(check_on, s, threshold, ft)))
+        }
+        _ => None,
+    }
+}
+
+fn judge_database_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let db = response.get("databaseResponse");
+
+    match check_on {
+        extra_check_on::DATABASE_IS_ONLINE | "Is Online" => {
+            let online = db
+                .and_then(|d| d.get("isOnline"))
+                .and_then(Value::as_bool)
+                .or_else(|| response.get("isOnline").and_then(Value::as_bool));
+            cmp_bool(check_on, online, ft)
+        }
+        extra_check_on::DATABASE_METRIC => {
+            let metric_type = filter
+                .get("databaseMonitorOptions")
+                .and_then(|o| o.get("metricType"))
+                .and_then(Value::as_str)?;
+            let val = db
+                .and_then(|d| d.get("metrics"))
+                .and_then(|m| m.get(metric_type))
+                .and_then(Value::as_f64);
+            cmp_num(metric_type, val, parse_float(threshold), ft)
+        }
+        extra_check_on::DATABASE_COLLECTION_ERROR => {
+            let err_text = db
+                .and_then(|d| d.get("collectionError"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| {
+                    let groups = db
+                        .and_then(|d| d.get("unavailableGroups"))
+                        .and_then(Value::as_array)?;
+                    let msgs: Vec<String> = groups
+                        .iter()
+                        .filter_map(|g| {
+                            g.get("error")
+                                .or_else(|| g.get("reason"))
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                                .or_else(|| g.as_str().map(ToString::to_string))
+                        })
+                        .collect();
+                    if msgs.is_empty() {
+                        None
+                    } else {
+                        Some(msgs.join("; "))
+                    }
+                });
+            cmp_empty(check_on, err_text.as_deref(), ft)
+                .or_else(|| err_text.and_then(|s| cmp_str(check_on, &s, threshold, ft)))
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 6. External Status Page
+// ============================================================================
+
+fn judge_external_status_page_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let ext = response.get("externalStatusPageResponse");
+
+    match check_on {
+        extra_check_on::EXT_STATUS_IS_ONLINE | "Is Online" => {
+            let online = ext
+                .and_then(|e| e.get("isOnline"))
+                .and_then(Value::as_bool)
+                .or_else(|| response.get("isOnline").and_then(Value::as_bool));
+            cmp_bool(check_on, online, ft)
+        }
+        extra_check_on::EXT_STATUS_RESPONSE_TIME | "Response Time (in ms)" => {
+            let rt = ext
+                .and_then(|e| e.get("responseTimeInMs"))
+                .and_then(Value::as_f64)
+                .or_else(|| response.get("responseTimeInMs").and_then(Value::as_f64));
+            cmp_num(check_on, rt, parse_float(threshold), ft)
+        }
+        extra_check_on::EXT_STATUS_OVERALL => {
+            let status = ext
+                .and_then(|e| e.get("overallStatus"))
+                .and_then(Value::as_str)?;
+            cmp_str(check_on, status, threshold, ft)
+        }
+        extra_check_on::EXT_STATUS_COMPONENT => {
+            let comps = ext
+                .and_then(|e| e.get("componentStatuses"))
+                .and_then(Value::as_array)?;
+            for comp in comps {
+                let status = comp.get("status").and_then(Value::as_str).unwrap_or("");
+                if let Some(res) = cmp_str(check_on, status, threshold, ft) {
+                    let name = comp
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Component");
+                    return Some(format!("Component \"{name}\": {res}"));
+                }
+            }
+            None
+        }
+        extra_check_on::EXT_STATUS_ACTIVE_INCIDENTS => {
+            let count = ext
+                .and_then(|e| e.get("activeIncidentCount"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            let msg = cmp_num(check_on, Some(count), parse_float(threshold), ft)?;
+            let names: Vec<&str> = ext
+                .and_then(|e| e.get("activeIncidentNames"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() || count <= 0.0 {
+                return Some(msg);
+            }
+            let shown: Vec<String> = names.iter().take(3).map(|n| format!("\"{n}\"")).collect();
+            let label = if (count as usize).max(names.len()) == 1 {
+                "Incident"
+            } else {
+                "Incidents"
+            };
+            Some(format!("{msg} {label}: {}.", shown.join(", ")))
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 7. Server Monitor
+// ============================================================================
+
+fn judge_server_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let metrics = response.get("basicInfrastructureMetrics");
+
+    match check_on {
+        "Is Online" => {
+            let is_online = if let Some(b) = response.get("isOnline").and_then(Value::as_bool) {
+                b
+            } else if let Some(received) = date_at(response.get("requestReceivedAt")) {
+                minutes_between(received, now) <= 2
+            } else {
+                false
+            };
+            cmp_bool(check_on, Some(is_online), ft)
+        }
+        extra_check_on::CPU_USAGE_PERCENT => cmp_num(
+            check_on,
+            metrics
+                .and_then(|m| m.pointer("/cpuMetrics/percentUsed"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::CPU_IO_WAIT_PERCENT => cmp_num(
+            check_on,
+            metrics
+                .and_then(|m| m.pointer("/cpuMetrics/ioWaitPercent"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::MEMORY_USAGE_PERCENT => cmp_num(
+            check_on,
+            metrics
+                .and_then(|m| m.pointer("/memoryMetrics/percentUsed"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::SWAP_USAGE_PERCENT => cmp_num(
+            check_on,
+            metrics
+                .and_then(|m| m.pointer("/memoryMetrics/swapPercentUsed"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::LOAD_AVERAGE_1M => cmp_num(
+            check_on,
+            metrics
+                .and_then(|m| m.pointer("/loadMetrics/load1m"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::LOAD_AVERAGE_5M => cmp_num(
+            check_on,
+            metrics
+                .and_then(|m| m.pointer("/loadMetrics/load5m"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::LOAD_AVERAGE_15M => cmp_num(
+            check_on,
+            metrics
+                .and_then(|m| m.pointer("/loadMetrics/load15m"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::DISK_USAGE_PERCENT => {
+            let disks = metrics
+                .and_then(|m| m.get("diskMetrics"))
+                .and_then(Value::as_array)?;
+            let wanted_path = filter
+                .get("serverMonitorOptions")
+                .and_then(|o| o.get("diskPath"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("/");
+            for disk in disks {
+                let dpath = disk.get("diskPath").and_then(Value::as_str).unwrap_or("");
+                if wanted_path != "*" && !dpath.eq_ignore_ascii_case(wanted_path) {
+                    continue;
+                }
+                let pct = disk.get("percentUsed").and_then(Value::as_f64);
+                if let Some(res) = cmp_num(check_on, pct, parse_float(threshold), ft) {
+                    return Some(format!("Disk {dpath}: {res}"));
+                }
+            }
+            None
+        }
+        extra_check_on::SERVER_PROCESS_NAME
+        | extra_check_on::SERVER_PROCESS_COMMAND
+        | extra_check_on::SERVER_PROCESS_PID => {
+            let wanted = threshold.map(val_to_string).unwrap_or_default();
+            if wanted.trim().is_empty() {
+                return None;
+            }
+            let procs = response.get("processes").and_then(Value::as_array)?;
+            let running = procs.iter().any(|p| match check_on {
+                extra_check_on::SERVER_PROCESS_NAME => p
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(wanted.trim())),
+                extra_check_on::SERVER_PROCESS_COMMAND => {
+                    p.get("command").and_then(Value::as_str).is_some_and(|c| {
+                        c.to_ascii_lowercase()
+                            .contains(&wanted.trim().to_ascii_lowercase())
+                    })
+                }
+                extra_check_on::SERVER_PROCESS_PID => p
+                    .get("pid")
+                    .map(val_to_string)
+                    .is_some_and(|pid| pid.trim() == wanted.trim()),
+                _ => false,
+            });
+            match ft {
+                extra_filter_type::IS_EXECUTING if running => {
+                    Some(format!("Process {wanted} is executing."))
+                }
+                extra_filter_type::IS_NOT_EXECUTING if !running => {
+                    Some(format!("Process {wanted} is not executing."))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 8. Incoming Email Monitor
+// ============================================================================
+
+fn judge_incoming_email_filter(
+    response: &Value,
+    filter: &Map<String, Value>,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+
+    match check_on {
+        extra_check_on::EMAIL_RECEIVED_AT => {
+            let received_at = date_at(response.get("emailReceivedAt"))?;
+            let checked_at = date_at(response.get("checkedAt")).unwrap_or(now);
+            let minutes = heartbeat_minutes(threshold)?;
+            let silence = minutes_between(received_at, checked_at) as f64;
+            let window = js_number(minutes);
+            match ft {
+                filter_type::RECEIVED_IN_MINUTES if silence <= minutes => Some(format!(
+                    "Incoming email received in {window} minutes. It was received {} minutes ago.",
+                    silence as i64
+                )),
+                filter_type::NOT_RECEIVED_IN_MINUTES if silence > minutes => Some(format!(
+                    "Incoming email not received in {window} minutes. It was received {} minutes ago.",
+                    silence as i64
+                )),
+                _ => None,
+            }
+        }
+        extra_check_on::EMAIL_SUBJECT => {
+            let s = response
+                .get("emailSubject")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            cmp_str(check_on, s, threshold, ft)
+        }
+        extra_check_on::EMAIL_FROM => {
+            let s = response
+                .get("emailFrom")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            cmp_str(check_on, s, threshold, ft)
+        }
+        extra_check_on::EMAIL_TO => {
+            let s = response
+                .get("emailTo")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            cmp_str(check_on, s, threshold, ft)
+        }
+        extra_check_on::EMAIL_BODY => {
+            let s = response
+                .get("emailBody")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            cmp_str(check_on, s, threshold, ft)
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 9. Network Device (SNMP + ICMP)
+// ============================================================================
+
+fn judge_network_device_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = filter.get("value");
+    let snmp = response.get("snmpResponse");
+    let ping = response.get("pingResponse");
+    let trap = response.get("snmpTrapResponse");
+
+    match check_on {
+        extra_check_on::SNMP_IS_ONLINE | "Is Online" => {
+            let online = snmp
+                .and_then(|s| s.get("isOnline"))
+                .and_then(Value::as_bool)
+                .or_else(|| response.get("isOnline").and_then(Value::as_bool));
+            cmp_bool(check_on, online, ft)
+        }
+        extra_check_on::SNMP_RESPONSE_TIME | "Response Time (in ms)" => {
+            let rt = snmp
+                .and_then(|s| s.get("responseTimeInMs"))
+                .and_then(Value::as_f64)
+                .or_else(|| response.get("responseTimeInMs").and_then(Value::as_f64));
+            cmp_num(check_on, rt, parse_float(threshold), ft)
+        }
+        extra_check_on::ICMP_IS_REACHABLE => {
+            let reachable = ping
+                .and_then(|p| p.get("isReachable"))
+                .and_then(Value::as_bool)
+                .or_else(|| {
+                    ping.and_then(|p| p.get("packetLossPercent"))
+                        .and_then(Value::as_f64)
+                        .map(|loss| loss < 100.0)
+                });
+            cmp_bool(check_on, reachable, ft)
+        }
+        extra_check_on::ICMP_RESPONSE_TIME => cmp_num(
+            check_on,
+            ping.and_then(|p| p.get("avgRoundTripTimeInMs"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::ICMP_PACKET_LOSS => cmp_num(
+            check_on,
+            ping.and_then(|p| p.get("packetLossPercent"))
+                .and_then(Value::as_f64),
+            parse_float(threshold),
+            ft,
+        ),
+        extra_check_on::SNMP_WALK_SUCCEEDING => {
+            let ok = snmp
+                .and_then(|s| s.get("walkSucceeded").or_else(|| s.get("isOnline")))
+                .and_then(Value::as_bool);
+            cmp_bool(check_on, ok, ft)
+        }
+        extra_check_on::SNMP_OID_EXISTS
+        | extra_check_on::SNMP_OID_VALUE
+        | extra_check_on::SNMP_OID_RATE => {
+            let target_oid = filter
+                .get("snmpMonitorOptions")
+                .and_then(|o| o.get("oid"))
+                .and_then(Value::as_str)
+                .map(str::trim)?;
+            let oids = snmp
+                .and_then(|s| s.get("oidResponses"))
+                .and_then(Value::as_array)?;
+            let found = oids
+                .iter()
+                .find(|o| o.get("oid").and_then(Value::as_str) == Some(target_oid));
+            match check_on {
+                extra_check_on::SNMP_OID_EXISTS => cmp_bool(check_on, Some(found.is_some()), ft),
+                extra_check_on::SNMP_OID_RATE => {
+                    let rate = found
+                        .and_then(|o| o.get("ratePerSecond"))
+                        .and_then(Value::as_f64);
+                    cmp_num(check_on, rate, parse_float(threshold), ft)
+                }
+                _ => {
+                    let val = found.and_then(|o| o.get("value"))?;
+                    if let (Some(n), Some(t)) = (parse_float(Some(val)), parse_float(threshold)) {
+                        if let Some(res) = cmp_num(check_on, Some(n), Some(t), ft) {
+                            return Some(res);
+                        }
+                    }
+                    cmp_str(check_on, &val_to_string(val), threshold, ft)
+                }
+            }
+        }
+        extra_check_on::SNMP_INTERFACE_IS_DOWN
+        | extra_check_on::SNMP_INTERFACE_UTILIZATION
+        | extra_check_on::SNMP_INTERFACE_ERRORS => {
+            let iface_scope = filter
+                .get("snmpMonitorOptions")
+                .and_then(|o| o.get("interfaceName"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "*");
+            let ifaces = snmp
+                .and_then(|s| s.get("interfaces"))
+                .and_then(Value::as_array)?;
+            for iface in ifaces {
+                let name = iface.get("name").and_then(Value::as_str).unwrap_or("");
+                let alias = iface.get("alias").and_then(Value::as_str).unwrap_or("");
+                if let Some(scope) = iface_scope {
+                    if !name.eq_ignore_ascii_case(scope) && !alias.eq_ignore_ascii_case(scope) {
+                        continue;
+                    }
+                }
+                let matched = match check_on {
+                    extra_check_on::SNMP_INTERFACE_IS_DOWN => {
+                        let down = iface.get("isDown").and_then(Value::as_bool).or_else(|| {
+                            iface
+                                .get("operStatus")
+                                .and_then(Value::as_str)
+                                .map(|s| !s.eq_ignore_ascii_case("up"))
+                        });
+                        cmp_bool(check_on, down, ft)
+                    }
+                    extra_check_on::SNMP_INTERFACE_UTILIZATION => cmp_num(
+                        check_on,
+                        iface.get("utilizationPercent").and_then(Value::as_f64),
+                        parse_float(threshold),
+                        ft,
+                    ),
+                    extra_check_on::SNMP_INTERFACE_ERRORS => cmp_num(
+                        check_on,
+                        iface.get("errorsPerSecond").and_then(Value::as_f64),
+                        parse_float(threshold),
+                        ft,
+                    ),
+                    _ => None,
+                };
+                if let Some(res) = matched {
+                    return Some(format!("Interface {name}: {res}"));
+                }
+            }
+            None
+        }
+        extra_check_on::SNMP_TRAP_RECEIVED => {
+            let oid = trap
+                .and_then(|t| t.get("trapOid"))
+                .and_then(Value::as_str)?;
+            cmp_str(check_on, oid, threshold, ft)
+        }
+        extra_check_on::SNMP_TRAP_VARBIND => {
+            let varbinds = trap
+                .and_then(|t| t.get("varbinds"))
+                .and_then(Value::as_array)?;
+            let target_oid = filter
+                .get("snmpMonitorOptions")
+                .and_then(|o| o.get("oid"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            for vb in varbinds {
+                if let Some(oid) = target_oid {
+                    if vb.get("oid").and_then(Value::as_str) != Some(oid) {
+                        continue;
+                    }
+                }
+                if let Some(val) = vb.get("value") {
+                    if let Some(res) = cmp_str(check_on, &val_to_string(val), threshold, ft) {
+                        return Some(res);
+                    }
+                }
+            }
+            None
+        }
+        extra_check_on::SNMP_TABLE_ROW_COUNT
+        | extra_check_on::SNMP_TABLE_VALUE
+        | extra_check_on::SNMP_TABLE_ROW_UNHEALTHY => {
+            let table_key = filter
+                .get("snmpMonitorOptions")
+                .and_then(|o| o.get("tableKey"))
+                .and_then(Value::as_str)?;
+            let rows = snmp
+                .and_then(|s| s.get("tables"))
+                .and_then(|t| t.get(table_key))
+                .and_then(Value::as_array)?;
+            match check_on {
+                extra_check_on::SNMP_TABLE_ROW_COUNT => cmp_num(
+                    check_on,
+                    Some(rows.len() as f64),
+                    parse_float(threshold),
+                    ft,
+                ),
+                extra_check_on::SNMP_TABLE_ROW_UNHEALTHY => {
+                    let unhealthy = rows
+                        .iter()
+                        .any(|r| r.get("isUnhealthy") == Some(&Value::Bool(true)));
+                    cmp_bool(check_on, Some(unhealthy), ft)
+                }
+                _ => {
+                    let col = filter
+                        .get("snmpMonitorOptions")
+                        .and_then(|o| o.get("tableColumnOid"))
+                        .and_then(Value::as_str)?;
+                    for row in rows {
+                        if let Some(val) = row.get(col) {
+                            if let (Some(n), Some(t)) =
+                                (parse_float(Some(val)), parse_float(threshold))
+                            {
+                                if let Some(res) = cmp_num(check_on, Some(n), Some(t), ft) {
+                                    return Some(res);
+                                }
+                            }
+                            if let Some(res) = cmp_str(check_on, &val_to_string(val), threshold, ft)
+                            {
+                                return Some(res);
+                            }
+                        }
+                    }
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// 10. Probe Status
+// ============================================================================
+
+fn judge_probe_status_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = parse_float(filter.get("value"));
+
+    let val = match check_on {
+        extra_check_on::CONNECTED_PROBES => {
+            response.get("connectedProbesCount").and_then(Value::as_f64)
+        }
+        extra_check_on::DISCONNECTED_PROBES => response
+            .get("disconnectedProbesCount")
+            .and_then(Value::as_f64),
+        extra_check_on::PROBES_BEHIND => response.get("probesBehindCount").and_then(Value::as_f64),
+        _ => None,
+    };
+    cmp_num(check_on, val, threshold, ft)
+}
+
+// ============================================================================
+// 11. Telemetry & Infrastructure Monitors
+// ============================================================================
+
+fn judge_log_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    if check_on != extra_check_on::LOG_COUNT {
+        return None;
+    }
+    let count = response
+        .get("logCount")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    cmp_num(
+        check_on,
+        Some(count),
+        parse_float(filter.get("value")),
+        text_of(filter, "filterType"),
+    )
+}
+
+fn judge_trace_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    if check_on != extra_check_on::SPAN_COUNT {
+        return None;
+    }
+    let count = response
+        .get("spanCount")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    cmp_num(
+        check_on,
+        Some(count),
+        parse_float(filter.get("value")),
+        text_of(filter, "filterType"),
+    )
+}
+
+fn judge_exception_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let val = match check_on {
+        extra_check_on::EXCEPTION_COUNT => response
+            .get("exceptionCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::NEW_EXCEPTION_COUNT => response
+            .get("newExceptionCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::REGRESSED_EXCEPTION_COUNT => response
+            .get("regressedExceptionCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::EXCEPTION_INCREASE_PERCENT => response
+            .get("exceptionCountIncreasePercent")
+            .and_then(Value::as_f64),
+        extra_check_on::SESSIONS_WITH_EXCEPTIONS_PERCENT => response
+            .get("sessionsWithExceptionsPercent")
+            .and_then(Value::as_f64),
+        extra_check_on::SESSION_COUNT => response
+            .get("sessionCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::INSTALLS_WITH_EXCEPTIONS_PERCENT => response
+            .get("installsWithExceptionsPercent")
+            .and_then(Value::as_f64),
+        extra_check_on::INSTALL_COUNT => response
+            .get("installCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        _ => None,
+    };
+    cmp_num(
+        check_on,
+        val,
+        parse_float(filter.get("value")),
+        text_of(filter, "filterType"),
+    )
+}
+
+fn judge_profile_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let ft = text_of(filter, "filterType");
+    let threshold = parse_float(filter.get("value"));
+    match check_on {
+        extra_check_on::PROFILE_COUNT => cmp_num(
+            check_on,
+            Some(
+                response
+                    .get("profileCount")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            ),
+            threshold,
+            ft,
+        ),
+        extra_check_on::PROFILE_FUNCTION_SHARE => {
+            let sample_count = response
+                .pointer("/functionShare/windowSampleCount")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            if sample_count <= 0.0 {
+                return None;
+            }
+            let share = response
+                .pointer("/functionShare/sharePercent")
+                .and_then(Value::as_f64);
+            cmp_num(check_on, share, threshold, ft)
+        }
+        _ => None,
+    }
+}
+
+fn judge_security_events_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    if check_on != extra_check_on::SECURITY_EVENT_COUNT {
+        return None;
+    }
+    let count = response
+        .get("securityEventCount")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    cmp_num(
+        check_on,
+        Some(count),
+        parse_float(filter.get("value")),
+        text_of(filter, "filterType"),
+    )
+}
+
+fn judge_llm_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    let val = match check_on {
+        extra_check_on::LLM_BAD_ANSWER_PERCENT => response
+            .get("llmBadAnswerPercent")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::LLM_BAD_ANSWER_COUNT => response
+            .get("llmBadAnswerCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        extra_check_on::LLM_ANSWER_COUNT => response
+            .get("llmAnswerCount")
+            .and_then(Value::as_f64)
+            .or(Some(0.0)),
+        _ => None,
+    };
+    cmp_num(
+        check_on,
+        val,
+        parse_float(filter.get("value")),
+        text_of(filter, "filterType"),
+    )
+}
+
+fn judge_metric_filter(response: &Value, filter: &Map<String, Value>) -> Option<String> {
+    let check_on = text_of(filter, "checkOn");
+    if check_on != extra_check_on::METRIC_VALUE {
+        return None;
+    }
+    let ft = text_of(filter, "filterType");
+    let threshold = parse_float(filter.get("value"));
+    let opts = filter
+        .get("metricMonitorOptions")
+        .and_then(Value::as_object);
+    let alias = opts
+        .and_then(|o| o.get("metricAlias"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let agg_type = opts
+        .and_then(|o| o.get("metricAggregationType"))
+        .and_then(Value::as_str)
+        .unwrap_or("Average");
+    let no_data_policy = opts
+        .and_then(|o| o.get("onNoDataPolicy"))
+        .and_then(Value::as_str)
+        .unwrap_or("Ignore");
+
+    // Extract numeric readings from `metricResult` (array of AggregatedResult objects `{ data: [{ value }] }`
+    // or flat `{ alias, values: [f64] }` / `{ value: f64 }`).
+    let values = extract_metric_readings(response, alias);
+
+    if values.is_empty() {
+        return match no_data_policy {
+            "Trigger" => Some("No metric data received in the evaluation window.".to_string()),
+            "Treat As Zero" => cmp_num(check_on, Some(0.0), threshold, ft),
+            _ => None,
+        };
+    }
+
+    match agg_type {
+        "All Values" => {
+            let mut last_msg = None;
+            for v in &values {
+                let msg = cmp_num(check_on, Some(*v), threshold, ft)?;
+                last_msg = Some(msg);
+            }
+            last_msg
+        }
+        "Any Value" => values
+            .iter()
+            .find_map(|v| cmp_num(check_on, Some(*v), threshold, ft)),
+        "Sum" => {
+            let sum: f64 = values.iter().sum();
+            cmp_num(check_on, Some(sum), threshold, ft)
+        }
+        "Maximum Value" => {
+            let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            cmp_num(check_on, Some(max), threshold, ft)
+        }
+        "Minimum Value" => {
+            let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+            cmp_num(check_on, Some(min), threshold, ft)
+        }
+        _ => {
+            // Default: Average
+            let avg = values.iter().sum::<f64>() / (values.len() as f64);
+            cmp_num(check_on, Some(avg), threshold, ft)
+        }
+    }
+}
+
+fn extract_metric_readings(response: &Value, alias: Option<&str>) -> Vec<f64> {
+    let mut out = Vec::new();
+    let Some(results) = response.get("metricResult").and_then(Value::as_array) else {
+        if let Some(v) = response.get("value").and_then(Value::as_f64) {
+            out.push(v);
+        }
+        return out;
+    };
+
+    // Match by alias if present on `metricViewConfig.queryConfigs` or on result entries.
+    let target_index: Option<usize> = alias.and_then(|wanted| {
+        response
+            .pointer("/metricViewConfig/queryConfigs")
+            .and_then(Value::as_array)
+            .and_then(|configs| {
+                configs.iter().position(|c| {
+                    c.pointer("/metricAliasData/metricVariable")
+                        .and_then(Value::as_str)
+                        .is_some_and(|a| a.eq_ignore_ascii_case(wanted))
+                })
+            })
+            .or_else(|| {
+                results.iter().position(|r| {
+                    r.get("alias")
+                        .and_then(Value::as_str)
+                        .is_some_and(|a| a.eq_ignore_ascii_case(wanted))
+                })
+            })
+    });
+
+    let slice: Vec<&Value> = match target_index.and_then(|i| results.get(i)) {
+        Some(chosen) => vec![chosen],
+        None => results.iter().take(1).collect(),
+    };
+
+    for item in slice {
+        if let Some(data) = item.get("data").and_then(Value::as_array) {
+            for pt in data {
+                if let Some(v) = pt.get("value").and_then(Value::as_f64) {
+                    if v.is_finite() {
+                        out.push(v);
+                    }
+                }
+            }
+        } else if let Some(vals) = item.get("values").and_then(Value::as_array) {
+            for pt in vals {
+                if let Some(v) = pt.as_f64() {
+                    if v.is_finite() {
+                        out.push(v);
+                    }
+                }
+            }
+        } else if let Some(v) = item.get("value").and_then(Value::as_f64) {
+            if v.is_finite() {
+                out.push(v);
+            }
+        }
+    }
+    out
+}

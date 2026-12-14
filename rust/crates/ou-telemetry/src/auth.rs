@@ -321,6 +321,38 @@ pub enum BudgetSignal {
 }
 
 impl BudgetSignal {
+    /// Every budgeted signal, in Node's order.
+    pub const ALL: [Self; 5] = [
+        Self::Logs,
+        Self::Traces,
+        Self::Metrics,
+        Self::Profiles,
+        Self::SecurityEvents,
+    ];
+
+    /// Stable Valkey / metric slug (`getTelemetryIngestionBudgetSignalSlug`).
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Logs => "logs",
+            Self::Traces => "traces",
+            Self::Metrics => "metrics",
+            Self::Profiles => "profiles",
+            Self::SecurityEvents => "security-events",
+        }
+    }
+
+    /// Parses a signal from its Valkey / metric slug.
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        match slug {
+            "logs" => Some(Self::Logs),
+            "traces" => Some(Self::Traces),
+            "metrics" => Some(Self::Metrics),
+            "profiles" => Some(Self::Profiles),
+            "security-events" => Some(Self::SecurityEvents),
+            _ => None,
+        }
+    }
+
     /// Human-readable label for refusal messages.
     pub fn words(self) -> &'static str {
         match self {

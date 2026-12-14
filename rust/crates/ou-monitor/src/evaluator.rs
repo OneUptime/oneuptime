@@ -1,16 +1,40 @@
 //! A probe's check applied to its monitor, as Node's `MonitorResource`
-//! applies one on its common path: under the monitor's evaluation lock, the
-//! monitor and its probes are read from Node's tables, the check is judged
-//! against the step it was made for ([`crate::criteria`]), the status it
-//! sets is written through ou-domain-core's status timeline (to Node's
-//! `MonitorStatusTimeline` and `Monitor` rows over `PgCoreStore`), and the
-//! incidents and alerts its criteria open and resolve are written through
-//! the app's shared PgService ([`crate::records`]).
+//! applies one on its common path: under the monitor's evaluation lock (with
+//! background lease renewal in Valkey), the monitor and its probes are read
+//! from Node's tables, the check is judged against the step it was made for
+//! ([`crate::criteria`]), multi-probe agreement is checked across assigned
+//! probes ([`crate::probe_agreement`]), the status it sets is written through
+//! ou-domain-core's status timeline (to Node's `MonitorStatusTimeline` and
+//! `Monitor` rows over `PgCoreStore`, including `statusChangeLog`), the
+//! incidents and alerts its criteria open and resolve are written through the
+//! app's shared PgService ([`crate::records`], including
+//! `IncomingRequestIncidentGrouping` via [`crate::grouping`]), and the
+//! evaluation log is written to ClickHouse `MonitorLogV4`
+//! ([`crate::monitor_log`]).
 
-use crate::criteria::{judge_step, stored_id, JudgedMonitor, MetCriteria, NotJudged};
+use crate::criteria::{
+    check_on, filter_type, judge_step, stored_id, JudgedMonitor, MetCriteria, NotJudged,
+    StepVerdict,
+};
+use crate::criteria_types::{is_telemetry_monitor_type, monitor_type};
+use crate::grouping::{
+    collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
+};
 use crate::incoming_request::{readers_copy, to_storable_json, INCOMING_REQUEST};
 use crate::json::truthy;
+use crate::lock_renewal::{
+    EvaluationLockGuard, LockLeaseRenewer, ValkeyLockRenewer, EVALUATION_LOCK_REFRESH_INTERVAL,
+};
 use crate::monitor_keys::{MonitorKeyColumn, PresentedKey};
+use crate::monitor_log::{
+    persist_incoming_email_request, persist_probe_last_monitoring_log,
+    persist_server_monitor_response, read_monitor_log_retention_days, redact_check_for_log,
+    MonitorLogRecord, MonitorLogWriter,
+};
+use crate::probe_agreement::{
+    check_probe_agreement, read_assigned_probes, ProbeAgreementResult, ProbeVerdictStore,
+    ValkeyProbeVerdictStore,
+};
 use crate::record_text::MonitorIdentity;
 use crate::records::{
     criteria_of_steps, AutoResolveTemplates, DependencySuppression, MonitorRecords, Opening,
@@ -18,13 +42,14 @@ use crate::records::{
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_cache::{DistributedLock, LockLease};
+use fred::prelude::Client as ValkeyClient;
+use ou_cache::DistributedLock;
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput,
     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 };
 use ou_domain_core::{CoreDomainState, DomainError};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -66,8 +91,7 @@ pub const PROBED_MONITOR_TYPES: [&str; 15] = [
 /// mutex's namespace, so that Node's and Rust's evaluations of one monitor
 /// wait for each other on a shared Valkey.
 pub const EVALUATION_LOCK_NAMESPACE: &str = "MonitorResourceUtil.monitorResource";
-/// How long the lock is held at most (Node's `lockTimeout`; Node refreshes
-/// it while it evaluates, which `DistributedLock` cannot).
+/// How long the lock is held at most before a refresh extends it (Node's `lockTimeout`).
 pub const EVALUATION_LOCK_TTL: Duration = Duration::from_millis(5000);
 /// Node's acquire window: 20 attempts, 100 ms apart.
 const EVALUATION_LOCK_ATTEMPTS: u32 = 20;
@@ -110,7 +134,8 @@ pub enum EvaluationError {
     Domain(#[from] DomainError),
     #[error("{0}")]
     Records(#[from] RecordsError),
-    /// Another evaluation holds the monitor's lock, or the lock is unreachable.
+    /// Another evaluation holds the monitor's lock, the lock was lost mid-flight,
+    /// or the lock is unreachable.
     #[error("The monitor's evaluation lock could not be taken: {0}")]
     Locked(String),
 }
@@ -127,6 +152,8 @@ pub struct StatusChange {
     /// Node writes a move back to the default status as told to the
     /// monitor's owners already, so they are not told of it.
     pub is_owner_notified: bool,
+    /// Stored redacted check + evaluation log written to `MonitorStatusTimeline.statusChangeLog`.
+    pub status_change_log: Option<Value>,
 }
 
 /// What became of a status change.
@@ -193,8 +220,6 @@ impl MonitorStatusWriter for CoreStatusWriter {
     }
 
     async fn change_status(&self, change: StatusChange) -> Result<StatusWrite, EvaluationError> {
-        // Node's `statusChangeLog` (`MonitorStoredCheck.toStoredCheck`) is
-        // not ported: the row has none.
         let recorded = MonitorStatusTimelineEngine::record_status_change(
             &self.state,
             RecordMonitorStatusInput {
@@ -204,7 +229,7 @@ impl MonitorStatusWriter for CoreStatusWriter {
                 is_operational: change.is_operational,
                 is_monitoring_off: false,
                 starts_at_ms: change.starts_at.timestamp_millis(),
-                state_change_log: None,
+                state_change_log: change.status_change_log,
                 root_cause: Some(change.root_cause),
                 is_owner_notified: change.is_owner_notified,
             },
@@ -252,6 +277,8 @@ struct CheckedMonitor {
     steps: Value,
     current_status: Option<Uuid>,
     first_measured_at: Option<DateTime<Utc>>,
+    minimum_probe_agreement: Option<i32>,
+    keep_response_content: bool,
     /// The key column the check came with, as stored, when it came with one.
     stored_key: Option<String>,
     /// The flag that keeps the monitor from being checked, when one does.
@@ -293,13 +320,23 @@ pub fn find_step_to_judge<'a>(
 /// Whether a criteria of the monitor groups its incidents by a value in the
 /// request (`IncomingRequestIncidentGrouping.isGroupingConfigured`).
 fn groups_incidents(steps: &Value) -> bool {
-    criteria_of_steps(steps).into_iter().any(|criteria| {
-        truthy(
-            criteria
-                .get("incidentGrouping")
-                .and_then(|grouping| grouping.get("groupByJSONPath")),
-        )
-    })
+    criteria_of_steps(steps)
+        .into_iter()
+        .any(is_grouping_configured)
+}
+
+/// Whether `criteria` matches incoming-request silence (`Not Recieved In Minutes`).
+fn criteria_has_silence_filter(criteria: &Map<String, Value>) -> bool {
+    criteria
+        .get("filters")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|filter| {
+            filter.get("checkOn").and_then(Value::as_str) == Some(check_on::INCOMING_REQUEST)
+                && filter.get("filterType").and_then(Value::as_str)
+                    == Some(filter_type::NOT_RECEIVED_IN_MINUTES)
+        })
 }
 
 fn id_in(response: &Value, key: &str) -> Option<Uuid> {
@@ -308,6 +345,12 @@ fn id_in(response: &Value, key: &str) -> Option<Uuid> {
 
 fn same_id(a: Option<&str>, b: &str) -> bool {
     a.is_some_and(|a| a.eq_ignore_ascii_case(b))
+}
+
+fn ensure_lock_held(guard: &EvaluationLockGuard) -> Result<(), EvaluationError> {
+    guard
+        .ensure_held()
+        .map_err(|msg| EvaluationError::Locked(msg.to_string()))
 }
 
 /// Why the monitor's status changes.
@@ -338,25 +381,38 @@ struct Judged<'a> {
     now: DateTime<Utc>,
     /// Every criteria of every step, by id (`criteriaInstanceMap`).
     criteria: HashMap<String, &'a Map<String, Value>>,
+    /// Ordered criteria list for recovery scanning.
+    criteria_list: Vec<&'a Map<String, Value>>,
     templates: AutoResolveTemplates,
     /// The monitor's status as the evaluation starts
     /// (`currentMonitorStatusId`).
     current: Option<String>,
     default_status: Option<String>,
+    /// True when multi-probe agreement agreed on primary criteria but did NOT
+    /// reach agreement on status criteria (so current status is preserved).
+    hold_status: bool,
 }
 
-/// Applies probes' checks to their monitors.
+/// Applies checks from probes, webhooks, servers, emails, network devices,
+/// probe-status checks, and scheduled telemetry queries to their monitors.
 #[derive(Clone)]
 pub struct PgMonitorEvaluator {
     pool: PgPool,
     status: Arc<dyn MonitorStatusWriter>,
     records: MonitorRecords,
     lock: Arc<dyn DistributedLock>,
+    monitor_log: Option<Arc<dyn MonitorLogWriter>>,
+    lock_renewer: Option<Arc<dyn LockLeaseRenewer>>,
+    verdict_store: Option<Arc<dyn ProbeVerdictStore>>,
 }
 
 impl std::fmt::Debug for PgMonitorEvaluator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PgMonitorEvaluator").finish_non_exhaustive()
+        f.debug_struct("PgMonitorEvaluator")
+            .field("has_monitor_log", &self.monitor_log.is_some())
+            .field("has_lock_renewer", &self.lock_renewer.is_some())
+            .field("has_verdict_store", &self.verdict_store.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -375,7 +431,42 @@ impl PgMonitorEvaluator {
             status,
             records,
             lock,
+            monitor_log: None,
+            lock_renewer: None,
+            verdict_store: None,
         }
+    }
+
+    /// Attaches a ClickHouse `MonitorLogV4` writer (or custom sink) that records
+    /// every completed evaluation with `monitorSummary` and `evaluationDetails`.
+    pub fn with_monitor_log_writer(mut self, writer: Arc<dyn MonitorLogWriter>) -> Self {
+        self.monitor_log = Some(writer);
+        self
+    }
+
+    /// Attaches a background lease renewer for long-running evaluations.
+    pub fn with_lock_renewer(mut self, renewer: Arc<dyn LockLeaseRenewer>) -> Self {
+        self.lock_renewer = Some(renewer);
+        self
+    }
+
+    /// Attaches a compact per-probe verdict cache used during multi-probe agreement.
+    pub fn with_probe_verdict_store(mut self, store: Arc<dyn ProbeVerdictStore>) -> Self {
+        self.verdict_store = Some(store);
+        self
+    }
+
+    /// Wires both Valkey background lease renewal ([`ValkeyLockRenewer`]) and
+    /// Valkey compact probe verdict caching ([`ValkeyProbeVerdictStore`]).
+    pub fn with_valkey(mut self, client: ValkeyClient) -> Self {
+        self.lock_renewer = Some(Arc::new(ValkeyLockRenewer::new(client.clone())));
+        self.verdict_store = Some(Arc::new(ValkeyProbeVerdictStore::new(client)));
+        self
+    }
+
+    /// Returns the PostgreSQL pool used by this evaluator.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
     }
 
     /// Applies one probe's check (Node's `ProbeMonitorResponse`, as the probe
@@ -387,9 +478,9 @@ impl PgMonitorEvaluator {
     ) -> Result<Evaluation, EvaluationError> {
         let monitor_id = id_in(response, "monitorId")
             .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
-        let lease = self.hold_lock(monitor_id).await?;
-        let evaluated = self.evaluate_held(monitor_id, response, now).await;
-        self.release(monitor_id, &lease).await;
+        let guard = self.hold_lock(monitor_id).await?;
+        let evaluated = self.evaluate_held(monitor_id, response, now, &guard).await;
+        guard.release().await;
         evaluated
     }
 
@@ -407,30 +498,125 @@ impl PgMonitorEvaluator {
     ) -> Result<Evaluation, EvaluationError> {
         let monitor_id = id_in(request, "monitorId")
             .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
-        let lease = self.hold_lock(monitor_id).await?;
+        let guard = self.hold_lock(monitor_id).await?;
         let evaluated = self
-            .evaluate_incoming_held(monitor_id, request, presented_key, now)
+            .evaluate_incoming_held(monitor_id, request, presented_key, now, &guard)
             .await;
-        self.release(monitor_id, &lease).await;
+        guard.release().await;
         evaluated
     }
 
-    async fn release(&self, monitor_id: Uuid, lease: &LockLease) {
-        if let Err(error) = self.lock.release(lease).await {
-            tracing::warn!(
-                "{monitor_id} - The monitor's evaluation lock could not be released: {error}"
-            );
-        }
+    /// Applies a Server monitor report (infrastructure agent metrics & running processes)
+    /// to its monitor, persisting `serverMonitorResponse` and `serverMonitorRequestReceivedAt`.
+    pub async fn evaluate_server_monitor(
+        &self,
+        response: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor_id = id_in(response, "monitorId")
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let guard = self.hold_lock(monitor_id).await?;
+        let evaluated = self
+            .evaluate_server_held(monitor_id, response, presented_key, now, &guard)
+            .await;
+        guard.release().await;
+        evaluated
+    }
+
+    /// Applies an Incoming Email monitor check to its monitor, persisting
+    /// `incomingEmailMonitorRequest` and `incomingEmailMonitorLastEmailReceivedAt`.
+    pub async fn evaluate_incoming_email(
+        &self,
+        request: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor_id = id_in(request, "monitorId")
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let guard = self.hold_lock(monitor_id).await?;
+        let evaluated = self
+            .evaluate_incoming_email_held(monitor_id, request, presented_key, now, &guard)
+            .await;
+        guard.release().await;
+        evaluated
+    }
+
+    /// Applies a Network Device check (SNMP poll, ICMP ping, or SNMP trap) to its monitor.
+    pub async fn evaluate_network_device(
+        &self,
+        response: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor_id = id_in(response, "monitorId")
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let guard = self.hold_lock(monitor_id).await?;
+        let evaluated = self
+            .evaluate_network_device_held(monitor_id, response, now, &guard)
+            .await;
+        guard.release().await;
+        evaluated
+    }
+
+    /// Applies a Probe Status evaluation (`connectedProbesCount`, `disconnectedProbesCount`,
+    /// `probesBehindCount`) to a `Probe Status` monitor.
+    pub async fn evaluate_probe_status(
+        &self,
+        monitor_id: Uuid,
+        response: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let guard = self.hold_lock(monitor_id).await?;
+        let evaluated = self
+            .evaluate_typed_held(
+                monitor_id,
+                Some(monitor_type::PROBE_STATUS),
+                None,
+                response,
+                now,
+                &guard,
+            )
+            .await;
+        guard.release().await;
+        evaluated
+    }
+
+    /// Applies a pre-queried telemetry or infrastructure evaluation response (Logs, Traces,
+    /// Exceptions, Profiles, Security Events, AI / LLM, Metrics, Kubernetes, Docker, Host,
+    /// Podman, Docker Swarm, Proxmox, OpenStack, VMware, XCP-ng, Ceph, Storage Array,
+    /// IoT Device) to its monitor.
+    pub async fn evaluate_telemetry_response(
+        &self,
+        monitor_id: Uuid,
+        step_id: Option<&str>,
+        response: &Value,
+        now: DateTime<Utc>,
+    ) -> Result<Evaluation, EvaluationError> {
+        let guard = self.hold_lock(monitor_id).await?;
+        let evaluated = self
+            .evaluate_telemetry_held(monitor_id, step_id, response, now, &guard)
+            .await;
+        guard.release().await;
+        evaluated
     }
 
     /// `MonitorEvaluationLock.acquire`: one evaluation of a monitor at a
     /// time; a check that cannot have it in Node's window is tried again.
-    async fn hold_lock(&self, monitor_id: Uuid) -> Result<LockLease, EvaluationError> {
+    /// Starts background lease renewal when a [`LockLeaseRenewer`] is configured.
+    async fn hold_lock(&self, monitor_id: Uuid) -> Result<EvaluationLockGuard, EvaluationError> {
         let key = evaluation_lock_key(monitor_id);
         for attempt in 1..=EVALUATION_LOCK_ATTEMPTS {
             let acquired = self.lock.acquire(&key, EVALUATION_LOCK_TTL).await;
             match acquired.map_err(|error| EvaluationError::Locked(error.to_string()))? {
-                Some(lease) => return Ok(lease),
+                Some(lease) => {
+                    return Ok(EvaluationLockGuard::start(
+                        Arc::clone(&self.lock),
+                        lease,
+                        EVALUATION_LOCK_TTL,
+                        EVALUATION_LOCK_REFRESH_INTERVAL,
+                        self.lock_renewer.clone(),
+                    ));
+                }
                 None if attempt < EVALUATION_LOCK_ATTEMPTS => {
                     tokio::time::sleep(EVALUATION_LOCK_RETRY).await
                 }
@@ -450,6 +636,7 @@ impl PgMonitorEvaluator {
         monitor_id: Uuid,
         response: &Value,
         now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
         let monitor = self.checked_monitor(monitor_id, None).await?;
         if !PROBED_MONITOR_TYPES.contains(&monitor.identity.monitor_type.as_str()) {
@@ -464,27 +651,91 @@ impl PgMonitorEvaluator {
         if self.is_project_blocked(monitor.project_id).await? {
             return Ok(evaluation);
         }
-        let probes = self.probes_of(monitor_id).await?;
-        let reporting = id_in(response, "probeId");
-        if !reporting.is_some_and(|reporting| probes.iter().any(|(probe, _)| *probe == reporting)) {
+        let probes = read_assigned_probes(&self.pool, monitor_id).await?;
+        let Some(reporting_probe_id) = id_in(response, "probeId")
+            .filter(|reporting| probes.iter().any(|p| p.probe_id == *reporting))
+        else {
             return Err(EvaluationError::Refused(refusals::PROBE_NOT_ASSIGNED));
-        }
+        };
         self.stamp_first_measured(&monitor, monitor_id, now).await;
-        let enabled = probes.iter().filter(|(_, enabled)| *enabled).count();
-        if enabled > 1 {
-            return Err(NotJudged(format!(
-                "the monitor is checked by {enabled} probes, and the agreement Node waits for between them is not ported yet"
-            ))
-            .into());
-        }
-        let step_id = stored_id(response.get("monitorStepId"));
-        self.judge_check(
-            &monitor,
+
+        let reported_step_id = stored_id(response.get("monitorStepId"));
+        let Some(step) = find_step_to_judge(&monitor.steps, reported_step_id.as_deref()) else {
+            return Ok(evaluation);
+        };
+        let effective_step_id = stored_id(step.get("id"))
+            .or(reported_step_id)
+            .unwrap_or_else(|| "default".to_string());
+
+        // Persist the reporting probe's latest check to MonitorProbe.lastMonitoringLog
+        // so peer probes and UI readers observe it.
+        persist_probe_last_monitoring_log(
+            &self.pool,
             monitor_id,
+            reporting_probe_id,
+            &effective_step_id,
             response,
-            step_id.as_deref(),
+            monitor.keep_response_content,
             now,
-            evaluation,
+        )
+        .await?;
+
+        let judged_monitor = JudgedMonitor {
+            monitor_type: &monitor.identity.monitor_type,
+            now,
+        };
+        let verdict = judge_step(judged_monitor, step, response)?;
+
+        let active_probes_count = probes.iter().filter(|p| p.is_active()).count();
+        if active_probes_count > 1 {
+            let agreement = check_probe_agreement(
+                monitor_id,
+                &monitor.identity.monitor_type,
+                monitor.minimum_probe_agreement,
+                step,
+                reporting_probe_id,
+                &verdict,
+                &probes,
+                self.verdict_store.as_deref(),
+                now,
+            )
+            .await;
+
+            if !agreement.has_agreement {
+                let previous_status = self.read_current_status(&monitor, monitor_id).await?;
+                self.write_monitor_log(
+                    &monitor,
+                    monitor_id,
+                    response,
+                    now,
+                    previous_status.as_deref(),
+                    &evaluation,
+                    Some(&agreement),
+                    true,
+                )
+                .await;
+                return Ok(evaluation);
+            }
+
+            let agreed_verdict = build_agreed_verdict(&monitor.steps, &verdict, &agreement);
+            let hold_status = !agreement.status_agreement.has_agreement;
+            return self
+                .apply_verdict(
+                    &monitor,
+                    monitor_id,
+                    response,
+                    agreed_verdict,
+                    hold_status,
+                    Some(&agreement),
+                    now,
+                    evaluation,
+                    guard,
+                )
+                .await;
+        }
+
+        self.apply_verdict(
+            &monitor, monitor_id, response, verdict, false, None, now, evaluation, guard,
         )
         .await
     }
@@ -495,6 +746,7 @@ impl PgMonitorEvaluator {
         request: &Value,
         presented_key: Option<PresentedKey<'_>>,
         now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
         let monitor = self
             .checked_monitor(monitor_id, presented_key.map(|key| key.column))
@@ -524,27 +776,204 @@ impl PgMonitorEvaluator {
         let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
         if is_incoming && !only_check && truthy(request.get("incomingRequestReceivedAt")) {
             // Before the request is judged, so a monitor whose criteria are
-            // not judged here yet still has its latest request.
+            // not judged here still has its latest request.
             self.keep_latest_request(monitor_id, request, now).await?;
         }
-        if is_incoming && groups_incidents(&monitor.steps) {
-            return Err(NotJudged(
-                "a criteria that groups incidents by a value in the request (IncomingRequestIncidentGrouping) is not ported yet"
-                    .to_string(),
-            )
-            .into());
-        }
-        self.judge_check(&monitor, monitor_id, request, None, now, evaluation)
+        self.judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
             .await
+    }
+
+    async fn evaluate_server_held(
+        &self,
+        monitor_id: Uuid,
+        response: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self
+            .checked_monitor(monitor_id, presented_key.map(|key| key.column))
+            .await?;
+        if let Some(key) = presented_key {
+            if !key.secrets.holds(key.key, monitor.stored_key.as_deref()) {
+                return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+            }
+        }
+        if monitor.identity.monitor_type != monitor_type::SERVER {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        persist_server_monitor_response(&self.pool, monitor_id, response, now).await?;
+        self.judge_check(&monitor, monitor_id, response, None, now, evaluation, guard)
+            .await
+    }
+
+    async fn evaluate_incoming_email_held(
+        &self,
+        monitor_id: Uuid,
+        request: &Value,
+        presented_key: Option<PresentedKey<'_>>,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self
+            .checked_monitor(monitor_id, presented_key.map(|key| key.column))
+            .await?;
+        if let Some(key) = presented_key {
+            if !key.secrets.holds(key.key, monitor.stored_key.as_deref()) {
+                return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+            }
+        }
+        if monitor.identity.monitor_type != monitor_type::INCOMING_EMAIL {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        let only_check =
+            request.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true));
+        if !only_check {
+            self.stamp_first_measured(&monitor, monitor_id, now).await;
+            persist_incoming_email_request(
+                &self.pool,
+                monitor_id,
+                request,
+                monitor.keep_response_content,
+                now,
+            )
+            .await?;
+        }
+        self.judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
+            .await
+    }
+
+    async fn evaluate_network_device_held(
+        &self,
+        monitor_id: Uuid,
+        response: &Value,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self.checked_monitor(monitor_id, None).await?;
+        if monitor.identity.monitor_type != monitor_type::NETWORK_DEVICE {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        let reported_step_id = stored_id(response.get("monitorStepId"));
+        if let Some(probe_id) = id_in(response, "probeId") {
+            let step_key = reported_step_id
+                .clone()
+                .unwrap_or_else(|| "default".to_string());
+            let _ = persist_probe_last_monitoring_log(
+                &self.pool,
+                monitor_id,
+                probe_id,
+                &step_key,
+                response,
+                monitor.keep_response_content,
+                now,
+            )
+            .await;
+        }
+        self.judge_check(
+            &monitor,
+            monitor_id,
+            response,
+            reported_step_id.as_deref(),
+            now,
+            evaluation,
+            guard,
+        )
+        .await
+    }
+
+    async fn evaluate_typed_held(
+        &self,
+        monitor_id: Uuid,
+        expected_type: Option<&str>,
+        step_id: Option<&str>,
+        response: &Value,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self.checked_monitor(monitor_id, None).await?;
+        if let Some(expected) = expected_type {
+            if monitor.identity.monitor_type != expected {
+                return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+            }
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        self.judge_check(
+            &monitor, monitor_id, response, step_id, now, evaluation, guard,
+        )
+        .await
+    }
+
+    async fn evaluate_telemetry_held(
+        &self,
+        monitor_id: Uuid,
+        step_id: Option<&str>,
+        response: &Value,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        let monitor = self.checked_monitor(monitor_id, None).await?;
+        if !is_telemetry_monitor_type(&monitor.identity.monitor_type) {
+            return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        let monitor = monitor.unless_paused()?;
+        let evaluation = Evaluation {
+            monitor_id: monitor_id.to_string(),
+            project_id: monitor.project_id.to_string(),
+            ..Evaluation::default()
+        };
+        if self.is_project_blocked(monitor.project_id).await? {
+            return Ok(evaluation);
+        }
+        self.stamp_first_measured(&monitor, monitor_id, now).await;
+        self.judge_check(
+            &monitor, monitor_id, response, step_id, now, evaluation, guard,
+        )
+        .await
     }
 
     /// Writes down a request as the monitor's latest
     /// (`persistLatestMonitorPayload`): when it was checked, the copy the
     /// monitor's readers see ([`readers_copy`]) and the request as it arrived,
-    /// which the heartbeat sweep judges again. Node writes the same request
-    /// at most every few seconds, which needs its record of arrivals in
-    /// Valkey (`IncomingRequestReceivedAtStore`, not ported): each request
-    /// is written here, as Node writes each when Valkey cannot be reached.
+    /// which the heartbeat sweep judges again.
     async fn keep_latest_request(
         &self,
         monitor_id: Uuid,
@@ -567,8 +996,22 @@ impl PgMonitorEvaluator {
         Ok(())
     }
 
+    async fn read_current_status(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+    ) -> Result<Option<String>, EvaluationError> {
+        Ok(
+            match self.status.current_status(&monitor_id.to_string()).await? {
+                Some(current) => Some(current),
+                None => monitor.current_status.map(|status| status.to_string()),
+            },
+        )
+    }
+
     /// Judges a check against its step's criteria and acts on what was met.
     /// A monitor without steps changes nothing.
+    #[allow(clippy::too_many_arguments)]
     async fn judge_check(
         &self,
         monitor: &CheckedMonitor,
@@ -576,7 +1019,8 @@ impl PgMonitorEvaluator {
         response: &Value,
         step_id: Option<&str>,
         now: DateTime<Utc>,
-        mut evaluation: Evaluation,
+        evaluation: Evaluation,
+        guard: &EvaluationLockGuard,
     ) -> Result<Evaluation, EvaluationError> {
         let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
             return Ok(evaluation);
@@ -586,28 +1030,103 @@ impl PgMonitorEvaluator {
             now,
         };
         let verdict = judge_step(judged, step, response)?;
-        // The status store's, which is the Monitor row's over PgCoreStore.
-        let current = match self.status.current_status(&monitor_id.to_string()).await? {
-            Some(current) => Some(current),
-            None => monitor.current_status.map(|status| status.to_string()),
-        };
+        self.apply_verdict(
+            monitor, monitor_id, response, verdict, false, None, now, evaluation, guard,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_verdict(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        response: &Value,
+        verdict: StepVerdict,
+        hold_status: bool,
+        agreement: Option<&ProbeAgreementResult>,
+        now: DateTime<Utc>,
+        mut evaluation: Evaluation,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
+        ensure_lock_held(guard)?;
+        let current = self.read_current_status(monitor, monitor_id).await?;
+        let previous_status = current.clone();
+        let criteria_list = criteria_of_steps(&monitor.steps);
+        let criteria_map: HashMap<String, &Map<String, Value>> = criteria_list
+            .iter()
+            .copied()
+            .map(|criteria| (stored_id(criteria.get("id")).unwrap_or_default(), criteria))
+            .collect();
         let judged = Judged {
             monitor,
             monitor_id,
             check: response,
             now,
-            criteria: criteria_of_steps(&monitor.steps)
-                .into_iter()
-                .map(|criteria| (stored_id(criteria.get("id")).unwrap_or_default(), criteria))
-                .collect(),
+            criteria: criteria_map,
+            criteria_list,
             templates: AutoResolveTemplates::of_steps(&monitor.steps),
             current,
             default_status: stored_id(monitor.steps.pointer("/value/defaultMonitorStatusId")),
+            hold_status,
         };
         let first_met = verdict
             .first_met
             .as_ref()
             .filter(|met| !met.criteria_id.is_empty());
+
+        // For grouped Incoming Request monitors, resolve any explicitly recovered
+        // grouping keys first before opening new records or changing status.
+        let is_grouped_incoming =
+            monitor.identity.monitor_type == INCOMING_REQUEST && groups_incidents(&monitor.steps);
+        if is_grouped_incoming {
+            let recoveries = collect_recoveries(
+                response,
+                &judged.criteria_list,
+                first_met.map(|m| m.criteria_id.as_str()),
+            );
+            if !recoveries.fingerprints.is_empty()
+                || !recoveries.whole_monitor_criteria_ids.is_empty()
+            {
+                ensure_lock_held(guard)?;
+                let recovery_cause = first_met
+                    .map(|m| m.root_cause.as_str())
+                    .unwrap_or("Incoming request reported recovery.");
+                let inc_rec = self
+                    .records
+                    .resolve_grouped_recoveries(
+                        RecordKind::Incident,
+                        Resolving {
+                            monitor_id: judged.monitor_id,
+                            project_id: judged.monitor.project_id,
+                            templates: &judged.templates,
+                            criteria_id: first_met.map(|m| m.criteria_id.as_str()),
+                            root_cause: recovery_cause,
+                            series_resolved_explicitly: true,
+                        },
+                        &recoveries,
+                    )
+                    .await?;
+                let alert_rec = self
+                    .records
+                    .resolve_grouped_recoveries(
+                        RecordKind::Alert,
+                        Resolving {
+                            monitor_id: judged.monitor_id,
+                            project_id: judged.monitor.project_id,
+                            templates: &judged.templates,
+                            criteria_id: first_met.map(|m| m.criteria_id.as_str()),
+                            root_cause: recovery_cause,
+                            series_resolved_explicitly: true,
+                        },
+                        &recoveries,
+                    )
+                    .await?;
+                evaluation.incidents_resolved.extend(inc_rec.resolved);
+                evaluation.alerts_resolved.extend(alert_rec.resolved);
+            }
+        }
+
         // Node acts on a met criteria with its root cause
         // (`criteriaMetId && rootCause`); the root cause of one is never
         // empty (`render_root_cause`).
@@ -619,11 +1138,27 @@ impl PgMonitorEvaluator {
                     .status_met
                     .as_ref()
                     .filter(|status| !status.criteria_id.is_empty());
-                self.criteria_met(&judged, met, status_met, &mut evaluation)
+                self.criteria_met(&judged, met, status_met, &mut evaluation, guard)
                     .await?;
             }
-            None => self.no_criteria_met(&judged, &mut evaluation).await?,
+            None => {
+                self.no_criteria_met(&judged, &mut evaluation, guard)
+                    .await?
+            }
         }
+
+        self.write_monitor_log(
+            monitor,
+            monitor_id,
+            response,
+            now,
+            previous_status.as_deref(),
+            &evaluation,
+            agreement,
+            false,
+        )
+        .await;
+
         Ok(evaluation)
     }
 
@@ -635,41 +1170,30 @@ impl PgMonitorEvaluator {
         met: &MetCriteria,
         status_met: Option<&MetCriteria>,
         evaluation: &mut Evaluation,
+        guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
         let criteria = judged
             .criteria
             .get(met.criteria_id.as_str())
             .copied()
             .unwrap_or(&met.criteria);
-        let opens = truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts"));
-        // setStatusOfCheck.
-        let status_criteria = status_met.and_then(|status| {
-            judged
-                .criteria
-                .get(status.criteria_id.as_str())
-                .map(|criteria| (status, *criteria))
-        });
-        if let Some((status, status_criteria)) = status_criteria {
-            // `statusRootCause || rootCause`.
-            let root_cause = Some(&status.root_cause)
-                .filter(|cause| !cause.is_empty())
-                .unwrap_or(&met.root_cause);
-            evaluation.status_changed_to = self
-                .apply_status(judged, status_criteria, root_cause)
-                .await?;
-        } else if let Some(default) = judged
-            .default_status
-            .as_deref()
-            .filter(|default| !same_id(judged.current.as_deref(), default))
-        {
-            evaluation.status_changed_to = self
-                .move_to_default(
-                    judged,
-                    default,
-                    default_status_root_causes::NO_STATUS_CRITERIA_MET,
-                )
-                .await?;
-        }
+
+        let is_grouped_criteria = judged.monitor.identity.monitor_type == INCOMING_REQUEST
+            && is_grouping_configured(criteria);
+        let grouping_decision = if is_grouped_criteria {
+            let matched_on_silence = criteria_has_silence_filter(criteria);
+            Some(decide_for_matched_criteria(
+                judged.check,
+                criteria,
+                matched_on_silence,
+            ))
+        } else {
+            None
+        };
+
+        let opens = !matches!(grouping_decision, Some(GroupingDecision::NoNew))
+            && (truthy(criteria.get("createIncidents")) || truthy(criteria.get("createAlerts")));
+
         let suppression = if opens {
             self.records
                 .dependency_suppression(judged.monitor_id)
@@ -677,6 +1201,8 @@ impl PgMonitorEvaluator {
         } else {
             DependencySuppression::default()
         };
+
+        ensure_lock_held(guard)?;
         let incidents = self
             .resolve(
                 judged,
@@ -693,24 +1219,145 @@ impl PgMonitorEvaluator {
                 &met.root_cause,
             )
             .await?;
-        evaluation.incidents_resolved = incidents.resolved;
-        evaluation.alerts_resolved = alerts.resolved;
-        let opening = Opening {
-            monitor: &judged.monitor.identity,
-            monitor_id: judged.monitor_id,
-            project_id: judged.monitor.project_id,
-            criteria,
-            root_cause: &met.root_cause,
-            check: judged.check,
-        };
-        evaluation.incidents_opened = self
-            .records
-            .open_for_criteria(RecordKind::Incident, opening, &incidents.open, &suppression)
-            .await;
-        evaluation.alerts_opened = self
-            .records
-            .open_for_criteria(RecordKind::Alert, opening, &alerts.open, &suppression)
-            .await;
+        evaluation.incidents_resolved.extend(incidents.resolved);
+        evaluation.alerts_resolved.extend(alerts.resolved);
+
+        // When a grouped Incoming Request reported only recoveries (`NoNew`), do not
+        // drive the monitor into an error status: revert to default once all grouped
+        // records are resolved, otherwise keep the current status while peer keys remain open.
+        if matches!(grouping_decision, Some(GroupingDecision::NoNew)) {
+            if !judged.hold_status && incidents.open.is_empty() && alerts.open.is_empty() {
+                if let Some(default) = judged
+                    .default_status
+                    .as_deref()
+                    .filter(|default| !same_id(judged.current.as_deref(), default))
+                {
+                    ensure_lock_held(guard)?;
+                    evaluation.status_changed_to = self
+                        .move_to_default(
+                            judged,
+                            default,
+                            "All grouped incidents resolved. Change to default status.",
+                        )
+                        .await?;
+                }
+            }
+            return Ok(());
+        }
+
+        // setStatusOfCheck.
+        if !judged.hold_status {
+            ensure_lock_held(guard)?;
+            let status_criteria = status_met.and_then(|status| {
+                judged
+                    .criteria
+                    .get(status.criteria_id.as_str())
+                    .map(|criteria| (status, *criteria))
+            });
+            if let Some((status, status_criteria)) = status_criteria {
+                // `statusRootCause || rootCause`.
+                let root_cause = Some(&status.root_cause)
+                    .filter(|cause| !cause.is_empty())
+                    .unwrap_or(&met.root_cause);
+                evaluation.status_changed_to = self
+                    .apply_status(judged, status_criteria, root_cause)
+                    .await?;
+            } else if let Some(default) = judged
+                .default_status
+                .as_deref()
+                .filter(|default| !same_id(judged.current.as_deref(), default))
+            {
+                evaluation.status_changed_to = self
+                    .move_to_default(
+                        judged,
+                        default,
+                        default_status_root_causes::NO_STATUS_CRITERIA_MET,
+                    )
+                    .await?;
+            }
+        }
+
+        ensure_lock_held(guard)?;
+        match grouping_decision {
+            Some(GroupingDecision::PerKeys(matches)) => {
+                for per_key in matches {
+                    let combined_cause = format!("{} {}", met.root_cause, per_key.root_cause);
+                    let opening = Opening {
+                        monitor: &judged.monitor.identity,
+                        monitor_id: judged.monitor_id,
+                        project_id: judged.monitor.project_id,
+                        criteria,
+                        root_cause: &combined_cause,
+                        check: judged.check,
+                    };
+                    let opened_inc = self
+                        .records
+                        .open_for_criteria_with_fingerprint(
+                            RecordKind::Incident,
+                            opening,
+                            &incidents.open,
+                            &suppression,
+                            Some(&per_key.fingerprint),
+                            Some(&per_key.labels),
+                        )
+                        .await;
+                    let opened_alerts = self
+                        .records
+                        .open_for_criteria_with_fingerprint(
+                            RecordKind::Alert,
+                            opening,
+                            &alerts.open,
+                            &suppression,
+                            Some(&per_key.fingerprint),
+                            Some(&per_key.labels),
+                        )
+                        .await;
+                    evaluation.incidents_opened.extend(opened_inc);
+                    evaluation.alerts_opened.extend(opened_alerts);
+                }
+            }
+            Some(GroupingDecision::WholeMonitor { root_cause_note }) => {
+                let combined_cause = match root_cause_note {
+                    Some(note) => format!("{} {note}", met.root_cause),
+                    None => met.root_cause.clone(),
+                };
+                let opening = Opening {
+                    monitor: &judged.monitor.identity,
+                    monitor_id: judged.monitor_id,
+                    project_id: judged.monitor.project_id,
+                    criteria,
+                    root_cause: &combined_cause,
+                    check: judged.check,
+                };
+                evaluation.incidents_opened = self
+                    .records
+                    .open_for_criteria(RecordKind::Incident, opening, &incidents.open, &suppression)
+                    .await;
+                evaluation.alerts_opened = self
+                    .records
+                    .open_for_criteria(RecordKind::Alert, opening, &alerts.open, &suppression)
+                    .await;
+            }
+            Some(GroupingDecision::NoNew) => {}
+            None => {
+                let opening = Opening {
+                    monitor: &judged.monitor.identity,
+                    monitor_id: judged.monitor_id,
+                    project_id: judged.monitor.project_id,
+                    criteria,
+                    root_cause: &met.root_cause,
+                    check: judged.check,
+                };
+                evaluation.incidents_opened = self
+                    .records
+                    .open_for_criteria(RecordKind::Incident, opening, &incidents.open, &suppression)
+                    .await;
+                evaluation.alerts_opened = self
+                    .records
+                    .open_for_criteria(RecordKind::Alert, opening, &alerts.open, &suppression)
+                    .await;
+            }
+        }
         Ok(())
     }
 
@@ -721,6 +1368,7 @@ impl PgMonitorEvaluator {
         &self,
         judged: &Judged<'_>,
         evaluation: &mut Evaluation,
+        guard: &EvaluationLockGuard,
     ) -> Result<(), EvaluationError> {
         let Some(default) = judged.default_status.as_deref() else {
             return Ok(());
@@ -731,15 +1379,26 @@ impl PgMonitorEvaluator {
         } else {
             no_criteria_root_causes::BACK_TO_DEFAULT
         };
+        ensure_lock_held(guard)?;
         let incidents = self
             .resolve(judged, RecordKind::Incident, None, root_cause)
             .await?;
         let alerts = self
             .resolve(judged, RecordKind::Alert, None, root_cause)
             .await?;
-        evaluation.incidents_resolved = incidents.resolved;
-        evaluation.alerts_resolved = alerts.resolved;
-        if !at_default {
+        evaluation.incidents_resolved.extend(incidents.resolved);
+        evaluation.alerts_resolved.extend(alerts.resolved);
+
+        // If grouped incoming-request records remain open, keep current status until they recover.
+        let has_open_grouped = judged.monitor.identity.monitor_type == INCOMING_REQUEST
+            && (incidents
+                .open
+                .iter()
+                .any(|r| r.series_fingerprint.is_some())
+                || alerts.open.iter().any(|r| r.series_fingerprint.is_some()));
+
+        if !at_default && !judged.hold_status && !has_open_grouped {
+            ensure_lock_held(guard)?;
             evaluation.status_changed_to = self
                 .move_to_default(judged, default, default_status_root_causes::NO_CRITERIA_MET)
                 .await?;
@@ -880,6 +1539,8 @@ impl PgMonitorEvaluator {
         why: StatusMove,
     ) -> Result<Option<String>, EvaluationError> {
         let monitor_id = judged.monitor_id;
+        let redacted_check =
+            redact_check_for_log(judged.check, judged.monitor.keep_response_content);
         let written = self
             .status
             .change_status(StatusChange {
@@ -890,6 +1551,7 @@ impl PgMonitorEvaluator {
                 starts_at: judged.now,
                 root_cause: root_cause.to_string(),
                 is_owner_notified: why == StatusMove::BackToDefault,
+                status_change_log: Some(redacted_check),
             })
             .await?;
         match written {
@@ -905,6 +1567,73 @@ impl PgMonitorEvaluator {
         }
     }
 
+    /// Writes a `MonitorLogV4` entry with `monitorSummary` and `evaluationDetails`
+    /// when a [`MonitorLogWriter`] is attached (best-effort; never fails evaluation).
+    #[allow(clippy::too_many_arguments)]
+    async fn write_monitor_log(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        check_payload: &Value,
+        now: DateTime<Utc>,
+        previous_status: Option<&str>,
+        evaluation: &Evaluation,
+        agreement: Option<&ProbeAgreementResult>,
+        agreement_pending: bool,
+    ) {
+        let Some(writer) = &self.monitor_log else {
+            return;
+        };
+        let retention_days = read_monitor_log_retention_days(&self.pool).await;
+        let agreement_json = agreement.map(|ag| {
+            json!({
+                "hasAgreement": ag.has_agreement,
+                "agreementCount": ag.agreement_count,
+                "requiredCount": ag.required_count,
+                "totalActiveProbes": ag.total_active_probes,
+                "agreedCriteriaId": ag.agreed_criteria_id,
+                "agreedProbeNames": ag.agreed_probe_names,
+            })
+        });
+        let monitor_summary = json!({
+            "monitorId": monitor_id.to_string(),
+            "monitorName": monitor.identity.name,
+            "monitorType": monitor.identity.monitor_type,
+            "projectId": monitor.project_id.to_string(),
+            "previousStatusId": previous_status,
+            "newStatusId": evaluation.status_changed_to,
+            "evaluatedAt": now.to_rfc3339(),
+            "probeAgreement": agreement_json,
+        });
+        let evaluation_details = json!({
+            "criteriaMetId": evaluation.criteria_met_id,
+            "rootCause": evaluation.root_cause,
+            "statusChangedTo": evaluation.status_changed_to,
+            "incidentsOpened": evaluation.incidents_opened.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "alertsOpened": evaluation.alerts_opened.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "incidentsResolved": evaluation.incidents_resolved.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "alertsResolved": evaluation.alerts_resolved.iter().map(Uuid::to_string).collect::<Vec<_>>(),
+            "agreementPending": agreement_pending,
+        });
+        let record = MonitorLogRecord {
+            project_id: monitor.project_id,
+            monitor_id,
+            evaluated_at: now,
+            keep_response_content: monitor.keep_response_content,
+            retention_days,
+            check_payload: check_payload.clone(),
+            monitor_summary,
+            evaluation_details,
+        };
+        if let Err(err) = writer.write_log(&record).await {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                error = %err,
+                "failed to write MonitorLogV4 row"
+            );
+        }
+    }
+
     /// The monitor a check is for, with the key column `key` when the check
     /// came with a key; a monitor that is not there is refused.
     async fn checked_monitor(
@@ -917,7 +1646,9 @@ impl PgMonitorEvaluator {
         });
         let row = sqlx::query(&format!(
             r#"SELECT "projectId", "name", "description", "slug", "monitorType", "monitorSteps",
-                      "currentMonitorStatusId", "firstMeasuredAt", {key_column} AS "storedKey",
+                      "currentMonitorStatusId", "firstMeasuredAt", "minimumProbeAgreement",
+                      COALESCE("keepResponseContent", true) AS "keepResponseContent",
+                      {key_column} AS "storedKey",
                       "isArchived", "disableActiveMonitoring",
                       "disableActiveMonitoringBecauseOfManualIncident",
                       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent"
@@ -964,6 +1695,8 @@ impl PgMonitorEvaluator {
                 .unwrap_or(Value::Null),
             current_status: row.try_get("currentMonitorStatusId")?,
             first_measured_at: row.try_get("firstMeasuredAt")?,
+            minimum_probe_agreement: row.try_get("minimumProbeAgreement")?,
+            keep_response_content: row.try_get("keepResponseContent")?,
             stored_key: row.try_get("storedKey")?,
             refusal,
         })
@@ -982,9 +1715,7 @@ impl PgMonitorEvaluator {
     }
 
     /// `MonitorFirstMeasured.stampIfFirst`: when the monitor was first
-    /// measured, unless it was before or another writer holds its row. What
-    /// Node then announces to the dashboard is not ported: the page learns
-    /// it with the monitor's next change.
+    /// measured, unless it was before or another writer holds its row.
     async fn stamp_first_measured(
         &self,
         monitor: &CheckedMonitor,
@@ -1007,20 +1738,79 @@ impl PgMonitorEvaluator {
             tracing::error!(%error, "Could not record that monitor {monitor_id} has been measured. The next result records it.");
         }
     }
+}
 
-    /// The probes assigned to the monitor (`MonitorProbe`), and whether each is enabled.
-    async fn probes_of(&self, monitor_id: Uuid) -> Result<Vec<(Uuid, bool)>, EvaluationError> {
-        let rows = sqlx::query(
-            r#"SELECT "probeId", COALESCE("isEnabled", true) AS "isEnabled" FROM "MonitorProbe"
-               WHERE "monitorId" = $1 AND "deletedAt" IS NULL AND "probeId" IS NOT NULL"#,
-        )
-        .bind(monitor_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let probes = rows
+/// Converts a consensus [`ProbeAgreementResult`] back into a [`StepVerdict`]
+/// so the evaluator acts on the agreed criteria (even if the reporting probe
+/// itself voted for a minority outcome).
+fn build_agreed_verdict(
+    steps: &Value,
+    reporting_verdict: &StepVerdict,
+    agreement: &ProbeAgreementResult,
+) -> StepVerdict {
+    let all_criteria = criteria_of_steps(steps);
+    let lookup_criteria = |cid: &str| -> Map<String, Value> {
+        all_criteria
             .iter()
-            .map(|row| Ok((row.try_get("probeId")?, row.try_get("isEnabled")?)))
-            .collect::<Result<Vec<_>, sqlx::Error>>();
-        Ok(probes?)
+            .find(|c| stored_id(c.get("id")).as_deref() == Some(cid))
+            .map(|c| (*c).clone())
+            .or_else(|| {
+                reporting_verdict
+                    .first_met
+                    .as_ref()
+                    .filter(|m| m.criteria_id == cid)
+                    .map(|m| m.criteria.clone())
+            })
+            .or_else(|| {
+                reporting_verdict
+                    .status_met
+                    .as_ref()
+                    .filter(|m| m.criteria_id == cid)
+                    .map(|m| m.criteria.clone())
+            })
+            .unwrap_or_default()
+    };
+
+    let first_met = agreement.agreed_criteria_id.as_ref().map(|cid| {
+        let rc = agreement
+            .agreed_root_cause
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Multi-probe agreement met criteria.".to_string());
+        MetCriteria {
+            criteria_id: cid.clone(),
+            root_cause: rc,
+            criteria: lookup_criteria(cid),
+        }
+    });
+
+    let status_met = if agreement.status_agreement.has_agreement {
+        agreement
+            .status_agreement
+            .agreed_criteria_id
+            .as_ref()
+            .map(|scid| {
+                let src = agreement
+                    .status_agreement
+                    .agreed_root_cause
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| agreement.agreed_root_cause.clone())
+                    .unwrap_or_else(|| "Multi-probe agreement met status criteria.".to_string());
+                MetCriteria {
+                    criteria_id: scid.clone(),
+                    root_cause: src,
+                    criteria: lookup_criteria(scid),
+                }
+            })
+    } else {
+        None
+    };
+
+    let met = first_met.iter().cloned().collect();
+    StepVerdict {
+        first_met,
+        status_met,
+        met,
     }
 }

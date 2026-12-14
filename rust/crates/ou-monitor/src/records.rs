@@ -11,6 +11,7 @@
 //! `evaluationDetails`), and the resources a record links to.
 
 use crate::criteria::stored_id;
+use crate::grouping::IncomingRequestRecoveries;
 use crate::json::{is_uuid, items, truthy};
 use crate::record_text::{js_trim, render_markdown, render_title, storage_map, MonitorIdentity};
 use ou_config::{ConfigWarning, EnvSource};
@@ -306,6 +307,25 @@ pub fn should_close(
     if criteria_id == Some(created) {
         return false;
     }
+    let Some(resolving) = templates.of(kind).get(created) else {
+        return false;
+    };
+    match (kind, record.created_template_id.as_deref()) {
+        (RecordKind::Incident, Some(template)) => resolving
+            .iter()
+            .any(|resolving| resolving.as_deref() == Some(template)),
+        _ => !resolving.is_empty(),
+    }
+}
+
+fn is_auto_resolve_enabled(
+    kind: RecordKind,
+    record: &OpenRecord,
+    templates: &AutoResolveTemplates,
+) -> bool {
+    let Some(created) = record.created_criteria_id.as_deref() else {
+        return false;
+    };
     let Some(resolving) = templates.of(kind).get(created) else {
         return false;
     };
@@ -640,6 +660,56 @@ impl MonitorRecords {
         Ok(resolution)
     }
 
+    /// Resolves open records matching recovered grouping keys (`IncomingRequestRecoveries`)
+    /// for a grouped Incoming Request monitor.
+    pub async fn resolve_grouped_recoveries(
+        &self,
+        kind: RecordKind,
+        resolving: Resolving<'_>,
+        recoveries: &IncomingRequestRecoveries,
+    ) -> Result<Resolution, RecordsError> {
+        let states = self.project_states(kind, resolving.project_id).await?;
+        let mut resolution = Resolution::default();
+        let open = self
+            .open_records(kind, resolving.monitor_id, &states.unresolved)
+            .await?;
+        for record in open {
+            let should_resolve = match (
+                record.created_criteria_id.as_deref(),
+                record.series_fingerprint.as_deref(),
+            ) {
+                (Some(cid), Some(fp)) => {
+                    let recovered_for_criteria = recoveries
+                        .fingerprints_by_criteria_id
+                        .get(cid)
+                        .is_some_and(|list| list.iter().any(|r| r == fp));
+                    recovered_for_criteria
+                        && is_auto_resolve_enabled(kind, &record, resolving.templates)
+                }
+                (Some(cid), None) => {
+                    let whole_recovered = recoveries
+                        .whole_monitor_criteria_ids
+                        .iter()
+                        .any(|r| r == cid);
+                    whole_recovered && is_auto_resolve_enabled(kind, &record, resolving.templates)
+                }
+                _ => false,
+            };
+            if !should_resolve {
+                resolution.open.push(record);
+                continue;
+            }
+            let resolved = states
+                .resolved
+                .as_deref()
+                .ok_or(RecordsError::NoResolvedState)?;
+            self.resolve_one(kind, record.id, resolving, resolved)
+                .await?;
+            resolution.resolved.push(record.id);
+        }
+        Ok(resolution)
+    }
+
     /// `resolveOpen*`: the record moves to the project's resolved state.
     async fn resolve_one(
         &self,
@@ -687,6 +757,21 @@ impl MonitorRecords {
         open: &[OpenRecord],
         suppression: &DependencySuppression,
     ) -> Vec<Uuid> {
+        self.open_for_criteria_with_fingerprint(kind, opening, open, suppression, None, None)
+            .await
+    }
+
+    /// Opens a record of `kind` for each template of `opening.criteria`, optionally
+    /// scoped to a grouping `series_fingerprint` and template `series_labels`.
+    pub async fn open_for_criteria_with_fingerprint(
+        &self,
+        kind: RecordKind,
+        opening: Opening<'_>,
+        open: &[OpenRecord],
+        suppression: &DependencySuppression,
+        series_fingerprint: Option<&str>,
+        series_labels: Option<&Map<String, Value>>,
+    ) -> Vec<Uuid> {
         let monitor_id = opening.monitor_id;
         let noun = kind.noun();
         if !truthy(opening.criteria.get(kind.creates_key())) || self.is_disabled(kind) {
@@ -701,7 +786,8 @@ impl MonitorRecords {
         let of_criteria: Vec<&OpenRecord> = open
             .iter()
             .filter(|record| {
-                record.created_criteria_id == criteria_id && record.series_fingerprint.is_none()
+                record.created_criteria_id == criteria_id
+                    && record.series_fingerprint.as_deref() == series_fingerprint
             })
             .collect();
         let mut opened = Vec::new();
@@ -731,6 +817,8 @@ impl MonitorRecords {
                     template,
                     criteria_id.as_deref(),
                     template_id,
+                    series_fingerprint,
+                    series_labels,
                 )
                 .await
             {
@@ -746,6 +834,7 @@ impl MonitorRecords {
     }
 
     /// One template's record; `None` when Node skips it.
+    #[allow(clippy::too_many_arguments)]
     async fn open_one(
         &self,
         kind: RecordKind,
@@ -753,12 +842,25 @@ impl MonitorRecords {
         template: &Map<String, Value>,
         criteria_id: Option<&str>,
         template_id: Option<String>,
+        series_fingerprint: Option<&str>,
+        series_labels: Option<&Map<String, Value>>,
     ) -> Result<Option<Uuid>, RecordsError> {
         let monitor_id = opening.monitor_id;
         let project_id = opening.project_id;
         let noun = kind.noun();
         let criteria_name = opening.criteria_name();
-        let map = storage_map(opening.monitor, opening.check);
+        let mut map = storage_map(opening.monitor, opening.check);
+        if let (Some(labels), crate::record_text::Json::Object(entries)) = (series_labels, &mut map)
+        {
+            for (k, v) in labels {
+                let converted = crate::record_text::Json::from(v);
+                if let Some(existing) = entries.iter_mut().find(|(ek, _)| ek == k) {
+                    existing.1 = converted;
+                } else {
+                    entries.push((k.clone(), converted));
+                }
+            }
+        }
         let text = |key: &str| template.get(key).and_then(Value::as_str);
         let title = render_title(text("title").unwrap_or_default(), &map);
         if js_trim(&title.text).is_empty() {
@@ -800,6 +902,9 @@ impl MonitorRecords {
         }
         if let (RecordKind::Incident, Some(template_id)) = (kind, template_id) {
             data.insert("createdIncidentTemplateId".to_string(), json!(template_id));
+        }
+        if let Some(fp) = series_fingerprint {
+            data.insert("seriesFingerprint".to_string(), json!(fp));
         }
         for (key, relation, table_name, model) in [
             (

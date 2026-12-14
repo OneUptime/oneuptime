@@ -80,6 +80,7 @@ async-trait = "0.1"
 aws-lc-rs = "1"
 axum = { version = "0.8", features = ["macros", "ws"] }
 base64 = "0.22"
+brotli = { version = "9", default-features = false, features = ["std"] }
 bytes = "1"
 cbc = { version = "0.1", features = ["alloc"] }
 chrono = { version = "0.4", features = ["serde"] }
