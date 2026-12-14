@@ -133,7 +133,7 @@ If you try the default `standard` preset on a cluster that blocks hostPath, the 
 
 When an incident or alert is raised on this cluster, OneUptime AI investigates it. The **Kubernetes AI agent** gives it a terminal: it runs read-only `kubectl` the way an on-call engineer would (describe the failing pod, read its events, tail the crashing container's logs, check node capacity) and shows every command it ran on the incident page.
 
-**It is off unless `aiAgent.enabled` is set, and read-only.** Every install command in this README sets it, and `profile=full` turns it on too. It is one small pod (image `oneuptime/kubernetes-ai-agent`) that connects with the same `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`) and `clusterName` as the rest of the chart, so there is nothing to set up in the dashboard: the cluster's **AI → Agent** page shows it as Connected within a minute. To turn it off, pass `--set aiAgent.enabled=false`.
+**It is off unless `aiAgent.enabled` is set, and read-only.** Every install command in this README sets it, and `profile=full` turns it on too. It is one small pod (image `oneuptime/agent`) that connects with the same `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`) and `clusterName` as the rest of the chart, so there is nothing to set up in the dashboard: the cluster's **AI → Agent** page shows it as Connected within a minute. To turn it off, pass `--set aiAgent.enabled=false`.
 
 To add it to an existing install, refresh the chart index first and then upgrade:
 
@@ -228,10 +228,10 @@ With `aiAgent.remediation.namespaces` empty, the remediation role is bound with 
 | `remediation.enabled` | `false` | Deprecated by `fixes`, and read only while `fixes` is unset: grants the write verbs, and the agent's default fixes are then `ask-for-approval`. The agent refuses writes locally without write access. |
 | `remediation.namespaces` | `[]` | Bind the write role only in these namespaces (one RoleBinding each); a write elsewhere is refused when it is proposed or approved, and by the agent. Each must already exist, or the install or upgrade fails. Empty binds it cluster-wide; `--set-json 'aiAgent.remediation.namespaces=[]'` resets a stored list. |
 | `remediation.nodeOperations` | `true` | With `remediation.enabled`, also grant cordon/uncordon/taint/drain, cluster-wide. `false` grants no node RBAC and tells the agent to refuse node operations; they are then refused when proposed or approved too. |
-| `image.repository` / `image.tag` | `oneuptime/kubernetes-ai-agent` / chart release (`release` from source) | The agent image. A published chart runs its own release tag so the agent stays on the same release as the chart and server; pin a version to override it, or point `repository` at a mirror. |
+| `image.repository` / `image.tag` | `oneuptime/agent` / chart release (`release` from source) | The agent image. A published chart runs its own release tag so the agent stays on the same release as the chart and server; pin a version to override it, or point `repository` at a mirror. |
 | `image.pullPolicy` | `Always` for `release`, `IfNotPresent` for a pinned tag | Leave empty for that default. `Always` keeps a node's cached agent — and its policy re-check — from outliving an upgrade. |
 | `imagePullSecrets` | `[]` | Pull secrets (`[{name: …}]`) for a private registry or mirror. |
-| `resources` | `50m` / `64Mi` → `500m` / `256Mi` | The agent idles between commands. |
+| `resources` | `25m` / `32Mi` → `250m` / `128Mi` | The agent idles between commands. |
 | `extraEnv` | `[]` | Extra `EnvVar` objects for the agent container — e.g. `HTTPS_PROXY` / `NO_PROXY` when the cluster reaches OneUptime through an egress proxy. Names the chart sets itself (`ONEUPTIME_URL`, `ONEUPTIME_API_KEY`, `ONEUPTIME_KUBERNETES_CLUSTER_NAME`, `ONEUPTIME_KUBECTL_ALLOW_WRITES`, `ONEUPTIME_KUBECTL_WRITE_NAMESPACES`, `ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS`, `ONEUPTIME_AI_AGENT_POD_NAMESPACE`, `ONEUPTIME_AI_INVESTIGATION`, `ONEUPTIME_AI_FIXES`, …) fail the render instead of silently replacing the chart's value. `--set-json 'aiAgent.extraEnv=[]'` clears a list carried over from `aiAccess.extraEnv` (`--set` passes `[]` as a string, which the schema rejects). |
 
 ## Keep the ingestion key in a Secret
@@ -807,7 +807,7 @@ Span attributes are OBI's defaults (`error.type`, `network.peer.address`, `db.qu
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `logs.api.image.repository` | `oneuptime/kubernetes-log-tailer` | Image for the log tailer Deployment. |
+| `logs.api.image.repository` | `oneuptime/agent` | Image for the log tailer Deployment. |
 | `logs.api.image.tag` | `""` (tracks chart `appVersion` — the OneUptime product version at release time) | Override to pin to a specific tag. |
 | `logs.api.replicas` | `1` | Number of log-tailer replicas. One replica handles a few thousand containers; shard by namespace for larger clusters. |
 | `logs.api.batchMaxRecords` | `500` | Flush after this many log records. |
@@ -914,7 +914,7 @@ Add any `--set` you need to either command: it overrides what the release had.
 This chart runs the [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes) — one new, read-only pod — when `aiAgent.enabled` is true, as every install command in this README sets it, or with `profile=full`. An upgrade with `--reuse-values` from an older chart turns it on too: those charts either had no `aiAgent.enabled`, which this chart reads as on, or had it on by default. Before you upgrade:
 
 - **Self-hosted OneUptime: upgrade the OneUptime server first.** The agent needs a server of this chart's version or newer. Against an older server it only logs that the server has no Kubernetes AI agent API and keeps retrying; the AI agent itself does not affect telemetry (but see [Upgrading](#upgrading) for the eBPF tracer).
-- **The new pod pulls `docker.io/oneuptime/kubernetes-ai-agent` (at this chart's release tag).** If the cluster cannot pull from Docker Hub, or you upgrade with `--wait` / `--atomic`, Terraform or Flux behind an image allowlist, mirror the image (`--set aiAgent.image.repository=<your-registry>/oneuptime/kubernetes-ai-agent`, plus `aiAgent.imagePullSecrets` if the mirror needs a login) or pass `--set aiAgent.enabled=false`. Otherwise the upgrade can wait on a pod that never starts.
+- **The new pod pulls `docker.io/oneuptime/agent` (at this chart's release tag).** If the cluster cannot pull from Docker Hub, or you upgrade with `--wait` / `--atomic`, Terraform or Flux behind an image allowlist, mirror the image (`--set aiAgent.image.repository=<your-registry>/oneuptime/agent`, plus `aiAgent.imagePullSecrets` if the mirror needs a login) or pass `--set aiAgent.enabled=false`. Otherwise the upgrade can wait on a pod that never starts.
 - **To go back to an older chart, use `helm rollback <release> <revision>`**, not `helm upgrade --version <older> --reuse-values`: the stored values now include `aiAgent`, which an older chart's schema rejects.
 - **This is not the "AI Agent" retired in OneUptime 12.** That was part of the OneUptime server chart (it became the Runner); this is a new pod in the Kubernetes agent chart.
 

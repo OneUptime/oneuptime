@@ -572,9 +572,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
         template: templates/ai-agent.yaml
@@ -597,9 +597,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
         template: templates/deployment-logs-api.yaml
@@ -607,9 +607,9 @@ tests:
           path: spec.template.spec.securityContext
           value:
             runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
             seccompProfile:
               type: RuntimeDefault
         template: templates/deployment-cost-agent.yaml

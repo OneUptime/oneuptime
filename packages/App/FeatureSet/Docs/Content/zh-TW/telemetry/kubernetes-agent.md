@@ -849,7 +849,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 當此叢集上出現事件或警示時，OneUptime AI 會進行調查。chart 中的 **Kubernetes AI 代理程式** 會為它提供一個終端機：它會像值班工程師那樣執行唯讀的 `kubectl`（describe 出問題的 Pod、讀取其事件、查看當機容器的日誌、檢查節點容量），並在事件頁面上引用它執行的每一個指令。
 
-該代理程式 **預設為關閉** 且 **唯讀**：上面的每條安裝命令都會開啟它（`--set aiAgent.enabled=true`），`profile=full` 也會。它是一個小型 Deployment（`kubernetes-agent-ai-agent`，Pod 標籤 `component=ai-agent`，映像檔 `oneuptime/kubernetes-ai-agent`），其 ServiceAccount 只能讀取。它會使用與 Collector 相同的 `oneuptime.ingestionKey` (或舊的 `oneuptime.apiKey`) 和 `clusterName` 自行註冊，因此不需要在儀表板中進行任何設定：叢集的 **AI 代理程式** 頁面（Kubernetes → 叢集 → 人工智慧 → 代理程式）會在一分鐘內顯示其為已連線，而該狀態旁邊 **⋯** 選單中的 **測試連線** 會透過它執行 `kubectl version` 和 `kubectl auth can-i --list`。AI 用它做過的一切都在叢集的 **AI 日誌** 頁面（人工智慧 → 日誌）上，而關於該叢集值得了解的內容——反覆出現的問題及其原因、造成其中大多數問題的節點或工作負載、AI 修正了什麼——則在 **AI 洞察** 頁面（人工智慧 → Insights）上。該代理程式內建一個固定版本的 kubectl（v1.36.8）。它不是 Runner，也永遠不會出現在 Runbooks → Runners 下：OneUptime 從不提供它認證資料，從不在它上面執行 runbook，它也永遠不會被接受為 AI 規則的指令 Runner。
+該代理程式 **預設為關閉** 且 **唯讀**：上面的每條安裝命令都會開啟它（`--set aiAgent.enabled=true`），`profile=full` 也會。它是一個小型 Deployment（`kubernetes-agent-ai-agent`，Pod 標籤 `component=ai-agent`，映像檔 `oneuptime/agent`），其 ServiceAccount 只能讀取。它會使用與 Collector 相同的 `oneuptime.ingestionKey` (或舊的 `oneuptime.apiKey`) 和 `clusterName` 自行註冊，因此不需要在儀表板中進行任何設定：叢集的 **AI 代理程式** 頁面（Kubernetes → 叢集 → 人工智慧 → 代理程式）會在一分鐘內顯示其為已連線，而該狀態旁邊 **⋯** 選單中的 **測試連線** 會透過它執行 `kubectl version` 和 `kubectl auth can-i --list`。AI 用它做過的一切都在叢集的 **AI 日誌** 頁面（人工智慧 → 日誌）上，而關於該叢集值得了解的內容——反覆出現的問題及其原因、造成其中大多數問題的節點或工作負載、AI 修正了什麼——則在 **AI 洞察** 頁面（人工智慧 → Insights）上。該代理程式內建一個固定版本的 kubectl（v1.36.8）。它不是 Runner，也永遠不會出現在 Runbooks → Runners 下：OneUptime 從不提供它認證資料，從不在它上面執行 runbook，它也永遠不會被接受為 AI 規則的指令 Runner。
 
 對於在 AI 代理程式出現之前安裝的代理程式，請先重新整理 chart 索引，然後升級（在自行託管的 OneUptime 上，請先升級 OneUptime——請參閱 [升級代理程式](#升級代理程式)）：
 
@@ -922,11 +922,11 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 | `aiAgent.remediation.enabled` | `false` | 已被 `aiAgent.fixes` 取代，只在後者未設定時讀取。也會授予 OneUptime AI 的修正所用的寫入動詞：對 Deployments、StatefulSets、DaemonSets、ReplicaSets（及其 scale 子資源）、Jobs、CronJobs、Pods 和 HPA 的 patch/update；對 Jobs 和 HPA 的 create；只對 Pods 和 Jobs 的 delete。它從不授予 Secrets、`exec`、`attach`、`port-forward`、CRD 或 RBAC 寫入權限，因此對任何其他類型的變更——刪除 Deployment、為 Service 或 ConfigMap 加上標籤——即使獲得核准也會以 `Forbidden` 失敗。 |
 | `aiAgent.remediation.namespaces` | `[]` | 只在這些命名空間中繫結寫入角色，每個命名空間一個 RoleBinding；在其他任何地方的寫入都會在提出或核准時被拒絕，並被 AI 代理程式拒絕。每個命名空間都必須已經存在，否則升級會失敗。為空時會繫結到整個叢集範圍；`--set-json 'aiAgent.remediation.namespaces=[]'` 會重設已儲存的清單（在 `--reuse-values` 下，`--set aiAgent.remediation.namespaces=null` 不會重設已儲存的清單）。不能列出代理程式自己的命名空間。 |
 | `aiAgent.remediation.nodeOperations` | `true` | 搭配 `remediation.enabled`，也會在整個叢集範圍內授予 cordon/uncordon/taint（對節點的 patch）和 drain（Pod 驅逐）。設定為 `false` 可讓修正不觸及節點：沒有節點 RBAC，節點作業會在提出或核准時被拒絕，AI 代理程式也會拒絕它們（`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS=false`）。 |
-| `aiAgent.image.repository` | `oneuptime/kubernetes-ai-agent` | 代理程式映像檔。如果節點無法從 Docker Hub 提取，請將其指向你的鏡像。 |
+| `aiAgent.image.repository` | `oneuptime/agent` | 代理程式映像檔。如果節點無法從 Docker Hub 提取，請將其指向你的鏡像。 |
 | `aiAgent.image.tag` | chart 的 `appVersion`（開發建置為 `release`） | 已發佈的 chart 預設使用 chart 的 OneUptime 發佈版本，開發建置則使用 `release`；指定版本即可覆寫。 |
 | `aiAgent.image.pullPolicy` | `release` 為 `Always`，固定標籤為 `IfNotPresent` | 留空即使用該預設值，如此節點上快取的代理程式永遠不會在升級後繼續存在。 |
 | `aiAgent.imagePullSecrets` | `[]` | 私人登錄或鏡像的提取密鑰，格式為 `[{name: <secret>}]`。 |
-| `aiAgent.resources` | requests `50m` / `64Mi`，limits `500m` / `256Mi` | 代理程式在指令之間處於閒置狀態。 |
+| `aiAgent.resources` | requests `25m` / `32Mi`，limits `250m` / `128Mi` | 代理程式在指令之間處於閒置狀態。 |
 | `aiAgent.extraEnv` | `[]` | 代理程式容器的額外 `EnvVar` 物件——例如在輸出 Proxy 後方使用的 `HTTPS_PROXY` / `NO_PROXY`，代理程式會遵循它們。chart 自己設定的名稱（例如 `ONEUPTIME_KUBECTL_ALLOW_WRITES`、`ONEUPTIME_KUBECTL_WRITE_NAMESPACES`、`ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS` 或 `ONEUPTIME_KUBERNETES_CLUSTER_NAME`）會導致轉譯失敗，而不是悄悄取代 chart 的值。 |
 
 ### 如果 AI 代理程式沒有連線
@@ -978,7 +978,7 @@ helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.ya
 當 `aiAgent.enabled` 為 true 或使用 `profile=full` 時，chart 會執行 [Kubernetes AI 代理程式](#kubernetes-ai-代理程式)：請在升級中加上 `--set aiAgent.enabled=true`。它取代了早期版本中由 `aiAccess.enabled=true` 安裝的叢集內 Runner（`component=ai-runner`）。升級之前：
 
 - **自行託管的 OneUptime：請先升級 OneUptime 伺服器。** AI 代理程式需要一個舊伺服器所沒有的 API。面對舊伺服器，它會記錄 "This OneUptime server does not have the Kubernetes AI agent API" 並每 5 分鐘重試一次——而升級已經移除了舊的叢集內 Runner，因此在伺服器升級之前，OneUptime AI 無法使用 kubectl。如果你暫時無法升級伺服器，請安裝與其相符的 chart 版本（`--version <your OneUptime version>`）。
-- **升級會新增一個提取 `docker.io/oneuptime/kubernetes-ai-agent` 的 Pod。** 如果你的節點透過鏡像或映像檔允許清單提取，而且你使用 `--wait` 或 `--atomic`、Terraform 或 Flux（兩者預設都會等待）進行升級，請先鏡像該映像檔並設定 `aiAgent.image.repository`（對於私人登錄也要設定 `aiAgent.imagePullSecrets`）——或傳入 `--set aiAgent.enabled=false`。否則該 Pod 永遠不會就緒，升級會逾時，而 `--atomic` 會復原整個發行版本，包括 Collector。
+- **升級會新增一個提取 `docker.io/oneuptime/agent` 的 Pod。** 如果你的節點透過鏡像或映像檔允許清單提取，而且你使用 `--wait` 或 `--atomic`、Terraform 或 Flux（兩者預設都會等待）進行升級，請先鏡像該映像檔並設定 `aiAgent.image.repository`（對於私人登錄也要設定 `aiAgent.imagePullSecrets`）——或傳入 `--set aiAgent.enabled=false`。否則該 Pod 永遠不會就緒，升級會逾時，而 `--atomic` 會復原整個發行版本，包括 Collector。
 
 你的 `aiAccess` 設定會沿用：
 

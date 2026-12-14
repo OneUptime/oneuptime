@@ -2081,7 +2081,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "pin the ones that track release",
       AGENT_VALUES,
-      "      repository: oneuptime/kubernetes-cost-agent\n      # Leave empty to track `release`",
+      "      repository: oneuptime/agent\n      # Leave empty to track `release`",
     ),
     /*
      * The cost agent's empty tag is `release`. The AI agent's is no longer
@@ -2098,7 +2098,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "Set each image's repository",
       AGENT_VALUES,
-      "To use\n    # a mirror, set repository (e.g. registry.example.com/oneuptime/kubernetes-ai-agent).",
+      "To use\n    # a mirror, set repository (e.g. registry.example.com/oneuptime/agent).",
     ),
   ],
   "kubernetes/step/install": [
@@ -2122,7 +2122,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "These are the images the full profile runs",
       "HelmChart/Tests/suites/air-gapped.sh",
-      'assert_eq "a full-profile agent chart runs the six images the values name" "6"',
+      'assert_eq "a full-profile agent chart runs the five images the values name" "5"',
     ),
   ],
   "kubernetes/faq/0": [
@@ -2141,7 +2141,7 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
     fact(
       "set each image's repository",
       AGENT_VALUES,
-      "repository: oneuptime/kubernetes-ai-agent",
+      "repository: oneuptime/agent",
     ),
     fact("aiAgent.imagePullSecrets", AGENT_VALUES, "  imagePullSecrets: []"),
   ],
@@ -3754,9 +3754,7 @@ describe("what the pages say the agent chart does", () => {
     for (const repository of [
       "otel/opentelemetry-collector-contrib",
       "otel/ebpf-instrument",
-      "oneuptime/kubernetes-ai-agent",
-      // Cost is on by default, so a default install runs its images too.
-      "oneuptime/kubernetes-cost-agent",
+      "oneuptime/agent",
     ]) {
       expect(values).toContain(`repository: ${repository}\n`);
       expect(getAirGappedTopicPage("kubernetes").configure.code.text).toContain(

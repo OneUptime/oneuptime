@@ -24,7 +24,7 @@ either takes effect without restarting or redeploying the container.
 Earlier versions of the Kubernetes agent chart installed a Runner of their own
 (`kubernetes-agent/<cluster>`, turned on with `aiAccess.enabled=true`) so
 OneUptime AI could run kubectl in the cluster. That mode is **deprecated**. The
-chart now runs the **Kubernetes AI agent** (`oneuptime/kubernetes-ai-agent`)
+chart now runs the **Kubernetes AI agent** (`oneuptime/agent`)
 instead: a separate, smaller image that is not a Runner and never appears on
 the Runners page. Upgrading the chart replaces the in-cluster Runner with it
 and carries its settings over.

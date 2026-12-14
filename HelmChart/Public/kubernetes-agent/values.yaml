@@ -519,7 +519,7 @@ controlPlane:
 #     works on most clusters, but hostPath is blocked on GKE Autopilot and
 #     some other managed offerings.
 #
-#   api — Runs a single Deployment (the oneuptime-kubernetes-log-tailer image)
+#   api — Runs a single Deployment (oneuptime/agent --collector=k8s-logs)
 #     that streams logs via the Kubernetes API (pods/log endpoint). No
 #     hostPath, no host access, fully GKE-Autopilot compatible. Scales well
 #     up to a few thousand containers per replica; shard by namespace for
@@ -593,7 +593,7 @@ logs:
   # Only used when mode == "api"
   api:
     image:
-      repository: oneuptime/kubernetes-log-tailer
+      repository: oneuptime/agent
       # Leave empty to track `release` — the moving tag the release pipeline
       # republishes for every OneUptime version. Set this to a version
       # (e.g. "11.6.1") to pin. The chart's appVersion is not used as the
@@ -606,11 +606,11 @@ logs:
     replicas: 1
     resources:
       requests:
-        cpu: 100m
-        memory: 256Mi
+        cpu: 50m
+        memory: 64Mi
       limits:
-        cpu: 1000m
-        memory: 1Gi
+        cpu: 500m
+        memory: 256Mi
     # Batching and retry tuning. See KubernetesLogTailer/README.md for details.
     batchMaxRecords: 500
     batchMaxMs: 5000
@@ -1138,11 +1138,11 @@ cost:
       enabled: false
       size: 10Gi
       storageClass: ""
-  # Allocation poller Deployment (oneuptime/kubernetes-cost-agent).
+  # Allocation poller Deployment (oneuptime/agent --collector=k8s-cost).
   agent:
     enabled: true
     image:
-      repository: oneuptime/kubernetes-cost-agent
+      repository: oneuptime/agent
       # Leave empty to track `release` — the moving tag the release pipeline
       # republishes for every OneUptime version. Set this to a version
       # (e.g. "11.6.1") to pin.
@@ -1167,11 +1167,11 @@ cost:
     logLevel: info
     resources:
       requests:
-        cpu: 50m
-        memory: 64Mi
+        cpu: 25m
+        memory: 32Mi
       limits:
         cpu: 200m
-        memory: 256Mi
+        memory: 128Mi
   # Prometheus scrape of the engine's cost metrics through the
   # deployment collector's existing OTLP export.
   metrics:
@@ -2135,7 +2135,7 @@ serviceAccount:
 # pod, read its events, tail the crashing container's logs) and shows every
 # command it ran. Fixes are a separate opt-in (aiAgent.remediation below).
 #
-# It is one small pod (oneuptime/kubernetes-ai-agent) that connects with this
+# It is one small pod (oneuptime/agent --collector=k8s-ai) that connects with this
 # chart's oneuptime.apiKey and clusterName, so there is nothing to set up in
 # the dashboard: the cluster's AI → Agent page shows it as Connected within a
 # minute. An API key with a Pinned Service Name cannot register it. If it does
@@ -2221,11 +2221,11 @@ aiAgent:
   # # bare off as false, which the chart also reads as off.
   # fixes: "off"
   image:
-    repository: oneuptime/kubernetes-ai-agent
+    repository: oneuptime/agent
     # Leave empty to run this chart's release tag (.Chart.AppVersion on a
     # published chart, falling back to `release` when rendered from source).
     # Pin a specific OneUptime version (e.g. "14.1.0") to override it. To use
-    # a mirror, set repository (e.g. registry.example.com/oneuptime/kubernetes-ai-agent).
+    # a mirror, set repository (e.g. registry.example.com/oneuptime/agent).
     tag: ""
     # Leave empty for IfNotPresent on a release or pinned tag and Always on a
     # moving tag (`release`, `enterprise-release`, `latest`) so a node that
@@ -2238,11 +2238,11 @@ aiAgent:
   # The agent idles between commands; a kubectl call is a short burst.
   resources:
     requests:
-      cpu: 50m
-      memory: 64Mi
+      cpu: 25m
+      memory: 32Mi
     limits:
-      cpu: 500m
-      memory: 256Mi
+      cpu: 250m
+      memory: 128Mi
   # The keys below are left unset on purpose. A release that used the
   # previous aiAccess block keeps its aiAccess.remediation.* and
   # aiAccess.extraEnv until the matching aiAgent key is set; a default here
@@ -2279,11 +2279,11 @@ aiAgent:
   # # Extra environment for the agent container, e.g. HTTPS_PROXY and
   # # NO_PROXY when the cluster reaches OneUptime through an egress proxy.
   # # Names the chart sets itself (ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY, ONEUPTIME_API_KEY,
-  # # ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION,
+  # # CLUSTER_NAME, ONEUPTIME_KUBERNETES_CLUSTER_NAME, ONEUPTIME_KUBERNETES_AGENT_CHART_VERSION,
   # # ONEUPTIME_KUBECTL_ALLOW_WRITES, ONEUPTIME_KUBECTL_WRITE_NAMESPACES,
   # # ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS, ONEUPTIME_AI_AGENT_POD_NAMESPACE,
   # # ONEUPTIME_AI_INVESTIGATION, ONEUPTIME_AI_FIXES,
-  # # HOME, KUBECACHEDIR, PORT) fail the render instead of silently replacing
+  # # HOME, KUBECACHEDIR, HEALTH_PORT, PORT) fail the render instead of silently replacing
   # # the chart's value. Unset, a stored aiAccess.extraEnv carries over; clear
   # # it with --set-json 'aiAgent.extraEnv=[]'.
   # extraEnv: []

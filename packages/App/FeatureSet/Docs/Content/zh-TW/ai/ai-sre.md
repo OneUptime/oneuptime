@@ -128,7 +128,7 @@ OneUptime AI 為事件或警示制定的修正也以同樣的方式讀取：它�
 
 ### Kubernetes AI 代理程式——預設關閉，唯讀
 
-[OneUptime Kubernetes 代理程式](/docs/telemetry/kubernetes-agent) 的 chart 在 `aiAgent.enabled` 為 true（本文件和儀表板中的每條安裝命令都這樣設定）或使用 `profile=full` 時執行 Kubernetes AI 代理程式：一個小 Pod（`component=ai-agent`，映像檔 `oneuptime/kubernetes-ai-agent`），帶有一個 **唯讀** 的 ServiceAccount。它使用 chart 已在使用的 API 金鑰連線，因此無需在儀表板中進行任何設定：一分鐘內，叢集的 AI 代理程式頁面就會將其顯示為 **已連線**，並且 **使用 kubectl 調查** 處於開啟狀態——除非有人已經在那裡為叢集選擇了 AI 設定，這些設定會保持不變。
+[OneUptime Kubernetes 代理程式](/docs/telemetry/kubernetes-agent) 的 chart 在 `aiAgent.enabled` 為 true（本文件和儀表板中的每條安裝命令都這樣設定）或使用 `profile=full` 時執行 Kubernetes AI 代理程式：一個小 Pod（`component=ai-agent`，映像檔 `oneuptime/agent`），帶有一個 **唯讀** 的 ServiceAccount。它使用 chart 已在使用的 API 金鑰連線，因此無需在儀表板中進行任何設定：一分鐘內，叢集的 AI 代理程式頁面就會將其顯示為 **已連線**，並且 **使用 kubectl 調查** 處於開啟狀態——除非有人已經在那裡為叢集選擇了 AI 設定，這些設定會保持不變。
 
 對於未啟用它安裝的代理程式，或在 Kubernetes AI 代理程式出現之前安裝的代理程式，請先重新整理 chart 索引，然後再升級：
 

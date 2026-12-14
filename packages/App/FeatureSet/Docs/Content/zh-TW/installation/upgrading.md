@@ -705,10 +705,10 @@ WHERE command LIKE '%idx_attribute_values%';
 
 ### Kubernetes 代理程式 chart：Kubernetes AI 代理程式
 
-`kubernetes-agent` chart 現在預設執行 **Kubernetes AI 代理程式**：一個小型的唯讀 Pod（`component=ai-agent`，映像檔 `oneuptime/kubernetes-ai-agent`），讓 OneUptime AI 在調查該叢集上的事件或警示時可以執行 `kubectl`。它取代了 `aiAccess.enabled=true` 安裝的叢集內 Runner。它與 OneUptime 12 中停用的 AI Agent 無關（[如果您執行過獨立的 AI Agent](#如果您執行過獨立的-ai-agent)）。
+`kubernetes-agent` chart 現在預設執行 **Kubernetes AI 代理程式**：一個小型的唯讀 Pod（`component=ai-agent`，映像檔 `oneuptime/agent`），讓 OneUptime AI 在調查該叢集上的事件或警示時可以執行 `kubectl`。它取代了 `aiAccess.enabled=true` 安裝的叢集內 Runner。它與 OneUptime 12 中停用的 AI Agent 無關（[如果您執行過獨立的 AI Agent](#如果您執行過獨立的-ai-agent)）。
 
 - **請先升級 OneUptime 伺服器，再升級 chart。** AI 代理程式需要較舊伺服器所沒有的 API。面對這樣的伺服器，它會記錄"This OneUptime server does not have the Kubernetes AI agent API"並每 5 分鐘重試一次——而 chart 升級已經移除了舊的叢集內 Runner。在您能夠升級伺服器之前，請安裝與之相符的 chart 版本（`--version <your OneUptime version>`）。
-- **如果您的升級會等待，請鏡像該映像檔，或選擇不啟用代理程式。** chart 升級會新增一個拉取 `docker.io/oneuptime/kubernetes-ai-agent` 的 Pod。如果您的節點透過鏡像登錄或映像檔允許清單拉取映像檔，並且您使用 `--wait` 或 `--atomic`、Terraform 或 Flux 進行升級，請鏡像該映像檔並設定 `aiAgent.image.repository`（私人登錄還需設定 `aiAgent.imagePullSecrets`），或者傳入 `--set aiAgent.enabled=false`。否則 Pod 永遠不會就緒，升級會逾時，而 `--atomic` 會回復整個發行。
+- **如果您的升級會等待，請鏡像該映像檔，或選擇不啟用代理程式。** chart 升級會新增一個拉取 `docker.io/oneuptime/agent` 的 Pod。如果您的節點透過鏡像登錄或映像檔允許清單拉取映像檔，並且您使用 `--wait` 或 `--atomic`、Terraform 或 Flux 進行升級，請鏡像該映像檔並設定 `aiAgent.image.repository`（私人登錄還需設定 `aiAgent.imagePullSecrets`），或者傳入 `--set aiAgent.enabled=false`。否則 Pod 永遠不會就緒，升級會逾時，而 `--atomic` 會回復整個發行。
 - **`aiAccess` 設定會延續。** 寫入權限、命名空間清單、節點操作開關和 `aiAccess.extraEnv` 會一直生效，直到您設定相應的 `aiAgent.*` 值，而該值始終優先。`aiAccess.enabled=false` 不會關閉 AI 代理程式——`--set aiAgent.enabled=false` 才會——`aiAccess.image` 和 `aiAccess.resources` 不會延續。
 - **叢集的 AI 設定會保留**，伺服器升級會做兩處變更：有人解除繫結或刪除了其 Runner（叢集內 Runner 或其他任何 Runner）的叢集，會以關閉 kubectl 存取的狀態開始；而專案從未開啟 **Enable AI Command Execution** 的叢集上的 **自動** 或 **略過核准**，會變為 **請求核准**。
 - **若要降級 chart，請使用 `helm rollback`**，而不是 `helm upgrade --version <older version>`：較舊 chart 的 schema 會拒絕儲存在發行中的 `aiAgent` 值。在升級後一週內，回復會恢復叢集內 Runner，一旦 AI 代理程式停止，它會自行重新連線。在那之後，OneUptime 可能已經移除了舊的 Runner，回復後的 Runner 不會被使用，直到您透過 API 或 Terraform 再次將其繫結到叢集（叢集的 **AI Access Runner**；專案擁有者、專案管理員或 **Edit AI Rule** 可以執行此操作），或者再次升級 chart。

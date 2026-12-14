@@ -1285,7 +1285,7 @@ class EksAddonBuildTest(unittest.TestCase):
         self.assertEqual(targets["logTailer"], f"{registry}/kubernetes-log-tailer:14.0.65")
         self.assertEqual(
             {entry["source"] for entry in plan if entry["key"] == "costAgent"},
-            {"docker.io/oneuptime/kubernetes-cost-agent:14.0.65"},
+            {"docker.io/oneuptime/agent:14.0.65"},
         )
 
     def test_takes_each_third_party_image_at_the_version_the_agent_chart_pins(self) -> None:

@@ -1004,14 +1004,12 @@ describe("release.yml: the charts are published after the images they install", 
   const jobs = readYaml(RELEASE_WORKFLOW).jobs;
   const values = readYaml(CHART_VALUES);
 
-  test("the kubernetes-agent chart ships this image as an opt-in module", () => {
+  test("the kubernetes-agent chart ships the unified Rust agent image as an opt-in module", () => {
     expect(values.aiAgent.enabled).toBe(false);
-    expect(values.aiAgent.image.repository).toBe(`oneuptime/${IMAGE}`);
+    expect(values.aiAgent.image.repository).toBe("oneuptime/agent");
     // The server names the same image (docs, gap messages, status).
     expect(read(COMMON_AI_ACCESS_TYPES)).toMatch(
-      new RegExp(
-        `export const KUBERNETES_AI_AGENT_IMAGE_REPOSITORY: string =\\s*"oneuptime/${IMAGE}";`,
-      ),
+      /export const KUBERNETES_AI_AGENT_IMAGE_REPOSITORY: string =\s*"oneuptime\/agent";/,
     );
   });
 

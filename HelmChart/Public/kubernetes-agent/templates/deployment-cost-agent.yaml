@@ -31,14 +31,17 @@ spec:
       # compatible. The poller only talks HTTP to the cost engine's Service
       # and to OneUptime.
       securityContext:
-        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000) | nindent 8 }}
+        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 65532 "runAsGroup" 65532 "fsGroup" 65532) | nindent 8 }}
       containers:
         - name: cost-agent
           image: "{{ .Values.cost.agent.image.repository }}:{{ .Values.cost.agent.image.tag | default "release" }}"
           imagePullPolicy: {{ .Values.cost.agent.image.pullPolicy }}
+          args:
+            - --collector=k8s-cost
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            runAsNonRoot: true
             capabilities:
               drop:
                 - ALL
@@ -110,6 +113,8 @@ spec:
             - name: HEALTH_PORT
               value: "13134"
             - name: LOG_LEVEL
+              value: {{ .Values.cost.agent.logLevel | default "info" | quote }}
+            - name: RUST_LOG
               value: {{ .Values.cost.agent.logLevel | default "info" | quote }}
           ports:
             - name: health

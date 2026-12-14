@@ -705,10 +705,10 @@ WHERE command LIKE '%idx_attribute_values%';
 
 ### Kubernetes 代理 chart：Kubernetes AI 代理
 
-`kubernetes-agent` chart 现在默认运行 **Kubernetes AI 代理**：一个小型的只读 Pod（`component=ai-agent`，镜像 `oneuptime/kubernetes-ai-agent`），让 OneUptime AI 在调查该集群上的事件或警报时可以运行 `kubectl`。它取代了 `aiAccess.enabled=true` 安装的集群内 Runner。它与 OneUptime 12 中停用的 AI Agent 无关（[如果你运行过独立的 AI Agent](#如果你运行过独立的-ai-agent)）。
+`kubernetes-agent` chart 现在默认运行 **Kubernetes AI 代理**：一个小型的只读 Pod（`component=ai-agent`，镜像 `oneuptime/agent`），让 OneUptime AI 在调查该集群上的事件或警报时可以运行 `kubectl`。它取代了 `aiAccess.enabled=true` 安装的集群内 Runner。它与 OneUptime 12 中停用的 AI Agent 无关（[如果你运行过独立的 AI Agent](#如果你运行过独立的-ai-agent)）。
 
 - **请先升级 OneUptime 服务器，再升级 chart。** AI 代理需要较旧服务器所没有的 API。面对这样的服务器，它会记录"This OneUptime server does not have the Kubernetes AI agent API"并每 5 分钟重试一次——而 chart 升级已经移除了旧的集群内 Runner。在你能够升级服务器之前，请安装与之匹配的 chart 版本（`--version <your OneUptime version>`）。
-- **如果你的升级会等待，请镜像该镜像，或选择不启用代理。** chart 升级会添加一个拉取 `docker.io/oneuptime/kubernetes-ai-agent` 的 Pod。如果你的节点通过镜像仓库或镜像允许列表拉取镜像，并且你使用 `--wait` 或 `--atomic`、Terraform 或 Flux 进行升级，请镜像该镜像并设置 `aiAgent.image.repository`（私有镜像仓库还需设置 `aiAgent.imagePullSecrets`），或者传入 `--set aiAgent.enabled=false`。否则 Pod 永远不会就绪，升级会超时，而 `--atomic` 会回滚整个发布。
+- **如果你的升级会等待，请镜像该镜像，或选择不启用代理。** chart 升级会添加一个拉取 `docker.io/oneuptime/agent` 的 Pod。如果你的节点通过镜像仓库或镜像允许列表拉取镜像，并且你使用 `--wait` 或 `--atomic`、Terraform 或 Flux 进行升级，请镜像该镜像并设置 `aiAgent.image.repository`（私有镜像仓库还需设置 `aiAgent.imagePullSecrets`），或者传入 `--set aiAgent.enabled=false`。否则 Pod 永远不会就绪，升级会超时，而 `--atomic` 会回滚整个发布。
 - **`aiAccess` 设置会延续。** 写入权限、命名空间列表、节点操作开关和 `aiAccess.extraEnv` 会一直生效，直到你设置相应的 `aiAgent.*` 值，而该值始终优先。`aiAccess.enabled=false` 不会关闭 AI 代理——`--set aiAgent.enabled=false` 才会——`aiAccess.image` 和 `aiAccess.resources` 不会延续。
 - **集群的 AI 设置会保留**，服务器升级会做两处更改：有人解除绑定或删除了其 Runner（集群内 Runner 或其他任何 Runner）的集群，会以关闭 kubectl 访问的状态开始；而项目从未开启 **Enable AI Command Execution** 的集群上的 **自动** 或 **跳过批准**，会变为 **请求批准**。
 - **要降级 chart，请使用 `helm rollback`**，而不是 `helm upgrade --version <older version>`：较旧 chart 的 schema 会拒绝存储在发布中的 `aiAgent` 值。在升级后一周内，回滚会恢复集群内 Runner，一旦 AI 代理停止，它会自行重新连接。在那之后，OneUptime 可能已经移除了旧的 Runner，回滚后的 Runner 不会被使用，直到你通过 API 或 Terraform 再次将其绑定到集群（集群的 **AI Access Runner**；项目所有者、项目管理员或 **Edit AI Rule** 可以执行此操作），或者再次升级 chart。

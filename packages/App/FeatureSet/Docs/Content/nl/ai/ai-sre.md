@@ -128,7 +128,7 @@ Het **Overzicht** van het cluster eindigt met een kaart **AI-agent** die de pagi
 
 ### De Kubernetes-AI-agent: standaard uit, alleen-lezen
 
-De chart van de [Kubernetes-agent van OneUptime](/docs/telemetry/kubernetes-agent) draait de Kubernetes-AI-agent als `aiAgent.enabled` true is, zoals elke installatieopdracht in deze documentatie en het dashboard het zet, of met `profile=full`: één kleine pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) met een **alleen-lezen** ServiceAccount. Hij maakt verbinding met de API-sleutel die de chart al gebruikt, dus in het dashboard hoeft niets te worden ingesteld: binnen een minuut toont de pagina van de AI-agent van het cluster hem als **Verbonden** en staat **Onderzoeken met kubectl** aan, tenzij iemand daar al AI-instellingen voor het cluster had gekozen, die blijven zoals ze zijn.
+De chart van de [Kubernetes-agent van OneUptime](/docs/telemetry/kubernetes-agent) draait de Kubernetes-AI-agent als `aiAgent.enabled` true is, zoals elke installatieopdracht in deze documentatie en het dashboard het zet, of met `profile=full`: één kleine pod (`component=ai-agent`, image `oneuptime/agent`) met een **alleen-lezen** ServiceAccount. Hij maakt verbinding met de API-sleutel die de chart al gebruikt, dus in het dashboard hoeft niets te worden ingesteld: binnen een minuut toont de pagina van de AI-agent van het cluster hem als **Verbonden** en staat **Onderzoeken met kubectl** aan, tenzij iemand daar al AI-instellingen voor het cluster had gekozen, die blijven zoals ze zijn.
 
 Werk bij een agent die zonder hem is geïnstalleerd, of voordat de Kubernetes-AI-agent bestond, eerst je chartindex bij en voer daarna de upgrade uit:
 

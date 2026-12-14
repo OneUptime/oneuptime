@@ -521,7 +521,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     // The upgrade note on the Compliance page's RBAC controls (#9879).
     "The CIS Benchmark's RBAC controls need an upgraded agent.",
     "Self-hosted OneUptime: upgrade the OneUptime server first.",
-    "The upgrade adds a pod that pulls `docker.io/oneuptime/kubernetes-ai-agent`.",
+    "The upgrade adds a pod that pulls `docker.io/oneuptime/agent`.",
     "At the receiver",
     "At the filter processor",
     "At the sampler",
