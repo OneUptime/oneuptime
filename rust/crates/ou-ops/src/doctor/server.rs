@@ -159,6 +159,84 @@ fn unchecked_notes_of(answer: &Value) -> Vec<Finding> {
         .collect()
 }
 
+/// The doctor's own words for the target it runs on (`ServerFindings.js`:
+/// `composeWordsOf` and `quickstartWordsOf`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerWords {
+    /// How long the server had to answer before timing out, in seconds.
+    pub answer_seconds: u64,
+    /// Fix when OneUptime did not answer at all.
+    pub not_answering_fix: String,
+    /// Fix when OneUptime answered 404 (too old).
+    pub too_old_fix: String,
+    /// Message when OneUptime refused the cluster key (400 / 401).
+    pub key_refused: String,
+    /// Fix when OneUptime refused the cluster key (400 / 401).
+    pub key_refused_fix: String,
+    /// Fix when OneUptime's answer was unreadable.
+    pub unreadable_fix: String,
+    /// Phrase naming what sets `SERVER_PRODUCTS`.
+    pub products_set_by: String,
+    /// Subject phrase for unknown product names.
+    pub products_unknown: String,
+    /// Fix for unknown product names.
+    pub products_unknown_fix: String,
+    /// Tail of the note when telemetry ingestion is unneeded.
+    pub ingestion_unneeded_fix: String,
+}
+
+impl ServerWords {
+    /// `ServerFindings.js`'s `composeWordsOf`: `npm run doctor` and `config.env`.
+    pub fn compose(key_file: &str) -> Self {
+        let words_key_file = key_file.trim();
+        let restart_app = "restart the app, which reads the file only as it starts: sh Scripts/Install/WithConfig.sh docker compose restart app";
+        let (key_refused, key_refused_fix) = if words_key_file.is_empty() {
+            (
+                format!("OneUptime did not accept ONEUPTIME_SECRET from {CONFIG_FILE}, so it runs with another one and the doctor cannot ask it how it is."),
+                format!("Run npm start, so OneUptime runs with the settings in {CONFIG_FILE}."),
+            )
+        } else {
+            (
+                format!("OneUptime did not accept ONEUPTIME_SECRET from {CONFIG_FILE}, so the doctor cannot ask it how it is: OneUptime reads its key from {words_key_file}, the file ONEUPTIME_SECRET_FILE in {CONFIG_FILE} names, which holds another."),
+                format!("Set ONEUPTIME_SECRET in {CONFIG_FILE} to the key in that file, as npm run doctor and the ingress present it. Then run npm start, and {restart_app}."),
+            )
+        };
+        Self {
+            answer_seconds: ANSWER_SECONDS,
+            not_answering_fix: "Read the app's log with npm run logs -- app, then run npm run doctor again.".to_string(),
+            too_old_fix: "Update OneUptime with npm run update, then run npm run doctor again.".to_string(),
+            key_refused,
+            key_refused_fix,
+            unreadable_fix: "Read the app's log with npm run logs -- app.".to_string(),
+            products_set_by: format!("set by SERVER_PRODUCTS in {CONFIG_FILE}"),
+            products_unknown: format!("SERVER_PRODUCTS in {CONFIG_FILE}"),
+            products_unknown_fix: format!("Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See {PRODUCTS_GUIDE}"),
+            ingestion_unneeded_fix: format!("set DISABLE_TELEMETRY_INGESTION=true in {CONFIG_FILE}, then run npm start."),
+        }
+    }
+
+    /// `ServerFindings.js`'s `quickstartWordsOf`: `compose.quickstart.yml` and `.env`.
+    pub fn quickstart() -> Self {
+        const COMPOSE: &str = "docker compose -f compose.quickstart.yml";
+        const DOCTOR: &str = "docker compose -f compose.quickstart.yml run --rm doctor";
+        const APP_LOG: &str = "docker compose -f compose.quickstart.yml logs app --tail=200";
+        const WITH_THE_KEY: &str =
+            "docker compose -f compose.quickstart.yml up -d --force-recreate app ingress";
+        Self {
+            answer_seconds: 20,
+            not_answering_fix: format!("Read the app's log: {APP_LOG}, then run {DOCTOR} again."),
+            too_old_fix: format!("Back up, then update: download compose.quickstart.yml and compose.quickstart.seccomp.json again, then run {COMPOSE} pull and {COMPOSE} up -d."),
+            key_refused: "OneUptime did not accept the cluster key in the server-secrets volume, so it runs with another one and the doctor cannot ask it how it is.".to_string(),
+            key_refused_fix: format!("Run {WITH_THE_KEY}, so OneUptime runs with the key in the volume, or with ONEUPTIME_SECRET from .env."),
+            unreadable_fix: format!("Read the app's log: {APP_LOG}"),
+            products_set_by: "set by SERVER_PRODUCTS in .env".to_string(),
+            products_unknown: "SERVER_PRODUCTS in .env".to_string(),
+            products_unknown_fix: format!("Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run {COMPOSE} up -d. See {PRODUCTS_GUIDE}"),
+            ingestion_unneeded_fix: format!("set DISABLE_TELEMETRY_INGESTION=true in .env, then run {COMPOSE} up -d."),
+        }
+    }
+}
+
 /// ServerFindings.js's `serverFindings`, with the Docker Compose words.
 /// `key_file` is ONEUPTIME_SECRET_FILE in config.env.
 pub fn server_findings(
@@ -166,33 +244,44 @@ pub fn server_findings(
     public_url: Option<&str>,
     key_file: &str,
 ) -> Vec<Finding> {
-    let words_key_file = key_file.trim();
-    let restart_app = "restart the app, which reads the file only as it starts: sh Scripts/Install/WithConfig.sh docker compose restart app";
+    server_findings_with_words(asked, public_url, &ServerWords::compose(key_file))
+}
+
+/// ServerFindings.js's `serverFindings`, with the caller's target words.
+pub fn server_findings_with_words(
+    asked: Option<&Asked>,
+    public_url: Option<&str>,
+    words: &ServerWords,
+) -> Vec<Finding> {
     let answer = match asked {
         Some(Ok(answer)) => answer,
         _ => {
             let message = if matches!(asked, Some(Err(code)) if code == "ETIMEDOUT") {
-                format!("OneUptime did not answer its own health check within {ANSWER_SECONDS} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.")
+                format!("OneUptime did not answer its own health check within {} seconds, so the doctor could not tell how its databases, migrations, queues and setup are. A datastore may be hanging.", words.answer_seconds)
             } else {
                 format!("OneUptime did not answer its own health check ({}), so the doctor could not tell how its databases, migrations, queues and setup are.", answer_of(asked))
             };
             return vec![Finding::fix(
                 "server-not-answering",
                 message,
-                "Read the app's log with npm run logs -- app, then run npm run doctor again.",
+                words.not_answering_fix.clone(),
             )];
         }
     };
     let json = answer.json.as_ref();
     if answer.status == 404 {
-        return vec![Finding::warn("server-too-old", "This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.", "Update OneUptime with npm run update, then run npm run doctor again.")];
+        return vec![Finding::warn(
+            "server-too-old",
+            "This version of OneUptime cannot tell the doctor how its databases, migrations, queues and setup are.",
+            words.too_old_fix.clone(),
+        )];
     }
     if answer.status == 400 || answer.status == 401 {
-        return vec![if words_key_file.is_empty() {
-            Finding::warn("server-key-refused", format!("OneUptime did not accept ONEUPTIME_SECRET from {CONFIG_FILE}, so it runs with another one and the doctor cannot ask it how it is."), format!("Run npm start, so OneUptime runs with the settings in {CONFIG_FILE}."))
-        } else {
-            Finding::warn("server-key-refused", format!("OneUptime did not accept ONEUPTIME_SECRET from {CONFIG_FILE}, so the doctor cannot ask it how it is: OneUptime reads its key from {words_key_file}, the file ONEUPTIME_SECRET_FILE in {CONFIG_FILE} names, which holds another."), format!("Set ONEUPTIME_SECRET in {CONFIG_FILE} to the key in that file, as npm run doctor and the ingress present it. Then run npm start, and {restart_app}."))
-        }];
+        return vec![Finding::warn(
+            "server-key-refused",
+            words.key_refused.clone(),
+            words.key_refused_fix.clone(),
+        )];
     }
     let Some(json) = json.filter(|_| answer.status == 200) else {
         return vec![Finding::warn(
@@ -201,7 +290,7 @@ pub fn server_findings(
                 "OneUptime could not say how its databases, migrations, queues and setup are ({}).",
                 answer_of(asked)
             ),
-            "Read the app's log with npm run logs -- app.",
+            words.unreadable_fix.clone(),
         )];
     };
     answered_findings(json, public_url)
@@ -330,6 +419,15 @@ fn product_list(products: &[Value]) -> String {
 
 /// ServerFindings.js's `productsFindings`, with the Docker Compose words.
 pub fn products_findings(products: Option<&Value>, public_url: Option<&str>) -> Vec<Finding> {
+    products_findings_with_words(products, public_url, &ServerWords::compose(""))
+}
+
+/// ServerFindings.js's `productsFindings`, with the caller's target words.
+pub fn products_findings_with_words(
+    products: Option<&Value>,
+    public_url: Option<&str>,
+    words: &ServerWords,
+) -> Vec<Finding> {
     let Some(products) = products.filter(|value| value.is_object()) else {
         return Vec::new();
     };
@@ -367,7 +465,7 @@ pub fn products_findings(products: Option<&Value>, public_url: Option<&str>) -> 
                     .unwrap_or_default()
             )
         } else {
-            format!("set by SERVER_PRODUCTS in {CONFIG_FILE}")
+            words.products_set_by.clone()
         };
         let preset = text_of(products, "presetTitle").filter(|text| !text.is_empty());
         findings.push(Finding::note(
@@ -385,11 +483,12 @@ pub fn products_findings(products: Option<&Value>, public_url: Option<&str>) -> 
         findings.push(Finding::warn(
             "products-unknown-names",
             format!(
-                "SERVER_PRODUCTS in {CONFIG_FILE} names what OneUptime does not know, so it left {} out: {}.",
+                "{} names what OneUptime does not know, so it left {} out: {}.",
+                words.products_unknown,
                 if unknown.len() == 1 { "it" } else { "them" },
                 unknown.join(", ")
             ),
-            format!("Use everything, monitoring-and-status-pages, incident-response, or product keys such as monitors,incidents,status-pages, then run npm start. See {PRODUCTS_GUIDE}"),
+            words.products_unknown_fix.clone(),
         ));
     }
     if products
@@ -412,7 +511,10 @@ pub fn products_findings(products: Option<&Value>, public_url: Option<&str>) -> 
     {
         findings.push(Finding::note(
             "telemetry-ingestion-unneeded",
-            format!("Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: set DISABLE_TELEMETRY_INGESTION=true in {CONFIG_FILE}, then run npm start."),
+            format!(
+                "Every telemetry product is switched off, but telemetry ingestion still runs. You can also stop it to save memory: {}",
+                words.ingestion_unneeded_fix
+            ),
         ));
     }
     findings

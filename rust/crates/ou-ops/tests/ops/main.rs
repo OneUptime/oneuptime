@@ -8,6 +8,7 @@ mod doctor;
 mod dumps;
 mod image;
 mod init;
+mod quickstart_doctor;
 mod restore;
 mod roundtrip;
 mod shared;

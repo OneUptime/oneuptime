@@ -63,6 +63,8 @@ const {
   writtenServiceLines,
   writtenServices,
   withWrittenServices,
+  DOCTOR_ENTRYPOINT,
+  withDoctorEntrypoint,
   generatedQuickstart,
 } = require("../../Scripts/Install/GenerateQuickstart");
 const { pathInIngress } = require("../../packages/Nginx/HostCertificate");
@@ -776,6 +778,25 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
       "services: {}\nvolumes:\n  postgres:\n  valkey:\n  clamav:\n\nnetworks: {}\n",
     );
     expect(withNamedVolumes(written, ["valkey", "clamav"])).toBe(written);
+  });
+
+  test("sets the doctor service's entrypoint to the distroless Rust binary (zero node)", () => {
+    const legacy = [
+      "services:",
+      "  doctor:",
+      "    image: oneuptime/app:release",
+      '    entrypoint: ["node", "/usr/src/Scripts/Install/QuickstartDoctor.js"]',
+      "    logging: *default-logging",
+      "",
+    ].join("\n");
+    const written = withDoctorEntrypoint(legacy);
+
+    expect(written).toContain(`    entrypoint: ${DOCTOR_ENTRYPOINT}`);
+    expect(written).not.toContain('"node"');
+    expect(withDoctorEntrypoint(written)).toBe(written);
+    expect(() => {
+      return withDoctorEntrypoint("services:\n  app:\n    image: app\n");
+    }).toThrow(/no doctor service/);
   });
 
   // The full install's Valkey and ClamAV, rendered without interpolation.
