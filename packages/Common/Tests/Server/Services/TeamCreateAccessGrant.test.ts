@@ -20,9 +20,10 @@ import {
  *
  *   - someone who may not add permissions to a team at all (the table's
  *     create ACL) is refused, though they may create the team;
+ *   - a Project Admin nothing blocks may give what Project Admin already
+ *     does: Project Admin and every narrower role;
  *   - everyone else may hand on only what they hold for the whole project
- *     (the grant ceiling), so a project admin gives Project Admin and
- *     nothing narrower, and nobody gives what they are blocked from;
+ *     (the grant ceiling), and nobody gives what they are blocked from;
  *   - a master admin may give any of them.
  *
  * The dashboard offers a card only when the server would accept it. These
@@ -160,16 +161,17 @@ const CALLERS: Array<Caller> = [
     apiKeyRoles: ALL_ROLES,
   },
   {
+    // Project Admin does everything the other two do, so hands them on.
     name: "a Project Admin",
     rows: [allow(Permission.ProjectAdmin)],
-    teamRoles: [Permission.ProjectAdmin],
-    apiKeyRoles: [Permission.ProjectAdmin],
+    teamRoles: ALL_ROLES,
+    apiKeyRoles: ALL_ROLES,
   },
   {
     name: "a Project Admin who is also in Members",
     rows: [allow(Permission.ProjectAdmin), allow(Permission.ProjectMember)],
-    teamRoles: [Permission.ProjectAdmin, Permission.ProjectMember],
-    apiKeyRoles: [Permission.ProjectAdmin, Permission.ProjectMember],
+    teamRoles: ALL_ROLES,
+    apiKeyRoles: ALL_ROLES,
   },
   {
     name: "a Project Admin whose Project Member is only for some labels",
@@ -180,8 +182,8 @@ const CALLERS: Array<Caller> = [
         labelIds: [LABEL_ID],
       }),
     ],
-    teamRoles: [Permission.ProjectAdmin],
-    apiKeyRoles: [Permission.ProjectAdmin],
+    teamRoles: ALL_ROLES,
+    apiKeyRoles: ALL_ROLES,
   },
   {
     name: "a Project Admin whose Project Member is only for what they own",
@@ -189,8 +191,8 @@ const CALLERS: Array<Caller> = [
       allow(Permission.ProjectAdmin),
       allow(Permission.ProjectMember, { scope: PermissionScope.Owned }),
     ],
-    teamRoles: [Permission.ProjectAdmin],
-    apiKeyRoles: [Permission.ProjectAdmin],
+    teamRoles: ALL_ROLES,
+    apiKeyRoles: ALL_ROLES,
   },
   {
     name: "a Project Admin blocked from Project Admin",
@@ -214,7 +216,10 @@ const CALLERS: Array<Caller> = [
     apiKeyRoles: [],
   },
   {
-    // A block with labels takes only part of the table away.
+    /*
+     * A block with labels takes only part of the table away. Any block
+     * holds an admin to what they hold themselves.
+     */
     name: "a Project Admin blocked from Project Owner on some labels",
     rows: [
       allow(Permission.ProjectAdmin),
@@ -514,8 +519,13 @@ describe("Create API Key's Access, caller by caller (the same question)", () => 
 });
 
 describe("the refusals a picked role meets", () => {
-  test("a Project Admin giving Project Member is refused by the grant ceiling, by name", async () => {
-    const caller: Caller = CALLERS[1]!;
+  test("a Project Admin with a block giving Project Member is refused by the grant ceiling, by name", async () => {
+    const caller: Caller = CALLERS.find((candidate: Caller): boolean => {
+      return (
+        candidate.name ===
+        "a Project Admin blocked from Project Owner on some labels"
+      );
+    })!;
     const createBy: CreateBy<TeamPermission> = {
       data: buildTeamAccessPermission({
         teamId: TEAM_ID,
