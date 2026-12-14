@@ -452,6 +452,24 @@ impl IdentityStore for TwinStore {
         self.ready().await?.upsert_user(user).await
     }
 
+    async fn upgrade_password_hash(
+        &self,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The password could not be stored again.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        let store = self.ready().await?;
+        store
+            .upgrade_password_hash(user_id, stored_hash, stored_salt, hash, salt)
+            .await
+    }
+
     async fn create_session(
         &self,
         user_id: &str,

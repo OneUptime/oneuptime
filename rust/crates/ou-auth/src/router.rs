@@ -1038,7 +1038,7 @@ async fn verify_password_credentials(
     let password = request_fields::password(data, "password")?;
 
     let user_opt = state.store.find_user_by_email(email).await?;
-    let Some(mut user) = user_opt else {
+    let Some(user) = user_opt else {
         PasswordHash::spend_verification_time(
             password,
             &state.config.encryption_secret,
@@ -1073,11 +1073,7 @@ async fn verify_password_credentials(
         ));
     }
     if outcome.needs_upgrade {
-        let new_salt = PasswordHash::generate_salt();
-        let new_hash = PasswordHash::hash(password, &new_salt, &state.config.encryption_secret)?;
-        user.password_hash = new_hash;
-        user.password_salt = Some(new_salt);
-        user = state.store.upsert_user(user).await?;
+        upgrade_password_hash(state, &user, password).await;
     }
 
     // `ExceptionMessages.UserBlocked`, then `SsoRequiredSignIn`: each a
@@ -1099,6 +1095,25 @@ async fn verify_password_credentials(
         return Err(AuthError::BadData(UNVERIFIED_SIGN_IN_MESSAGE.to_string()));
     }
     Ok(user)
+}
+
+/// Stores `user`'s password, which `password` proved under a hash older than
+/// today's, again under today's (Node's `verifyHashedColumnValue`): over only
+/// the hash and salt it proved. A write that fails is logged, not refused, as
+/// Node logs it, and the sign-in goes on with the hash and salt it read.
+async fn upgrade_password_hash(state: &IdentityAppState, user: &UserRecord, password: &str) {
+    let salt = PasswordHash::generate_salt();
+    let written = async {
+        let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
+        let stored_salt = user.password_salt.as_deref();
+        let store = state.store.as_ref();
+        store
+            .upgrade_password_hash(&user.id, &user.password_hash, stored_salt, &hash, &salt)
+            .await
+    };
+    if let Err(error) = written.await {
+        tracing::error!(%error, "A password could not be stored again under today's hash.");
+    }
 }
 
 /// Mails `user` a fresh link to verify their address, working for a day

@@ -1041,6 +1041,32 @@ impl IdentityStore for PgIdentityStore {
         Ok(user)
     }
 
+    async fn upgrade_password_hash(
+        &self,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        // The statement `updateColumnsByIdWithoutHooks` builds for it.
+        sqlx::query(
+            r#"UPDATE "User" SET "password" = $1, "passwordSalt" = $2,
+               "isPasswordGenerated" = false
+               WHERE "_id" = $3::uuid AND "password" IS NOT DISTINCT FROM $4
+               AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
+        )
+        .bind(hash)
+        .bind(salt)
+        .bind(user_id)
+        .bind(stored_hash)
+        .bind(stored_salt)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     async fn create_session(
         &self,
         user_id: &str,

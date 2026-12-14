@@ -9,6 +9,7 @@ mod first_account;
 mod message_limits;
 mod oidc_callbacks;
 mod oidc_checks;
+mod password_upgrade;
 mod private_answers;
 mod private_links;
 mod private_refresh;

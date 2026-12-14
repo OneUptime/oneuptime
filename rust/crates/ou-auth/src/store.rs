@@ -597,6 +597,21 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<bool, AuthError>;
     /// Inserts or updates a user record.
     async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
+    /// Stores `user_id`'s password again as `hash` with `salt`, if it is still
+    /// `stored_hash` with `stored_salt`, as Node's `verifyHashedColumnValue`
+    /// stores a password proved under an old hash: one UPDATE that runs no
+    /// hooks (`updateColumnsByIdWithoutHooks`), over only the hash and salt
+    /// that were proved, null-safe (`expectedData`), leaving `updatedAt`
+    /// (`skipUpdateDateColumn`) and `version` alone, and clearing
+    /// `isPasswordGenerated` as every write of a password does.
+    async fn upgrade_password_hash(
+        &self,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError>;
 
     /// Creates a new active `UserSession`.
     async fn create_session(
@@ -1234,6 +1249,30 @@ impl IdentityStore for InMemoryIdentityStore {
         }
         inner.users.insert(user.id.clone(), user.clone());
         Ok(user)
+    }
+
+    async fn upgrade_password_hash(
+        &self,
+        user_id: &str,
+        stored_hash: &str,
+        stored_salt: Option<&str>,
+        hash: &str,
+        salt: &str,
+    ) -> Result<(), AuthError> {
+        let mut inner = self.inner.write();
+        if inner.is_account_store_down {
+            let refusal = "The password could not be stored again.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        let user = inner.users.get_mut(user_id).filter(|user| {
+            user.password_hash == stored_hash && user.password_salt.as_deref() == stored_salt
+        });
+        if let Some(user) = user {
+            user.password_hash = hash.to_string();
+            user.password_salt = Some(salt.to_string());
+            user.is_password_generated = false;
+        }
+        Ok(())
     }
 
     async fn create_session(

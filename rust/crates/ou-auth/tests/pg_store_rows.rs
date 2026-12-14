@@ -13,7 +13,7 @@
 //! announced as `UserSessionService`'s `onUpdateSuccess` announces them.
 
 use async_trait::async_trait;
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ou_auth::account_links::hash_link_token;
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::pg_store::PgIdentityStore;
@@ -39,6 +39,9 @@ const NODE_PASSWORD_HASH: &str = concat!(
     "scrypt$N=16384,r=8,p=1$",
     "23eeb75cf16fc457379da14878a8e8ff7b0ae3a92b1edec8cf14ac308e92d13e"
 );
+/// `HashedString.hashValue(PASSWORD)` with no salt: how a release before
+/// salts kept a password, which `PasswordHash.verify` still takes.
+const NODE_BARE_HASH: &str = "6523c28715690bf3388fa27747c1be0a9faf41d2f91093001e7401d1c02ff70f";
 /// A refresh token, and `HashedString.hashValue` of it: what `UserSession`
 /// keeps of it.
 const REFRESH_TOKEN: &str = "0f8e2c3a-4b5d-4e6f-8a7b-9c0d1e2f3a4b";
@@ -446,5 +449,91 @@ async fn the_sessions_a_write_ends_are_announced_as_node_announces_them() -> Tes
         .end_session(&nobody, "Refresh token expired", None)
         .await?;
     assert_eq!(announced.take(), Vec::<AccessChange>::new());
+    Ok(())
+}
+
+/// What Ada's row holds of her password: its hash, its salt, whether OneUptime
+/// generated it, and the row's `version` and `updatedAt`.
+type PasswordRow = (Option<String>, Option<String>, bool, i32, DateTime<Utc>);
+
+async fn password_row(pool: &PgPool) -> Result<PasswordRow, Box<dyn std::error::Error>> {
+    let row = sqlx::query(
+        r#"SELECT "password", "passwordSalt", "isPasswordGenerated", "version", "updatedAt"
+           FROM "User" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(ADA)?)
+    .fetch_one(pool)
+    .await?;
+    Ok((
+        row.try_get("password")?,
+        row.try_get("passwordSalt")?,
+        row.try_get("isPasswordGenerated")?,
+        row.try_get("version")?,
+        row.try_get("updatedAt")?,
+    ))
+}
+
+/// A password proved under an old hash is stored again as Node's
+/// `verifyHashedColumnValue` stores it, with the statement
+/// `updateColumnsByIdWithoutHooks` builds for it: the hash and its salt, over
+/// only the hash and salt that were proved - null-safe, so a password kept
+/// before salts is stored again too - clearing `isPasswordGenerated`
+/// (`clearGeneratedPasswordFlagOnPasswordWrite`), and leaving `updatedAt`
+/// (`skipUpdateDateColumn`) and `version` as they were.
+#[tokio::test]
+async fn a_password_is_stored_again_as_node_stores_it() -> TestResult {
+    let Some((_database, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    // Ada, as a release before salts left her, with a password OneUptime
+    // generated, last written at `written_at`.
+    let written_at = DateTime::parse_from_rfc3339("2026-01-02T03:04:05.678Z")?.with_timezone(&Utc);
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "email", "slug", "password", "isPasswordGenerated",
+           "isEmailVerified", "version", "createdByActorType", "createdAt", "updatedAt")
+           VALUES ($1, 'Ada Lovelace', 'ada@example.com', 'ada-lovelace-1x2y3z', $2, true, true,
+           3, 'System', $3, $3)"#,
+    )
+    .bind(Uuid::parse_str(ADA)?)
+    .bind(NODE_BARE_HASH)
+    .bind(written_at)
+    .execute(&pool)
+    .await?;
+    let store = store(&pool);
+    let as_node_left_it = (Some(NODE_BARE_HASH.to_string()), None, true, 3, written_at);
+
+    // Over a hash, or a salt, the row no longer holds: nothing is written.
+    store
+        .upgrade_password_hash(ADA, NODE_PASSWORD_HASH, None, NODE_PASSWORD_HASH, SALT)
+        .await?;
+    assert_eq!(password_row(&pool).await?, as_node_left_it);
+    store
+        .upgrade_password_hash(ADA, NODE_BARE_HASH, Some(SALT), NODE_PASSWORD_HASH, SALT)
+        .await?;
+    assert_eq!(password_row(&pool).await?, as_node_left_it);
+
+    store
+        .upgrade_password_hash(ADA, NODE_BARE_HASH, None, NODE_PASSWORD_HASH, SALT)
+        .await?;
+    let stored_again = (
+        Some(NODE_PASSWORD_HASH.to_string()),
+        Some(SALT.to_string()),
+        false,
+        3,
+        written_at,
+    );
+    assert_eq!(password_row(&pool).await?, stored_again);
+    // A second sign-in that read the old hash writes nothing over the new.
+    let other_salt = PasswordHash::generate_salt();
+    store
+        .upgrade_password_hash(
+            ADA,
+            NODE_BARE_HASH,
+            None,
+            "scrypt$N=1,r=1,p=1$00",
+            &other_salt,
+        )
+        .await?;
+    assert_eq!(password_row(&pool).await?, stored_again);
     Ok(())
 }
