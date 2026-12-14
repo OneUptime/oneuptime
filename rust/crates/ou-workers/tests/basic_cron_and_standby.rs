@@ -191,3 +191,21 @@ async fn the_standby_runs_the_alerts_only_when_the_queues_have_not() -> TestResu
     assert_eq!(store.last_run().await?, Some(much_later));
     Ok(())
 }
+
+#[tokio::test]
+async fn cache_server_alerts_check_store_round_trips_node_own_check_key() -> TestResult {
+    let cache = Arc::new(ou_cache::LocalCacheBackend::new(32));
+    let key = format!("test-own-check-{}", uuid::Uuid::new_v4());
+    let store = ou_workers::CacheServerAlertsCheckStore::new(cache.clone()).with_key(key.clone());
+    assert_eq!(store.last_run().await?, None);
+    let at = chrono::DateTime::from_timestamp_millis(1_765_584_000_123).ok_or("valid timestamp")?;
+    store.record_run(at).await?;
+    assert_eq!(store.last_run().await?, Some(at));
+    assert_eq!(
+        ou_cache::CacheBackend::get(cache.as_ref(), &key)
+            .await?
+            .as_deref(),
+        Some("2025-12-13T00:00:00.123Z")
+    );
+    Ok(())
+}

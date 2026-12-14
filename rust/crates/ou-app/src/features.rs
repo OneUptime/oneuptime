@@ -193,7 +193,7 @@ impl Composition {
             .get_or_try_init(|| async {
                 match self.datastores.cache.clone() {
                     Some(valkey) if self.config.enabled_features.contains(&FeatureSet::Workers) => {
-                        workers::start(self, valkey)
+                        workers::start_with_auth(self, valkey, auth.clone())
                             .await
                             .map(|jobs| Some(jobs.runtime))
                     }
@@ -1074,11 +1074,6 @@ fn workers(context: &Context<'_>, builder: &mut Builder) {
     };
     builder.runtime_info(runtime.runtime_info());
     builder.mount(feature_set, WORKER_RUNTIME, size);
-    builder.lacks(
-        feature_set,
-        "the scheduled jobs' run history, which OneUptime Health reads",
-        "ou_workers::ValkeyRunRecorder on Valkey's client (ValkeyCacheBackend::client(), the workers agent's next wave): until then InMemoryRunRecorder keeps it in this process",
-    );
 }
 
 fn telemetry(context: &Context<'_>, builder: &mut Builder) {
@@ -1086,11 +1081,6 @@ fn telemetry(context: &Context<'_>, builder: &mut Builder) {
         Some(FeatureSet::Telemetry),
         "ou_ingest::probe_ingest::router (/probe-ingest, /ingestor and the root: probes register, stay alive and take their monitors from Node's tables)",
         probes::router(context.env, context.datastores, context.database),
-    );
-    builder.lacks(
-        Some(FeatureSet::Telemetry),
-        "the probes' results: their ProbeIngest jobs wait on the PostgreSQL job queue",
-        "the probe-ingest job's consumer (ou-monitor's PgMonitorEvaluator), registered on the worker runtime with its queue worked (WorkerRuntime::also_work)",
     );
     match ingest::compatible_router(context) {
         Ok(router) => builder.mount(Some(FeatureSet::Telemetry), COMPATIBLE_ROUTER, router),

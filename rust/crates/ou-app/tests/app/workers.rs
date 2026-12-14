@@ -18,6 +18,8 @@ use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
 use ou_workers::owner_dispatch::OwnerProductGate;
+use ou_workers::queues::QueueName;
+use ou_workers::run_history::RECORDS_SINCE_KEY;
 use ou_workers::{
     BrandingSource, DriverSettings, PgQueueBackend, WorkerConfig, WorkerError, WorkerQueueBackend,
     WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
@@ -46,7 +48,7 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
     workers::ensure_queue(&composition.datastores.postgres).await?;
     // Made already: nothing to do.
     workers::ensure_queue(&composition.datastores.postgres).await?;
-    let jobs = workers::start(&composition, valkey).await?;
+    let jobs = workers::start(&composition, Arc::clone(&valkey)).await?;
     let info = jobs.runtime.runtime_info();
     assert!(
         info["queuesWorked"]
@@ -56,13 +58,16 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
     );
     assert!(info["unportedJobs"].is_array(), "{info}");
     // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
-    // expiry, the discovered devices' age-out and the telemetry retention sweeps run here.
+    // expiry, the discovered devices' age-out, the telemetry retention sweeps and the monitor
+    // heartbeat sweep run here.
+    let check_heartbeat = ou_monitor::incoming_jobs::CHECK_HEARTBEAT;
     let mut ported = vec![
         ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS,
         ou_domain_core::infra_jobs::packet_capture::FAIL_STALE_CAPTURES,
         ou_domain_core::infra_jobs::packet_capture::DELETE_EXPIRED_CAPTURES,
         ou_domain_core::infra_jobs::discovered_device_age_out::AGE_OUT_DISCOVERED_DEVICES,
         ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE,
+        check_heartbeat,
     ];
     ported.extend(
         ou_domain_core::infra_jobs::connection_tests::KINDS
@@ -79,11 +84,69 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
             "{ported}: {info}"
         );
     }
+    // MonitorIngest queue is worked via also_work and both probe-ingest and
+    // incoming-request-ingest handlers are registered in the job dictionary.
+    assert!(
+        info["queuesWorked"]
+            .as_array()
+            .is_some_and(|queues| queues.iter().any(|q| q == "MonitorIngest")),
+        "expected MonitorIngest in queuesWorked: {info}"
+    );
+    assert!(
+        jobs.runtime
+            .dictionary()
+            .has(ou_monitor::ingest_jobs::jobs::PROBE_INGEST),
+        "probe-ingest handler must be registered"
+    );
+    assert!(
+        jobs.runtime
+            .dictionary()
+            .has(ou_monitor::ingest_jobs::jobs::INCOMING_REQUEST_INGEST),
+        "incoming-request-ingest handler must be registered"
+    );
+    // ServerAlerts:Standby BasicCron timer is scheduled outside the queue subsystem.
+    assert!(
+        jobs.runtime
+            .basic_cron()
+            .job_names()
+            .iter()
+            .any(|name| name == ou_workers::cron::SERVER_ALERTS_STANDBY_JOB_NAME),
+        "ServerAlerts:Standby must be scheduled: {:?}",
+        jobs.runtime.basic_cron().job_names()
+    );
     assert!(!jobs.driver.is_finished());
+
+    // Enqueue a scheduled run of `IncomingRequestMonitor:CheckHeartbeat` and
+    // confirm the driver executes it and `ValkeyRunRecorder` writes run history.
+    let queue = PgQueueBackend::new(composition.datastores.postgres.clone());
+    queue
+        .enqueue(&EnqueueJob::new(
+            QueueName::WorkerCritical.as_str(),
+            json!({
+                "jobName": check_heartbeat,
+                "isScheduledRun": true,
+                "data": {},
+            }),
+        ))
+        .await?;
+    let deadline = tokio::time::Instant::now() + LIMIT;
+    loop {
+        let backlog = queue.backlog_size(QueueName::WorkerCritical).await?;
+        let since = valkey.get(RECORDS_SINCE_KEY).await?;
+        if backlog == 0 && since.is_some() {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {check_heartbeat} to run and record in Valkey (backlog={backlog}, since={since:?})"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     composition.gate.begin_shutdown();
     let report = tokio::time::timeout(LIMIT, jobs.driver).await???;
     assert!(!report.queues.is_empty(), "{report:?}");
+    assert!(report.jobs_taken >= 1, "{report:?}");
     Ok(())
 }
 
