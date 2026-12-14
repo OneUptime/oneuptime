@@ -64,6 +64,7 @@ use crate::enterprise::EnterpriseContext;
 use crate::frontend::admin::AdminPageAccess;
 use crate::frontend::env::FrontendEnvironment;
 use crate::frontend::{FirstAccount, FrontendHost, FrontendSettings, PublicPages};
+use crate::licensing::{LicenseResponseSettings, LicenseRoute};
 use crate::not_served::{self, NOT_SERVED};
 use crate::{auth, http, identity, ingest, keys, probes, realtime, workers, AppFiles};
 
@@ -683,6 +684,9 @@ const NOT_SERVED_ROUTES: &str =
 /// The CRUD API's name in the report.
 const BASE_API_ROUTER: &str = "ou_base_api::BaseApiRouter (every model's CRUD under /api) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
+/// The license answer's name in the report.
+const LICENSE_ROUTER: &str = "ou_app::licensing::router (GET /api/global-config/license: the license, whole to a master admin, as Node's GlobalConfigAPI answers it) on the Enterprise module's license, or the Community Edition's none, telling callers apart with the shared PgAuthResolver";
+
 /// The incidents, alerts and on-call routes' name in the report.
 const INCIDENTS_ROUTER: &str = "ou_domain_incidents::build_router (incidents, alerts, on-call, who is told; under /api) on PgIncidentsStore, PgOnCallStore and PgTwilioAccounts, telling callers apart with the shared PgAuthResolver";
 
@@ -731,6 +735,20 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         feature_set,
         "the inline images ou_base_api's /api/<model>/:id/markdown-files hands out",
         "an ou_base_api::MarkdownFilesResolver on the file store: without one each image is answered as left out",
+    );
+    builder.mount(
+        feature_set,
+        LICENSE_ROUTER,
+        crate::licensing::router(LicenseRoute {
+            resolver: Arc::clone(&resolver),
+            service: context.database.service(),
+            is_enterprise: context.edition.is_enterprise(),
+            licensing: crate::enterprise::licensing(
+                context.edition.module(),
+                &EnterpriseContext::of(context),
+            ),
+            settings: LicenseResponseSettings::from_env(context.env),
+        }),
     );
     builder.mount_built(
         feature_set,
