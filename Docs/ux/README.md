@@ -89,7 +89,7 @@ learned one can find their way around the next.
   systems operational" - and Clear all brings the whole project back. The filter lives in Home's
   address, so a link keeps it. A role that may not filter every kind Home counts gets no chip: one
   unfiltered number would count other teams' work (#12729). Enforced by
-  [HomeOwnerFilter](../../packages/Common/Tests/App/Dashboard/HomeOwnerFilter.test.tsx).
+  [HomeOwnerFilter](../../packages/App/Tests/Dashboard/HomeOwnerFilter.test.ts).
 - **A job that crosses products is a guided setup, on one page.** "Know when my website is down" needs a
   monitor, who is told and a test page; three products would leave the person to find the chain. A
   guided setup draws its steps in `Components/GuidedSetup/GuidedSetupFrame`: each step saves real
@@ -1265,11 +1265,9 @@ what was further down.
   [DurationWordsHeldInSentences](../../packages/Common/Tests/App/DurationWordsHeldInSentences.test.ts)
   (a sentence built in code, #8695),
   [TranslatedDurationWordsHeld](../../packages/Common/Tests/App/TranslatedDurationWordsHeld.test.ts)
-  (a wording and a page's English, #8770),
+  (a wording and a page's English, #8770) and
   [TranslationHoldsEnglishDurations](../../packages/Common/Tests/UI/Utils/TranslationHoldsEnglishDurations.test.tsx)
-  (an English key a page draws as written, #8811) and
-  [PageEnglishDurationsHeld](../../packages/App/Tests/Notification/PageEnglishDurationsHeld.test.ts)
-  (a module's own English fallback, and an email's English, #8811).
+  (an English key a page draws as written, #8811).
 - **A probe's message on a monitor's summary reads in the reader's language.** The probe stores why
   a check failed in English, and the summaries drew it as it came: "Request was tried 3 times and
   it timed out." stayed English on every page, and on an Arabic or Persian page an English message
@@ -1745,12 +1743,12 @@ person writes in Give Feedback also reaches whoever can answer it.
   admins, and nothing is sent anywhere else (#7209). On Cloud, docs answers, searches that find
   nothing (with any word that could name someone dropped) and docs links opened from the product
   go to product analytics only with consent (#7207). Enforced by
-  [DocsSearchAndFeedbackRoutes](../../packages/App/Tests/FeatureSet/Docs/DocsSearchAndFeedbackRoutes.test.ts).
+  [docs_suite](../../rust/crates/ou-frontend-host/tests/docs_suite.rs).
 - **How Ask AI's answers were rated is counts, never words, and only for whom may read it.** A
   project's owners and admins see its answers' ratings and what the answers rated down read (a
   product, the docs, nothing), never a question or an answer: a conversation stays its person's
   (#7365). Enforced by
-  [AskAiRatingsRoute](../../packages/Common/Tests/Server/API/AskAiRatingsRoute.test.ts).
+  [pipelines_pg](../../rust/crates/ou-ai/tests/pipelines_pg.rs).
 - **Before each release, someone who has not seen the changes walks the core jobs as a newcomer**,
   and posts what made them hesitate, guess or go back on the epic #6802:
   [the newcomer walkthrough](newcomer-walkthrough.md). Not enforced: use judgement.

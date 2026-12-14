@@ -66,9 +66,9 @@ const THEME_CLASS_NAME = "__OU_PAGE_THEME_CLASS__";
 const appRoot = path.resolve(process.argv[2] || process.cwd());
 const featureSets = path.join(appRoot, "FeatureSet");
 
-const {
-  createFrontendEntryScriptLocator,
-} = require(path.join(appRoot, "scripts", "FrontendEntryScript"));
+const { createFrontendEntryScriptLocator } = require(
+  path.join(appRoot, "scripts", "FrontendEntryScript"),
+);
 const { findFrontendTailwindStylesheet } = require(
   path.join(appRoot, "scripts", "FrontendTailwindStylesheet"),
 );

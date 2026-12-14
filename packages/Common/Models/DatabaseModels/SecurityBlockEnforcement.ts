@@ -76,9 +76,11 @@ const serverColumnAccess: {
   tableDescription:
     "Where each block of the blocklist is enforced, and whether that holds: one row per block and destination, written by OneUptime as it applies the block and reads it back.",
 })
-// One row per block and destination.
-// A destination's rows, for the reconciler's pass over it.
-// The rows still to settle, for the every-minute pass's projects.
+/*
+ * One row per block and destination.
+ * A destination's rows, for the reconciler's pass over it.
+ * The rows still to settle, for the every-minute pass's projects.
+ */
 export default class SecurityBlockEnforcement extends BaseModel {
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({

@@ -8,7 +8,7 @@ import {
   COLUMNS_KEPT_FROM_LEVELS,
   withProductLevelsOnLists,
 } from "../../Product/ProductLevels";
-import { defineMetadata, getMetadata } from "../MetadataStore";
+import { MetadataStore, defineMetadata } from "../MetadataStore";
 import UserAttribution from "../UserAttribution";
 
 const accessControlSymbol: symbol = Symbol("ColumnAccessControl");
@@ -118,7 +118,7 @@ export const getColumnAccessControl: GetColumnAccessControlFunction = (
 ): ColumnAccessControl => {
   return withLevels(
     target,
-    getMetadata(accessControlSymbol, target, propertyKey) as
+    MetadataStore.getMetadata(accessControlSymbol, target, propertyKey) as
       | ColumnAccessControl
       | undefined,
     propertyKey,
@@ -159,9 +159,11 @@ export const getColumnAccessControlForAllColumns: GetColumnAccessControlForAllCo
       for (const key of keys) {
         const accessControl: ColumnAccessControl | undefined = withLevels(
           metadataSource,
-          getMetadata(accessControlSymbol, metadataSource, key) as
-            | ColumnAccessControl
-            | undefined,
+          MetadataStore.getMetadata(
+            accessControlSymbol,
+            metadataSource,
+            key,
+          ) as ColumnAccessControl | undefined,
           key,
         );
         if (accessControl) {

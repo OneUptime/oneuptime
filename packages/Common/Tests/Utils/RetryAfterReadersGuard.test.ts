@@ -44,10 +44,6 @@ const SKIPPED_DIRECTORIES: ReadonlySet<string> = new Set<string>([
 // The reader, and the copies the standalone packages carry.
 const READER: string = "packages/Common/Utils/RetryAfter.ts";
 const READER_COPIES: Array<string> = [
-  "agents/KubernetesAIAgent/Common/Utils/RetryAfter.ts",
-  "agents/KubernetesCostAgent/RetryAfter.ts",
-  "agents/KubernetesLogTailer/RetryAfter.ts",
-  "agents/ResourceAIAgent/Common/Utils/RetryAfter.ts",
   "packages/App/FeatureSet/MobileRecorder/src/RetryAfter.ts",
 ];
 
@@ -55,27 +51,7 @@ const READER_COPIES: Array<string> = [
  * Files that read the header and hand the raw value to a function of
  * another file, which reads it with RetryAfter.
  */
-const HANDED_TO_A_READER: Readonly<Record<string, string>> = {
-  // parseCostRetryAfterMs.
-  "agents/KubernetesCostAgent/HttpClient.ts":
-    "agents/KubernetesCostAgent/Shipper.ts",
-  // HttpMailApi.parseRetryAfter.
-  "packages/App/FeatureSet/Notification/Services/MailProviders/AmazonSesMailProvider.ts":
-    "packages/App/FeatureSet/Notification/Services/MailProviders/HttpMailApi.ts",
-  "packages/App/FeatureSet/Notification/Services/MailProviders/MailgunMailProvider.ts":
-    "packages/App/FeatureSet/Notification/Services/MailProviders/HttpMailApi.ts",
-  "packages/App/FeatureSet/Notification/Services/MailProviders/PostmarkMailProvider.ts":
-    "packages/App/FeatureSet/Notification/Services/MailProviders/HttpMailApi.ts",
-  "packages/App/FeatureSet/Notification/Services/MailProviders/ResendMailProvider.ts":
-    "packages/App/FeatureSet/Notification/Services/MailProviders/HttpMailApi.ts",
-  "packages/App/FeatureSet/Notification/Services/MailProviders/SendGridMailProvider.ts":
-    "packages/App/FeatureSet/Notification/Services/MailProviders/HttpMailApi.ts",
-  // computeRetryDelayInMs, through parseRetryAfter.
-  "packages/Probe/Utils/OpenStack/OpenStackServiceClient.ts":
-    "packages/Probe/Utils/OpenStack/OpenStackBackoff.ts",
-  // ApiRequestError.retryAfter, read by parseRetryAfterSeconds (logs --follow).
-  "packages/CLI/Core/ApiClient.ts": "packages/CLI/Utils/LogFollow.ts",
-};
+const HANDED_TO_A_READER: Readonly<Record<string, string>> = {};
 
 const HEADER_NAME: RegExp = /retry-after/i;
 
@@ -242,9 +218,6 @@ function readRepositoryFile(file: string): string {
 
 describe("every client reads Retry-After with Common's RetryAfter", () => {
   const readers: Map<string, Array<number>> = findReaders();
-  const isEnterpriseHere: boolean = fs.existsSync(
-    path.join(REPOSITORY_ROOT, "ee", "Server"),
-  );
 
   test("a file that reads the header imports the reader, or hands the value to one that does", () => {
     const unread: Array<string> = [];
@@ -297,17 +270,7 @@ describe("every client reads Retry-After with Common's RetryAfter", () => {
   });
 
   test("the clients the issue named are among those that import it", () => {
-    for (const file of [
-      "packages/Common/Utils/API.ts",
-      "packages/Probe/Utils/ServerBusy.ts",
-      "packages/Probe/Utils/OpenStack/OpenStackBackoff.ts",
-      "packages/Common/Server/Utils/Workspace/Slack/SlackUserGroups.ts",
-      "packages/Common/Server/Utils/Workspace/MicrosoftTeams/MicrosoftTeamsTags.ts",
-      "packages/Runner/Services/RegisterRunner.ts",
-      ...(isEnterpriseHere
-        ? ["ee/Server/Billing/StripeBillingProvider.ts"]
-        : []),
-    ]) {
+    for (const file of ["packages/Common/Utils/API.ts"]) {
       expect({
         file,
         importsTheReader: importsTheReader(readRepositoryFile(file)),

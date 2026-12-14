@@ -11,13 +11,16 @@ fn every_join_table_in_schema_ir_resolves_join_columns() -> TestResult {
     let mut join_table_count = 0usize;
 
     for table in pg_tables() {
-        for relation in table.relations {
+        for relation in table.relations() {
             let Some(join_table) = relation.join_table else {
                 continue;
             };
             join_table_count += 1;
 
-            let label = format!("{}.{} ({join_table})", table.table_name, relation.property_name);
+            let label = format!(
+                "{}.{} ({join_table})",
+                table.table_name, relation.property_name
+            );
             let looked_up_table = find_table(table.table_name).ok_or(label.clone())?;
             let looked_up_relation =
                 find_relation(looked_up_table, relation.property_name).ok_or(label.clone())?;
@@ -37,9 +40,19 @@ fn every_join_table_in_schema_ir_resolves_join_columns() -> TestResult {
     for (table_name, property_name, expected_src, expected_dst) in [
         ("Alert", "vmwareVCenters", "alertId", "vmwareVCenterId"),
         ("Alert", "iotFleets", "alertId", "iotFleetId"),
-        ("GlobalOIDCProject", "teams", "globalOidcProjectId", "teamId"),
+        (
+            "GlobalOIDCProject",
+            "teams",
+            "globalOidcProjectId",
+            "teamId",
+        ),
         ("GlobalSSOProject", "teams", "globalSsoProjectId", "teamId"),
-        ("Incident", "vmwareVCenters", "incidentId", "vmwareVCenterId"),
+        (
+            "Incident",
+            "vmwareVCenters",
+            "incidentId",
+            "vmwareVCenterId",
+        ),
         ("Incident", "iotFleets", "incidentId", "iotFleetId"),
         ("IoTFleet", "labels", "iotFleetId", "labelId"),
     ] {

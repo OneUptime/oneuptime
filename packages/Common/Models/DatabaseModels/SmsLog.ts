@@ -59,8 +59,10 @@ import { CallAndSmsProviderType } from "../../Types/CallAndSMS/CallAndSmsProvide
   tableDescription:
     "Logs of all the SMS sent out to all users and subscribers for this project.",
 })
-// Notification logs table: time-range filter per project
-// Notification logs table: status filter per project
+/*
+ * Notification logs table: time-range filter per project
+ * Notification logs table: status filter per project
+ */
 /*
  * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
  * every project's rows written before its cutoff. A B-tree, not BRIN: once

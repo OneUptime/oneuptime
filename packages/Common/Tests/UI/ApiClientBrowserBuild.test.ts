@@ -60,10 +60,9 @@ describe("a browser build of the API client", () => {
     expect(inputsUnder(built!.firstLoad, "Utils/API.ts").length).toBe(1);
   });
 
-  test("routes its requests with the browser's twin, which leaves each as it is", () => {
+  test("routes its requests with OutboundRequestRouting without any server proxy code", () => {
     expect(
-      inputsUnder(built!.firstLoad, "Utils/OutboundRequestRouting.browser.ts")
-        .length,
+      inputsUnder(built!.firstLoad, "Utils/OutboundRequestRouting.ts").length,
     ).toBe(1);
   });
 

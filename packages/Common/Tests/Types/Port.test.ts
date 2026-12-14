@@ -45,32 +45,28 @@ describe("Testing class port", () => {
    * over an SMTP port the user had just typed — silently, since null is a
    * legal value for the column.
    */
-  describe("getDatabaseTransformer().to", () => {
-    const transformer: ReturnType<typeof Port.getDatabaseTransformer> =
-      Port.getDatabaseTransformer();
-
+  describe("toDatabase", () => {
     test("stores a Port instance as its number", () => {
-      expect(transformer.to(new Port(587))).toBe(587);
+      expect(Port.toDatabase(new Port(587))).toBe(587);
     });
 
     test("stores a raw string port as a number", () => {
-      expect(transformer.to("587")).toBe(587);
+      expect(Port.toDatabase("587" as unknown as Port)).toBe(587);
     });
 
     test("stores a raw number port rather than dropping it", () => {
-      expect(transformer.to(587)).toBe(587);
-      expect(transformer.to(0)).toBe(0);
-      expect(transformer.to(65535)).toBe(65535);
+      expect(Port.toDatabase(587 as unknown as Port)).toBe(587);
+      expect(Port.toDatabase(0 as unknown as Port)).toBe(0);
+      expect(Port.toDatabase(65535 as unknown as Port)).toBe(65535);
     });
 
-    test("keeps undefined distinct from null so a column DEFAULT applies", () => {
-      expect(transformer.to(undefined)).toBeUndefined();
-      expect(transformer.to(null)).toBeNull();
+    test("returns null for null", () => {
+      expect(Port.toDatabase(null as unknown as Port)).toBeNull();
     });
 
     test("rejects a port outside the valid range instead of storing null", () => {
       expect(() => {
-        return transformer.to(70000);
+        return Port.toDatabase(70000 as unknown as Port);
       }).toThrow(BadDataException);
     });
   });

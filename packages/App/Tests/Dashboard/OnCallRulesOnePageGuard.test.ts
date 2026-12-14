@@ -371,24 +371,6 @@ describe("the old addresses are named once, and linked from nowhere", () => {
     },
   );
 
-  test.each([
-    "Common/Server/Services/OnCallSetupReminderService.ts",
-    "Common/Server/Services/OnCallNotificationAlertingService.ts",
-  ])(
-    "%s builds its link with the shared helper, not a spelled-out path",
-    (serviceFile: string) => {
-      const source: string = stripComments(
-        fs.readFileSync(path.join(PACKAGES, serviceFile), "utf8"),
-      );
-
-      expect(source).toContain(
-        'from "../../Types/NotificationRule/OnCallRuleKind"',
-      );
-      expect(source).toContain("getUserSettingsOnCallRulesLink(");
-      expect(source).not.toContain('"on-call-rules"');
-    },
-  );
-
   test("the dashboard's links to a gap use the same query", () => {
     for (const file of [
       "Components/OnCallPolicy/Readiness/ReadinessTypes.ts",

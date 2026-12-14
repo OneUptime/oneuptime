@@ -112,11 +112,15 @@ impl LiveNotificationDispatcher {
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
     ) -> Self {
-        let http_client = reqwest::Client::builder()
+        let http_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(HOLIDAY_CALENDAR_FETCH_TIMEOUT)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| {
+                ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                    .build()
+                    .unwrap_or_default()
+            });
         Self {
             pool,
             mail_service,
@@ -1368,7 +1372,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             .map_err(|err| DomainError::BadData(format!("Calendar URL blocked: {err}")))?;
 
         let client = if let Some(url::Host::Domain(domain)) = validated.host() {
-            reqwest::Client::builder()
+            ou_http_kit::trusting_process_roots(reqwest::Client::builder())
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(HOLIDAY_CALENDAR_FETCH_TIMEOUT)
                 .dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)))

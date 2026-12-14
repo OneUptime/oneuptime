@@ -11,7 +11,10 @@ const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 
 const repository = path.resolve(__dirname, "../../../..");
-const output = path.join(repository, "output/playwright/color-picker-ui/fixture");
+const output = path.join(
+  repository,
+  "output/playwright/color-picker-ui/fixture",
+);
 const port = Number(process.env["COLOR_PICKER_FIXTURE_PORT"] || 4262);
 const config = createConfig({
   serviceName: "color-picker-fixture",

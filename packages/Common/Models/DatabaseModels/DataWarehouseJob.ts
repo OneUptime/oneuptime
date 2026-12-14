@@ -67,29 +67,6 @@ const serverWrittenColumnAccess: {
 };
 
 // A count past a 32-bit number, stored as BIGINT and read back as a number.
-const bigNumberTransformer: {
-  to: (value: number | null | undefined) => string | null | undefined;
-  from: (value: string | null | undefined) => number | null | undefined;
-} = {
-  to: (value: number | null | undefined): string | null | undefined => {
-    if (value === undefined) {
-      return undefined;
-    }
-
-    if (value === null) {
-      return null;
-    }
-
-    return Math.trunc(value).toString();
-  },
-  from: (value: string | null | undefined): number | null | undefined => {
-    if (value === undefined || value === null) {
-      return value;
-    }
-
-    return Number(value);
-  },
-};
 
 @EnableMCP()
 @EnableWorkflow({

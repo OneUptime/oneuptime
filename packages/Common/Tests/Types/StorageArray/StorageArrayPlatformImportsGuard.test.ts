@@ -27,13 +27,11 @@ const LEAF_FILES: ReadonlyArray<string> = [
   "Types/StorageArray/StorageArrayPlatform.ts",
   "Types/StorageArray/StorageSystem.ts",
   "Types/StorageArray/StorageArrayResourceKind.ts",
-  "Server/Utils/Telemetry/StorageArray/StorageArrayExtractor.ts",
 ];
 
 // Each vendor's folders: every file in them is a leaf too.
 const LEAF_DIRECTORIES: ReadonlyArray<string> = [
   "Types/StorageArray/Platforms",
-  "Server/Utils/Telemetry/StorageArray",
 ];
 
 // What reads the registry, and so must never be reached from a leaf.
@@ -46,8 +44,6 @@ const READERS: ReadonlyArray<string> = [
   "Types/StorageArray/StorageArrayMetricUnitUtil.ts",
   "Types/Monitor/StorageArrayMetricCatalog.ts",
   "Types/Monitor/StorageArrayAlertTemplates.ts",
-  "Server/Utils/Telemetry/StorageArray/StorageArrayExtractors.ts",
-  "Server/Utils/Telemetry/StorageArraySnapshotScan.ts",
 ];
 
 const IMPORT: RegExp =
@@ -148,8 +144,6 @@ describe("a platform module imports leaves only", () => {
         "Types/StorageArray/Platforms/PureStorage/PureStorage.ts",
         "Types/StorageArray/Platforms/PureStorage/FlashArray/FlashArrayPlatform.ts",
         "Types/StorageArray/Platforms/PureStorage/FlashBlade/FlashBladeMetrics.ts",
-        "Server/Utils/Telemetry/StorageArray/StorageArrayExtractor.ts",
-        "Server/Utils/Telemetry/StorageArray/PureStorage/FlashArrayExtractor.ts",
       ]),
     );
     for (const reader of READERS) {
@@ -189,18 +183,6 @@ describe("a platform module imports leaves only", () => {
     ]) {
       expect(reached.has(platform)).toBe(true);
     }
-    for (const extractor of [
-      "Server/Utils/Telemetry/StorageArray/PureStorage/FlashBladeExtractor.ts",
-      "Server/Utils/Telemetry/StorageArray/NetApp/OntapExtractor.ts",
-      "Server/Utils/Telemetry/StorageArray/HPE/HpeWsapiExtractor.ts",
-      "Server/Utils/Telemetry/StorageArray/HPE/HpeNimbleExtractor.ts",
-    ]) {
-      expect(
-        reach(
-          "Server/Utils/Telemetry/StorageArray/StorageArrayExtractors.ts",
-        ).has(extractor),
-      ).toBe(true);
-    }
   });
 });
 
@@ -219,25 +201,18 @@ const ENTRY_POINTS: ReadonlyArray<string> = [
   "../../../Types/StorageArray/Platforms/HPE/Nimble/HpeNimbleKindPages",
   "../../../Types/StorageArray/StorageArrayStatusUtil",
   "../../../Types/StorageArray/StorageArrayMetricUnitUtil",
-  "../../../Server/Utils/Telemetry/StorageArray/NetApp/OntapExtractor",
-  "../../../Server/Utils/Telemetry/StorageArray/HPE/HpeWsapiExtractor",
-  "../../../Server/Utils/Telemetry/StorageArray/HPE/HpeNimbleExtractor",
   "../../../Types/StorageArray/Platforms/StorageArrayPlatforms",
   "../../../Types/StorageArray/StorageArrayPlatformRegistry",
   "../../../Types/StorageArray/StorageSystemUtil",
   "../../../Types/StorageArray/StorageArrayResourceKindUtil",
   "../../../Types/Monitor/StorageArrayMetricCatalog",
   "../../../Types/Monitor/StorageArrayAlertTemplates",
-  "../../../Server/Utils/Telemetry/StorageArray/PureStorage/FlashArrayExtractor",
-  "../../../Server/Utils/Telemetry/StorageArray/StorageArrayExtractors",
-  "../../../Server/Utils/Telemetry/StorageArraySnapshotScan",
 ];
 
 interface Loaded {
   systems: Array<string>;
   metrics: number;
   templates: number;
-  extractors: Array<string>;
 }
 
 function loadFirst(entryPoint: string): Loaded {
@@ -261,13 +236,6 @@ function loadFirst(entryPoint: string): Loaded {
     } = jest.requireActual(
       "../../../Types/Monitor/StorageArrayAlertTemplates",
     ) as { getAllStorageArrayAlertTemplates: () => Array<unknown> };
-    const extractors: {
-      getExtractors: () => ReadonlyArray<{ storageSystem: string } | undefined>;
-    } = (
-      jest.requireActual(
-        "../../../Server/Utils/Telemetry/StorageArray/StorageArrayExtractors",
-      ) as { default: never }
-    ).default;
     loaded = {
       systems: registry
         .getPlatforms()
@@ -276,11 +244,6 @@ function loadFirst(entryPoint: string): Loaded {
         }),
       metrics: catalog.getAllStorageArrayMetrics().length,
       templates: templates.getAllStorageArrayAlertTemplates().length,
-      extractors: extractors
-        .getExtractors()
-        .map((extractor: { storageSystem: string } | undefined): string => {
-          return extractor?.storageSystem || "undefined";
-        }),
     };
   });
   return loaded as unknown as Loaded;
@@ -302,7 +265,6 @@ describe("whatever loads first, every platform is there", () => {
       "hpe.3par",
       "hpe.nimble",
     ]);
-    expect(expected.extractors).toEqual(expected.systems);
     expect(expected.metrics).toBeGreaterThan(50);
     expect(expected.templates).toBeGreaterThan(10);
   });

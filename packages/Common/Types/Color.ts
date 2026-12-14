@@ -42,9 +42,7 @@ export default class Color extends DatabaseProperty {
     throw new BadDataException("Invalid JSON: " + JSON.stringify(json));
   }
 
-  public static override toDatabase(
-    value: Color,
-  ): string | null {
+  public static override toDatabase(value: Color): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Color(value);

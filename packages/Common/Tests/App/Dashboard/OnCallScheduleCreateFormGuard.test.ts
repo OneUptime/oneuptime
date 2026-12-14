@@ -613,10 +613,6 @@ describe("a new layer is built in one place", () => {
     "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/Layers.tsx",
   );
 
-  const SERVICE: string = readSource(
-    "packages/Common/Server/Services/OnCallDutyPolicyScheduleService.ts",
-  );
-
   test("Add Layer builds it with the shared builder", () => {
     expect(LAYERS).toContain("buildNewScheduleLayer({");
     expect(LAYERS).toContain("getNewLayerName({");
@@ -625,11 +621,6 @@ describe("a new layer is built in one place", () => {
     expect(LAYERS).not.toContain("Recurring.getDefault()");
     expect(LAYERS).not.toContain("RestrictionTimes.getDefault()");
     expect(LAYERS).not.toContain("new OnCallDutyPolicyScheduleLayer()");
-  });
-
-  test("the server's first layer is built by it too", () => {
-    expect(SERVICE).toContain("buildNewScheduleLayer({");
-    expect(SERVICE).toContain("readScheduleFirstLayer(createBy.miscDataProps)");
   });
 
   /*

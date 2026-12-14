@@ -46,9 +46,7 @@ export default class Name extends DatabaseProperty {
     return this.name;
   }
 
-  public static override toDatabase(
-    value: Name,
-  ): string | null {
+  public static override toDatabase(value: Name): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Name(value);

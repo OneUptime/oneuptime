@@ -70,8 +70,10 @@ const serverColumnAccess: {
   tableDescription:
     "Each time a firewall fetched a blocklist feed: when, from where, with what, and whether the list had changed. Kept 30 days.",
 })
-// A feed's fetches, the latest first: its page, and how often its firewall reads it.
-// The fetches past the 30 days the log keeps.
+/*
+ * A feed's fetches, the latest first: its page, and how often its firewall reads it.
+ * The fetches past the 30 days the log keeps.
+ */
 export default class SecurityBlocklistFeedFetch extends BaseModel {
   @ColumnAccessControl(serverColumnAccess)
   @TableColumn({

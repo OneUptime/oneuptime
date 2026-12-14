@@ -7,6 +7,7 @@ import { ColumnAccessControl } from "../../../../Types/BaseDatabase/AccessContro
 import ColumnBillingAccessControl from "../../../../Types/BaseDatabase/ColumnBillingAccessControl";
 import { getColumnAccessControlForAllColumns } from "../../../../Types/Database/AccessControl/ColumnAccessControl";
 import { getColumnBillingAccessControlForAllColumns } from "../../../../Types/Database/AccessControl/ColumnBillingAccessControl";
+import { MetadataStore } from "../../../../Types/Database/MetadataStore";
 import { RECORD_ACTOR_COLUMNS } from "../../../../Types/Database/RecordActor";
 import Dictionary from "../../../../Types/Dictionary";
 import Permission from "../../../../Types/Permission";
@@ -40,10 +41,10 @@ function findMetadataSymbol(
   symbolName: string,
 ): symbol | null {
   for (const key of Object.keys(model)) {
-    const metadataKeys: Array<unknown> = Reflect.getMetadataKeys(
+    const metadataKeys: Array<unknown> = MetadataStore.getMetadataKeys(
       model,
       key,
-    ) as Array<unknown>;
+    );
     for (const metadataKey of metadataKeys) {
       if (
         typeof metadataKey === "symbol" &&
@@ -57,7 +58,7 @@ function findMetadataSymbol(
 }
 
 // The exact algorithm both helpers used before caching was introduced.
-function rebuildFromReflect<T>(
+function rebuildFromMetadataStore<T>(
   model: DatabaseBaseModel,
   symbolName: string,
 ): Dictionary<T> {
@@ -69,7 +70,7 @@ function rebuildFromReflect<T>(
   }
 
   for (const key of Object.keys(model)) {
-    const metadata: T | undefined = Reflect.getMetadata(
+    const metadata: T | undefined = MetadataStore.getMetadata(
       metadataSymbol,
       model,
       key,
@@ -85,13 +86,16 @@ function rebuildFromReflect<T>(
 function rebuildAccessControl(
   model: DatabaseBaseModel,
 ): Dictionary<ColumnAccessControl> {
-  return rebuildFromReflect<ColumnAccessControl>(model, "ColumnAccessControl");
+  return rebuildFromMetadataStore<ColumnAccessControl>(
+    model,
+    "ColumnAccessControl",
+  );
 }
 
 function rebuildBillingAccessControl(
   model: DatabaseBaseModel,
 ): Dictionary<ColumnBillingAccessControl> {
-  return rebuildFromReflect<ColumnBillingAccessControl>(
+  return rebuildFromMetadataStore<ColumnBillingAccessControl>(
     model,
     "ColumnBillingAccessControl",
   );
@@ -135,11 +139,11 @@ describe("getColumnAccessControlForAllColumns helper caching", () => {
     expect(second).toBe(first);
   });
 
-  test("second call performs zero Reflect metadata reads", () => {
+  test("second call performs zero MetadataStore reads", () => {
     const incident: Incident = new Incident();
     getColumnAccessControlForAllColumns(incident); // warm the cache
 
-    const spy: jest.SpyInstance = jest.spyOn(Reflect, "getMetadata");
+    const spy: jest.SpyInstance = jest.spyOn(MetadataStore, "getMetadata");
     try {
       getColumnAccessControlForAllColumns(incident);
       expect(spy).not.toHaveBeenCalled();
@@ -321,11 +325,11 @@ describe("getColumnBillingAccessControlForAllColumns helper caching", () => {
     expect(second).toBe(first);
   });
 
-  test("second call performs zero Reflect metadata reads", () => {
+  test("second call performs zero MetadataStore reads", () => {
     const project: Project = new Project();
     getColumnBillingAccessControlForAllColumns(project); // warm the cache
 
-    const spy: jest.SpyInstance = jest.spyOn(Reflect, "getMetadata");
+    const spy: jest.SpyInstance = jest.spyOn(MetadataStore, "getMetadata");
     try {
       getColumnBillingAccessControlForAllColumns(project);
       expect(spy).not.toHaveBeenCalled();

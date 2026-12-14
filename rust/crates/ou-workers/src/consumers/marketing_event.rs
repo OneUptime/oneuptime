@@ -41,10 +41,14 @@ pub struct MarketingEventConsumer {
 impl MarketingEventConsumer {
     /// Creates a [`MarketingEventConsumer`] using `deps.env` and a 15s HTTP client.
     pub fn new(deps: ExecutorDeps) -> Self {
-        let http = Client::builder()
+        let http = ou_http_kit::trusting_process_roots(Client::builder())
             .timeout(REQUEST_TIMEOUT)
             .build()
-            .unwrap_or_else(|_| Client::new());
+            .unwrap_or_else(|_| {
+                ou_http_kit::trusting_process_roots(Client::builder())
+                    .build()
+                    .unwrap_or_default()
+            });
         Self { deps, http }
     }
 }

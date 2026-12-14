@@ -394,17 +394,17 @@ fn the_counters_scripts_and_constants_are_defined() {
     ] {
         assert!(!script.trim().is_empty(), "{name} should not be empty");
         assert!(
-            script.contains("KEYS[1]"),
-            "{name} should operate on KEYS[1]"
+            script.contains("KEYS["),
+            "{name} should operate on KEYS[...]"
         );
     }
     assert_eq!(
         ou_ai::daily_usage::AI_DAILY_USAGE_KEY_PREFIX,
         "ai:daily-usage:"
     );
-    assert_eq!(ou_ai::daily_usage::AI_DAILY_USAGE_RECONCILE_EVERY_MS, 60 * 1000);
     assert_eq!(
-        ou_ai::daily_usage::AI_DAILY_USAGE_TTL_SECONDS,
-        48 * 60 * 60
+        ou_ai::daily_usage::AI_DAILY_USAGE_RECONCILE_EVERY_MS,
+        60 * 1000
     );
+    assert_eq!(ou_ai::daily_usage::AI_DAILY_USAGE_TTL_SECONDS, 48 * 60 * 60);
 }

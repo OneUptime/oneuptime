@@ -37,11 +37,7 @@ export const getUniqueColumnsBy: GetUniqueColumnsByFunction = <
 
   for (const key of keys) {
     if (getMetadata(uniqueColumnBy, target, key)) {
-      dictonary[key] = getMetadata(
-        uniqueColumnBy,
-        target,
-        key,
-      ) as string;
+      dictonary[key] = getMetadata(uniqueColumnBy, target, key) as string;
     }
   }
 

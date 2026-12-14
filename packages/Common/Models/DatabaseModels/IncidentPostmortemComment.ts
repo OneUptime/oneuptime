@@ -121,8 +121,10 @@ const createOnlyColumnAccess: {
     delete: true,
   },
 })
-// An incident's comments, in the order they were written.
-// The comments whose mentions are still to be told, for the Workers.
+/*
+ * An incident's comments, in the order they were written.
+ * The comments whose mentions are still to be told, for the Workers.
+ */
 export default class IncidentPostmortemComment extends BaseModel {
   @ColumnAccessControl(createOnlyColumnAccess)
   @TableColumn({

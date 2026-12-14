@@ -1,7 +1,7 @@
 import GenericObject from "../GenericObject";
 import { ReflectionMetadataType } from "../Reflection";
 
-type MetadataKey = symbol | string;
+export type MetadataKey = symbol | string;
 type PropertyKey = string | symbol | undefined;
 
 /*
@@ -13,14 +13,14 @@ type PropertyKey = string | symbol | undefined;
  * Reflect.getMetadata semantics without mutating globalThis.Reflect.
  */
 const metadataStore: WeakMap<
-  object,
+  WeakKey,
   Map<PropertyKey, Map<MetadataKey, unknown>>
 > = new WeakMap();
 
 export function defineMetadata(
   metadataKey: MetadataKey,
   metadataValue: unknown,
-  target: object,
+  target: WeakKey,
   propertyKey?: string | symbol,
 ): void {
   let targetMetadata: Map<PropertyKey, Map<MetadataKey, unknown>> | undefined =
@@ -55,7 +55,7 @@ export function getMetadata(
     return undefined;
   }
 
-  let current: object | null = target as object;
+  let current: WeakKey | null = target as WeakKey;
 
   while (current !== null) {
     const propertyMetadata: Map<MetadataKey, unknown> | undefined =
@@ -65,10 +65,41 @@ export function getMetadata(
       return propertyMetadata.get(metadataKey);
     }
 
-    current = Object.getPrototypeOf(current) as object | null;
+    current = Object.getPrototypeOf(current) as WeakKey | null;
   }
 
   return undefined;
+}
+
+export function getMetadataKeys(
+  target: unknown,
+  propertyKey?: string | symbol,
+): Array<MetadataKey> {
+  if (
+    target === null ||
+    target === undefined ||
+    (typeof target !== "object" && typeof target !== "function")
+  ) {
+    return [];
+  }
+
+  const keys: Set<MetadataKey> = new Set();
+  let current: WeakKey | null = target as WeakKey;
+
+  while (current !== null) {
+    const propertyMetadata: Map<MetadataKey, unknown> | undefined =
+      metadataStore.get(current)?.get(propertyKey);
+
+    if (propertyMetadata) {
+      for (const key of propertyMetadata.keys()) {
+        keys.add(key);
+      }
+    }
+
+    current = Object.getPrototypeOf(current) as WeakKey | null;
+  }
+
+  return Array.from(keys);
 }
 
 export function createMetadataDecorator(
@@ -79,3 +110,15 @@ export function createMetadataDecorator(
     defineMetadata(metadataKey, metadataValue, target, propertyKey);
   }) as ReflectionMetadataType;
 }
+
+export const MetadataStore: {
+  defineMetadata: typeof defineMetadata;
+  getMetadata: typeof getMetadata;
+  getMetadataKeys: typeof getMetadataKeys;
+  createMetadataDecorator: typeof createMetadataDecorator;
+} = {
+  defineMetadata,
+  getMetadata,
+  getMetadataKeys,
+  createMetadataDecorator,
+};

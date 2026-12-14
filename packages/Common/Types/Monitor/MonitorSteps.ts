@@ -179,9 +179,7 @@ export default class MonitorSteps extends DatabaseProperty {
     return null;
   }
 
-  protected static override toDatabase(
-    value: MonitorSteps,
-  ): JSONObject | null {
+  public static override toDatabase(value: MonitorSteps): JSONObject | null {
     if (value && value instanceof MonitorSteps) {
       return MonitorSteps.toDatabaseJSON((value as MonitorSteps).toJSON());
     } else if (value) {
@@ -219,9 +217,7 @@ export default class MonitorSteps extends DatabaseProperty {
     };
   }
 
-  protected static override fromDatabase(
-    value: JSONObject,
-  ): MonitorSteps | null {
+  public static override fromDatabase(value: JSONObject): MonitorSteps | null {
     if (!value) {
       return null;
     }

@@ -36,10 +36,7 @@ const output = path.join(
 );
 const port = Number(process.env.SIDE_BY_SIDE_PAGES_FIXTURE_PORT || 4471);
 
-const tailwind = path.join(
-  common,
-  "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
+const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
 
 /*
  * The two apps, each served under its own prefix as on a real host: its

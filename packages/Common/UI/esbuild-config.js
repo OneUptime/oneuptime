@@ -22,6 +22,22 @@ const {
 } = require("./esbuild-tailwind");
 const { precompressBuild } = require("./esbuild-precompress");
 
+function createBufferInBrowserPlugin() {
+  const bufferEntry = require.resolve("buffer/");
+
+  return {
+    name: "oneuptime-buffer-in-browser",
+    setup(build) {
+      build.onResolve({ filter: /^buffer$/ }, () => {
+        return {
+          path: bufferEntry,
+          sideEffects: false,
+        };
+      });
+    },
+  };
+}
+
 function createRefractorCompatibilityPlugin() {
   const candidateRoots = [
     path.resolve(__dirname, "../node_modules/refractor"),
@@ -339,7 +355,7 @@ function createFileLoaderPlugin(options = {}) {
 // 684 KB minified file, each one its own set of code-scanning alerts to
 // triage. The server-rendered pages (docs, the API reference, the on-call and
 // SSO message views) needed a copy too, and adding a sixth is not a thing
-// worth doing. Common/Server/Static/Vendor is now the only copy in the tree:
+// worth doing. Common/Static/Vendor is now the only copy in the tree:
 // the services mount it at /oneuptime-assets, and the frontends get it copied
 // in here, at the path their index.ejs already asks for.
 //
@@ -365,7 +381,6 @@ function copyTailwindAsset(outdir) {
   const source = path.resolve(
     __dirname,
     "..",
-    "Server",
     "Static",
     "Vendor",
     "tailwind",
@@ -747,6 +762,12 @@ function createConfig(options) {
        * plugin loads the core and the data from.
        */
       createTimezoneDataPlugin(),
+      /*
+       * Marks Common's browser `buffer` polyfill side-effect-free so
+       * `inject: [BufferInBrowser.ts]` only bundles `buffer` when a module
+       * actually references `Buffer`, and tree-shakes it out otherwise.
+       */
+      createBufferInBrowserPlugin(),
       /*
        * One copy of each package Common installs: a frontend's own import of
        * one (recharts, reactflow, ...) takes Common's copy when it can stand

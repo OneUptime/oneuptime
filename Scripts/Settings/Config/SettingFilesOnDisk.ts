@@ -14,7 +14,7 @@ import {
   MarkdownHeading,
   getMarkdownHeadingShape,
   readMarkdownHeadings,
-} from "../Types/MarkdownHeadings";
+} from "../../../packages/Common/Utils/MarkdownHeadings";
 
 /*
  * The files `npm run generate-settings` writes, as they should read now

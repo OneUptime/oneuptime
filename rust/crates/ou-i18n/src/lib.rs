@@ -20,27 +20,27 @@ pub const SUPPORTED_LOCALES: &[&str] = &[
 ];
 
 const LOCALE_BUNDLES: &[(&str, &str)] = &[
-    ("ar", include_str!("../../locales/ar.json")),
-    ("da", include_str!("../../locales/da.json")),
-    ("de", include_str!("../../locales/de.json")),
-    ("en", include_str!("../../locales/en.json")),
-    ("es", include_str!("../../locales/es.json")),
-    ("fa", include_str!("../../locales/fa.json")),
-    ("fr", include_str!("../../locales/fr.json")),
-    ("hi", include_str!("../../locales/hi.json")),
-    ("it", include_str!("../../locales/it.json")),
-    ("ja", include_str!("../../locales/ja.json")),
-    ("ko", include_str!("../../locales/ko.json")),
-    ("nl", include_str!("../../locales/nl.json")),
-    ("no", include_str!("../../locales/no.json")),
-    ("pt", include_str!("../../locales/pt.json")),
-    ("ru", include_str!("../../locales/ru.json")),
-    ("sv", include_str!("../../locales/sv.json")),
-    ("zh-CN", include_str!("../../locales/zh-CN.json")),
-    ("zh-TW", include_str!("../../locales/zh-TW.json")),
+    ("ar", include_str!("../../../locales/ar.json")),
+    ("da", include_str!("../../../locales/da.json")),
+    ("de", include_str!("../../../locales/de.json")),
+    ("en", include_str!("../../../locales/en.json")),
+    ("es", include_str!("../../../locales/es.json")),
+    ("fa", include_str!("../../../locales/fa.json")),
+    ("fr", include_str!("../../../locales/fr.json")),
+    ("hi", include_str!("../../../locales/hi.json")),
+    ("it", include_str!("../../../locales/it.json")),
+    ("ja", include_str!("../../../locales/ja.json")),
+    ("ko", include_str!("../../../locales/ko.json")),
+    ("nl", include_str!("../../../locales/nl.json")),
+    ("no", include_str!("../../../locales/no.json")),
+    ("pt", include_str!("../../../locales/pt.json")),
+    ("ru", include_str!("../../../locales/ru.json")),
+    ("sv", include_str!("../../../locales/sv.json")),
+    ("zh-CN", include_str!("../../../locales/zh-CN.json")),
+    ("zh-TW", include_str!("../../../locales/zh-TW.json")),
 ];
 
-const SAME_AS_ENGLISH_JSON: &str = include_str!("../../locales/SameAsEnglish.json");
+const SAME_AS_ENGLISH_JSON: &str = include_str!("../../../locales/SameAsEnglish.json");
 
 struct LoadedLocales {
     dictionaries: HashMap<&'static str, HashMap<String, String>>,

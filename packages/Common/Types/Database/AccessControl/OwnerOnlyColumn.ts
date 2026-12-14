@@ -57,9 +57,7 @@ export const isOwnerOnlyColumn: IsOwnerOnlyColumnFunction = <
   target: T,
   propertyKey: string,
 ): boolean => {
-  return (
-    getMetadata(ownerOnlyColumnSymbol, target, propertyKey) === true
-  );
+  return getMetadata(ownerOnlyColumnSymbol, target, propertyKey) === true;
 };
 
 type GetOwnerOnlyColumnsFunction = <T extends BaseModel>(
@@ -86,9 +84,7 @@ export const getOwnerOnlyColumns: GetOwnerOnlyColumnsFunction = <
   const metadataSource: T = getCanonicalModelInstance(target) || target;
 
   for (const key of Object.keys(metadataSource)) {
-    if (
-      getMetadata(ownerOnlyColumnSymbol, metadataSource, key) === true
-    ) {
+    if (getMetadata(ownerOnlyColumnSymbol, metadataSource, key) === true) {
       columns.push(key);
     }
   }

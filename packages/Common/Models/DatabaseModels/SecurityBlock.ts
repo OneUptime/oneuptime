@@ -146,8 +146,10 @@ const serverColumnAccess: {
  * answered "already blocked"). An address can be blocked at the edge and,
  * on its own, everywhere.
  */
-// The Blocklist page: a project's blocks in a state, newest first.
-// The expiry worker: the active blocks whose time is up, the oldest first.
+/*
+ * The Blocklist page: a project's blocks in a state, newest first.
+ * The expiry worker: the active blocks whose time is up, the oldest first.
+ */
 /*
  * Deleting a playbook run clears it from the blocks it made (ON DELETE SET
  * NULL). Without an index the database reads the whole table to find them,

@@ -1,6 +1,6 @@
-import { execFileSync } from "child_process";
 import path from "path";
 import fs from "fs";
+import { generateOpenAPISpec } from "./Core/OpenApiSpecRunner";
 import { TerraformProviderGenerator } from "./Core/TerraformProviderGenerator";
 import { OpenAPIParser } from "./Core/OpenAPIParser";
 import { GoModuleGenerator } from "./Core/GoModuleGenerator";
@@ -34,29 +34,6 @@ const Logger: ConsoleLogger = {
     console.error(message);
   },
 };
-
-function generateOpenAPISpec(outputPath: string): void {
-  const repoRoot: string = path.resolve(__dirname, "../..");
-  const rustDir: string = path.join(repoRoot, "rust");
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  execFileSync(
-    "cargo",
-    [
-      "run",
-      "--bin",
-      "oneuptime",
-      "--",
-      "generate",
-      "openapi",
-      "--out",
-      outputPath,
-    ],
-    {
-      cwd: rustDir,
-      stdio: "inherit",
-    },
-  );
-}
 
 /*
  * Extract the most useful diagnostic text from a failed `exec` call. Compiler

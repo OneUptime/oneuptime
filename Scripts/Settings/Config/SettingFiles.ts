@@ -10,7 +10,7 @@ import {
   getSettingReaders,
   getSettingRestart,
   isSecretSetting,
-} from "../../Types/Configuration/Setting";
+} from "../../../packages/Common/Types/Configuration/Setting";
 
 /*
  * WHAT `npm run generate-settings` WRITES FROM THE LIST OF SETTINGS (#12879).

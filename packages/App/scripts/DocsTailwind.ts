@@ -160,7 +160,6 @@ export const DocsTailwindSites: ReadonlyArray<DocsTailwindSite> = [
       content: {
         files: [
           path.join(REFERENCE, "views", "**", "*.ejs"),
-          path.join(REFERENCE, "**", "*.ts"),
           path.join(SHARED_PARTIALS, "**", "*.ejs"),
         ],
         transform: MARKUP_TRANSFORM,

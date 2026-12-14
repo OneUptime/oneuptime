@@ -48,8 +48,10 @@ export type MonitorStepProbeResponse = Dictionary<ProbeMonitorResponse>;
  * handed out longest ago first (OneUptime issue #11386). Both columns are
  * written by every claim already, so the wider key costs no write.
  */
-// A monitor's probes, within its project or not, and its delete's cascade
-// Scheduler hot path: a probe's due rows, in the order the claim hands them out
+/*
+ * A monitor's probes, within its project or not, and its delete's cascade
+ * Scheduler hot path: a probe's due rows, in the order the claim hands them out
+ */
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,

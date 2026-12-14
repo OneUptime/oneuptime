@@ -119,29 +119,6 @@ const hiddenColumnAccess: {
 };
 
 // Row counts and sizes run past 2^31, so the columns are bigint, read back as numbers.
-const bigNumberTransformer: {
-  to: (value: number | null | undefined) => string | null | undefined;
-  from: (value: string | null | undefined) => number | null | undefined;
-} = {
-  to: (value: number | null | undefined): string | null | undefined => {
-    if (value === undefined) {
-      return undefined;
-    }
-
-    if (value === null) {
-      return null;
-    }
-
-    return Math.trunc(value).toString();
-  },
-  from: (value: string | null | undefined): number | null | undefined => {
-    if (value === undefined || value === null) {
-      return value;
-    }
-
-    return Number(value);
-  },
-};
 
 @EnableDocumentation()
 @EnableMCP()

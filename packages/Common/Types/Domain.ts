@@ -170,9 +170,7 @@ export default class Domain extends DatabaseProperty {
     return this.domain;
   }
 
-  protected static override toDatabase(
-    value: Domain,
-  ): string | null {
+  protected static override toDatabase(value: Domain): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Domain(value);

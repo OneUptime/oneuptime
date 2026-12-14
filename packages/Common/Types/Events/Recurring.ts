@@ -512,7 +512,7 @@ export default class Recurring extends DatabaseProperty {
     return `${this.intervalCount} ${this.intervalType}`;
   }
 
-  protected static override toDatabase(
+  public static override toDatabase(
     value: Recurring | Array<Recurring>,
   ): JSONObject | Array<JSONObject> | null {
     if (Array.isArray(value)) {
@@ -543,7 +543,7 @@ export default class Recurring extends DatabaseProperty {
     return null;
   }
 
-  protected static override fromDatabase(
+  public static override fromDatabase(
     value: JSONObject | Array<JSONObject>,
   ): Recurring | Array<Recurring> | null {
     if (Array.isArray(value)) {

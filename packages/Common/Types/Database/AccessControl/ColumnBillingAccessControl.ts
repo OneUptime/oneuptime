@@ -2,7 +2,7 @@ import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/Database
 import ColumnBillingAccessControl from "../../BaseDatabase/ColumnBillingAccessControl";
 import getCanonicalModelInstance from "../CanonicalModelInstance";
 import Dictionary from "../../Dictionary";
-import { createMetadataDecorator, getMetadata } from "../MetadataStore";
+import { MetadataStore, createMetadataDecorator } from "../MetadataStore";
 import { ReflectionMetadataType } from "../../Reflection";
 
 const accessControlSymbol: symbol = Symbol("ColumnBillingAccessControl");
@@ -20,7 +20,7 @@ type GetColumnBillingAccessControlFunction = (
 
 export const getColumnBillingAccessControl: GetColumnBillingAccessControlFunction =
   (target: BaseModel, propertyKey: string): ColumnBillingAccessControl => {
-    return getMetadata(
+    return MetadataStore.getMetadata(
       accessControlSymbol,
       target,
       propertyKey,
@@ -60,9 +60,11 @@ export const getColumnBillingAccessControlForAllColumns: GetColumnBillingAccessC
 
       for (const key of keys) {
         const accessControl: ColumnBillingAccessControl | undefined =
-          getMetadata(accessControlSymbol, metadataSource, key) as
-            | ColumnBillingAccessControl
-            | undefined;
+          MetadataStore.getMetadata(
+            accessControlSymbol,
+            metadataSource,
+            key,
+          ) as ColumnBillingAccessControl | undefined;
         if (accessControl) {
           dictonary[key] = accessControl;
         }

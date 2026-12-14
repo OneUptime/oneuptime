@@ -15,7 +15,6 @@ import { listSourceFiles } from "../ForeignHiddenRuleGuard";
  */
 export const OUTSIDE_TEXT_CODE: ReadonlyArray<string> = [
   "Common/Utils/SecurityEvent",
-  "Common/Server/Utils/SecurityEvent",
   "Common/Types/SecurityEvent",
   "Common/Types/Telemetry/TelemetrySearchQuery.ts",
   "Common/UI/Components/LogsViewer/components/LogSearchBar.tsx",
@@ -23,21 +22,10 @@ export const OUTSIDE_TEXT_CODE: ReadonlyArray<string> = [
   "App/FeatureSet/Dashboard/src/Utils/ExceptionsSearchQuery.ts",
   // A PromQL query, as the dashboards, Grafana and the metric monitors write it.
   "Common/Utils/PromQL",
-  "Common/Server/Utils/PromQL",
   // A grok pattern a project's people write, and the log lines it parses.
   "Common/Utils/Grok",
   // The keys a log line's key=value pairs name.
   "Common/Utils/Log",
-  /*
-   * Telemetry ingest (issue #8221): a level, a severity, a trap's OID, a
-   * resource type, a service name and a libvirt domain, as a sender wrote
-   * them. Fluent's severity table, Vercel's levels, the SNMP trap names,
-   * the syslog service cache, GCP's resource types and the OpenStack
-   * domains were read plainly here.
-   */
-  "App/FeatureSet/Telemetry/Services",
-  "App/FeatureSet/Telemetry/Utils",
-  "Common/Server/Utils/Telemetry",
 ];
 
 // The source files of OUTSIDE_TEXT_CODE, under the packages directory.

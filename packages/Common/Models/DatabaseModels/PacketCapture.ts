@@ -108,8 +108,10 @@ const DELETE_PERMISSIONS: Array<Permission> = [
   update: false,
   delete: true,
 })
-// The probe's claim: this probe's Pending captures, oldest first.
-// A probe's or a device's captures, newest first.
+/*
+ * The probe's claim: this probe's Pending captures, oldest first.
+ * A probe's or a device's captures, newest first.
+ */
 @TableMetadata({
   tableName: "PacketCapture",
   singularName: "Packet Capture",

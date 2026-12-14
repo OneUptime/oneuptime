@@ -1,4 +1,4 @@
-import { removeHtmlMarkup } from "../../Types/HtmlMarkup";
+import { removeHtmlMarkup } from "../Types/HtmlMarkup";
 
 /*
  * Heading text -> the `id` used for in-page anchors.

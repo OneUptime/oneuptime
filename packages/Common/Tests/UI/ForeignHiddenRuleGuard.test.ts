@@ -1640,7 +1640,7 @@ describe("ForeignHiddenRuleGuard file walk", () => {
     );
     writeFixture(
       root,
-      "packages/Common/Server/Views/ViewMessage.ejs",
+      "packages/Common/Views/ViewMessage.ejs",
       '<p class="text-sm"><%= message %></p>',
     );
     writeFixture(root, "packages/Home/Views/nav.ejs", offendingView);
@@ -1665,7 +1665,7 @@ describe("ForeignHiddenRuleGuard file walk", () => {
       "packages/App/FeatureSet/Dashboard/views",
       "packages/App/FeatureSet/Dashboard/public",
       "packages/App/FeatureSet/Docs/Views",
-      "packages/Common/Server/Views",
+      "packages/Common/Views",
       "packages/Home/Views",
     ]);
 
@@ -1679,7 +1679,7 @@ describe("ForeignHiddenRuleGuard file walk", () => {
       "packages/App/FeatureSet/Dashboard/public/offline.html",
       "packages/App/FeatureSet/Dashboard/views/index.ejs",
       "packages/App/FeatureSet/Docs/Views/Partials/Header.ejs",
-      "packages/Common/Server/Views/ViewMessage.ejs",
+      "packages/Common/Views/ViewMessage.ejs",
       "packages/Home/Views/nav.ejs",
     ]);
     expect(
@@ -1773,8 +1773,7 @@ describe("ForeignHiddenRuleGuard over the real source tree", () => {
         "packages/App/FeatureSet/APIReference/views",
         "packages/App/FeatureSet/Dashboard/views",
         "packages/App/FeatureSet/Dashboard/public",
-        "packages/App/FeatureSet/Identity/Views",
-        "packages/Common/Server/Views",
+        "packages/Common/Views",
         "packages/Home/Views",
       ]),
     );
@@ -1802,7 +1801,6 @@ describe("ForeignHiddenRuleGuard over the real source tree", () => {
       API_REFERENCE_PAGE_VIEW,
       HOME_NAV_VIEW,
       DASHBOARD_OFFLINE_PAGE,
-      "packages/Common/Server/Views/ViewMessage.ejs",
     ]) {
       expect(scan.files).toContain(view);
     }

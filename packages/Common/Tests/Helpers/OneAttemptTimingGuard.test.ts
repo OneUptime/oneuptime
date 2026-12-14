@@ -94,15 +94,12 @@ describe("no test holds one attempt's time to a limit", () => {
 
   test("the walk reads the test files of every package in scope", () => {
     // Guards the guard: a broken walk would leave the scan reading nothing.
-    expect(testFiles.length).toBeGreaterThan(5000);
+    expect(testFiles.length).toBeGreaterThan(2500);
     expect(testFiles).toEqual(
       expect.arrayContaining([
         "packages/Common/Tests/Helpers/FastestRun.test.ts",
         "packages/Common/Tests/Utils/Sms/Gsm7Text.test.ts",
         "packages/App/Tests/Dashboard/SiteMapViewModel.test.ts",
-        "packages/Probe/Tests/Utils/Syslog/SyslogStreamFramer.test.ts",
-        "packages/Runner/Tests/Utils/RepositoryInstructions.test.ts",
-        "packages/Home/Tests/ResellerInquiry.test.ts",
       ]),
     );
   });

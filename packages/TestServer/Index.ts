@@ -21,16 +21,18 @@ const state: TestServerState = {
 const readBody: (req: http.IncomingMessage) => Promise<string> = (
   req: http.IncomingMessage,
 ): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    const chunks: Array<Buffer> = [];
-    req.on("data", (chunk: Buffer) => {
-      chunks.push(chunk);
-    });
-    req.on("end", () => {
-      resolve(Buffer.concat(chunks).toString("utf8"));
-    });
-    req.on("error", reject);
-  });
+  return new Promise(
+    (resolve: (value: string) => void, reject: (reason?: unknown) => void) => {
+      const chunks: Array<Buffer> = [];
+      req.on("data", (chunk: Buffer) => {
+        chunks.push(chunk);
+      });
+      req.on("end", () => {
+        resolve(Buffer.concat(chunks).toString("utf8"));
+      });
+      req.on("error", reject);
+    },
+  );
 };
 
 const server: http.Server = http.createServer(

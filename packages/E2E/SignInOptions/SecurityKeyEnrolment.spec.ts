@@ -15,7 +15,7 @@ import {
   RegistrationResponseJSON,
   VerifiedRegistrationResponse,
   verifyRegistrationResponse,
-} from "../../Common/node_modules/@simplewebauthn/server";
+} from "@simplewebauthn/server";
 import {
   SECURITY_KEY_ENROLMENT_OPTIONS_ROUTE,
   SecondStepEnrolmentChoice,

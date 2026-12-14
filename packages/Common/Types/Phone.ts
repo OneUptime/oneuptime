@@ -160,9 +160,7 @@ export default class Phone extends DatabaseProperty {
     throw new BadDataException("Invalid JSON: " + JSON.stringify(json));
   }
 
-  protected static override toDatabase(
-    value: Phone,
-  ): string | null {
+  protected static override toDatabase(value: Phone): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Phone(value);

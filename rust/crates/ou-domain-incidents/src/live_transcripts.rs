@@ -76,11 +76,15 @@ impl PgTranscriptProvider {
         encryption_secret: impl Into<String>,
         previous_encryption_secret: Option<String>,
     ) -> Self {
-        let http_client = reqwest::Client::builder()
+        let http_client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(TRANSCRIPT_FETCH_TIMEOUT)
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| {
+                ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                    .build()
+                    .unwrap_or_default()
+            });
         Self {
             pool,
             encryption_secret: encryption_secret.into(),
@@ -154,7 +158,7 @@ impl PgTranscriptProvider {
             })?;
 
         let client = if let Some(url::Host::Domain(domain)) = validated.host() {
-            reqwest::Client::builder()
+            ou_http_kit::trusting_process_roots(reqwest::Client::builder())
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(TRANSCRIPT_FETCH_TIMEOUT)
                 .dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)))

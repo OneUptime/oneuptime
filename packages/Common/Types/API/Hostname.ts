@@ -308,9 +308,7 @@ export default class Hostname extends DatabaseProperty {
     return new Hostname(host, port);
   }
 
-  public static override toDatabase(
-    value: Hostname,
-  ): string | null {
+  public static override toDatabase(value: Hostname): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Hostname(value);

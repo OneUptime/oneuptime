@@ -614,9 +614,7 @@ export default class URL extends DatabaseProperty {
    * from fromDatabase/fromJSON, so refusing it here stops a bad value being
    * written back on an unrelated update, and stops a client inventing one.
    */
-  protected static override toDatabase(
-    value: URL,
-  ): string | null {
+  public static override toDatabase(value: URL): string | null {
     if (value) {
       if (typeof value === "string") {
         value = URL.fromString(value);
@@ -639,7 +637,7 @@ export default class URL extends DatabaseProperty {
    * returned as a malformed URL rather than throwing, because throwing here
    * fails the entire query that touched the row, not just the one column.
    */
-  protected static override fromDatabase(_value: string): URL | null {
+  public static override fromDatabase(_value: string): URL | null {
     if (_value) {
       return URL.fromStringLenient(_value);
     }

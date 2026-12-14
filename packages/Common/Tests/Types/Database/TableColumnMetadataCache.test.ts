@@ -2,6 +2,7 @@ import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Project from "../../../Models/DatabaseModels/Project";
+import { MetadataStore } from "../../../Types/Database/MetadataStore";
 import {
   TableColumnMetadata,
   getTableColumn,
@@ -29,10 +30,10 @@ function findMetadataSymbol(
   symbolName: string,
 ): symbol | null {
   for (const key of Object.keys(model)) {
-    const metadataKeys: Array<unknown> = Reflect.getMetadataKeys(
+    const metadataKeys: Array<unknown> = MetadataStore.getMetadataKeys(
       model,
       key,
-    ) as Array<unknown>;
+    );
     for (const metadataKey of metadataKeys) {
       if (
         typeof metadataKey === "symbol" &&
@@ -46,7 +47,7 @@ function findMetadataSymbol(
 }
 
 // The exact algorithm getTableColumns() used before caching was introduced.
-function rebuildFromReflect<T>(
+function rebuildFromMetadataStore<T>(
   model: DatabaseBaseModel,
   symbolName: string,
 ): Dictionary<T> {
@@ -58,7 +59,7 @@ function rebuildFromReflect<T>(
   }
 
   for (const key of Object.keys(model)) {
-    const metadata: T | undefined = Reflect.getMetadata(
+    const metadata: T | undefined = MetadataStore.getMetadata(
       metadataSymbol,
       model,
       key,
@@ -74,7 +75,7 @@ function rebuildFromReflect<T>(
 function rebuildTableColumns(
   model: DatabaseBaseModel,
 ): Dictionary<TableColumnMetadata> {
-  return rebuildFromReflect<TableColumnMetadata>(model, "TableColumn");
+  return rebuildFromMetadataStore<TableColumnMetadata>(model, "TableColumn");
 }
 
 describe("getTableColumns caching", () => {
@@ -98,14 +99,14 @@ describe("getTableColumns caching", () => {
     });
   }
 
-  test("second call for the same class performs zero Reflect metadata reads", () => {
+  test("second call for the same class performs zero MetadataStore reads", () => {
     const monitor: Monitor = new Monitor();
     const expected: Dictionary<TableColumnMetadata> =
       rebuildTableColumns(monitor);
 
     getTableColumns(monitor); // warm the cache
 
-    const spy: jest.SpyInstance = jest.spyOn(Reflect, "getMetadata");
+    const spy: jest.SpyInstance = jest.spyOn(MetadataStore, "getMetadata");
     try {
       const result: Dictionary<TableColumnMetadata> = getTableColumns(monitor);
       expect(spy).not.toHaveBeenCalled();
@@ -118,7 +119,7 @@ describe("getTableColumns caching", () => {
   test("cache is shared across different instances of the same class", () => {
     getTableColumns(new Monitor()); // warm the cache with one instance
 
-    const spy: jest.SpyInstance = jest.spyOn(Reflect, "getMetadata");
+    const spy: jest.SpyInstance = jest.spyOn(MetadataStore, "getMetadata");
     try {
       const result: Dictionary<TableColumnMetadata> = getTableColumns(
         new Monitor(),
@@ -272,7 +273,7 @@ describe("getTableColumnMetadata", () => {
   test("reads a single metadata entry instead of rebuilding the whole dictionary", () => {
     const monitor: Monitor = new Monitor();
 
-    const spy: jest.SpyInstance = jest.spyOn(Reflect, "getMetadata");
+    const spy: jest.SpyInstance = jest.spyOn(MetadataStore, "getMetadata");
     try {
       const metadata: TableColumnMetadata =
         monitor.getTableColumnMetadata("name");

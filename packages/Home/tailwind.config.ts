@@ -113,11 +113,7 @@ export const DynamicClasses: Array<string> = [
    * ring-<%= tier.accent %>-100, for every self-hosted tier accent.
    */
   ...ArchitectureTierAccents.flatMap((accent: string): Array<string> => {
-    return [
-      `bg-${accent}-50`,
-      `text-${accent}-600`,
-      `ring-${accent}-100`,
-    ];
+    return [`bg-${accent}-50`, `text-${accent}-600`, `ring-${accent}-100`];
   }),
   // Views/Partials/review.ejs: hover:ring-<%= color %>-200.
   ...ReviewGlowColors.map((color: string): string => {

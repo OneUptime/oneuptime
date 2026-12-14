@@ -117,8 +117,10 @@ export enum IncidentFeedEventType {
   tableDescription:
     "Log of the entire incident state change. This is a log of all the incident state changes, public notes, more etc.",
 })
-// Incident detail page: feed sorted by postedAt
-// Exact AI investigation result lookup
+/*
+ * Incident detail page: feed sorted by postedAt
+ * Exact AI investigation result lookup
+ */
 export default class IncidentFeed extends BaseModel {
   @ColumnAccessControl({
     create: [

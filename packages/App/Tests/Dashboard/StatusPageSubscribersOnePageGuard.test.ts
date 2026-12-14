@@ -294,23 +294,4 @@ describe("the old addresses are named once, and linked from nowhere", () => {
       "<MovedPageRedirect pageMap={PageMap.STATUS_PAGE_VIEW_SUBSCRIBERS} searchParams={getStatusPageSubscriberChannelQuery(channel)} />",
     );
   });
-
-  test("the server's email links to the tab through the same vocabulary", () => {
-    const notice: string = collapsed(
-      fs.readFileSync(
-        path.join(
-          PACKAGES,
-          "Common",
-          "Server",
-          "Utils",
-          "StatusPage",
-          "StatusPageSubscriberUnsubscribeNotice.ts",
-        ),
-        "utf8",
-      ),
-    );
-
-    expect(notice).toContain("return STATUS_PAGE_SUBSCRIBERS_PAGE_PATH;");
-    expect(notice).toContain("getStatusPageSubscriberChannelQuery(");
-  });
 });

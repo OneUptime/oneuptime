@@ -89,22 +89,6 @@ export enum InstanceHealthLogStatus {
   Failed = "Failed",
 }
 
-const decimalNumberTransformer: {
-  to: (value: number | null | undefined) => number | null | undefined;
-  from: (value: string | number | null | undefined) => number | undefined;
-} = {
-  to: (value: number | null | undefined): number | null | undefined => {
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | undefined => {
-    if (value === undefined || value === null) {
-      return undefined;
-    }
-
-    return typeof value === "number" ? value : Number(value);
-  },
-};
-
 /*
  * Internal, instance-wide audit trail for capacity notifications and automatic
  * ClickHouse pruning. It intentionally has no CRUD API: root services write

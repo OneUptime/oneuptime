@@ -77,9 +77,6 @@ function code(...lines: Array<string>): string {
   return lines.join("\n");
 }
 
-// "${" without starting a substitution in this file.
-const SUBSTITUTION_START: string = "$" + "{";
-
 const DOES_NOT_ESCAPE_BACKSLASHES: string =
   "This does not escape backslash characters in the input.";
 
@@ -181,48 +178,6 @@ const FIXED_ALERTS: Array<FixedAlert> = [
     messages: [DOES_NOT_ESCAPE_BACKSLASHES],
   },
   {
-    alerts: [1749],
-    file: "packages/Common/Server/Services/LogAggregationService.ts",
-    original: code(
-      "class LogAggregationService {",
-      "  private static getAggregationExpression(request: AnalyticsRequest): string {",
-      "    return `uniqExact(attributes['" +
-        SUBSTITUTION_START +
-        "request.aggregationField.replace(/'/g, \"\\\\'\")}'])`;",
-      "  }",
-      "}",
-    ),
-    messages: [DOES_NOT_ESCAPE_BACKSLASHES],
-  },
-  {
-    alerts: [1743, 1744],
-    file: "packages/Home/Routes.ts",
-    original: code(
-      'const link: string | undefined = response.headers["link"];',
-      "const urlString: string | undefined = link",
-      '  ?.split(",")[1]',
-      '  ?.split(";")[0]',
-      '  ?.replace("<", "")',
-      '  .replace(">", "")',
-      "  .trim();",
-    ),
-    // Both on the chain's line; the outer call, the ">" one, reads first.
-    messages: [
-      'This replaces only the first occurrence of ">".',
-      'This replaces only the first occurrence of "<".',
-    ],
-  },
-  {
-    alerts: [1745],
-    file: "packages/Home/Utils/AIDiscovery.ts",
-    original: code(
-      "function tableCell(value: string): string {",
-      '  return value.replace(/\\|/g, "\\\\|").replace(/\\n/g, " ");',
-      "}",
-    ),
-    messages: [DOES_NOT_ESCAPE_BACKSLASHES],
-  },
-  {
     alerts: [1746, 1747],
     file: "packages/Home/Views/product-compare.ejs",
     original: code(
@@ -279,7 +234,6 @@ describe("product code writes nothing code scanning reports", () => {
       "packages/Common/Utils/Markdown/FeedMarkdown.ts",
       "packages/Common/Utils/RegExpEscape.ts",
       "packages/App/FeatureSet/Dashboard/src/Components/Traces/TracesViewer.tsx",
-      "packages/Home/Routes.ts",
       "packages/Home/Views/product-compare.ejs",
       "packages/Home/Views/Partials/json-ld.ejs",
       "packages/Home/Static/js/home.js",

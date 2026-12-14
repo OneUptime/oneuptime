@@ -77,9 +77,7 @@ export default class HashedString extends DatabaseProperty {
     return new this(UUID.generate());
   }
 
-  protected static override toDatabase(
-    value: HashedString,
-  ): string | null {
+  protected static override toDatabase(value: HashedString): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new HashedString(value);

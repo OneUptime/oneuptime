@@ -79,9 +79,11 @@ import StatusPageEventType from "../../Types/StatusPage/StatusPageEventType";
   tableDescription: "Subscriber that subscribed to your status page",
 })
 @OwnedThrough("statusPageId", StatusPage)
-// Dedupe lookup on email subscribe
-// Dedupe lookup on phone subscribe
-// Paginated subscribers list per status page (#11747)
+/*
+ * Dedupe lookup on email subscribe
+ * Dedupe lookup on phone subscribe
+ * Paginated subscribers list per status page (#11747)
+ */
 export default class StatusPageSubscriber extends BaseModel {
   @ColumnAccessControl({
     create: [

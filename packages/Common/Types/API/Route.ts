@@ -110,9 +110,7 @@ export default class Route extends DatabaseProperty {
     return this;
   }
 
-  public static override toDatabase(
-    value: Route,
-  ): string | null {
+  public static override toDatabase(value: Route): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new Route(value);

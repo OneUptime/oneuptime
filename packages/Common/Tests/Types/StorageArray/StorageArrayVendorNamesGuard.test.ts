@@ -130,10 +130,7 @@ function getVendors(): Array<Vendor> {
       vendor = {
         name: platform.vendorName,
         prefixes: [],
-        own: [
-          `packages/Common/Types/StorageArray/Platforms/${folder}/`,
-          `packages/Common/Server/Utils/Telemetry/StorageArray/${folder}/`,
-        ],
+        own: [`packages/Common/Types/StorageArray/Platforms/${folder}/`],
       };
       vendors.set(folder, vendor);
     }
@@ -180,34 +177,22 @@ describe("a vendor's metric names stay in its own folders", () => {
       {
         name: "Pure Storage",
         prefixes: ["purefa_", "purefb_"],
-        own: [
-          "packages/Common/Types/StorageArray/Platforms/PureStorage/",
-          "packages/Common/Server/Utils/Telemetry/StorageArray/PureStorage/",
-        ],
+        own: ["packages/Common/Types/StorageArray/Platforms/PureStorage/"],
       },
       {
         name: "Dell",
         prefixes: ["powerstore_", "powermax_", "powerscale_"],
-        own: [
-          "packages/Common/Types/StorageArray/Platforms/Dell/",
-          "packages/Common/Server/Utils/Telemetry/StorageArray/Dell/",
-        ],
+        own: ["packages/Common/Types/StorageArray/Platforms/Dell/"],
       },
       {
         name: "NetApp",
         prefixes: ["netapp_"],
-        own: [
-          "packages/Common/Types/StorageArray/Platforms/NetApp/",
-          "packages/Common/Server/Utils/Telemetry/StorageArray/NetApp/",
-        ],
+        own: ["packages/Common/Types/StorageArray/Platforms/NetApp/"],
       },
       {
         name: "HPE",
         prefixes: ["hpewsapi_", "hpenimble_"],
-        own: [
-          "packages/Common/Types/StorageArray/Platforms/HPE/",
-          "packages/Common/Server/Utils/Telemetry/StorageArray/HPE/",
-        ],
+        own: ["packages/Common/Types/StorageArray/Platforms/HPE/"],
       },
     ]);
     for (const vendor of VENDORS) {
@@ -223,10 +208,8 @@ describe("a vendor's metric names stay in its own folders", () => {
   test("it reads the shipped code: thousands of files, the shared Storage Array files among them", () => {
     expect(FILES.length).toBeGreaterThan(5000);
     for (const shared of [
-      "packages/Common/Server/Utils/Telemetry/StorageArraySnapshotScan.ts",
       "packages/Common/Types/Monitor/StorageArrayMetricCatalog.ts",
       "packages/App/FeatureSet/Dashboard/src/Pages/StorageArray/View/Index.tsx",
-      "packages/App/FeatureSet/Telemetry/Services/OtelMetricsIngestService.ts",
       "agents/StorageArrayAgent/install.sh",
     ]) {
       expect(FILES).toContain(shared);

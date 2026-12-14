@@ -36,7 +36,7 @@ import {
   SettingOwner,
   SettingPrefixDefinition,
   SettingReader,
-} from "../../Types/Configuration/Setting";
+} from "../../../packages/Common/Types/Configuration/Setting";
 
 /*
  * EVERY SETTING ONEUPTIME READS, IN ONE LIST (#12879).

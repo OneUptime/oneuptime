@@ -742,7 +742,7 @@ export default class RestrictionTimes extends DatabaseProperty {
    * that is not an instance - a write's JSON no service read - is stored as
    * it came; reading it reads either spelling.
    */
-  protected static override toDatabase(
+  public static override toDatabase(
     value: RestrictionTimes,
   ): JSONObject | null {
     if (value && value instanceof RestrictionTimes) {
@@ -754,7 +754,7 @@ export default class RestrictionTimes extends DatabaseProperty {
     return null;
   }
 
-  protected static override fromDatabase(
+  public static override fromDatabase(
     value: JSONObject,
   ): RestrictionTimes | null {
     if (value) {

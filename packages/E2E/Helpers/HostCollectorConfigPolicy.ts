@@ -419,7 +419,7 @@ export default class HostCollectorConfigPolicy {
       });
     } catch (err) {
       const reason: string =
-        err instanceof yaml.YAMLException
+        err instanceof yaml.YAMLException || err instanceof Error
           ? err.message.split("\n")[0] || "it is not valid YAML"
           : "it is not valid YAML";
       checker.add("", `The config is not valid YAML: ${reason}`);

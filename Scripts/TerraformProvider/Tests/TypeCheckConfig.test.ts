@@ -443,8 +443,8 @@ const NAMED_COMMON_FILES: Array<{ file: string; oldErrors: Array<number> }> = [
   // TS2352 "Conversion of type ... may be a mistake": no strictNullChecks.
   { file: "Models/AnalyticsModels/AuditLog.ts", oldErrors: [2352] },
   { file: "Models/AnalyticsModels/Span.ts", oldErrors: [2352] },
-  // TS1240 decorator signatures: no experimentalDecorators.
-  { file: "Models/DatabaseModels/Monitor.ts", oldErrors: [1240] },
+  // TS2449 class used before its declaration without Common's compiler options.
+  { file: "Models/DatabaseModels/Monitor.ts", oldErrors: [2449] },
   // TS2345 an unnarrowed union: no strictNullChecks.
   { file: "Types/API/Route.ts", oldErrors: [2345] },
   // TS6142 imports UI/Components/Dropdown/Dropdown.tsx: no jsx.

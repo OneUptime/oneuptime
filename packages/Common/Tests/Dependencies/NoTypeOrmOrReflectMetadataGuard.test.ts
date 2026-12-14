@@ -6,6 +6,7 @@ const COMMON_ROOT: string = path.resolve(__dirname, "..", "..");
 const SOURCE_DIRS: ReadonlyArray<string> = ["Models", "Types", "UI", "Utils"];
 const FORBIDDEN_IMPORT: RegExp =
   /(?:from\s+["'](?:typeorm(?:\/[^"']*)?|reflect-metadata)["']|import\s+["']reflect-metadata["']|require\(\s*["'](?:typeorm(?:\/[^"']*)?|reflect-metadata)["']\s*\))/;
+const SOURCE_FILE: RegExp = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 
 function walk(dir: string, out: Array<string> = []): Array<string> {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -17,7 +18,7 @@ function walk(dir: string, out: Array<string> = []): Array<string> {
 
     if (entry.isDirectory()) {
       walk(fullPath, out);
-    } else if (/\.(ts|tsx|js|jsx|mjs|cjs)$/.test(entry.name)) {
+    } else if (SOURCE_FILE.test(entry.name)) {
       out.push(fullPath);
     }
   }

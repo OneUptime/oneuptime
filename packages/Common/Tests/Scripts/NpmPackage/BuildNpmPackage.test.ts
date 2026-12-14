@@ -596,7 +596,10 @@ describe("which modules npm users get", () => {
 
   test("ships every declaration the published ones refer to, and says what is missing", () => {
     const references: (id: string) => ModuleReferences = graph({
-      "Types/A": { modules: ["Types/B", "UI/Dropdown"], packages: ["some-pkg"] },
+      "Types/A": {
+        modules: ["Types/B", "UI/Dropdown"],
+        packages: ["some-pkg"],
+      },
       "Types/B": { modules: ["Server/Types/Query"] },
       "UI/Dropdown": { packages: ["react"] },
       "Server/Types/Query": { modules: ["Types/B"] },
@@ -811,9 +814,7 @@ describe("each module's ES module twin", () => {
           },
         },
       ),
-    ).toBe(
-      'import { SubItem } from "some-pkg/sub/SubItem.js";\n',
-    );
+    ).toBe('import { SubItem } from "some-pkg/sub/SubItem.js";\n');
   });
 
   /*

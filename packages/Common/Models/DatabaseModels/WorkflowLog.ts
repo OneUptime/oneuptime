@@ -61,8 +61,10 @@ import { WorkflowRunAs } from "../../Types/Workflow/WorkflowRunAs";
   icon: IconProp.Logs,
   tableDescription: "Logs of the workflows executed",
 })
-// Worker sweep for scheduled/timed-out runs
-// Per-project workflow logs list, newest first (#11747)
+/*
+ * Worker sweep for scheduled/timed-out runs
+ * Per-project workflow logs list, newest first (#11747)
+ */
 /*
  * ("createdAt") for the daily purge by age (OlderRowsPurge), which reads
  * every project's rows written before its cutoff. A B-tree, not BRIN: once

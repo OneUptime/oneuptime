@@ -40,10 +40,7 @@ const mermaidBuildScript = path.join(
 );
 const port = Number(process.env["DIAGRAMS_FIXTURE_PORT"] || 4271);
 
-const vendorDirectory = path.join(
-  repository,
-  "packages/Common/Static/Vendor",
-);
+const vendorDirectory = path.join(repository, "packages/Common/Static/Vendor");
 const docsStaticDirectory = path.join(
   repository,
   "packages/App/FeatureSet/Docs/Static",

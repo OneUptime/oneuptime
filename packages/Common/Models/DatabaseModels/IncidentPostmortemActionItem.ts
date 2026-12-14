@@ -129,8 +129,10 @@ const serverWrittenColumnAccess: {
     delete: true,
   },
 })
-// An incident's action items, in the order they were added.
-// Incidents > Action Items: the project's open ones, soonest due first.
+/*
+ * An incident's action items, in the order they were added.
+ * Incidents > Action Items: the project's open ones, soonest due first.
+ */
 export default class IncidentPostmortemActionItem extends BaseModel {
   @ColumnAccessControl({
     create: createPermissions,

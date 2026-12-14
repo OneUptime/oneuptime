@@ -78,9 +78,7 @@ export default class ObjectID extends DatabaseProperty {
     });
   }
 
-  protected static override toDatabase(
-    value: ObjectID,
-  ): string | null {
+  protected static override toDatabase(value: ObjectID): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new ObjectID(value);

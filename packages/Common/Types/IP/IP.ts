@@ -250,9 +250,7 @@ export default class IP extends DatabaseProperty {
     };
   }
 
-  public static override toDatabase(
-    value: IP,
-  ): string | null {
+  public static override toDatabase(value: IP): string | null {
     if (value) {
       if (typeof value === "string") {
         value = new IP(value);

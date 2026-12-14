@@ -173,7 +173,7 @@ describe("the list", () => {
     });
     expect(
       fs.existsSync(
-        path.join(REPO_ROOT, "packages", "CLI", "Install", INSTALL_SCRIPT_FILE),
+        path.join(REPO_ROOT, "Install", "CLI", INSTALL_SCRIPT_FILE),
       ),
     ).toBe(true);
   });

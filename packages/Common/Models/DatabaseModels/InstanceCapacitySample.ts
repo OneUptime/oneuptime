@@ -8,21 +8,6 @@ import TimeOrderedIds from "../../Types/Database/TimeOrderedIds";
 import IconProp from "../../Types/Icon/IconProp";
 
 // Numeric columns come back from Postgres as strings.
-const decimalNumberTransformer: {
-  to: (value: number | null | undefined) => number | null | undefined;
-  from: (value: string | number | null | undefined) => number | undefined;
-} = {
-  to: (value: number | null | undefined): number | null | undefined => {
-    return value;
-  },
-  from: (value: string | number | null | undefined): number | undefined => {
-    if (value === undefined || value === null) {
-      return undefined;
-    }
-
-    return typeof value === "number" ? value : Number(value);
-  },
-};
 
 /*
  * How close this server was to each of its limits, an hour at a time
