@@ -28,14 +28,17 @@ spec:
       # No privileged containers, no hostPath, no hostNetwork — GKE Autopilot
       # compatible. The tailer only needs the ServiceAccount's API access.
       securityContext:
-        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 1000 "runAsGroup" 1000 "fsGroup" 1000) | nindent 8 }}
+        {{- include "kubernetes-agent.nonRootPodSecurityContext" (dict "root" $ "runAsUser" 65532 "runAsGroup" 65532 "fsGroup" 65532) | nindent 8 }}
       containers:
         - name: log-tailer
           image: "{{ .Values.logs.api.image.repository }}:{{ .Values.logs.api.image.tag | default "release" }}"
           imagePullPolicy: {{ .Values.logs.api.image.pullPolicy }}
+          args:
+            - --collector=k8s-logs
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
+            runAsNonRoot: true
             capabilities:
               drop:
                 - ALL
@@ -95,13 +98,15 @@ spec:
               value: "13133"
             - name: LOG_LEVEL
               value: {{ .Values.logs.api.logLevel | default "info" | quote }}
+            - name: RUST_LOG
+              value: {{ .Values.logs.api.logLevel | default "info" | quote }}
           ports:
             - name: health
               containerPort: 13133
               protocol: TCP
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /livez
               port: health
             initialDelaySeconds: 15
             periodSeconds: 30

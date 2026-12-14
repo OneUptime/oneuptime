@@ -310,7 +310,7 @@ if [ -n "$PODS" ]; then
           add_finding "Pod $pod has a config error (often a missing/renamed Secret or key). Verify the api-key Secret exists — see the Token section." ;;
         *ImagePull*|*ErrImage*)
           if [ "$component" = "ai-agent" ]; then
-            add_finding "Pod $pod (Kubernetes AI agent) cannot pull oneuptime/kubernetes-ai-agent. Mirror it and set aiAgent.image.repository (and aiAgent.imagePullSecrets), or turn it off with --set aiAgent.enabled=false. Telemetry is not affected."
+            add_finding "Pod $pod (Kubernetes AI agent) cannot pull oneuptime/agent. Mirror it and set aiAgent.image.repository (and aiAgent.imagePullSecrets), or turn it off with --set aiAgent.enabled=false. Telemetry is not affected."
           else
             add_finding "Pod $pod cannot pull its image (ImagePullBackOff). Check image registry access / airgap mirror."
           fi ;;

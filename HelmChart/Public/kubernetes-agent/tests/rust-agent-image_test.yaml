@@ -1,0 +1,235 @@
+# Unified Rust `oneuptime/agent` image contract for the three in-cluster
+# agent workloads (k8s-logs, k8s-cost, k8s-ai).
+#
+# Each workload uses the single static Rust binary (`oneuptime/agent`) with
+# its `--collector=<name>` flag, numeric nonroot 65532:65532 distroless
+# securityContext (Pod Security Standards: Restricted), matching health
+# endpoints, and Rust-sized default resource requests/limits.
+suite: unified rust agent image and collector flags
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+templates:
+  - templates/deployment-logs-api.yaml
+  - templates/deployment-cost-agent.yaml
+  - templates/ai-agent.yaml
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.apiKey: key-123
+tests:
+  - it: runs the API log tailer with oneuptime/agent --collector=k8s-logs and 65532 securityContext
+    template: templates/deployment-logs-api.yaml
+    set:
+      logs.mode: api
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/agent:release
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --collector=k8s-logs
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /livez
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /healthz
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HEALTH_PORT
+            value: "13133"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUST_LOG
+            value: info
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+
+  - it: forwards logs.api.logLevel to both RUST_LOG and LOG_LEVEL
+    template: templates/deployment-logs-api.yaml
+    set:
+      logs.mode: api
+      logs.api.logLevel: debug
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUST_LOG
+            value: debug
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: debug
+
+  - it: runs the cost agent with oneuptime/agent --collector=k8s-cost and 65532 securityContext
+    template: templates/deployment-cost-agent.yaml
+    set:
+      cost.enabled: true
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/agent:release
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --collector=k8s-cost
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /livez
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /healthz
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HEALTH_PORT
+            value: "13134"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUST_LOG
+            value: info
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+
+  - it: forwards cost.agent.logLevel to both RUST_LOG and LOG_LEVEL
+    template: templates/deployment-cost-agent.yaml
+    set:
+      cost.enabled: true
+      cost.agent.logLevel: warn
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: RUST_LOG
+            value: warn
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: LOG_LEVEL
+            value: warn
+
+  - it: runs the AI agent with oneuptime/agent --collector=k8s-ai --health-port=3876 and 65532 securityContext
+    template: templates/ai-agent.yaml
+    set:
+      aiAgent.enabled: true
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: oneuptime/agent:release
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --collector=k8s-ai
+            - --health-port=3876
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet.path
+          value: /status/live
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet.path
+          value: /status/ready
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLUSTER_NAME
+            value: prod-us
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_KUBERNETES_CLUSTER_NAME
+            value: prod-us
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: HEALTH_PORT
+            value: "3876"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PORT
+            value: "3876"
+      - equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
