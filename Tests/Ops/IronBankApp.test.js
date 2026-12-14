@@ -1,39 +1,29 @@
 "use strict";
 
 /**
- * The App's Iron Bank project (IronBank/App) ships the image the release ships,
- * on Iron Bank's base image.
+ * The App's Iron Bank project (IronBank/App) ships the Rust Enterprise image
+ * the release ships, on Iron Bank's Debian 12 slim base image.
  *
- * Iron Bank builds IronBank/App/Dockerfile in its own pipeline, offline, and the
- * Dockerfile copies /usr/src out of the release's Enterprise Edition image
- * (IronBank/README.md). A COPY --from brings files and nothing else, so the
- * Dockerfile sets again everything the release's runtime and enterprise stages
- * set. Nothing would notice a start command, a user, an environment variable or
- * a package the App's Dockerfile changed and the Iron Bank one kept, until a
- * DoD installation ran it. So this holds IronBank/App to
- * packages/App/Dockerfile.tpl as `npm run prerun` renders it for production:
- * the enterprise stage's start command, user, working directory, ports and
- * environment (with the runtime stage it starts from), every label of the
- * release, both stages' commands (bash, curl, the PostgreSQL clients, npm's
- * cache directory) and what the enterprise stage copies.
+ * Iron Bank builds IronBank/App/Dockerfile in its own pipeline, offline, and
+ * copies the compiled binaries, PostgreSQL client tools, and `/usr/src`
+ * frontend/docs/installer assets out of the release's Enterprise Edition image
+ * (`rust/Dockerfile.app`, `--target enterprise`). A COPY --from brings files
+ * and nothing else, so this holds IronBank/App to `rust/Dockerfile.app`: the
+ * enterprise stage's entrypoint, healthcheck, user, working directory, ports,
+ * environment (with the runtime stage it starts from), labels, and copied paths.
  *
  * IronBankProjects.test.js holds every project, the App's included, to Iron
  * Bank's rules (the pinned release, the base image, the manifest, the files
  * in git); the Iron Bank Preflight workflow builds, boots and scans it.
  */
 
-const {
-  render,
-  parseStages,
-  instructions,
-} = require("./Utils/DockerfileTemplate");
+const { parseStages, instructions } = require("./Utils/DockerfileTemplate");
 const {
   read,
   pairs,
   all,
   last,
   commands,
-  copies,
   readProject,
 } = require("./Utils/IronBank");
 
@@ -41,9 +31,7 @@ const project = readProject("App");
 const finalInstructions = project.finalInstructions;
 const VERSION = project.manifest.labels["org.opencontainers.image.version"];
 
-const appStages = parseStages(
-  render(read("packages/App/Dockerfile.tpl"), "production"),
-);
+const appStages = parseStages(read("rust/Dockerfile.app"));
 const runtimeStage = appStages.find((stage) => {
   return stage.name === "runtime";
 });
@@ -56,21 +44,21 @@ const enterpriseInstructions = [
   ...instructions(enterpriseStage.body),
 ];
 
-describe("IronBank/App runs the image the release runs", () => {
+describe("IronBank/App runs the Rust Enterprise image the release runs", () => {
   test("reads both Dockerfiles' stages (the checks below are not vacuous)", () => {
     expect(
       project.stages.map((stage) => {
         return stage.name;
       }),
-    ).toEqual(["release", "shipped", null]);
+    ).toEqual(["release", null]);
     expect(runtimeStage).toBeDefined();
     expect(enterpriseStage).toBeDefined();
     expect(enterpriseStage.from).toBe("runtime");
     expect(enterpriseInstructions.length).toBeGreaterThan(10);
   });
 
-  test("the same start command, user, working directory and ports", () => {
-    for (const keyword of ["CMD", "USER", "WORKDIR"]) {
+  test("the same entrypoint, healthcheck, user, working directory and ports", () => {
+    for (const keyword of ["ENTRYPOINT", "HEALTHCHECK", "USER", "WORKDIR"]) {
       expect({ keyword, ironBank: last(finalInstructions, keyword) }).toEqual({
         keyword,
         ironBank: last(enterpriseInstructions, keyword),
@@ -85,7 +73,7 @@ describe("IronBank/App runs the image the release runs", () => {
     const expected = pairs(enterpriseInstructions, "ENV");
     const environment = pairs(finalInstructions, "ENV");
 
-    // The Enterprise loader's marker: ee/ must load.
+    // The Enterprise marker: the server refuses to boot without its ee module.
     expect(expected["ONEUPTIME_EDITION"]).toBe("enterprise");
     // Read from the release's image by PinRelease.js.
     expect(expected["APP_VERSION"]).toBe("${APP_VERSION}");
@@ -129,40 +117,26 @@ describe("IronBank/App runs the image the release runs", () => {
     }
   });
 
-  test("both stages' commands, except updating npm, which Iron Bank's base image brings", () => {
-    const release = commands(enterpriseInstructions).filter((command) => {
-      return !command.includes("UpdateNpmCli");
-    });
+  test("installs CA certificates, PostgreSQL client runtime libraries, and nonroot 65532:65532 with zero Node.js", () => {
+    const runCommands = commands(finalInstructions);
 
-    expect(release).toEqual(
+    expect(runCommands).toEqual(
       expect.arrayContaining([
-        "apk add --no-cache bash curl",
-        "apk add --no-cache postgresql16-client postgresql17-client postgresql18-client",
+        "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates liblz4-1 libpq5 libzstd1",
+        "update-ca-certificates",
+        "groupadd --gid 65532 --system nonroot",
+        "useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot",
       ]),
     );
-    expect(commands(finalInstructions)).toEqual(
-      expect.arrayContaining(release),
-    );
+    expect(runCommands.join(" ")).not.toMatch(/\b(node|npm|ts-node)\b/);
   });
 
-  test("/usr/src out of the release, as the enterprise stage copies it out of its build", () => {
-    expect(
-      copies(instructions(enterpriseStage.body))
-        .filter((copy) => {
-          return copy.from !== null;
-        })
-        .map((copy) => {
-          return `${copy.sources.join(" ")} ${copy.destination}`;
-        }),
-    ).toEqual(["/usr/src /usr/src"]);
-    // And Data Security's model from the manifest's resources, where the
-    // release's build fetched it (IronBankDataSecurityModel.test.js).
+  test("copies the Rust binaries, PostgreSQL client tools, and /usr/src out of the release image", () => {
     expect(all(finalInstructions, "COPY")).toEqual([
-      "COPY --from=shipped /usr/src /usr/src",
-      "COPY data-security-model_quantized.onnx /usr/src/DataSecurityModel/model_quantized.onnx",
-      "COPY data-security-vocab.txt /usr/src/DataSecurityModel/vocab.txt",
-      "COPY data-security-config.json /usr/src/DataSecurityModel/config.json",
-      "COPY data-security-README.md /usr/src/DataSecurityModel/README.md",
+      "COPY --from=release /usr/local/bin/oneuptime /usr/local/bin/oneuptime",
+      "COPY --from=release /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck",
+      "COPY --from=release /usr/lib/postgresql /usr/lib/postgresql",
+      "COPY --from=release /usr/src /usr/src",
     ]);
   });
 });

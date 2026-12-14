@@ -330,26 +330,43 @@ function startedFile(command) {
 }
 
 /**
- * The start command of a Dockerfile's last stage, as Docker keeps it: an exec
- * form as written, a shell form run by /bin/sh -c.
+ * Parses the last instruction matching `keyword` in the final stage of a
+ * Dockerfile as Docker keeps it: an exec form as written, a shell form run by
+ * /bin/sh -c.
  * @param {string} dockerfile
+ * @param {"ENTRYPOINT"|"CMD"} keyword
  * @returns {Array<string>}
  */
-function dockerfileCommand(dockerfile) {
-  const lines = dockerfile.split("\n").filter((line) => {
-    return /^CMD\s/.test(line);
+function lastStageInstruction(dockerfile, keyword) {
+  const finalStage = dockerfile.split(/^FROM\s/m).slice(-1)[0] || dockerfile;
+  const pattern = new RegExp(`^${keyword}\\s`);
+  const lines = finalStage.split("\n").filter((line) => {
+    return pattern.test(line);
   });
   if (lines.length === 0) {
     return [];
   }
-  const text = lines[lines.length - 1].slice("CMD".length).trim();
+  const text = lines[lines.length - 1].slice(keyword.length).trim();
   return text.startsWith("[") ? JSON.parse(text) : ["/bin/sh", "-c", text];
+}
+
+/**
+ * The start command of a Dockerfile's last stage, as Docker keeps it:
+ * ENTRYPOINT followed by CMD, each in exec or shell form.
+ * @param {string} dockerfile
+ * @returns {Array<string>}
+ */
+function dockerfileCommand(dockerfile) {
+  return [
+    ...lastStageInstruction(dockerfile, "ENTRYPOINT"),
+    ...lastStageInstruction(dockerfile, "CMD"),
+  ];
 }
 
 /**
  * Why the release cannot run under the Dockerfile's start command, or null.
  * @param {string} dockerfile - The project's Dockerfile
- * @param {Array<string>} releaseCommand - The release image's CMD
+ * @param {Array<string>} releaseCommand - The release image's Entrypoint + Cmd
  * @returns {string|null}
  */
 function startCommandMismatch(dockerfile, releaseCommand) {
@@ -358,7 +375,7 @@ function startCommandMismatch(dockerfile, releaseCommand) {
   if (ours === theirs) {
     return null;
   }
-  return `the release's own start command runs ${theirs || "nothing"}, and the Dockerfile's runs ${ours || "nothing"}. Pin a release whose image starts ${ours || "the same file"} (a release built before the images ran precompiled JavaScript started Index.ts through ts-node)`;
+  return `the release's own start command runs ${theirs || "nothing"}, and the Dockerfile's runs ${ours || "nothing"}. Pin a release whose image starts ${ours || "the same file"}`;
 }
 
 function sleep(milliseconds) {
@@ -437,7 +454,10 @@ async function readRelease(version, project = PROJECTS.App) {
   return {
     version,
     digest,
-    command: (config.config || {}).Cmd || [],
+    command: [
+      ...((config.config || {}).Entrypoint || []),
+      ...((config.config || {}).Cmd || []),
+    ],
     ...releaseEnvironment(config, version, project),
   };
 }

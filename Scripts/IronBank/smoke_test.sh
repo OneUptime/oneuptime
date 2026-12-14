@@ -74,20 +74,17 @@ Ingress)
 	run sh -c 'test -x /etc/nginx/envsubst-on-templates.sh && test -x /usr/src/app/run.sh'
 	;;
 Runner)
-	run node -e "$COMPILED_START_CHECK"
+	run /usr/local/bin/oneuptime-runner --version
 	run kubectl version --client
 	run git --version
 	run ssh -V
 	run tini --version
-	run sh -c 'test "$(id -un)" = node && echo "runs as node"'
+	run sh -c 'test "$(id -u)" = 65532 && echo "runs as nonroot (65532)"'
 	;;
 Probe)
-	run node -e 'require("mssql/msnodesqlv8"); console.log("msnodesqlv8 loads")'
-	run odbcinst -q -d -n "ODBC Driver 18 for SQL Server"
-	run node -e 'require("/usr/src/Common/node_modules/isolated-vm"); console.log("isolated-vm loads")'
-	run sh -c '/usr/lib/oneuptime-probe/synthetic-process-memory 2>/dev/null; test $? -eq 2 && echo "synthetic-process-memory runs"'
-	run node -e "$BROWSERS_CHECK"
-	run sh -c 'ping -V && traceroute --version && tcpdump --version && dig -v'
+	run /usr/local/bin/oneuptime --version
+	run sh -c 'test -x /usr/local/bin/oneuptime-healthcheck && ping -V && traceroute --version && dig -v'
+	run sh -c 'test "$(id -u)" = 65532 && echo "runs as nonroot (65532)"'
 	;;
 *)
 	echo "Unknown Iron Bank project: ${PROJECT}" >&2

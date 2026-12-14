@@ -90,7 +90,6 @@ jobs:
             report_only: "1"
           - project: Probe
             image: oneuptime/probe
-            allow_root: "1"
             report_only: "1"
     env:
       NAME: ${{ matrix.project }}

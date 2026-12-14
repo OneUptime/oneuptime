@@ -319,22 +319,36 @@ describe("PinRelease.js", () => {
       );
     });
 
-    test.each(["App", "Probe", "Runner"])(
-      "IronBank/%s runs the compiled start, and refuses a release that ran its TypeScript through ts-node",
-      (project) => {
+    test.each([
+      ["App", ["/usr/local/bin/oneuptime"], "/usr/local/bin/oneuptime"],
+      ["Probe", ["/usr/local/bin/oneuptime", "--role", "probe"], "probe"],
+      [
+        "Runner",
+        ["/usr/bin/tini", "--", "/usr/local/bin/oneuptime-runner"],
+        "/usr/local/bin/oneuptime-runner",
+      ],
+    ])(
+      "IronBank/%s runs the Rust binary start command, and refuses a legacy Node.js release",
+      (project, expectedCommand, expectedFile) => {
         const dockerfile = fs.readFileSync(
           path.join(REPO_ROOT, "IronBank", project, "Dockerfile"),
           "utf8",
         );
 
+        expect(PinRelease.dockerfileCommand(dockerfile)).toEqual(
+          expectedCommand,
+        );
         expect(
           PinRelease.startedFile(PinRelease.dockerfileCommand(dockerfile)),
-        ).toBe("Index.js");
+        ).toBe(expectedFile);
         expect(
-          PinRelease.startCommandMismatch(dockerfile, COMPILED),
+          PinRelease.startCommandMismatch(dockerfile, expectedCommand),
         ).toBeNull();
+        expect(PinRelease.startCommandMismatch(dockerfile, COMPILED)).toBe(
+          `the release's own start command runs Index.js, and the Dockerfile's runs ${expectedFile}. Pin a release whose image starts ${expectedFile}`,
+        );
         expect(PinRelease.startCommandMismatch(dockerfile, TS_NODE)).toBe(
-          "the release's own start command runs Index.ts, and the Dockerfile's runs Index.js. Pin a release whose image starts Index.js (a release built before the images ran precompiled JavaScript started Index.ts through ts-node)",
+          `the release's own start command runs Index.ts, and the Dockerfile's runs ${expectedFile}. Pin a release whose image starts ${expectedFile}`,
         );
       },
     );
@@ -459,7 +473,7 @@ describe("PinRelease.js", () => {
         "IronBank/App cannot run oneuptime/app:enterprise-14.0.101",
       );
       expect(outcome.message).toContain(
-        "the release's own start command runs Index.ts, and the Dockerfile's runs Index.js",
+        "the release's own start command runs Index.ts, and the Dockerfile's runs /usr/local/bin/oneuptime",
       );
       expect(changed).toBe(false);
     });
@@ -471,8 +485,11 @@ describe("PinRelease.js", () => {
       expect(outcome.message).toContain("runs Index.ts");
     });
 
-    test("(control) a release that starts the compiled Index.js is pinned", async () => {
-      const { outcome, changed } = await pinAgainst(COMPILED, false);
+    test("(control) a release that starts /usr/local/bin/oneuptime is pinned", async () => {
+      const { outcome, changed } = await pinAgainst(
+        ["/usr/local/bin/oneuptime"],
+        false,
+      );
 
       expect(outcome).toBeNull();
       expect(changed).toBe(true);

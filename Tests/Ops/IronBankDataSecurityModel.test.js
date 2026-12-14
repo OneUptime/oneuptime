@@ -195,50 +195,22 @@ test("the build context lets the fetch script in", () => {
   );
 });
 
-describe.each(["App", "Probe"])("IronBank/%s", (name) => {
+describe.each(["App", "Probe"])("IronBank/%s (Rust)", (name) => {
   const project = readProject(name);
   const manifest = yaml.load(read(`IronBank/${name}/hardening_manifest.yaml`));
   const modelResources = (manifest.resources || []).filter((resource) => {
     return String(resource.filename || "").startsWith("data-security-");
   });
 
-  test("lists every file of the model as a resource, with the URL and SHA-256 the release's build checks", () => {
-    expect(modelResources).toEqual(
-      model.files.map((file) => {
-        return {
-          url: file.url,
-          filename: resourceName(file),
-          validation: { type: "sha256", value: file.sha256 },
-        };
-      }),
-    );
-  });
-
-  test("copies each to where the scanner reads it, and leaves the release's copy out", () => {
+  test("carries no Node.js ONNX data-security model resources or copies", () => {
+    expect(modelResources).toEqual([]);
     const fromContext = copies(project.finalInstructions).filter((copy) => {
       return copy.from === null && copy.sources[0].startsWith("data-security-");
     });
-
-    expect(fromContext).toEqual(
-      model.files.map((file) => {
-        return {
-          from: null,
-          sources: [resourceName(file)],
-          destination: path.posix.join(model.directory, file.name),
-        };
-      }),
-    );
-
-    const shipped = project.stages.find((stage) => {
-      return stage.name === "shipped";
-    });
-
-    expect(commands(instructions(shipped.body))).toContain(
-      `rm -rf /usr/src/Common/Tests /usr/src/app/Tests ${model.directory}`,
-    );
+    expect(fromContext).toEqual([]);
   });
 
-  test("fetches nothing itself: the files come from the manifest", () => {
+  test("fetches nothing itself: no HuggingFace or FetchDataSecurityModel calls", () => {
     expect(
       commands(project.finalInstructions).filter((command) => {
         return /huggingface|FetchDataSecurityModel/.test(command);
