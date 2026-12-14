@@ -2831,6 +2831,7 @@ dependencies = [
  "fred",
  "ou-cache",
  "ou-config",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-jobs",
  "ou-schema-ir",
