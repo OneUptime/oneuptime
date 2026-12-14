@@ -7,10 +7,13 @@
 //! each crate's, into the one `PgHookRegistry` it hands every `PgService`. Each domain keeps
 //! its hooks in its own module.
 
+mod calendar_feeds;
 mod incidents;
 mod oncall;
 mod records;
+mod shift_reminder_logs;
 
+pub use calendar_feeds::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 pub use incidents::{NOT_A_PROJECT_MEMBER_ROLE_MESSAGE, PRIMARY_ROLE_TAKES_ONE_MESSAGE};
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
@@ -18,8 +21,9 @@ pub use oncall::{
     ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
 pub use records::{MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE};
+pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_db_pg::{DbError, HookContext, HookRegistryError, InteractionProps, PgHookRegistry, PgRow};
 use ou_model_hooks::js;
 use ou_schema_ir::PgTableDescriptor;
@@ -69,6 +73,8 @@ pub fn register_model_hooks(
     incidents::register(registry, deps)?;
     oncall::register(registry, deps)?;
     records::register(registry, deps)?;
+    calendar_feeds::register(registry)?;
+    shift_reminder_logs::register(registry)?;
     Ok(())
 }
 
@@ -213,6 +219,16 @@ fn id_of(row: &PgRow, column: &str) -> String {
     row.get(column)
         .and_then(ou_db_pg::relation_id::read)
         .unwrap_or_default()
+}
+
+/// The moment `at`, as Node writes a `Date`: to the millisecond.
+fn millis_text(at: &DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Now (`OneUptimeDate.getCurrentDate()`).
+fn now_text() -> String {
+    millis_text(&Utc::now())
 }
 
 /// The moment `value` holds as Node's `OneUptimeDate.fromString` reads it: text, trimmed, with
