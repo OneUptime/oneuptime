@@ -20,6 +20,7 @@ pub mod replay_liveness;
 pub mod replay_policy;
 pub mod replay_valkey;
 pub mod secondary;
+pub mod secondary_stores;
 pub mod session_replay;
 pub mod source_maps;
 pub mod wire;
