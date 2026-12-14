@@ -21,6 +21,7 @@ http-body-util.workspace = true
 ou-blob.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
+ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-http-kit.workspace = true
@@ -44,7 +45,6 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-ou-crypto.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 # The worker runtime's metrics router is served beside the ingest's.

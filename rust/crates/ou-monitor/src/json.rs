@@ -40,6 +40,40 @@ pub fn is_uuid(text: &str) -> bool {
         })
 }
 
+/// The longest id `canonical_id` reads (`MAX_ID_LENGTH`), in UTF-16 units
+/// as JavaScript counts them.
+const MAX_ID_LENGTH: usize = 64;
+
+/// One spelling of an id, whichever a request used
+/// (`WrongComponentKeyLimit.canonicalId`): trimmed, in lower case, without
+/// braces, and with its hyphens where they belong; `None` for anything that
+/// is not an id.
+pub fn canonical_id(id: &str) -> Option<String> {
+    if id.encode_utf16().count() > MAX_ID_LENGTH {
+        return None;
+    }
+    let lower = ou_config::js::trim(id).to_lowercase();
+    let unbraced = lower
+        .strip_prefix('{')
+        .and_then(|inner| inner.strip_suffix('}'))
+        .unwrap_or(&lower);
+    let compact: String = unbraced.split('-').collect();
+    let is_id = compact.len() == 32
+        && compact
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    is_id.then(|| {
+        [
+            &compact[..8],
+            &compact[8..12],
+            &compact[12..16],
+            &compact[16..20],
+            &compact[20..],
+        ]
+        .join("-")
+    })
+}
+
 /// `String(value).trim().toLowerCase()` of an id, or `None` when that is empty
 /// (`MonitorStepRetryHints.idOf`).
 pub fn id_of(value: Option<&Value>) -> Option<String> {

@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+hmac.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true

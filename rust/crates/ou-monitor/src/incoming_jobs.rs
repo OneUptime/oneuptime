@@ -5,6 +5,7 @@
 //! Node's `IncomingRequestMonitor:CheckHeartbeat`).
 
 use crate::criteria::check_on;
+use crate::edge::KnownKeys;
 use crate::evaluator::{refusals, Evaluation, EvaluationError, PgMonitorEvaluator};
 use crate::incoming_request::{
     iso_time, object_id_json, redact_monitor_secret, to_millisecond, IncomingMonitorRequest,
@@ -13,7 +14,7 @@ use crate::incoming_request::{
 use crate::incoming_secrets::SecretGate;
 use crate::ingest_jobs::{jobs, IngestError, IngestJob};
 use crate::json::truthy;
-use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, PresentedKey};
+use crate::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::records::criteria_of_steps;
 use async_trait::async_trait;
@@ -61,6 +62,7 @@ pub struct IncomingRequestJob {
     evaluator: PgMonitorEvaluator,
     keys: MonitorKeys,
     gate: SecretGate,
+    known_keys: Option<KnownKeys>,
 }
 
 impl IncomingRequestJob {
@@ -69,6 +71,17 @@ impl IncomingRequestJob {
             evaluator,
             keys,
             gate,
+            known_keys: None,
+        }
+    }
+
+    /// The same, telling the endpoint which keys are real monitors' in
+    /// `known_keys`, as Node's worker does: each key it finds a monitor for
+    /// is remembered, each it finds none for forgotten.
+    pub fn with_known_keys(self, known_keys: KnownKeys) -> Self {
+        Self {
+            known_keys: Some(known_keys),
+            ..self
         }
     }
 
@@ -83,12 +96,25 @@ impl IncomingRequestJob {
         let job = IncomingRequestJobData::read(data)
             .map_err(|message| IngestError::Dropped(message.to_string()))?;
         let column = MonitorKeyColumn::IncomingRequest;
-        let monitor = self
+        let found = self
             .keys
             .find_monitor(column, &job.secret_key, INCOMING_REQUEST)
             .await
-            .map_err(retry)?
-            .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
+            .map_err(retry)?;
+        let Some(monitor) = found else {
+            if let Some(known_keys) = &self.known_keys {
+                known_keys.forget(&job.secret_key).await;
+            }
+            return Err(IngestError::Dropped(
+                refusals::MONITOR_NOT_FOUND.to_string(),
+            ));
+        };
+        // Remembered for the endpoint even when the request is refused
+        // below or its monitor is paused: a later request with a wrong
+        // secret is refused there, and counted.
+        if let Some(known_keys) = &self.known_keys {
+            known_keys.remember(&[job.secret_key.as_str()]).await;
+        }
         let decision = self
             .gate
             .decide_in_worker(
@@ -222,6 +248,8 @@ struct SweptMonitor {
     steps: Value,
     as_received: Option<Value>,
     created_at: DateTime<Utc>,
+    /// Its URL key, as stored.
+    stored_key: Option<String>,
 }
 
 /// The heartbeat sweep (`IncomingRequestMonitor:CheckHeartbeat`): every
@@ -244,6 +272,9 @@ pub struct CheckHeartbeat {
     cache: Arc<dyn CacheBackend>,
     /// Where the sweep's lock is taken.
     lock: Arc<dyn DistributedLock>,
+    /// Where each swept monitor's key is told to the endpoint, and the
+    /// secrets the keys are kept encrypted under.
+    known_keys: Option<(KnownKeys, KeySecrets)>,
 }
 
 impl fmt::Debug for CheckHeartbeat {
@@ -261,7 +292,8 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, heartbeat: Chec
 /// The enabled Incoming Request monitors of active projects after `after`,
 /// by id (`runMonitorSweep`'s page).
 const SWEEP_PAGE_SQL: &str = r#"
-    SELECT m."_id", m."projectId", m."monitorSteps", m."incomingMonitorRequestAsReceived", m."createdAt"
+    SELECT m."_id", m."projectId", m."monitorSteps", m."incomingMonitorRequestAsReceived", m."createdAt",
+           m."incomingRequestSecretKey"
     FROM "Monitor" m
     JOIN "Project" p ON p."_id" = m."projectId"
     WHERE m."monitorType" = $1
@@ -301,6 +333,18 @@ impl CheckHeartbeat {
             evaluator,
             cache,
             lock,
+            known_keys: None,
+        }
+    }
+
+    /// The same, telling the endpoint every swept monitor's key in
+    /// `known_keys`, as Node's sweep does each page
+    /// (`IncomingRequestKnownKeyStore.rememberBatch`): the keys are read
+    /// with `secrets`.
+    pub fn with_known_keys(self, known_keys: KnownKeys, secrets: KeySecrets) -> Self {
+        Self {
+            known_keys: Some((known_keys, secrets)),
+            ..self
         }
     }
 
@@ -382,6 +426,7 @@ impl CheckHeartbeat {
                             .unwrap_or(Value::Null),
                         as_received: row.try_get("incomingMonitorRequestAsReceived")?,
                         created_at: row.try_get("createdAt")?,
+                        stored_key: row.try_get("incomingRequestSecretKey")?,
                     })
                 })
                 .collect::<Result<Vec<_>, sqlx::Error>>()
@@ -390,12 +435,30 @@ impl CheckHeartbeat {
                 break;
             };
             cursor = Some(last.monitor_id);
+            self.remember_keys(&page, clock).await;
             judged += self.check_page(ctx, &page, clock).await;
             if rows.len() < SWEEP_BATCH_SIZE as usize {
                 break;
             }
         }
         Ok(judged)
+    }
+
+    /// Every monitor's key on the page, as one the endpoint knows, while
+    /// the sweep still holds its lock: those of monitors it does not judge
+    /// too.
+    async fn remember_keys(&self, page: &[SweptMonitor], clock: &SweepClock<'_>) {
+        let Some((known_keys, secrets)) = self.known_keys.as_ref().filter(|_| clock.is_acquired())
+        else {
+            return;
+        };
+        let revealed: Vec<String> = page
+            .iter()
+            .filter_map(|monitor| monitor.stored_key.as_deref())
+            .filter_map(|stored| secrets.reveal(stored))
+            .collect();
+        let keys: Vec<&str> = revealed.iter().map(String::as_str).collect();
+        known_keys.remember(&keys).await;
     }
 
     /// `checkHeartbeatPage`: each monitor with steps has its heartbeat check
