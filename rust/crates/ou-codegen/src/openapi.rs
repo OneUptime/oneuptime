@@ -304,13 +304,284 @@ fn gunzip(gzip: &[u8]) -> Result<Vec<u8>, OpenApiError> {
     Ok(raw)
 }
 
-/// `/api` and a model's CRUD path (which should, but need not, start with `/`): where BaseAPI
-/// and BaseAnalyticsAPI serve the model.
-fn api_base_path(raw_base: &str) -> String {
-    if raw_base.starts_with('/') {
-        format!("/api{raw_base}")
+/// Preserved `ModelApiName` singular names for models renamed on screen (`packages/Common/Utils/ModelApiName.ts`),
+/// keyed by exact PostgreSQL `table_name`.
+///
+/// The OpenAPI spec tags every model with its kept API singular name so Terraform resources,
+/// CLI commands, and relations remain stable when screen labels change (`#6817`, `#7474`).
+const API_SINGULAR_NAMES: &[(&str, &str)] = &[
+    ("DockerSwarmCluster", "DockerSwarm Cluster"),
+    (
+        "DockerSwarmClusterLabelRule",
+        "DockerSwarm Cluster Label Rule",
+    ),
+    (
+        "DockerSwarmClusterOwnerRule",
+        "DockerSwarm Cluster Owner Rule",
+    ),
+    (
+        "DockerSwarmClusterOwnerTeam",
+        "DockerSwarm Cluster Team Owner",
+    ),
+    (
+        "DockerSwarmClusterOwnerUser",
+        "DockerSwarm Cluster User Owner",
+    ),
+    (
+        "OnCallDutyPolicyEscalationRuleSchedule",
+        "Schedule's On-Call Duty Escalation Rule",
+    ),
+    (
+        "OnCallDutyPolicyEscalationRuleTeam",
+        "Team On-Call Duty Escalation Rule",
+    ),
+    (
+        "OnCallDutyPolicyEscalationRuleUser",
+        "User's On-Call Duty Escalation Rule",
+    ),
+    ("OnCallDutyPolicyExecutionLog", "On-Call Duty Execution Log"),
+    (
+        "OnCallDutyPolicyExecutionLogTimeline",
+        "On-Call Duty Execution Log Timeline",
+    ),
+    ("OnCallDutyPolicyFeed", "On Call Duty Policy Feed"),
+    ("OnCallDutyPolicyOwnerTeam", "OnCallDutyPolicy Team Owner"),
+    ("OnCallDutyPolicyOwnerUser", "OnCallDutyPolicy User Owner"),
+    ("OnCallDutyPolicySchedule", "On-Call Policy Schedule"),
+    ("OnCallDutyPolicyTimeLog", "On Call Time Log"),
+    ("ScheduledMaintenance", "Scheduled Maintenance Event"),
+    (
+        "ScheduledMaintenanceInternalNote",
+        "Scheduled Event Internal Note",
+    ),
+    (
+        "ScheduledMaintenancePublicNote",
+        "Scheduled Event Public Note",
+    ),
+    ("TelemetryIngestionKey", "Telemetry Ingestion Key"),
+    (
+        "TelemetryIngestionKeyRefusal",
+        "Telemetry Ingestion Key Refusal",
+    ),
+];
+
+/// Initial state/status columns marked `isDefaultValueColumn: true` + `ServerOwned.AfterCreate`
+/// without a SQL `DEFAULT`: OneUptime fills in the project's default state/status on create, so
+/// API and Terraform clients may omit them (`ModelSchema.ts`).
+const SERVER_DEFAULTED_AFTER_CREATE_COLUMNS: &[(&str, &str)] = &[
+    ("Alert", "currentAlertStateId"),
+    ("AlertEpisode", "currentAlertStateId"),
+    ("Incident", "currentIncidentStateId"),
+    ("IncidentEpisode", "currentIncidentStateId"),
+    ("Monitor", "currentMonitorStatusId"),
+    ("ScheduledMaintenance", "currentScheduledMaintenanceStateId"),
+];
+
+/// Built-in enum values for `TableColumnType::CustomFieldType` (`ModelSchema.ts`).
+const CUSTOM_FIELD_TYPE_VALUES: &[&str] = &[
+    "Text",
+    "Number",
+    "Boolean",
+    "Dropdown",
+    "MultiSelectDropdown",
+    "Date",
+    "DateTime",
+    "LongText",
+    "Markdown",
+    "File",
+    "MultipleFiles",
+];
+
+/// Built-in enum values for `TableColumnType::MonitorType` (`ModelSchema.ts`).
+const MONITOR_TYPE_VALUES: &[&str] = &[
+    "Manual",
+    "Website",
+    "API",
+    "Ping",
+    "Kubernetes",
+    "Docker",
+    "Host",
+    "Podman",
+    "Docker Swarm",
+    "Proxmox",
+    "OpenStack",
+    "VMware",
+    "XCP-ng",
+    "Ceph",
+    "Storage Array",
+    "IoT Device",
+    "IP",
+    "Incoming Request",
+    "Incoming Email",
+    "Port",
+    "Server",
+    "SSL Certificate",
+    "SQL Query",
+    "Database",
+    "Synthetic Monitor",
+    "Custom JavaScript Code",
+    "Logs",
+    "Metrics",
+    "Traces",
+    "Exceptions",
+    "Profiles",
+    "Security Events",
+    "AI / LLM",
+    "Network Device",
+    "DNS",
+    "DNSSEC",
+    "NTP",
+    "Domain",
+    "External Status Page",
+    "Probe Status",
+];
+
+/// Built-in enum values for `TableColumnType::WorkflowStatus` (`ModelSchema.ts`).
+const WORKFLOW_STATUS_VALUES: &[&str] = &[
+    "Scheduled",
+    "Running",
+    "Waiting",
+    "Success",
+    "Error",
+    "Timeout",
+    "Workflow Count Exceeded",
+    "Not Scheduled",
+];
+
+/// Returns the kept API singular name for a PostgreSQL table, matching `ModelApiName.getApiSingularName`.
+pub fn api_singular_name(table_name: &'static str, singular_name: &'static str) -> &'static str {
+    if let Some((_, api_name)) = API_SINGULAR_NAMES.iter().find(|(t, _)| *t == table_name) {
+        return api_name;
+    }
+    if !singular_name.is_empty() {
+        singular_name
     } else {
-        format!("/api/{raw_base}")
+        table_name
+    }
+}
+
+fn is_server_defaulted_after_create(table_name: &str, column_name: &str) -> bool {
+    SERVER_DEFAULTED_AFTER_CREATE_COLUMNS
+        .iter()
+        .any(|(t, c)| *t == table_name && *c == column_name)
+}
+
+/// Rule columns from `RuleBaseModel` whose permissions inherit the concrete rule's table ACL
+/// (`ts_sdk.rs` parity).
+const RULE_CRITERIA_COLUMN: &str = "criteria";
+const RULE_EMPTIED_LIMITS_COLUMN: &str = "emptiedLimits";
+
+/// On-call rule columns from `OnCallRuleBaseModel` whose permissions inherit the concrete rule's
+/// table ACL (`ts_sdk.rs` parity).
+const ON_CALL_RULE_COLUMNS: [&str; 6] = [
+    "whenToPage",
+    "workingHours",
+    "workingHoursTimezone",
+    "workingHoursHolidayCalendarId",
+    "aiHoldTimeInMinutes",
+    "pageAs",
+];
+
+fn is_rule_model(table: &PgTableDescriptor) -> bool {
+    table.find_column(RULE_CRITERIA_COLUMN).is_some()
+        && table.find_column(RULE_EMPTIED_LIMITS_COLUMN).is_some()
+}
+
+fn is_on_call_rule_model(table: &PgTableDescriptor) -> bool {
+    ON_CALL_RULE_COLUMNS
+        .iter()
+        .all(|name| table.find_column(name).is_some())
+}
+
+fn effective_column_create_permissions(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+) -> &'static [&'static str] {
+    if (is_rule_model(table) && col.name == RULE_CRITERIA_COLUMN)
+        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
+    {
+        return table.create_permissions();
+    }
+    if is_rule_model(table) && col.name == RULE_EMPTIED_LIMITS_COLUMN {
+        return &[];
+    }
+    col.create_permissions()
+}
+
+fn effective_column_update_permissions(
+    table: &PgTableDescriptor,
+    col: &PgColumnDescriptor,
+) -> &'static [&'static str] {
+    if (is_rule_model(table) && col.name == RULE_CRITERIA_COLUMN)
+        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
+    {
+        return table.update_permissions();
+    }
+    if is_rule_model(table) && col.name == RULE_EMPTIED_LIMITS_COLUMN {
+        return &[];
+    }
+    col.update_permissions()
+}
+
+fn is_written_only_by_oneuptime(col: &PgColumnDescriptor) -> bool {
+    col.computed || col.server_owned == Some("always")
+}
+
+/// Converts a schema-ir `default_value` into an OpenAPI JSON default for scalar types matching
+/// `ModelSchema.ts` (`Boolean`, numeric types, `Text`, `Long Text`; never `JSON`, `Date`, or `<fn>`).
+fn column_default_json(col: &PgColumnDescriptor) -> Option<serde_json::Value> {
+    let raw = col.default_value?.trim();
+    if raw.is_empty() || raw == "<fn>" {
+        return None;
+    }
+    match col.column_type {
+        Some("Boolean") => match raw {
+            "true" => Some(serde_json::Value::Bool(true)),
+            "false" => Some(serde_json::Value::Bool(false)),
+            _ => None,
+        },
+        Some(
+            "Number"
+            | "Positive Number"
+            | "Small Number"
+            | "Small Positive Number"
+            | "Big Number"
+            | "Big Positive Number",
+        ) => {
+            if let Ok(i) = raw.parse::<i64>() {
+                Some(serde_json::Value::Number(i.into()))
+            } else if let Ok(f) = raw.parse::<f64>() {
+                serde_json::Number::from_f64(f).map(serde_json::Value::Number)
+            } else {
+                None
+            }
+        }
+        Some("Text" | "Long Text") => Some(serde_json::Value::String(raw.to_string())),
+        _ => None,
+    }
+}
+
+fn effective_allowed_values(col: &PgColumnDescriptor) -> &'static [&'static str] {
+    let declared = col.allowed_values();
+    if !declared.is_empty() {
+        return declared;
+    }
+    match col.column_type {
+        Some("Custom Field Type") => CUSTOM_FIELD_TYPE_VALUES,
+        Some("Monitor Type") => MONITOR_TYPE_VALUES,
+        Some("Workflow Status") => WORKFLOW_STATUS_VALUES,
+        _ => &[],
+    }
+}
+
+/// Normalizes a model's CRUD path so it starts with `/` without prepending `/api`
+/// (matching `servers[0].url` ending in `/api`, as Node's `OpenAPI.ts`, `ou-app`, and
+/// `Scripts/TerraformProvider` expect).
+fn normalize_crud_path(raw_base: &str) -> String {
+    if raw_base.starts_with('/') {
+        raw_base.to_string()
+    } else {
+        format!("/{raw_base}")
     }
 }
 
@@ -397,6 +668,62 @@ const BASE_SHARED_COLUMNS: &[&str] = &[
     "lastModifiedByActorId",
     "lastModifiedByActorType",
 ];
+
+const ALWAYS_READABLE_BASE_COLUMNS: &[&str] =
+    &["_id", "createdAt", "updatedAt", "deletedAt", "version"];
+
+const RECORD_ACTOR_COLUMNS: &[&str] = &[
+    "createdByActorId",
+    "createdByActorType",
+    "lastModifiedAt",
+    "lastModifiedByUserId",
+    "lastModifiedByActorId",
+    "lastModifiedByActorType",
+];
+
+fn is_encrypted_secret_text_type(column_type: Option<&str>) -> bool {
+    matches!(column_type, Some("Text" | "Long Text" | "Very Long Text"))
+}
+
+/// Parity with `ModelSchema.isSecretColumn`: hashed/password columns, encrypted text columns,
+/// or columns explicitly flagged `secret`.
+fn is_secret_column(col: &PgColumnDescriptor) -> bool {
+    col.secret
+        || col.hashed
+        || matches!(col.column_type, Some("Hashed String" | "Password"))
+        || (col.encrypted && is_encrypted_secret_text_type(col.column_type))
+}
+
+fn is_password_format_column(col: &PgColumnDescriptor) -> bool {
+    !col.shown_once
+        && (matches!(col.column_type, Some("Hashed String" | "Password"))
+            || (col.encrypted && is_encrypted_secret_text_type(col.column_type)))
+}
+
+fn is_readable_column(table: &PgTableDescriptor, col: &PgColumnDescriptor) -> bool {
+    if ALWAYS_READABLE_BASE_COLUMNS.contains(&col.name) {
+        return true;
+    }
+    if RECORD_ACTOR_COLUMNS.contains(&col.name) {
+        let readers = table
+            .find_column("createdByUserId")
+            .map_or_else(|| table.read_permissions(), |c| c.read_permissions());
+        return readers.iter().any(|&p| p != "Public");
+    }
+    if (is_rule_model(table)
+        && (col.name == RULE_CRITERIA_COLUMN || col.name == RULE_EMPTIED_LIMITS_COLUMN))
+        || (is_on_call_rule_model(table) && ON_CALL_RULE_COLUMNS.contains(&col.name))
+    {
+        return !table.read_permissions().is_empty();
+    }
+    !col.read_permissions().is_empty()
+}
+
+fn relation_tag_for_table(target_table: &'static str) -> &'static str {
+    ou_schema_ir::find_pg_table(target_table).map_or(target_table, |t| {
+        api_singular_name(t.table_name, t.singular_name)
+    })
+}
 
 fn schema_type(
     version: OpenApiVersion,
@@ -533,6 +860,7 @@ pub fn pg_column_openapi_type(column_type: Option<&str>, sql_type: &str) -> Colu
         "Phone" => ColumnOpenApiType::typed("string", "Phone"),
         "Monitor Steps" => ColumnOpenApiType::typed("object", "MonitorSteps"),
         "Permission" => ColumnOpenApiType::typed("string", "Permission"),
+        "File" | "Buffer" | "bytea" => ColumnOpenApiType::formatted("string", "binary"),
         "JSON" | "jsonb" => ColumnOpenApiType::of("object"),
         "Entity Array" => ColumnOpenApiType::array_of("string", Some("uuid")),
         _ => ColumnOpenApiType::of("string"),
@@ -573,10 +901,32 @@ fn pg_column_schema(
 
     let mut obj =
         pg_column_openapi_type(col.column_type, col.sql_type).schema(version, col.nullable);
-    if col.secret {
+    if let Some(desc) = col.description.filter(|d| !d.is_empty()) {
+        obj.insert(
+            "description".to_string(),
+            serde_json::Value::String(desc.to_string()),
+        );
+    }
+    if let Some(default_val) = column_default_json(col) {
+        obj.insert("default".to_string(), default_val);
+    }
+    let allowed = effective_allowed_values(col);
+    if !allowed.is_empty() {
+        obj.insert("enum".to_string(), serde_json::json!(allowed));
+    }
+    if is_written_only_by_oneuptime(col) {
+        obj.insert("readOnly".to_string(), serde_json::Value::Bool(true));
+    }
+    if is_secret_column(col) {
         obj.insert(
             "x-oneuptime-secret".to_string(),
             serde_json::Value::Bool(true),
+        );
+    }
+    if is_password_format_column(col) {
+        obj.insert(
+            "format".to_string(),
+            serde_json::Value::String("password".to_string()),
         );
     }
     if col.shown_once {
@@ -591,6 +941,18 @@ fn pg_column_schema(
             serde_json::Value::String(so.to_string()),
         );
     }
+    if col.volatile {
+        obj.insert(
+            "x-oneuptime-volatile".to_string(),
+            serde_json::Value::Bool(true),
+        );
+    }
+    if let Some(companion) = col.changes_only_with {
+        obj.insert(
+            "x-oneuptime-changes-only-with".to_string(),
+            serde_json::Value::String(companion.to_string()),
+        );
+    }
     // Emit x-oneuptime-relation when column matches a declared relation join column
     if let Some(rel) = table
         .relations()
@@ -600,10 +962,49 @@ fn pg_column_schema(
         obj.insert(
             "x-oneuptime-relation".to_string(),
             serde_json::json!({
-                "tag": rel.target_table,
+                "tag": relation_tag_for_table(rel.target_table),
                 "tableName": rel.target_table
             }),
         );
+    }
+    serde_json::Value::Object(obj)
+}
+
+fn pg_m2m_relation_schema(
+    rel: &ou_schema_ir::PgRelationDescriptor,
+    version: OpenApiVersion,
+) -> serde_json::Value {
+    let mut obj = schema_type(version, "array", true);
+    if let Some(desc) = rel.description.filter(|d| !d.is_empty()) {
+        obj.insert(
+            "description".to_string(),
+            serde_json::Value::String(desc.to_string()),
+        );
+    }
+    obj.insert(
+        "items".to_string(),
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "_id": { "type": "string", "format": "uuid" }
+            }
+        }),
+    );
+    obj.insert(
+        "x-oneuptime-relation".to_string(),
+        serde_json::json!({
+            "tag": relation_tag_for_table(rel.target_table),
+            "tableName": rel.target_table
+        }),
+    );
+    if let Some(so) = rel.server_owned {
+        obj.insert(
+            "x-oneuptime-server-owned".to_string(),
+            serde_json::Value::String(so.to_string()),
+        );
+    }
+    if rel.read_only {
+        obj.insert("readOnly".to_string(), serde_json::Value::Bool(true));
     }
     serde_json::Value::Object(obj)
 }
@@ -671,6 +1072,9 @@ fn build_shared_components(
                     "x-oneuptime-server-owned".to_string(),
                     serde_json::json!("always"),
                 );
+                if col_name == "updatedAt" {
+                    m.insert("x-oneuptime-volatile".to_string(), serde_json::json!(true));
+                }
                 serde_json::Value::Object(m)
             }
             _ => {
@@ -802,14 +1206,47 @@ pub fn generate_openapi_spec(
         }
 
         pg_model_count += 1;
-        let base = api_base_path(raw_base);
-        let tag_name = table.table_name;
-        tags.push(serde_json::json!({
-            "name": tag_name,
-            "description": format!("{} API", table.singular_name),
-            "x-oneuptime-table": table.table_name,
-            "x-oneuptime-group": cat
-        }));
+        let base = normalize_crud_path(raw_base);
+        let schema_name = table.table_name;
+        let tag_name = api_singular_name(table.table_name, table.singular_name);
+        let mut tag_obj = serde_json::Map::new();
+        tag_obj.insert("name".to_string(), serde_json::json!(tag_name));
+        let tag_desc = table
+            .table_description
+            .filter(|d| !d.is_empty())
+            .map_or_else(|| format!("API endpoints for {tag_name}"), str::to_string);
+        tag_obj.insert("description".to_string(), serde_json::json!(tag_desc));
+        tag_obj.insert(
+            "x-oneuptime-table".to_string(),
+            serde_json::json!(table.table_name),
+        );
+        tag_obj.insert("x-oneuptime-group".to_string(), serde_json::json!(cat));
+        if let Some(former) = table.former_singular_name {
+            tag_obj.insert("x-former-names".to_string(), serde_json::json!([former]));
+        }
+        if let Some(lo) = table.list_order {
+            let mut lo_obj = serde_json::Map::new();
+            lo_obj.insert("column".to_string(), serde_json::json!(lo.column));
+            lo_obj.insert("descending".to_string(), serde_json::json!(lo.descending));
+            lo_obj.insert("singular".to_string(), serde_json::json!(lo.singular));
+            lo_obj.insert("plural".to_string(), serde_json::json!(lo.plural));
+            lo_obj.insert("parent".to_string(), serde_json::json!(lo.parent));
+            if let Some(same_as) = lo.same_as {
+                lo_obj.insert("sameAs".to_string(), serde_json::json!(same_as));
+            }
+            if let Some(inserts_above) = lo.inserts_above {
+                lo_obj.insert("insertsAbove".to_string(), serde_json::json!(inserts_above));
+            }
+            let keeps = lo.keeps_in_order();
+            if !keeps.is_empty() {
+                lo_obj.insert("keepsInOrder".to_string(), serde_json::json!(keeps));
+            }
+            tag_obj.insert(
+                "x-oneuptime-list-order".to_string(),
+                serde_json::Value::Object(lo_obj),
+            );
+        }
+        tags.push(serde_json::Value::Object(tag_obj));
 
         // Build Read, Create, Update, and optional Created (when shown_once columns exist) schemas
         let mut read_props = serde_json::Map::new();
@@ -824,22 +1261,28 @@ pub fn generate_openapi_spec(
             if col.shown_once {
                 has_shown_once = true;
                 created_props.insert(col.name.to_string(), prop_schema.clone());
-            } else {
+            } else if is_readable_column(table, col) {
                 read_props.insert(col.name.to_string(), prop_schema.clone());
                 created_props.insert(col.name.to_string(), prop_schema.clone());
             }
             let writable = !col.primary
-                && !col.computed
-                && col.server_owned != Some("always")
+                && !is_written_only_by_oneuptime(col)
                 && !BASE_SHARED_COLUMNS.contains(&col.name);
             if writable {
-                if !should_exclude_api_for_permissions(col.create_permissions()) {
+                let create_perms = effective_column_create_permissions(table, col);
+                if !should_exclude_api_for_permissions(create_perms) {
                     create_props.insert(col.name.to_string(), prop_schema.clone());
-                    if col.required && col.name != "projectId" {
+                    let is_required_on_create = col.required
+                        && col.name != "projectId"
+                        && col.column_type != Some("Slug")
+                        && col.default_value.is_none()
+                        && !is_server_defaulted_after_create(table.table_name, col.name);
+                    if is_required_on_create {
                         create_required.push(serde_json::Value::String(col.name.to_string()));
                     }
                 }
-                if !should_exclude_api_for_permissions(col.update_permissions())
+                let update_perms = effective_column_update_permissions(table, col);
+                if !should_exclude_api_for_permissions(update_perms)
                     && col.server_owned != Some("after-create")
                 {
                     update_props.insert(col.name.to_string(), prop_schema);
@@ -847,8 +1290,26 @@ pub fn generate_openapi_spec(
             }
         }
 
+        // Emit many-to-many relations (EntityArray, e.g. `labels`, `ownerUsers`, `ownerTeams`).
+        for rel in table
+            .relations()
+            .iter()
+            .filter(|r| r.relation_type == "many-to-many")
+        {
+            if read_props.contains_key(rel.property_name) {
+                continue;
+            }
+            let prop_schema = pg_m2m_relation_schema(rel, options.version);
+            read_props.insert(rel.property_name.to_string(), prop_schema.clone());
+            created_props.insert(rel.property_name.to_string(), prop_schema.clone());
+            if !rel.read_only {
+                create_props.insert(rel.property_name.to_string(), prop_schema.clone());
+                update_props.insert(rel.property_name.to_string(), prop_schema);
+            }
+        }
+
         schemas.insert(
-            tag_name.to_string(),
+            schema_name.to_string(),
             serde_json::json!({ "type": "object", "properties": read_props }),
         );
         if can_create {
@@ -856,17 +1317,17 @@ pub fn generate_openapi_spec(
             if !create_required.is_empty() {
                 cs["required"] = serde_json::Value::Array(create_required);
             }
-            schemas.insert(format!("{tag_name}CreateSchema"), cs);
+            schemas.insert(format!("{schema_name}CreateSchema"), cs);
             if has_shown_once {
                 schemas.insert(
-                    format!("{tag_name}CreatedSchema"),
+                    format!("{schema_name}CreatedSchema"),
                     serde_json::json!({ "type": "object", "properties": created_props }),
                 );
             }
         }
         if can_update {
             schemas.insert(
-                format!("{tag_name}UpdateSchema"),
+                format!("{schema_name}UpdateSchema"),
                 serde_json::json!({ "type": "object", "properties": update_props }),
             );
         }
@@ -883,7 +1344,7 @@ pub fn generate_openapi_spec(
                             "schema": {
                                 "type": "object",
                                 "properties": {
-                                    "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{tag_name}") } },
+                                    "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{schema_name}") } },
                                     "count": { "type": "integer" },
                                     "isCountCapped": { "$ref": "#/components/schemas/ListIsCountCapped" }
                                 }
@@ -898,7 +1359,7 @@ pub fn generate_openapi_spec(
                 .insert(
                     "post".to_string(),
                     serde_json::json!({
-                        "operationId": format!("list{tag_name}"),
+                        "operationId": format!("list{schema_name}"),
                         "tags": [tag_name],
                         "requestBody": {
                             "content": {
@@ -934,7 +1395,7 @@ pub fn generate_openapi_spec(
             paths.entry(format!("{base}/count")).or_default().insert(
                 "post".to_string(),
                 serde_json::json!({
-                    "operationId": format!("count{tag_name}"),
+                    "operationId": format!("count{schema_name}"),
                     "tags": [tag_name],
                     "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "query": { "type": "object" } } } } } },
                     "responses": resp_count
@@ -947,7 +1408,7 @@ pub fn generate_openapi_spec(
                 "200".to_string(),
                 serde_json::json!({
                     "description": "Item response",
-                    "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{tag_name}") } } } } }
+                    "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}") } } } } }
                 }),
             );
             paths
@@ -956,7 +1417,7 @@ pub fn generate_openapi_spec(
                 .insert(
                     "post".to_string(),
                     serde_json::json!({
-                        "operationId": format!("get{tag_name}"),
+                        "operationId": format!("get{schema_name}"),
                         "tags": [tag_name],
                         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
                         "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "select": { "type": "object" }, "readableColumnsOnly": { "$ref": "#/components/schemas/ReadableColumnsOnly" } } } } } },
@@ -967,9 +1428,9 @@ pub fn generate_openapi_spec(
 
         if can_create {
             let created_ref = if has_shown_once {
-                format!("#/components/schemas/{tag_name}CreatedSchema")
+                format!("#/components/schemas/{schema_name}CreatedSchema")
             } else {
-                format!("#/components/schemas/{tag_name}")
+                format!("#/components/schemas/{schema_name}")
             };
             let mut resp_create = standard_error_responses(false);
             resp_create.insert(
@@ -988,11 +1449,11 @@ pub fn generate_openapi_spec(
             paths.entry(base.clone()).or_default().insert(
                 "post".to_string(),
                 serde_json::json!({
-                    "operationId": format!("create{tag_name}"),
+                    "operationId": format!("create{schema_name}"),
                     "tags": [tag_name],
                     "requestBody": {
                         "required": true,
-                        "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": format!("#/components/schemas/{tag_name}CreateSchema") } } } } }
+                        "content": { "application/json": { "schema": { "type": "object", "required": ["data"], "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}CreateSchema") } } } } }
                     },
                     "responses": resp_create
                 }),
@@ -1005,7 +1466,7 @@ pub fn generate_openapi_spec(
                 "200".to_string(),
                 serde_json::json!({
                     "description": "Updated",
-                    "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{tag_name}") } } } } }
+                    "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}") } } } } }
                 }),
             );
             paths
@@ -1014,12 +1475,12 @@ pub fn generate_openapi_spec(
                 .insert(
                     "put".to_string(),
                     serde_json::json!({
-                        "operationId": format!("update{tag_name}"),
+                        "operationId": format!("update{schema_name}"),
                         "tags": [tag_name],
                         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
                         "requestBody": {
                             "required": true,
-                            "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{tag_name}UpdateSchema") }, "addToList": { "type": "object" }, "removeFromList": { "type": "object" } } } } }
+                            "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}UpdateSchema") }, "addToList": { "type": "object" }, "removeFromList": { "type": "object" } } } } }
                         },
                         "responses": resp_upd
                     }),
@@ -1038,7 +1499,7 @@ pub fn generate_openapi_spec(
                 .insert(
                     "delete".to_string(),
                     serde_json::json!({
-                        "operationId": format!("delete{tag_name}"),
+                        "operationId": format!("delete{schema_name}"),
                         "tags": [tag_name],
                         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
                         "responses": resp_del
@@ -1067,6 +1528,22 @@ pub fn generate_openapi_spec(
             &mut tags,
         );
     }
+
+    tags.sort_by(|a, b| {
+        let a_key = (
+            a.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            a.get("x-oneuptime-table")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        );
+        let b_key = (
+            b.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+            b.get("x-oneuptime-table")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        );
+        a_key.cmp(&b_key)
+    });
 
     let paths_map: serde_json::Map<String, serde_json::Value> = paths
         .into_iter()
@@ -1146,9 +1623,13 @@ fn emit_ch_model(
     paths: &mut BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     tags: &mut Vec<serde_json::Value>,
 ) {
-    let tag_name = table.table_name;
-    // BaseAnalyticsAPI is mounted under `/api`, as BaseAPI is (not `/analytics-api`).
-    let base = api_base_path(raw_base);
+    let schema_name = table.table_name;
+    let tag_name = if !table.singular_name.is_empty() {
+        table.singular_name
+    } else {
+        table.table_name
+    };
+    let base = normalize_crud_path(raw_base);
     tags.push(serde_json::json!({
         "name": tag_name,
         "description": format!("{} telemetry API", table.singular_name),
@@ -1161,7 +1642,7 @@ fn emit_ch_model(
         props.insert(col.key.to_string(), ch_column_schema(col, version));
     }
     schemas.insert(
-        tag_name.to_string(),
+        schema_name.to_string(),
         serde_json::json!({
             "type": "object",
             "x-oneuptime-telemetry": true,
@@ -1174,13 +1655,13 @@ fn emit_ch_model(
         "200".to_string(),
         serde_json::json!({
             "description": "Telemetry list",
-            "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{tag_name}") } }, "count": { "type": "integer" } } } } }
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{schema_name}") } }, "count": { "type": "integer" } } } } }
         }),
     );
     paths.entry(format!("{base}/get-list")).or_default().insert(
         "post".to_string(),
         serde_json::json!({
-            "operationId": format!("list{tag_name}"),
+            "operationId": format!("list{schema_name}"),
             "tags": [tag_name],
             "x-oneuptime-telemetry": true,
             "responses": resp_list
@@ -1197,12 +1678,35 @@ fn emit_ch_model(
     paths.entry(format!("{base}/count")).or_default().insert(
         "post".to_string(),
         serde_json::json!({
-            "operationId": format!("count{tag_name}"),
+            "operationId": format!("count{schema_name}"),
             "tags": [tag_name],
             "x-oneuptime-telemetry": true,
             "responses": resp_count
         }),
     );
+    if !should_exclude_api_for_permissions(table.read_permissions()) {
+        let mut resp_item = standard_error_responses(true);
+        resp_item.insert(
+            "200".to_string(),
+            serde_json::json!({
+                "description": "Telemetry item",
+                "content": { "application/json": { "schema": { "type": "object", "properties": { "data": { "$ref": format!("#/components/schemas/{schema_name}") } } } } }
+            }),
+        );
+        paths
+            .entry(format!("{base}/{{id}}/get-item"))
+            .or_default()
+            .insert(
+                "post".to_string(),
+                serde_json::json!({
+                    "operationId": format!("get{schema_name}"),
+                    "tags": [tag_name],
+                    "x-oneuptime-telemetry": true,
+                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+                    "responses": resp_item
+                }),
+            );
+    }
 }
 
 // ============================================================================
@@ -1554,11 +2058,14 @@ mod tests {
             schemas["LogItemV3"]["properties"]["attributeKeys"]["items"],
             json!({ "type": "string" })
         );
-        assert!(paths.contains_key("/api/logs/get-list"));
-        assert!(paths.contains_key("/api/logs/count"));
-        assert!(paths.keys().all(|path| path.starts_with("/api/")));
-        assert_eq!(api_base_path("/incident"), "/api/incident");
-        assert_eq!(api_base_path("incident"), "/api/incident");
+        assert!(paths.contains_key("/logs/get-list"));
+        assert!(paths.contains_key("/logs/count"));
+        assert!(paths.contains_key("/logs/{id}/get-item"));
+        assert!(paths
+            .keys()
+            .all(|path| path.starts_with('/') && !path.starts_with("/api/")));
+        assert_eq!(normalize_crud_path("/incident"), "/incident");
+        assert_eq!(normalize_crud_path("incident"), "/incident");
 
         // Scoped to telemetry: the ClickHouse models, and no Postgres model outside the group.
         let telemetry = generate_openapi_spec(&OpenApiBuildOptions {
@@ -1650,7 +2157,7 @@ mod tests {
         let body = blank.into_body().collect().await?.to_bytes();
         let document: Value = serde_json::from_slice(&body)?;
         assert_eq!(document["servers"][0]["url"], "https://oneuptime.example");
-        assert!(document["paths"]["/api/logs/get-list"].is_object());
+        assert!(document["paths"]["/logs/get-list"].is_object());
 
         // A cached spec that no longer decompresses answers 500, not a broken body.
         state.cache.insert(
@@ -1907,6 +2414,254 @@ mod tests {
             sha256_hex(&gz_check),
             sha256_hex(&deterministic_gzip(b"deterministic")?)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn tags_relations_secrets_required_and_m2m_match_terraform_parser_contract() -> TestResult {
+        let spec = generate_openapi_spec(&OpenApiBuildOptions::default())?;
+        let tags = spec.document["tags"].as_array().ok_or("tags")?;
+        let paths = spec.document["paths"].as_object().ok_or("paths")?;
+        let schemas = &spec.document["components"]["schemas"];
+
+        let find_tag = |table: &str| {
+            tags.iter()
+                .find(|t| t["x-oneuptime-table"].as_str() == Some(table))
+        };
+
+        // 1. Tag names use kept API singular names (not table_name), keeping
+        //    StatusPageSubscriberNotificationTemplate and its status-page link distinct!
+        let tmpl = find_tag("StatusPageSubscriberNotificationTemplate")
+            .ok_or("missing StatusPageSubscriberNotificationTemplate tag")?;
+        assert_eq!(tmpl["name"], "Subscriber Notification Template");
+        assert!(tmpl.get("x-former-names").is_none());
+
+        let link = find_tag("StatusPageSubscriberNotificationTemplateStatusPage")
+            .ok_or("missing StatusPageSubscriberNotificationTemplateStatusPage tag")?;
+        assert_eq!(link["name"], "Status Page Subscriber Notification Template");
+        assert_eq!(
+            link["x-former-names"],
+            json!(["Subscriber Notification Template"])
+        );
+
+        // Operation tags match tags[].name while operationIds and schema refs stay table_name.
+        let tmpl_create = &paths["/status-page-subscriber-notification-template"]["post"];
+        assert_eq!(
+            tmpl_create["operationId"],
+            "createStatusPageSubscriberNotificationTemplate"
+        );
+        assert_eq!(
+            tmpl_create["tags"],
+            json!(["Subscriber Notification Template"])
+        );
+
+        let link_create =
+            &paths["/status-page-subscriber-notification-template-status-page"]["post"];
+        assert_eq!(
+            link_create["operationId"],
+            "createStatusPageSubscriberNotificationTemplateStatusPage"
+        );
+        assert_eq!(
+            link_create["tags"],
+            json!(["Status Page Subscriber Notification Template"])
+        );
+
+        // Relation tag on the link points at the template's singular tag, not its table name.
+        assert_eq!(
+            schemas["StatusPageSubscriberNotificationTemplateStatusPageCreateSchema"]["properties"]
+                ["statusPageSubscriberNotificationTemplateId"]["x-oneuptime-relation"],
+            json!({
+                "tag": "Subscriber Notification Template",
+                "tableName": "StatusPageSubscriberNotificationTemplate"
+            })
+        );
+
+        // 2. Preserved ModelApiName singular names & x-former-names.
+        let schedule = find_tag("OnCallDutyPolicySchedule").ok_or("missing schedule tag")?;
+        assert_eq!(schedule["name"], "On-Call Policy Schedule");
+        let rule_user =
+            find_tag("OnCallDutyPolicyEscalationRuleUser").ok_or("missing rule user tag")?;
+        assert_eq!(rule_user["name"], "User's On-Call Duty Escalation Rule");
+        let ai_rule = find_tag("AutoRemediationRule").ok_or("missing AutoRemediationRule tag")?;
+        assert_eq!(ai_rule["name"], "AI Rule");
+        assert_eq!(ai_rule["x-former-names"], json!(["Auto Remediation Rule"]));
+
+        // ClickHouse telemetry tags use singular_name (`Log`), while schema & operationId use table_name (`LogItemV3`).
+        let log_tag = find_tag("LogItemV3").ok_or("missing LogItemV3 tag")?;
+        assert_eq!(log_tag["name"], "Log");
+        assert_eq!(log_tag["x-oneuptime-telemetry"], true);
+        assert_eq!(paths["/logs/get-list"]["post"]["tags"], json!(["Log"]));
+        assert_eq!(
+            paths["/logs/get-list"]["post"]["operationId"],
+            "listLogItemV3"
+        );
+
+        // 3. Read permission filtering, encrypted/hashed secrets, changes-only-with, volatile Base_updatedAt.
+        assert!(
+            schemas["MonitorSecret"]["properties"]
+                .get("secretValue")
+                .is_none(),
+            "write-only secretValue must not appear in read schema"
+        );
+        let secret_val = &schemas["MonitorSecretCreateSchema"]["properties"]["secretValue"];
+        assert_eq!(secret_val["x-oneuptime-secret"], true);
+        assert_eq!(secret_val["format"], "password");
+        assert_eq!(
+            schemas["MonitorSecretCreateSchema"]["properties"]["secretType"]
+                ["x-oneuptime-changes-only-with"],
+            "secretValue"
+        );
+        assert_eq!(
+            schemas["ApiKeyCreatedSchema"]["properties"]["apiKey"]["x-oneuptime-secret"],
+            true
+        );
+        assert_eq!(
+            schemas["ApiKeyCreatedSchema"]["properties"]["apiKey"]["x-oneuptime-shown-once"],
+            true
+        );
+        assert!(schemas["ApiKey"]["properties"].get("apiKey").is_none());
+        assert!(schemas["Monitor"]["properties"]
+            .get("incomingRequestSecretKeyHash")
+            .is_none());
+        assert_eq!(schemas["Base_updatedAt"]["x-oneuptime-volatile"], true);
+
+        // 4. CreateSchema.required omits default_value columns, Slug columns, projectId, and server-defaulted states.
+        let monitor_required = schemas["MonitorCreateSchema"]["required"]
+            .as_array()
+            .ok_or("MonitorCreateSchema.required")?;
+        let monitor_req_names: Vec<&str> =
+            monitor_required.iter().filter_map(Value::as_str).collect();
+        assert!(monitor_req_names.contains(&"name"));
+        assert!(monitor_req_names.contains(&"monitorType"));
+        for optional_col in [
+            "projectId",
+            "slug",
+            "isArchived",
+            "disableActiveMonitoring",
+            "currentMonitorStatusId",
+        ] {
+            assert!(
+                !monitor_req_names.contains(&optional_col),
+                "MonitorCreateSchema.required must not include {optional_col}"
+            );
+        }
+
+        // 5. Many-to-many EntityArray relations (e.g. Monitor.labels) emitted as object arrays with _id & shared server-owned.
+        let monitor_labels = &schemas["MonitorCreateSchema"]["properties"]["labels"];
+        assert_eq!(monitor_labels["type"], json!(["array", "null"]));
+        assert_eq!(monitor_labels["items"]["type"], "object");
+        assert_eq!(
+            monitor_labels["items"]["properties"]["_id"]["format"],
+            "uuid"
+        );
+        assert_eq!(
+            monitor_labels["x-oneuptime-relation"],
+            json!({ "tag": "Label", "tableName": "Label" })
+        );
+        assert_eq!(monitor_labels["x-oneuptime-server-owned"], "shared");
+
+        // Read-only many-to-many (ServiceLevelObjective.autoAddedMonitors) appears in read schema only.
+        assert!(schemas["ServiceLevelObjective"]["properties"]
+            .get("autoAddedMonitors")
+            .is_some());
+        assert!(schemas["ServiceLevelObjectiveCreateSchema"]["properties"]
+            .get("autoAddedMonitors")
+            .is_none());
+
+        // 6. Drag-ordered list metadata (`x-oneuptime-list-order`) and human tag descriptions.
+        let incident_state = find_tag("IncidentState").ok_or("missing IncidentState tag")?;
+        assert_eq!(incident_state["x-oneuptime-list-order"]["column"], "order");
+        assert_eq!(
+            incident_state["x-oneuptime-list-order"]["insertsAbove"],
+            "resolved state"
+        );
+        assert_eq!(
+            incident_state["x-oneuptime-list-order"]["keepsInOrder"],
+            json!(["created state", "acknowledged state", "resolved state"])
+        );
+        assert!(
+            incident_state["description"]
+                .as_str()
+                .is_some_and(|d| !d.ends_with(" API")),
+            "tag description should come from table_description"
+        );
+
+        // 7. Volatile telemetry timestamps, readOnly, defaults (scalar only, never JSON), allowedValues enums,
+        //    base-model merged column ACLs (RuleBaseModel & OnCallRuleBaseModel), and column descriptions.
+        for col_name in [
+            "telemetryMonitorLastMonitorAt",
+            "telemetryMonitorNextMonitorAt",
+        ] {
+            let prop = &schemas["Monitor"]["properties"][col_name];
+            assert_eq!(prop["x-oneuptime-volatile"], true);
+            assert_eq!(prop["readOnly"], true);
+            assert!(schemas["MonitorCreateSchema"]["properties"]
+                .get(col_name)
+                .is_none());
+        }
+        assert_eq!(
+            schemas["ProjectCallSMSConfigCreateSchema"]["properties"]["isProjectDefault"]
+                ["default"],
+            false
+        );
+        assert_eq!(
+            schemas["MonitorCreateSchema"]["properties"]["disableActiveMonitoring"]["default"],
+            false
+        );
+        assert!(
+            schemas["OnCallDutyPolicyScheduleLayerCreateSchema"]["properties"]["restrictionTimes"]
+                .get("default")
+                .is_none(),
+            "JSON columns must not emit raw default strings"
+        );
+        assert!(
+            schemas["LogDropFilterCreateSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "drop"))
+        );
+        assert!(
+            schemas["CloudConnectionCreateSchema"]["properties"]["provider"]["enum"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "aws"))
+        );
+        assert!(
+            schemas["IncidentCustomFieldCreateSchema"]["properties"]["customFieldType"]["enum"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "Text"))
+        );
+        assert!(
+            schemas["IncidentOnCallRuleCreateSchema"]["properties"]["whenToPage"]["enum"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "Right Away"))
+        );
+        assert!(schemas["IncidentOnCallRuleCreateSchema"]["properties"]
+            .get("workingHours")
+            .is_some());
+        assert!(schemas["IncidentOnCallRuleCreateSchema"]["properties"]
+            .get("criteria")
+            .is_some());
+        assert!(schemas["IncidentOnCallRule"]["properties"]
+            .get("emptiedLimits")
+            .is_some());
+        assert!(schemas["IncidentOnCallRuleCreateSchema"]["properties"]
+            .get("emptiedLimits")
+            .is_none());
+        assert!(
+            schemas["ProbeCreateSchema"]["properties"]["key"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("Leave it out and"))
+        );
+        assert!(
+            schemas["AIAgentCreateSchema"]["properties"]["aiAgentVersion"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("Leave it out and"))
+        );
+        assert!(
+            schemas["RunnerCreateSchema"]["properties"]["key"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("Leave it out and"))
+        );
+
         Ok(())
     }
 }

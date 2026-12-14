@@ -354,8 +354,13 @@ pub fn discover_terraform_models(
             });
         }
 
+        let tag_name = tag
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(table_name);
         // Locate base API path from OpenAPI paths matching this tag
-        let api_base_path = find_base_path_for_tag(paths, table_name)
+        let api_base_path = find_base_path_for_tag(paths, tag_name)
+            .or_else(|| find_base_path_for_tag(paths, table_name))
             .unwrap_or_else(|| format!("/api/{}", tf_name.replace('_', "-")));
         let has_resource = !is_telemetry && create_schema.is_some() && has_writable_non_id;
         let has_data_source = read_schema.is_some();

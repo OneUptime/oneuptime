@@ -26,8 +26,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-/// The server the generated `openapi.json` names (its paths start with `/api`).
-pub const OPENAPI_FILE_SERVER_URL: &str = "https://oneuptime.com";
+/// The server the generated `openapi.json` names (its paths are relative to `/api`, e.g. `/monitor`).
+pub const OPENAPI_FILE_SERVER_URL: &str = "https://oneuptime.com/api";
 
 /// The OpenAPI spec file `generate openapi` writes.
 pub const OPENAPI_FILE: &str = "openapi.json";
