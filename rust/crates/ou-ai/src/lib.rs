@@ -23,6 +23,8 @@
 //!   AI records on PostgreSQL over Node's tables (`Project`, `LlmProvider`, `LlmLog`), today's AI
 //!   usage counted in Valkey under Node's keys, AI credits and Auto Recharge, the routes served
 //!   over them, and the AI models' hooks.
+//! - `service`: one way for any crate to call a project's configured LLM provider, as Node's
+//!   `AIService.executeWithLogging` does: [`ProjectLlm`], and [`AiService`] over the stores.
 
 pub mod agentic;
 pub mod api;
@@ -36,6 +38,7 @@ pub mod pipelines;
 pub mod prompt_text;
 pub mod redaction;
 pub mod rejected_parameter;
+pub mod service;
 pub mod store;
 pub mod tokens;
 pub mod usage;
@@ -119,6 +122,7 @@ pub use pipelines::{
     RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
+pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};
 
 /// Wire-compliant HTTP error type for `ou-ai` routes.
 #[derive(Debug, Error)]

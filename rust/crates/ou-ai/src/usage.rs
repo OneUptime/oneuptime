@@ -10,8 +10,8 @@ use ou_db_pg::DbError;
 use uuid::Uuid;
 
 use crate::daily_limits::{
-    day_start, get_limits, get_reached_limit, has_limit, next_reset, ProjectAiDailyLimit,
-    ProjectAiDailyLimitValues, ProjectAiDailyUsage,
+    day_start, get_limits, get_reached_limit, has_limit, next_reset, reached_sentence, to_en_us,
+    who_can_change_sentence, ProjectAiDailyLimit, ProjectAiDailyLimitValues, ProjectAiDailyUsage,
 };
 use crate::daily_usage::AiDailyUsageCounter;
 use crate::governance::{
@@ -61,6 +61,18 @@ pub struct ProjectAiDailyLimitStatus {
     pub last_reached_at: Option<DateTime<Utc>>,
 }
 
+/// The one sentence saying the project's own daily AI limit stopped some AI work
+/// (`getProjectDailyLimitMessage`): which limit and how much of it was used, when AI starts
+/// again, and who can change the limit, and where. It is said to whoever asked, who may not be
+/// one of the people who can, so it names them.
+pub fn project_daily_limit_message(status: &ProjectAiDailyLimitStatus) -> String {
+    format!(
+        "{} OneUptime AI starts again at midnight UTC. {}",
+        reached_sentence(status.reached_limit, &status.limits, &status.usage),
+        who_can_change_sentence()
+    )
+}
+
 /// Whether a lane's daily autonomous token budget is used up (`AutonomousBudgetStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AutonomousBudgetStatus {
@@ -70,6 +82,47 @@ pub struct AutonomousBudgetStatus {
     pub limit_in_tokens: Option<i64>,
     /// The lane's tokens today, counted.
     pub used_tokens_today: u64,
+}
+
+/// Which records' automatic AI work a lane's daily token limit stops (`RecordAiTokenLimitKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordAiTokenLimitKind {
+    /// Incidents' (the Daily Incident AI Token Limit).
+    Incident,
+    /// Alerts' (the Daily Alert AI Token Limit).
+    Alert,
+}
+
+/// Why a lane's automatic AI work stopped, as its run's error and its AI Log say it
+/// (`getRecordAiTokenLimitRunError`): a limit of 0 or less pauses the work until someone raises
+/// it; one that today's work used up says how much, and lifts at midnight UTC. The run's
+/// failure is read back from these words.
+pub fn record_ai_token_limit_run_error(
+    kind: RecordAiTokenLimitKind,
+    status: &AutonomousBudgetStatus,
+) -> String {
+    let (records, limit_name, location) = match kind {
+        RecordAiTokenLimitKind::Incident => (
+            "incidents",
+            "Daily Incident AI Token Limit",
+            "Incidents → AI → Settings → More settings",
+        ),
+        RecordAiTokenLimitKind::Alert => (
+            "alerts",
+            "Daily Alert AI Token Limit",
+            "Alerts → AI → Settings → More settings",
+        ),
+    };
+    match status.limit_in_tokens {
+        Some(limit) if limit <= 0 => format!(
+            "The {limit_name} is set to 0, which pauses automatic AI work for {records}. Raise it above 0 under {location}, or clear it, then try again."
+        ),
+        limit => format!(
+            "Automatic AI work for {records} used {} of its {limit_name} of {} tokens today. Raise or clear it under {location}, or wait until midnight UTC, when it resets. Then try again.",
+            to_en_us(status.used_tokens_today),
+            to_en_us(limit.and_then(|limit| u64::try_from(limit).ok()).unwrap_or(0)),
+        ),
+    }
 }
 
 /// What a limit check's caller already read (Node's optional arguments): `None` is not read

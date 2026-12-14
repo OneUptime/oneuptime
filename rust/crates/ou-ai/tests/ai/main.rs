@@ -7,6 +7,7 @@ mod common;
 mod daily_usage;
 mod hooks;
 mod prompt_text;
+mod service;
 mod stores;
 mod units;
 mod usage;

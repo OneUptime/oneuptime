@@ -6,11 +6,14 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use ou_ai::store::memory::{InMemoryAiStore, InMemoryProject, InMemoryRun};
 use ou_ai::store::pg::PgAiStore;
-use ou_ai::store::{AiLogStore, LlmLogRecord, LlmProviderRecord, LlmProviderStore, ProjectAiStore};
+use ou_ai::store::{
+    AiLogStore, LlmLogRecord, LlmLogStatus, LlmProviderRecord, LlmProviderStore, ProjectAiStore,
+};
 use ou_db_pg::{InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_testkit::TestPgDatabase;
 use serde_json::json;
-use sqlx::PgPool;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -303,6 +306,30 @@ impl Stores {
         Ok(())
     }
 
+    /// The AI Logs of `project`, oldest first, as their columns hold them.
+    pub async fn logs_of(
+        &self,
+        project: Uuid,
+    ) -> Result<Vec<LlmLogRecord>, Box<dyn std::error::Error>> {
+        let pool = match &self.backing {
+            Backing::Memory(store) => {
+                return Ok(store
+                    .logs()
+                    .into_iter()
+                    .filter(|log| log.project_id == project)
+                    .collect());
+            }
+            Backing::Postgres { pool, .. } => pool,
+        };
+        let rows = sqlx::query(
+            r#"SELECT "llmProviderId", "llmProviderName", "llmType", "modelName", "isGlobalProvider", "costInUSDCents", "costPerMillionTokensInUSDCents", "wasBilled", "status", "statusMessage", "feature", "requestPrompt", "responsePreview", "incidentId", "alertId", "scheduledMaintenanceId", "userId", "aiRunId", "requestStartedAt", "requestCompletedAt", "durationMs", "totalTokens", "completionTokens", "cachedInputTokens", "cacheCreationTokens" FROM "LlmLog" WHERE "projectId" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt""#,
+        )
+        .bind(project)
+        .fetch_all(pool)
+        .await?;
+        rows.iter().map(|row| log_of_row(project, row)).collect()
+    }
+
     /// Soft-deletes every AI Log of `project`, on PostgreSQL.
     pub async fn delete_logs(&self, project: Uuid) -> TestResult {
         if let Backing::Postgres { pool, .. } = &self.backing {
@@ -313,6 +340,53 @@ impl Stores {
         }
         Ok(())
     }
+}
+
+/// An AI Log row of `project`, read back.
+fn log_of_row(project: Uuid, row: &PgRow) -> Result<LlmLogRecord, Box<dyn std::error::Error>> {
+    let whole = |column: &str| -> Result<i64, sqlx::Error> {
+        Ok(i64::from(row.try_get::<i32, _>(column)?))
+    };
+    let status: String = row.try_get("status")?;
+    let status = [
+        LlmLogStatus::Success,
+        LlmLogStatus::Error,
+        LlmLogStatus::InsufficientBalance,
+        LlmLogStatus::BudgetExceeded,
+    ]
+    .into_iter()
+    .find(|known| known.as_str() == status)
+    .ok_or_else(|| format!("an AI Log status OneUptime does not write: {status}"))?;
+    Ok(LlmLogRecord {
+        project_id: project,
+        llm_provider_id: row.try_get("llmProviderId")?,
+        llm_provider_name: row.try_get("llmProviderName")?,
+        llm_type: row.try_get("llmType")?,
+        model_name: row.try_get("modelName")?,
+        is_global_provider: row.try_get("isGlobalProvider")?,
+        cost_in_usd_cents: whole("costInUSDCents")?,
+        cost_per_million_tokens_in_usd_cents: row
+            .try_get::<Option<i32>, _>("costPerMillionTokensInUSDCents")?
+            .map(i64::from),
+        was_billed: row.try_get("wasBilled")?,
+        status,
+        status_message: row.try_get("statusMessage")?,
+        feature: row.try_get("feature")?,
+        request_prompt: row.try_get("requestPrompt")?,
+        response_preview: row.try_get("responsePreview")?,
+        incident_id: row.try_get("incidentId")?,
+        alert_id: row.try_get("alertId")?,
+        scheduled_maintenance_id: row.try_get("scheduledMaintenanceId")?,
+        user_id: row.try_get("userId")?,
+        ai_run_id: row.try_get("aiRunId")?,
+        request_started_at: row.try_get("requestStartedAt")?,
+        request_completed_at: row.try_get("requestCompletedAt")?,
+        duration_ms: row.try_get::<Option<i32>, _>("durationMs")?.map(i64::from),
+        total_tokens: whole("totalTokens")?,
+        completion_tokens: whole("completionTokens")?,
+        cached_input_tokens: whole("cachedInputTokens")?,
+        cache_creation_tokens: whole("cacheCreationTokens")?,
+    })
 }
 
 /// A provider with an id and name.

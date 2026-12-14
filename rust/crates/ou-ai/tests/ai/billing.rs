@@ -23,16 +23,16 @@ use crate::common::{Stores, TestResult, PROJECT};
 
 /// The payment provider, answering as each test sets it.
 #[derive(Debug)]
-struct Charger {
+pub struct Charger {
     has_methods: Mutex<Result<bool, ChargeError>>,
-    charge: Mutex<Result<(), ChargeError>>,
+    pub charge: Mutex<Result<(), ChargeError>>,
     marketplace: Mutex<Result<(), ChargeError>>,
-    charges: Mutex<Vec<CustomerCharge>>,
+    pub charges: Mutex<Vec<CustomerCharge>>,
     marketplace_charges: Mutex<Vec<(Uuid, f64, bool)>>,
 }
 
 impl Charger {
-    fn accepting() -> Arc<Self> {
+    pub fn accepting() -> Arc<Self> {
         Arc::new(Self {
             has_methods: Mutex::new(Ok(true)),
             charge: Mutex::new(Ok(())),
@@ -68,7 +68,9 @@ impl AiCreditCharger for Charger {
     }
 }
 
-fn project(balance: i64, auto: bool) -> InMemoryProject {
+/// A project with `balance` cents of AI credits, Auto Recharge (`auto`) adding $25 below $10,
+/// and a customer with a payment method.
+pub fn project(balance: i64, auto: bool) -> InMemoryProject {
     InMemoryProject {
         ai: ProjectAiRow {
             ai_current_balance_in_usd_cents: balance,
@@ -88,7 +90,7 @@ fn project(balance: i64, auto: bool) -> InMemoryProject {
     }
 }
 
-fn local_guard() -> (RechargeGuard, Arc<LocalCacheBackend>) {
+pub fn local_guard() -> (RechargeGuard, Arc<LocalCacheBackend>) {
     let cache = Arc::new(LocalCacheBackend::new(1000));
     (
         RechargeGuard::new(cache.clone(), cache.clone())

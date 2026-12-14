@@ -149,3 +149,69 @@ pub fn get_write_error(
         _ => Some(error),
     }
 }
+
+/// Where the limits are changed, as every sentence about them names it
+/// (`PROJECT_AI_DAILY_LIMITS_LOCATION`).
+pub const PROJECT_AI_DAILY_LIMITS_LOCATION: &str =
+    "Project Settings → AI → AI Features → More settings";
+
+/// The people who may change the limits, in words (`WHO_CAN_CHANGE_PROJECT_AI_DAILY_LIMITS`):
+/// those with the update permissions of both limit columns, who may also turn OneUptime AI off.
+pub const WHO_CAN_CHANGE_PROJECT_AI_DAILY_LIMITS: &str =
+    "a Project Owner or someone with Manage Billing";
+
+/// The sentence saying one of the project's daily limits stopped some AI work
+/// (`getReachedSentence`): which limit, and how much of it was used today.
+pub fn reached_sentence(
+    reached_limit: Option<ProjectAiDailyLimit>,
+    limits: &ProjectAiDailyLimitValues,
+    usage: &ProjectAiDailyUsage,
+) -> String {
+    if reached_limit == Some(ProjectAiDailyLimit::Spend) {
+        return format!(
+            "This project has reached its daily AI spend limit: {} of {} spent today.",
+            format_usd(usage.spent_today_in_usd_cents),
+            format_usd(limits.spend_limit_in_usd.unwrap_or(0).saturating_mul(100)),
+        );
+    }
+    format!(
+        "This project has reached its daily AI token limit: {} of {} tokens used today.",
+        to_en_us(usage.used_tokens_today),
+        to_en_us(u64::try_from(limits.token_limit.unwrap_or(0)).unwrap_or(0)),
+    )
+}
+
+/// Who can change the limits, and where (`getWhoCanChangeSentence`), as the sentence that
+/// follows one saying a limit stopped AI: for whoever reads it, who may not be one of them.
+pub fn who_can_change_sentence() -> String {
+    let who = WHO_CAN_CHANGE_PROJECT_AI_DAILY_LIMITS;
+    let (first, rest) = who.split_at(who.chars().next().map_or(0, char::len_utf8));
+    format!(
+        "{}{rest} can raise or remove the limit in {PROJECT_AI_DAILY_LIMITS_LOCATION}.",
+        first.to_uppercase()
+    )
+}
+
+/// A dollar amount as OneUptime writes AI credits (`formatUsd`): "$25" for whole dollars,
+/// "$3.20" otherwise, and nothing below "$0".
+pub fn format_usd(amount_in_usd_cents: i64) -> String {
+    let cents = u64::try_from(amount_in_usd_cents).unwrap_or(0);
+    let dollars = to_en_us(cents / 100);
+    match cents % 100 {
+        0 => format!("${dollars}"),
+        part => format!("${dollars}.{part:02}"),
+    }
+}
+
+/// A whole number as JavaScript's `toLocaleString("en-US")` writes it: 12,345.
+pub fn to_en_us(number: u64) -> String {
+    let digits = number.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
