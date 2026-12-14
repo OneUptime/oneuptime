@@ -149,10 +149,10 @@ const FORWARDING_HEADERS = [
 const REPOSITORY_ROOT = path.resolve(NGINX_DIRECTORY, "..", "..");
 const TELEMETRY_SOURCE_DIRECTORY = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "App",
-  "FeatureSet",
-  "Telemetry",
+  "rust",
+  "crates",
+  "ou-telemetry",
+  "src",
 );
 
 // ---------------------------------------------------------------------------
@@ -388,49 +388,47 @@ function readByteConstant(relativePath, pattern) {
 /** The byte cap the App's OTLP/HTTP middleware enforces on the wire. */
 function appOtlpHttpCapBytes() {
   return readByteConstant(
-    path.join("Middleware", "OtelRequestMiddleware.ts"),
-    /export const MAX_OTLP_REQUEST_BYTES:\s*number\s*=\s*([^;]+);/,
+    "decompress.rs",
+    /pub const MAX_OTLP_REQUEST_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
-/** grpc.max_receive_message_length the App's OTLP gRPC server is built with. */
+/** Maximum gRPC receive message size the App's OTLP gRPC server enforces. */
 function appGrpcMaxReceiveBytes() {
   return readByteConstant(
-    "GrpcServer.ts",
-    /new grpc\.Server\(\{\s*"grpc\.max_receive_message_length":\s*([^,}\n]+)/,
+    "otlp_grpc.rs",
+    /pub const MAX_GRPC_MESSAGE_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
 /**
- * The worker's cap on one OTLP body AFTER gunzip: OtelPayloadDecoder
- * inflates with OtelPayloadDecompression, which holds it (#12278).
+ * The worker's cap on one OTLP body AFTER gunzip: ou-telemetry's decompress.rs
+ * enforces MAX_DECOMPRESSED_OTLP_BODY_BYTES (#12278).
  */
 function appPostGunzipCapBytes() {
   return readByteConstant(
-    path.join("Utils", "OtelPayloadDecompression.ts"),
-    /export const MAX_DECOMPRESSED_OTLP_BODY_BYTES:\s*number\s*=\s*([^;]+);/,
+    "decompress.rs",
+    /pub const MAX_DECOMPRESSED_OTLP_BODY_BYTES:\s*usize\s*=\s*([^;]+);/,
   );
 }
 
-/** The port the App's OTLP gRPC server binds. */
+/** The port the App's OTLP gRPC server binds by default. */
 function appGrpcPort() {
-  const source = readTelemetrySource("GrpcServer.ts");
-  const match = /const GRPC_PORT:\s*number\s*=\s*(\d+);/.exec(source);
-
-  assert.ok(match, "GRPC_PORT not found in GrpcServer.ts");
-  assert.ok(
-    /bindAsync\(\s*`0\.0\.0\.0:\$\{GRPC_PORT\}`/.test(source),
-    "GrpcServer.ts no longer binds GRPC_PORT",
+  const source = readTelemetrySource("otlp_grpc.rs");
+  const match = /pub const DEFAULT_OTLP_GRPC_PORT:\s*u16\s*=\s*(\d+);/.exec(
+    source,
   );
+
+  assert.ok(match, "DEFAULT_OTLP_GRPC_PORT not found in otlp_grpc.rs");
 
   return match[1];
 }
 
 /** Every OTLP/HTTP POST route the App's OTLP router serves. */
 function appOtlpHttpRoutes() {
-  const source = readTelemetrySource(path.join("API", "OTelIngest.ts"));
+  const source = readTelemetrySource("otlp_http.rs");
 
-  return [...source.matchAll(/router\.post\(\s*"(\/otlp\/[^"]+)"/g)].map(
+  return [...source.matchAll(/\.route\(\s*"(\/otlp\/[^"]+)",\s*post\(/g)].map(
     (match) => {
       return match[1];
     },
@@ -439,39 +437,42 @@ function appOtlpHttpRoutes() {
 
 /** "/<package>.<Service>/Export" for every OTLP gRPC service the App serves. */
 function appGrpcExportPaths() {
-  const source = readTelemetrySource("GrpcServer.ts");
-  const pattern = /getServiceDefinition\(\s*\w+,((?:\s*"[^"]+",?)+)\s*\)/g;
+  const source = readTelemetrySource("otlp_grpc.rs");
+  const pattern =
+    /pub const GRPC_PATH_[A-Z_]+:\s*&str\s*=\s*"(\/opentelemetry\.proto\.[^"]+)"/g;
 
   return [...source.matchAll(pattern)].map((match) => {
-    const parts = [...match[1].matchAll(/"([^"]+)"/g)].map((part) => {
-      return part[1];
-    });
-
-    return `/${parts.join(".")}/Export`;
+    return match[1];
   });
 }
 
 /** The path prefixes the App mounts its OTLP router under. */
 function appOtlpRouterPrefixes() {
-  const source = readTelemetrySource("Index.ts");
+  const source = readTelemetrySource("otlp_http.rs");
+  const routerFn = source.indexOf("pub fn build_otlp_http_router");
 
   assert.ok(
-    /import OTelIngestAPI from "\.\/API\/OTelIngest";/.test(source),
-    "Index.ts no longer imports the OTLP router as OTelIngestAPI",
-  );
-  assert.ok(
-    /app\.use\(TELEMETRY_PREFIXES,\s*OTelIngestAPI\)/.test(source),
-    "Index.ts no longer mounts OTelIngestAPI under TELEMETRY_PREFIXES",
+    routerFn !== -1,
+    "build_otlp_http_router not found in otlp_http.rs",
   );
 
-  const match =
-    /const TELEMETRY_PREFIXES:\s*Array<string>\s*=\s*\[([^\]]*)\]/.exec(source);
+  const body = source.slice(routerFn, source.indexOf("\n}", routerFn));
+  const prefixes = [];
 
-  assert.ok(match, "TELEMETRY_PREFIXES not found in Index.ts");
+  if (/\.nest\(\s*"\/telemetry"\s*,\s*sub\s*\)/.test(body)) {
+    prefixes.push("/telemetry");
+  }
+  if (/\.merge\(\s*sub\.clone\(\)\s*\)/.test(body)) {
+    prefixes.push("/");
+  }
 
-  return [...match[1].matchAll(/"([^"]*)"/g)].map((prefix) => {
-    return prefix[1];
-  });
+  assert.equal(
+    prefixes.length,
+    2,
+    "build_otlp_http_router no longer mounts under both /telemetry and /",
+  );
+
+  return prefixes;
 }
 
 // ---------------------------------------------------------------------------
@@ -1700,7 +1701,7 @@ function replacePorts(source, standIns) {
   let replaced = "";
   const found = new Set();
 
-  for (let at = 0; at < source.length;) {
+  for (let at = 0; at < source.length; ) {
     const address = addressAt(at);
 
     if (address === undefined) {

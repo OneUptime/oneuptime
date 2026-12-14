@@ -70,11 +70,20 @@ const FORM_FILE_ANSWER_SOURCE = path.join(
 
 const REQUEST_BODY_LIMIT_SOURCE = path.join(
   REPOSITORY_ROOT,
-  "packages",
-  "Common",
-  "Server",
-  "Utils",
-  "RequestBodyLimit.ts",
+  "rust",
+  "crates",
+  "ou-security",
+  "src",
+  "http_guards.rs",
+);
+
+const FORM_ROUTES_SOURCE = path.join(
+  REPOSITORY_ROOT,
+  "rust",
+  "crates",
+  "ou-domain-platform",
+  "src",
+  "status_pages_forms.rs",
 );
 
 // What a location that sets nothing gets: nginx's compiled-in default.
@@ -320,43 +329,40 @@ function readSubmissionFilesLimitBytes() {
 }
 
 /*
- * The most bytes the App takes in the body of a request to a path
- * (RequestBodyLimit.ts). StartServer holds every body to its route's limit
- * before it is parsed: 1 MB unless LARGE_REQUEST_BODY_ROUTES lists the path
- * (#10190). So the limit is the one of the entry that lists the path, and
- * its bytes are the RequestBodyLimit constant that entry names.
+ * The most bytes the App takes in the body of a large-body request
+ * (`ou-security`'s `LARGE_REQUEST_BODY_BYTES`, 50 MiB), together with
+ * confirming the custom-domain submit route is mounted under `/api` in
+ * `ou-domain-platform`.
  */
 function readAppBodyLimitBytes(appPath) {
-  const source = fs.readFileSync(REQUEST_BODY_LIMIT_SOURCE, "utf8");
-  const listed = source.indexOf(`"${appPath}"`);
+  const formRoutes = fs.readFileSync(FORM_ROUTES_SOURCE, "utf8");
+  const routeWithoutApi = appPath.replace(/^\/api/, "");
 
   assert.ok(
-    listed !== -1,
-    `${appPath} is no longer one of LARGE_REQUEST_BODY_ROUTES, so the App takes 1 MB of it`,
+    formRoutes.includes(`"${routeWithoutApi}"`),
+    `${appPath} is no longer mounted in ou-domain-platform/src/status_pages_forms.rs`,
   );
 
-  // The rest of the entry: its paths, then its limit, then its reason.
-  const entry = source.slice(listed, source.indexOf("reason:", listed));
+  const source = fs.readFileSync(REQUEST_BODY_LIMIT_SOURCE, "utf8");
+  const match =
+    /pub const LARGE_REQUEST_BODY_BYTES:\s*usize\s*=\s*([^;]+);/.exec(source);
 
-  assert.ok(!entry.includes("}"), `${appPath}'s entry has no reason`);
+  assert.ok(
+    match,
+    "LARGE_REQUEST_BODY_BYTES is no longer declared in ou-security/src/http_guards.rs",
+  );
 
-  const limitMatch = /\blimit:\s*([A-Z_]+),/.exec(entry);
+  const expression = match[1].trim();
 
-  assert.ok(limitMatch, `${appPath}'s entry no longer names its limit`);
+  assert.match(
+    expression,
+    /^\d+(?:\s*\*\s*\d+)*$/,
+    `LARGE_REQUEST_BODY_BYTES expression is unexpected: ${expression}`,
+  );
 
-  const declaration = new RegExp(
-    `export const ${limitMatch[1]}: RequestBodyLimit = \\{\\s*bytes:\\s*([A-Z_]+),`,
-  ).exec(source);
-
-  assert.ok(declaration, `${limitMatch[1]} no longer names its bytes`);
-
-  const bytes = new RegExp(
-    `export const ${declaration[1]}: number = (\\d+) \\* MIB;`,
-  ).exec(source);
-
-  assert.ok(bytes, `${declaration[1]} is no longer N * MIB`);
-
-  return Number(bytes[1]) * MIB;
+  return expression.split("*").reduce((product, factor) => {
+    return product * Number(factor.trim());
+  }, 1);
 }
 
 // ---------------------------------------------------------------------------

@@ -22,8 +22,8 @@ name: Iron Bank Preflight
 #      pipeline does (Scripts/IronBank/fetch_resources.sh), and builds the
 #      Dockerfile on Iron Bank's base image with the manifest's labels. The App
 #      is checked to be the Enterprise Edition and booted with PostgreSQL,
-#      ClickHouse and Valkey (Tests/Ops/AppImageRuntime.test.js); the others
-#      run their smoke tests (Scripts/IronBank/smoke_test.sh). Then the image
+#      ClickHouse and Valkey (Tests/Ops/AppImageRuntime.test.js), and every
+#      project runs its smoke test (Scripts/IronBank/smoke_test.sh). Then the image
 #      and its base image are scanned with Grype and Trivy, and its files with
 #      ClamAV, and Scripts/IronBank/NewFindings.js sorts the findings against
 #      IronBank/Justifications/<Project>.yaml into the run's summary: a new
@@ -218,7 +218,7 @@ jobs:
           RUN_APP_IMAGE_RUNTIME_TESTS=1 APP_IMAGE_TAG="$IMAGE_TAG" npx jest --config ./jest.config.json AppImageRuntime
 
       - name: Smoke-test the image
-        if: steps.registry1.outputs.available == 'true' && matrix.project != 'App'
+        if: steps.registry1.outputs.available == 'true'
         run: bash Scripts/IronBank/smoke_test.sh "$NAME" "$IMAGE"
 
       # Both scanners read the images as `docker save` writes them, keep their

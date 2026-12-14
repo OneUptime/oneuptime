@@ -24,6 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
+      CARGO_INCREMENTAL: "0"
       # Go's soft memory limit, for every step that compiles the provider. A
       # guard rail: compiled as one package the provider took the compiler
       # ~15 GB of the runner's 16 without it, and the job lost its runner;
@@ -52,6 +53,20 @@ jobs:
       # share (crossplane-provider.yml says the same).
       - name: Set up the release toolchain
         uses: ./.github/actions/setup-release-toolchain
+
+      # OpenApiSpecRunner.ts invokes `cargo run --bin oneuptime -- generate openapi`.
+      - name: Install Rust build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
 
       - name: Install Common dependencies
         uses: ./.github/actions/npm-install

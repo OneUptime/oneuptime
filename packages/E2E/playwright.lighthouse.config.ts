@@ -10,18 +10,15 @@ import path from "path";
  * LIGHTHOUSE_HOME_PORT (4801) and LIGHTHOUSE_DOCS_PORT (4802) for the
  * services, or others for a second copy running at the same time.
  *
- * The services need their packages installed (Common, Home, App), the
- * stylesheets built as the images build them (npm run build:css in
- * packages/Home, npm run build-docs-css in packages/App) and the docs'
- * mermaid built (node packages/Common/Scripts/build-mermaid-browser.js):
- * Lighthouse/README.md.
+ * The services need their stylesheets built as the images build them (npm run
+ * build:css in packages/Home, npm run build-docs-css in packages/App), the
+ * docs' mermaid built (node packages/Common/Scripts/build-mermaid-browser.js),
+ * and the Rust `oneuptime-home` and `oneuptime` binaries built (or cargo on
+ * PATH): Lighthouse/README.md.
  */
 const port: string = process.env["LIGHTHOUSE_PORT"] || "4800";
 const homePort: string = process.env["LIGHTHOUSE_HOME_PORT"] || "4801";
 const docsPort: string = process.env["LIGHTHOUSE_DOCS_PORT"] || "4802";
-
-// As the images run them: TypeScript transpiled, not type-checked.
-const tsNode: string = "node -r ts-node/register/transpile-only";
 
 /*
  * As oneuptime.com: its robots.txt lets crawlers in only there (any other
@@ -51,9 +48,9 @@ export default defineConfig({
   },
   webServer: [
     {
-      // The marketing site, with the fixture blog (Home/Scripts/CheckoutPaths.ts).
-      command: `${tsNode} -r ./Scripts/CheckoutPaths.ts Index.ts`,
-      cwd: path.resolve(__dirname, "../Home"),
+      // The marketing site served by Rust `oneuptime-home`, with the fixture blog.
+      command: "node Lighthouse/RunRustServer.js home",
+      cwd: path.resolve(__dirname),
       // Mounted after the status routes: up means every page is.
       url: `http://127.0.0.1:${homePort}/robots.txt`,
       env: {
@@ -65,9 +62,9 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
-      // The docs and the API reference (App/scripts/serve-docs-and-reference.ts).
-      command: `${tsNode} -r ./scripts/checkout-paths.ts scripts/serve-docs-and-reference.ts`,
-      cwd: path.resolve(__dirname, "../App"),
+      // The docs and the API reference served by Rust `oneuptime` (stateless docs mode).
+      command: "node Lighthouse/RunRustServer.js docs",
+      cwd: path.resolve(__dirname),
       // The reference is mounted last.
       url: `http://127.0.0.1:${docsPort}/reference/en/introduction`,
       env: { ...asOneUptimeCom, PORT: docsPort },

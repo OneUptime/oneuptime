@@ -352,29 +352,20 @@ test("the OpAMP location proxies like /telemetry, which serves the same router",
 });
 
 /*
- * The bytes a number constant of the App comes to, read from its source:
- * a product of integer literals and constants, each read the same way - in
- * its file, or where the file imports it from Common. Anything else fails,
- * so a constant that changes shape is looked at rather than mis-read.
+ * The bytes a numeric constant of the Rust App comes to, read from its source:
+ * a product of integer literals and constants. Anything else fails, so a
+ * constant that changes shape is looked at rather than mis-read.
  */
 function readByteConstant(file, name) {
   const source = readRepositoryFile(file);
   const declaration = new RegExp(
-    `(?:export )?const ${name}: number = ([^;]+);`,
+    `(?:pub\\s+)?const ${name}:\\s*usize\\s*=\\s*([^;]+);`,
   ).exec(source);
 
-  if (!declaration) {
-    const imported = new RegExp(
-      `import \\{[^}]*\\b${name}\\b[^}]*\\} from "Common/([^"]+)";`,
-    ).exec(source);
-
-    assert.ok(
-      imported,
-      `${name} is neither a number constant of ${file} nor imported there from Common`,
-    );
-
-    return readByteConstant(`packages/Common/${imported[1]}.ts`, name);
-  }
+  assert.ok(
+    declaration,
+    `${name} is no longer declared as a usize constant in ${file}`,
+  );
 
   return declaration[1].split("*").reduce((product, factor) => {
     const term = factor.trim();
@@ -395,19 +386,18 @@ function readByteConstant(file, name) {
 
 test("the OpAMP location takes every message the App does", () => {
   /*
-   * The App answers a message over MAX_OPAMP_MESSAGE_BYTES with its own
-   * 413: the route's reader holds the body to it, RequestBodyLimit's
-   * OPAMP_MESSAGE_MAX_BYTES (#10770). nginx must let at least that much
+   * The App answers a message over OPAMP_MAX_BYTES with its own 413
+   * (ou-ingest's secondary.rs, #10770). nginx must let at least that much
    * through, or a supervisor gets nginx's bare 413 page for a message the
    * App would have read.
    */
   const appLimit = readByteConstant(
-    "packages/App/FeatureSet/Telemetry/API/HostCollectorOpAmp.ts",
-    "MAX_OPAMP_MESSAGE_BYTES",
+    "rust/crates/ou-ingest/src/secondary.rs",
+    "OPAMP_MAX_BYTES",
   );
 
   // A cap read as 0 would pass any body cap below.
-  assert.ok(appLimit > 0, `MAX_OPAMP_MESSAGE_BYTES read as ${appLimit}`);
+  assert.ok(appLimit > 0, `OPAMP_MAX_BYTES read as ${appLimit}`);
 
   const opamp = primaryLocations.find((location) => {
     return location.spec === OPAMP_LOCATION;

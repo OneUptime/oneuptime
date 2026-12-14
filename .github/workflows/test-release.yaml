@@ -1020,6 +1020,7 @@ jobs:
     timeout-minutes: 120
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
+      CARGO_INCREMENTAL: "0"
       # Go's soft memory limit, as release.yml's publish-terraform-provider
       # sets it: a guard rail, which a compile of the provider, split into
       # packages, stays far below (Scripts/TerraformProvider/Core/GoCommand.ts).
@@ -1037,6 +1038,20 @@ jobs:
       # release.yml's publish-terraform-provider installs them (#11464).
       - name: Set up the release toolchain
         uses: ./.github/actions/setup-release-toolchain
+
+      # OpenApiSpecRunner.ts invokes `cargo run --bin oneuptime -- generate openapi`.
+      - name: Install Rust build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
 
       # The dry run generates the provider: Scripts/TerraformProvider through
       # the root's ts-node, against Common's sources. It needs all three.

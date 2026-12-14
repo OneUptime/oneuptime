@@ -38,14 +38,16 @@ FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 
 USER root
 
-# ca-certificates for outbound TLS; libpq5, libzstd1, and liblz4-1 for the
-# PostgreSQL 16/17/18 pg_dump and pg_restore binaries copied from the release;
-# and numeric nonroot 65532:65532 matching rust/Dockerfile.app's distroless
+# ca-certificates for outbound TLS; libgssapi-krb5-2, libldap-2.5-0, liblz4-1,
+# and libzstd1 for the PostgreSQL 16/17/18 pg_dump and pg_restore binaries
+# copied from the release (PGDG's libpq.so.5 is copied from the release below
+# because Debian 12's libpq5 is PostgreSQL 15 and lacks PG 17/18 symbols); and
+# numeric nonroot 65532:65532 matching rust/Dockerfile.app's distroless
 # nonroot user. Iron Bank's pipeline reaches Debian's repositories through its
 # proxy and nothing else.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates liblz4-1 libpq5 libzstd1 \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates libgssapi-krb5-2 libldap-2.5-0 liblz4-1 libzstd1 \
     && update-ca-certificates \
     && groupadd --gid 65532 --system nonroot \
     && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
@@ -55,6 +57,7 @@ RUN apt-get update \
 COPY --from=release /usr/local/bin/oneuptime /usr/local/bin/oneuptime
 COPY --from=release /usr/local/bin/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
 COPY --from=release /usr/lib/postgresql /usr/lib/postgresql
+COPY --from=release /lib/*-linux-gnu/libpq.so.5 /usr/lib/
 COPY --from=release /usr/src /usr/src
 
 # The release's labels that Iron Bank's schema does not let

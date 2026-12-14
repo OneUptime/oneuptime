@@ -1365,6 +1365,7 @@ jobs:
       contents: read
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
+      CARGO_INCREMENTAL: "0"
       CGO_ENABLED: "0"
       GOMEMLIMIT: 10GiB
     steps:
@@ -1379,6 +1380,20 @@ jobs:
 
       - name: Set up the release toolchain
         uses: ./.github/actions/setup-release-toolchain
+
+      # OpenApiSpecRunner.ts invokes `cargo run --bin oneuptime -- generate openapi`.
+      - name: Install Rust build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq mold pkg-config libssl-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
 
       - name: Install root dependencies
         uses: ./.github/actions/npm-install
