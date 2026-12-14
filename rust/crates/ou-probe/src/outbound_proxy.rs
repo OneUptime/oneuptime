@@ -4,7 +4,10 @@
 //! `HTTPS_PROXY_URL` names the proxy for `https:` requests and `HTTP_PROXY_URL`
 //! the one for `http:` requests (else `https_proxy` or `HTTPS_PROXY`, and
 //! `http_proxy` or `HTTP_PROXY`, as `packages/Probe/Config.ts` reads them).
-//! `NO_PROXY` (else `no_proxy`) names the hosts reached directly. They apply
+//! `NO_PROXY` (else `no_proxy`) names the hosts reached directly. A proxy
+//! setting is read as the Node probe's proxy agents (`http-proxy-agent`,
+//! `https-proxy-agent`) read it: any URL names an HTTP proxy, whatever its
+//! scheme (see `reached`). They apply
 //! where the Node probe applied them: its requests to OneUptime, and its
 //! Website, API, External Status Page, SSL Certificate and Domain checks and
 //! the website round of its online check. A Custom Code check's requests go
@@ -68,10 +71,11 @@ pub struct ProbeProxy {
 }
 
 impl ProbeProxy {
-    /// The proxies `env` names. A proxy setting that is not an `http://` or
-    /// `https://` URL stops the probe, as one Node.js could not read did; a
-    /// `NO_PROXY` entry that can name no host is ignored, and said so in
-    /// `warnings`, as the Node probe logged it.
+    /// The proxies `env` names. A proxy setting that is no URL at all stops
+    /// the probe, as one Node.js could not read stopped the Node probe; a URL
+    /// of another scheme than `http:` and `https:` names an HTTP proxy, as it
+    /// did on the Node probe. A `NO_PROXY` entry that can name no host is
+    /// ignored, and said so in `warnings`, as the Node probe logged it.
     pub fn from_env(
         env: &EnvSource,
         warnings: &mut Vec<ConfigWarning>,
@@ -188,25 +192,65 @@ impl ProbeProxy {
     }
 }
 
-/// The proxy URL the first of `names` holds, if any of them is set.
+/// The proxy the first of `names` holds, if any of them is set, as the Node
+/// probe's proxy agents reached it (`reached`). A value that is no URL stops
+/// the probe: Node.js's `new URL` threw on it, and the Node probe stopped at
+/// start ("Failed to configure proxy: TypeError: Invalid URL"). The value is
+/// not repeated: it may hold the proxy's password.
 fn read_proxy(env: &EnvSource, names: &[&str]) -> Result<Option<Url>, ConfigError> {
-    let Some((name, value)) = names
-        .iter()
-        .find_map(|name| env.get_non_empty(name).map(|value| (*name, value)))
-    else {
+    // Node's `||` passed over an unset or empty value, not one of spaces.
+    let Some((name, value)) = names.iter().find_map(|name| {
+        env.get(name)
+            .filter(|value| !value.is_empty())
+            .map(|value| (*name, value))
+    }) else {
         return Ok(None);
     };
-    match Url::parse(&value) {
-        Ok(url) if matches!(url.scheme(), "http" | "https") && url.host().is_some() => {
-            Ok(Some(url))
-        }
-        _ => Err(ConfigError::InvalidValue {
-            key: name.to_string(),
-            reason: format!(
-                "\"{value}\" is not a proxy's URL: write it as http://proxy.example.com:8080, with the user name and password in it if the proxy wants them"
-            ),
-        }),
+    let invalid = |reason: String| ConfigError::InvalidValue {
+        key: name.to_string(),
+        reason,
+    };
+    let url = Url::parse(value).map_err(|_| {
+        invalid(
+            "Failed to configure proxy: TypeError: Invalid URL. Write it as http://proxy.example.com:8080, with the user name and password in it if the proxy wants them".to_string(),
+        )
+    })?;
+    let reached = reached(&url).ok_or_else(|| {
+        invalid(format!(
+            "the proxy's host \"{}\" is no name or address a resolver can find: write it as http://proxy.example.com:8080",
+            url.host_str().unwrap_or_default()
+        ))
+    })?;
+    Ok(Some(reached))
+}
+
+/// The proxy `url` names as the Node probe's agents reached it, as the URL
+/// reqwest takes for it. They took any URL for an HTTP proxy's, whatever its
+/// scheme: `socks5://proxy.internal:1080` was spoken to as an HTTP proxy, and
+/// `proxy.internal:3128`, a URL of the scheme `proxy.internal:` with no host,
+/// was reached at `localhost`. Over TLS for `https:` and over plain TCP for
+/// every other scheme, at the URL's port, else 443 for `https:` and 80 for the
+/// rest, with the URL's user name and password.
+///
+/// `None` for the host of another scheme's URL that only a resolver could
+/// have refused, which no `http:` URL can name: one written with `%` escapes
+/// (as every non-ASCII one is), or a dotted number that is no IPv4 address.
+/// Every request through it failed on the Node probe.
+fn reached(url: &Url) -> Option<Url> {
+    let tls = url.scheme() == "https";
+    let host = url
+        .host_str()
+        .filter(|host| !host.is_empty())
+        .unwrap_or("localhost");
+    if host.contains('%') {
+        return None;
     }
+    let port = url.port().unwrap_or(if tls { 443 } else { 80 });
+    let scheme = if tls { "https" } else { "http" };
+    let mut reached = Url::parse(&format!("{scheme}://{host}:{port}/")).ok()?;
+    reached.set_username(url.username()).ok()?;
+    reached.set_password(url.password()).ok()?;
+    Some(reached)
 }
 
 /// Whether `entry` names the host `host` (as `Url::host_str` gives it, an IPv6
@@ -1000,17 +1044,157 @@ mod tests {
         );
         assert_eq!(lower.no_proxy.as_slice(), ["d.internal"]);
 
-        // A setting that is no proxy's URL stops the probe, naming it.
-        for value in [
-            "proxy.internal:3128",
-            "socks5://proxy.internal:1080",
-            "http://",
+        // An empty setting is passed over, as Node's `||` passed over it; one of spaces is not.
+        let (skipped, _) = proxy(&[
+            ("HTTP_PROXY_URL", ""),
+            ("http_proxy", "http://second.internal:2"),
+        ])?;
+        assert_eq!(
+            skipped.http.as_ref().map(Url::as_str),
+            Some("http://second.internal:2/")
+        );
+        assert!(proxy(&[
+            ("HTTP_PROXY_URL", " "),
+            ("http_proxy", "http://second.internal:2"),
+        ])
+        .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_setting_of_any_scheme_names_the_proxy_node_s_agents_reached() -> TestResult {
+        // Where http-proxy-agent 7.0.2 and https-proxy-agent 7.0.6, the Node probe's, connected
+        // for each value: over TLS for https: only, at the URL's port, else 443 for https: and
+        // 80 for every other scheme, and at localhost when the URL has no host.
+        for (value, reached) in [
+            (
+                "socks5://proxy.internal:1080",
+                "http://proxy.internal:1080/",
+            ),
+            ("socks5h://u:p@proxy.internal", "http://u:p@proxy.internal/"),
+            ("ftp://proxy.internal:21", "http://proxy.internal/"),
+            ("ftp://proxy.internal:2121", "http://proxy.internal:2121/"),
+            ("wss://proxy.internal", "http://proxy.internal/"),
+            ("ws://proxy.internal:3128", "http://proxy.internal:3128/"),
+            ("tcp://[fd00::1]:3128", "http://[fd00::1]:3128/"),
+            ("tcp://Proxy.Internal:3128", "http://proxy.internal:3128/"),
+            (
+                "socks5://u%40corp:p%3Ass@127.0.0.1:9",
+                "http://u%40corp:p%3Ass@127.0.0.1:9/",
+            ),
+            // Dotted numbers, as the system's resolver read them.
+            ("socks5://0x7f.1:9", "http://127.0.0.1:9/"),
+            ("socks5://1.2.3:1080", "http://1.2.0.3:1080/"),
+            // No host: a URL of the scheme "proxy.internal:", or "user:".
+            ("proxy.internal:3128", "http://localhost/"),
+            ("user:pass@10.0.0.1:3128", "http://localhost/"),
+            ("file:///tmp/proxy", "http://localhost/"),
+            ("socks5://", "http://localhost/"),
+            // http: and https: URLs in each form a URL can take.
+            (
+                "  http://proxy.internal:3128 ",
+                "http://proxy.internal:3128/",
+            ),
+            (
+                "HTTP://Proxy.Internal:3128/path?q",
+                "http://proxy.internal:3128/",
+            ),
+            ("http:proxy.internal:3128", "http://proxy.internal:3128/"),
+            ("https:proxy.internal", "https://proxy.internal/"),
+            (
+                "https://proxy.internal:8443",
+                "https://proxy.internal:8443/",
+            ),
         ] {
-            assert!(matches!(
-                proxy(&[("HTTPS_PROXY_URL", value)]),
-                Err(ConfigError::InvalidValue { key, .. }) if key == "HTTPS_PROXY_URL"
-            ));
+            let (read, _) = proxy(&[("HTTP_PROXY_URL", value), ("HTTPS_PROXY_URL", value)])?;
+            assert_eq!(
+                read.http.as_ref().map(Url::as_str),
+                Some(reached),
+                "{value}"
+            );
+            assert_eq!(
+                read.https.as_ref().map(Url::as_str),
+                Some(reached),
+                "{value}"
+            );
         }
+
+        // No URL at all stops the probe, as Node.js threw on it and the Node probe stopped,
+        // without repeating the value.
+        for value in [
+            "10.0.0.1:3128",
+            "proxy.internal",
+            "http://user:secret@proxy.internal:99999",
+            " ",
+            "http://",
+            "socks5://:1080",
+        ] {
+            let error = proxy(&[("HTTPS_PROXY_URL", value)])
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert!(
+                error.starts_with(
+                    "invalid configuration for 'HTTPS_PROXY_URL': Failed to configure proxy: TypeError: Invalid URL. "
+                ),
+                "{value:?}: {error}"
+            );
+            assert!(!error.contains("secret"), "{error}");
+        }
+
+        // A host only a resolver could have refused, which no http: URL can name, stops it too.
+        for (value, host) in [
+            ("socks5://b%C3%BCcher:1080", "b%C3%BCcher"),
+            ("socks5://b\u{fc}cher:1080", "b%C3%BCcher"),
+            ("socks5://999.1.1.1:1080", "999.1.1.1"),
+        ] {
+            let error = proxy(&[("HTTP_PROXY_URL", value)])
+                .err()
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            assert_eq!(
+                error,
+                format!(
+                    "invalid configuration for 'HTTP_PROXY_URL': the proxy's host \"{host}\" is no name or address a resolver can find: write it as http://proxy.example.com:8080"
+                )
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_proxy_of_another_scheme_is_sent_requests_as_an_http_proxy() -> TestResult {
+        use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
+        let unused: std::net::SocketAddr = "127.0.0.1:9".parse()?;
+        let fake = FakeProxy::start(
+            unused,
+            ProxyAnswer::Answers(
+                "HTTP/1.1 200 OK\r\ncontent-length: 7\r\nconnection: close\r\n\r\nproxied",
+            ),
+            None,
+        )
+        .await?;
+        // As the Node probe's agents did with it: an HTTP proxy, with its user name and password.
+        let socks = fake.url.as_str().replacen("http://", "socks5://", 1);
+        let (probe_proxy, _) = proxy(&[("HTTP_PROXY_URL", socks.as_str())])?;
+        let checks = probe_proxy.for_checks(reqwest::Client::builder()).build()?;
+        let answer = checks.get("http://checked.example/page").send().await?;
+        assert_eq!(answer.text().await?, "proxied");
+        let requests: Vec<String> = fake
+            .requests()
+            .iter()
+            .map(|head| head.to_lowercase())
+            .collect();
+        assert_eq!(requests.len(), 1);
+        assert!(
+            requests[0].starts_with("get http://checked.example/page http/1.1\r\n"),
+            "{}",
+            requests[0]
+        );
+        let credentials =
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, "user@corp:p:ss")
+                .to_lowercase();
+        assert!(requests[0].contains(&format!("\r\nproxy-authorization: basic {credentials}\r\n")));
         Ok(())
     }
 
