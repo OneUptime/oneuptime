@@ -182,9 +182,9 @@ tests:
 
   # The four workloads that already carry volumes keep exactly the ones they
   # shipped with — a count, so an accidental extra entry fails too.
-  # Two of the probe's own: the synthetic-runtime scratch space at /tmp, and
-  # the memory-backed /dev/shm that Chromium needs to be bigger than a
-  # container's 64Mi default.
+  # Three of the probe's own: the synthetic-runtime scratch space at /tmp,
+  # the memory-backed /dev/shm, and the shared memory-backed directory holding
+  # the browser-runner sidecar's per-start auth key.
   - it: leaves the probe's own volumes alone when nothing is set
     templates:
       - templates/probe.yaml
@@ -194,10 +194,10 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 2
+          count: 3
       - lengthEqual:
           path: spec.template.spec.containers[0].volumeMounts
-          count: 2
+          count: 3
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -211,6 +211,13 @@ tests:
             emptyDir:
               medium: Memory
               sizeLimit: 512Mi
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: browser-runner-key
+            emptyDir:
+              medium: Memory
+              sizeLimit: "1Mi"
 
   # Eight: the status page micro-cache's disk (#12394) and the disk of the
   # cache of the frontends' files (#12395) among them.
@@ -447,7 +454,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.template.spec.volumes
-          count: 3
+          count: 4
       - contains:
           path: spec.template.spec.volumes
           content:

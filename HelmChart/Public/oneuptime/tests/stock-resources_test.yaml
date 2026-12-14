@@ -393,7 +393,7 @@ tests:
           path: data["postgresql.conf"]
           pattern: "(?m)^shared_buffers = 256MB$"
 
-  - it: warns of no Node.js service at the stock defaults
+  - it: warns of no service at the stock defaults
     template: templates/NOTES.txt
     set:
       worker.enabled: true
@@ -403,7 +403,7 @@ tests:
       - notMatchRegexRaw:
           pattern: "run without a memory limit"
 
-  - it: names each Node.js service whose resources were set without a memory limit
+  - it: names each service whose resources were set without a memory limit
     template: templates/NOTES.txt
     set:
       app.resources:
@@ -416,7 +416,7 @@ tests:
           memory: 256Mi
     asserts:
       - matchRegexRaw:
-          pattern: "\\nWARNING: some Node\\.js services run without a memory limit:\\n  - app: set app\\.resources\\.limits\\.memory\\n  - probes\\.one: set probes\\.one\\.resources\\.limits\\.memory\\n"
+          pattern: "\\nWARNING: some services run without a memory limit:\\n  - app: set app\\.resources\\.limits\\.memory\\n  - probes\\.one: set probes\\.one\\.resources\\.limits\\.memory\\n"
       - notMatchRegexRaw:
           pattern: "  - nginx: set nginx\\.resources\\.limits\\.memory"
 
@@ -430,7 +430,7 @@ tests:
       - notMatchRegexRaw:
           pattern: "run without a memory limit"
 
-  - it: says nothing under a scale profile, which limits every Node.js service
+  - it: says nothing under a scale profile, which limits every service
     template: templates/NOTES.txt
     set:
       scale: medium

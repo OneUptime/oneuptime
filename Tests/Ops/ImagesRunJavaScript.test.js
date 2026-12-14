@@ -17,7 +17,7 @@
  * the Probe, the Runner and the test server - from the files that make it:
  *
  *   - its start script (package.json's start, and the App's migrate, which
- *     the Helm chart's migrate job runs) execs node on the entry's JavaScript,
+ *     npm run upgrade runs) execs node on the entry's JavaScript,
  *     with PrecompiledSourceMaps.js first, and names neither ts-node nor a
  *     .ts file;
  *   - nothing its production build runs or sets (rendered as `npm run
@@ -427,7 +427,7 @@ describe("what the images share", () => {
     },
   );
 
-  test("the Helm chart starts the server images with their own commands, or the App's migrate script", () => {
+  test("the Helm chart starts the server images with their own commands, and its migrate Job runs the oneuptime binary", () => {
     const templates = path.join(
       REPO_ROOT,
       "HelmChart/Public/oneuptime/templates",
@@ -452,7 +452,7 @@ describe("what the images share", () => {
     }
     expect(
       read("HelmChart/Public/oneuptime/templates/migrate-job.yaml"),
-    ).toContain('command: ["npm", "run", "migrate"]');
+    ).toContain('command: ["/usr/local/bin/oneuptime", "migrate"]');
   });
 
   test("docker-compose starts the server images with their own commands", () => {

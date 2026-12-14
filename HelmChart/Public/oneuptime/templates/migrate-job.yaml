@@ -180,7 +180,7 @@ spec:
       {{- if .Values.migrate.priorityClassName }}
       priorityClassName: {{ .Values.migrate.priorityClassName | quote }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "node" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "User" "nonroot" "Indent" 6) }}
       {{- $migrateEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "migrate" "Configured" $.Values.migrate.resources) | fromYaml }}
       {{- $migrateExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.migrate.extraVolumes "Root" $) }}
       {{- $migrateExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.migrate.extraVolumeMounts "Root" $) }}
@@ -204,15 +204,9 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          command:
-            - bash
-            - -c
-            - |
-              until (exec 3<>/dev/tcp/"$PGHOST"/"$PGPORT") 2>/dev/null; do
-                echo "waiting for postgres at $PGHOST:$PGPORT ..."
-                sleep 3
-              done
-              echo "postgres reachable at $PGHOST:$PGPORT"
+          # The app image holds no shell: the binary waits, trying again
+          # every 3 seconds (ou-ops' wait_for.rs).
+          command: ["/usr/local/bin/oneuptime", "wait-for", "postgres", "--host", "$(PGHOST)", "--port", "$(PGPORT)"]
           env:
             - name: PGHOST
               value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
@@ -231,15 +225,7 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          command:
-            - bash
-            - -c
-            - |
-              until (exec 3<>/dev/tcp/"$CHHOST"/"$CHPORT") 2>/dev/null; do
-                echo "waiting for clickhouse at $CHHOST:$CHPORT ..."
-                sleep 3
-              done
-              echo "clickhouse reachable at $CHHOST:$CHPORT"
+          command: ["/usr/local/bin/oneuptime", "wait-for", "clickhouse", "--host", "$(CHHOST)", "--port", "$(CHPORT)"]
           env:
             - name: CHHOST
               {{- if include "oneuptime.clickhouse.onAltinity" . }}
@@ -258,8 +244,7 @@ spec:
         - name: {{ .Release.Name }}-migrate
           image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          workingDir: /usr/src/app
-          command: ["npm", "run", "migrate"]
+          command: ["/usr/local/bin/oneuptime", "migrate"]
           {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $migrateSecurityContext "Indent" 10) }}
           env:
             {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "IntegrationsOptional" $useHook "ReleaseKeysSecret" $keysSecret "ExtraEnv" $migrateExtraEnv) | nindent 12 }}

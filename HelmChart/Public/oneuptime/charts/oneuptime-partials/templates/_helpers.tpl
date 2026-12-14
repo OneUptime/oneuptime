@@ -649,16 +649,16 @@ pressure, invisible to the cluster autoscaler and to a CPU HPA, and each
 Node.js heap sized to 8096 MB whatever the node had (the images size the heap
 to three quarters of the memory limit, 256 to 8096 MB).
 
-  - Node.js services get a request and a memory limit, and no CPU limit: a
-    CPU limit throttles the one thread that serves every request. The limits
-    are mostly the medium profile's, generous since they are new to every
-    install that upgrades: app 4Gi (782 MiB at rest and 849 MiB with 100
-    monitors, measured in Docker Compose, which runs the same all-in-one
-    app), probe 4Gi (two synthetic checks of up to 1.5 GiB at a time,
-    #12132). nginx gets 2Gi, not the profile's 1Gi: without a CPU limit it
-    starts a worker per core of its node (304 MiB measured on 4 cores, about
-    510 MiB on 32), so 1Gi would hold a node of about 100 cores, and 2Gi one
-    of about 240.
+  - OneUptime's services get a request and a memory limit, and no CPU limit,
+    which would throttle a service just when it is busiest. The limits are
+    mostly the medium profile's, generous since they are new to every install
+    that upgrades: app 4Gi (the Node.js app it replaced used 782 MiB at rest
+    and 849 MiB with 100 monitors, measured in Docker Compose, which runs the
+    same all-in-one app), probe 4Gi (two synthetic checks of up to 1.5 GiB at
+    a time, #12132). nginx gets 2Gi, not the profile's 1Gi: without a CPU
+    limit it starts a worker per core of its node (304 MiB measured on 4
+    cores, about 510 MiB on 32), so 1Gi would hold a node of about 100 cores,
+    and 2Gi one of about 240.
   - PostgreSQL and ClickHouse get requests only. A memory limit new to a
     running database is an outage when it is too low: a killed Postgres
     backend restarts every connection, and ClickHouse would cap itself at 80%
@@ -1289,7 +1289,9 @@ Pod terminationGracePeriodSeconds with explicit 0 preserved.
 {{/*
 Container lifecycle preStop hook (`sleep <N>`) so kube-proxy / cloud load
 balancers drain endpoints before the process stops accepting connections.
-Set preStopSleepSeconds: 0 to omit.
+Set preStopSleepSeconds: 0 to omit. Sleep, when given, is the command that
+sleeps, its seconds added: the app image holds no shell, so its pods pass
+(list "/usr/local/bin/oneuptime" "sleep"); other images sleep with /bin/sh.
 */}}
 {{- define "oneuptime.preStopLifecycle" -}}
 {{- $secs := int (.DefaultSeconds | default 0) -}}
@@ -1301,9 +1303,16 @@ lifecycle:
   preStop:
     exec:
       command:
+        {{- if .Sleep }}
+        {{- range .Sleep }}
+        - {{ . | quote }}
+        {{- end }}
+        - {{ printf "%d" $secs | quote }}
+        {{- else }}
         - /bin/sh
         - -c
         - {{ printf "sleep %d" $secs | quote }}
+        {{- end }}
 {{- end -}}
 {{- end -}}
 
@@ -5364,18 +5373,17 @@ container as Resources.
 {{- end -}}
 
 {{/*
-oneuptime.unlimitedNodeServiceWarnings returns one line per Node.js service
-that renders without a memory limit, for NOTES.txt (#12133). Each image sizes
-its Node.js heap to three quarters of its memory limit, and to 8096 MB
-without one, whatever the node has; such a pod also has no ceiling before
-the node itself runs short. With no `scale:` profile, oneuptime.stockResources
+oneuptime.unlimitedMemoryServiceWarnings returns one line per OneUptime
+service that renders without a memory limit, for NOTES.txt (#12133): such a
+pod has no ceiling before its node runs short of memory, when the kubelet
+evicts pods to make room. With no `scale:` profile, oneuptime.stockResources
 gives each a limit, so this lists only services whose resources were set
 without one. Home is left out: the marketing site ships with requests and no
 limit (home.resources). Each service's conditions mirror its template's, and
 its resources what its container gets. tests/stock-resources_test.yaml
 checks it.
 */}}
-{{- define "oneuptime.unlimitedNodeServiceWarnings" -}}
+{{- define "oneuptime.unlimitedMemoryServiceWarnings" -}}
 {{- $V := .Values -}}
 {{- $services := list -}}
 {{- if not $V.deployment.disableDeployments -}}
@@ -5480,109 +5488,6 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- $requests = append $requests (printf "%s.resources.requests.%s" $key .) -}}
 {{- end -}}
 {{- $lines = append $lines (printf "  - %s: set %s" $key (join " and " $requests)) -}}
-{{- end -}}
-{{- end -}}
-{{- join "\n" $lines -}}
-{{- end -}}
-
-
-{{/*
-oneuptime.singleProcessCpuWarnings returns one line per Node.js service whose
-CPU utilization target is above what one Node.js process can reach, for
-NOTES.txt. Every pod of these services runs one Node.js process (app, worker,
-ingest and telemetryWriter are the App image with different roles; probes run
-`node Index.js`), and one process uses at most one CPU, however
-many the pod requests. Utilization is measured against the request, so the
-most a pod can show is 100 / requests.cpu (in cores) percent, and a higher
-target is never reached: the service never scales up and its pods saturate
-until the liveness probe restarts them. Services that are not one Node.js
-process (nginx, home — which runs the multi-threaded Rust `oneuptime-home`
-binary — the global Runner, the databases) are left out.
-
-Warns when target * request (in millicores) > 100000, and never fails: an
-install with such a target keeps upgrading. A service with no CPU request is
-left to oneuptime.autoscalerRequestWarnings (and, for KEDA, to the render
-failure that already asks for it). Each service's conditions mirror the
-template that renders its KEDA ScaledObject (templates/keda-scaledobjects.yaml)
-or, otherwise, its HPA (oneuptime.autoscalerRequestWarnings lists those);
-KEDA replaces the HPA, as there. The probes' ScaledObjects have no CPU
-trigger, so only their HPA is covered.
-tests/single-process-cpu-target-warning_test.yaml checks them.
-*/}}
-{{- define "oneuptime.singleProcessCpuWarnings" -}}
-{{- $V := .Values -}}
-{{- $services := list -}}
-{{- if not $V.deployment.disableDeployments -}}
-{{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true" -}}
-{{- $twEnabled := eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true" -}}
-{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true" -}}
-{{- /* KEDA: the ScaledObject's own CPU target, with its service's resources. */ -}}
-{{- $kedaApp := and $V.keda.enabled $V.app.enabled (($V.app.keda).enabled) (not $V.app.disableAutoscaler) -}}
-{{- $kedaWorker := and $V.keda.enabled $workerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "worker")) (not $V.worker.disableAutoscaler) -}}
-{{- $criticalWorkerEnabled := eq (include "oneuptime.criticalWorker.enabled" (dict "Values" $V)) "true" -}}
-{{- $kedaCriticalWorker := and $V.keda.enabled $criticalWorkerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "criticalWorker")) (not $V.criticalWorker.disableAutoscaler) -}}
-{{- $kedaTw := and $V.keda.enabled $twEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "telemetryWriter")) -}}
-{{- $kedaIngest := and $V.keda.enabled $ingestEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "ingest")) (not $V.ingest.disableAutoscaler) -}}
-{{- if $kedaApp -}}
-{{- $services = append $services (dict "Key" "app" "Path" "app.keda.targetCPUUtilizationPercentage" "Target" $V.app.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
-{{- else if and $V.app.enabled (not $V.app.disableAutoscaler) -}}
-{{- $services = append $services (dict "Key" "app" "Override" $V.app.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if $kedaWorker -}}
-{{- $services = append $services (dict "Key" "worker" "Path" "worker.keda.targetCPUUtilizationPercentage" "Target" $V.worker.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
-{{- else if and $workerEnabled (not $V.worker.disableAutoscaler) -}}
-{{- $services = append $services (dict "Key" "worker" "Override" $V.worker.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if $kedaCriticalWorker -}}
-{{- $services = append $services (dict "Key" "criticalWorker" "Path" "criticalWorker.keda.targetCPUUtilizationPercentage" "Target" $V.criticalWorker.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "criticalWorker" "Configured" $V.criticalWorker.resources) | fromYaml)) -}}
-{{- else if and $criticalWorkerEnabled (not $V.criticalWorker.disableAutoscaler) -}}
-{{- $services = append $services (dict "Key" "criticalWorker" "Override" $V.criticalWorker.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "criticalWorker" "Configured" $V.criticalWorker.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if $kedaIngest -}}
-{{- $services = append $services (dict "Key" "ingest" "Path" "ingest.keda.targetCPUUtilizationPercentage" "Target" $V.ingest.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
-{{- else if and $ingestEnabled (not $V.ingest.disableAutoscaler) -}}
-{{- $services = append $services (dict "Key" "ingest" "Override" $V.ingest.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
-{{- end -}}
-{{- if $kedaTw -}}
-{{- $services = append $services (dict "Key" "telemetryWriter" "Path" "telemetryWriter.keda.targetCPUUtilizationPercentage" "Target" $V.telemetryWriter.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
-{{- else if and $twEnabled (($V.telemetryWriter.autoscaling | default dict).enabled) -}}
-{{- $services = append $services (dict "Key" "telemetryWriter" "Override" $V.telemetryWriter.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
-{{- end -}}
-{{- range $key, $val := $V.probes -}}
-{{- if and (or (not (hasKey $val "enabled")) $val.enabled) (not $val.disableAutoscaler) (not (and $V.keda.enabled (and $val.keda $val.keda.enabled))) -}}
-{{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Override" $val.autoscaling "Scaler" "HPA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- $lines := list -}}
-{{- range $services -}}
-{{- $path := .Path -}}
-{{- $target := .Target -}}
-{{- if eq .Scaler "HPA" -}}
-{{- $override := .Override | default dict -}}
-{{- if eq (include "oneuptime.autoscalingEnabled" (dict "Values" $V "Override" $override)) "true" -}}
-{{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" $V "Override" $override) | fromYaml -}}
-{{- $target = $targets.cpu -}}
-{{- $path = "autoscaling.targetCPUUtilizationPercentage" -}}
-{{- if hasKey $override "targetCPUUtilizationPercentage" -}}{{- $path = printf "%s.autoscaling.targetCPUUtilizationPercentage" .Key -}}{{- end -}}
-{{- else -}}
-{{- $target = 0 -}}
-{{- end -}}
-{{- end -}}
-{{- $request := (.Resources | default dict).requests | default dict -}}
-{{- $cpu := get $request "cpu" -}}
-{{- $targetPercent := int ($target | default 0) -}}
-{{- if and $cpu (gt $targetPercent 0) -}}
-{{- $millicores := include "oneuptime.cpuToMillicores" $cpu | int64 -}}
-{{- if and (gt $millicores 0) (gt (mul $targetPercent $millicores) 100000) -}}
-{{- $ceiling := div 100000 $millicores -}}
-{{- $fitMillicores := div 100000 $targetPercent -}}
-{{- $fit := printf "%dm" $fitMillicores -}}
-{{- if ge $fitMillicores 1000 -}}{{- $fit = printf "%d" (div $fitMillicores 1000) -}}{{- end -}}
-{{- $scaler := "KEDA" -}}{{- if eq .Scaler "HPA" -}}{{- $scaler = "the HPA" -}}{{- end -}}
-{{- $unit := "CPU" -}}{{- if ge $fitMillicores 2000 -}}{{- $unit = "CPUs" -}}{{- end -}}{{- if lt $fitMillicores 1000 -}}{{- $unit = "" -}}{{- end -}}
-{{- $lines = append $lines (printf "  - %s is %d with %s.resources.requests.cpu %s: one Node.js process per pod tops out near %d%%, so %s may never scale it. Use a target of %d or lower, or request %s%s." $path $targetPercent .Key (toString $cpu) $ceiling $scaler $ceiling $fit (ternary (printf " %s" $unit) "" (ne $unit ""))) -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- join "\n" $lines -}}

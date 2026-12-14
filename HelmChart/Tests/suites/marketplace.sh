@@ -83,7 +83,7 @@ check_common() {
 
     local count
     count="$(wc -l <<<"$images" | tr -d ' ')"
-    assert_eq "${marketplace}: the seven images, each rendered" "7" "$count"
+    assert_eq "${marketplace}: the eight images, each rendered" "8" "$count"
 
     local marketplace_env
     marketplace_env="$(grep -A1 'name: ENTERPRISE_MARKETPLACE$' "$rendered" | grep 'value:' | sort -u | tr -d ' ')"
@@ -774,7 +774,7 @@ CRANE
         FILTERED="$(grep '^index filter ' "$CRANE_LOG" || true)"
         assert_present "aws: an image an earlier run copied is left as it is" "$MIRROR" "= ${FIRST_TARGET} is there already"
         assert_absent "aws: and is not copied again" "$FILTERED" "--tag ${FIRST_TARGET}"
-        assert_eq "aws: every other image is copied" "6" "$(grep -c . <<<"$FILTERED" || true)"
+        assert_eq "aws: every other image is copied" "7" "$(grep -c . <<<"$FILTERED" || true)"
     else
         fail "aws: mirror-images.sh copies with crane"
         echo "$MIRROR" | sed 's/^/        /'
@@ -798,7 +798,7 @@ if [ -f "${WORK_DIR}/aws/images.json" ]; then
         assert_present "aws: the change set ships the chart" "$CHANGE_SET" "\"HelmChartUri\": \"$(edition_value aws registry)/oneuptime:${VERSION}\""
         assert_present "aws: the buyer's service account reaches the chart" "$CHANGE_SET" '"DefaultValue": "${AWSMP_SERVICE_ACCOUNT}"'
         CHANGE_SET_IMAGES="$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))[0]["DetailsDocument"]["DeliveryOptions"][0]["Details"]["HelmDeliveryOptionDetails"]["ContainerImages"]))' "${WORK_DIR}/aws-change-set.json")"
-        assert_eq "aws: the change set lists every image" "7" "$CHANGE_SET_IMAGES"
+        assert_eq "aws: the change set lists every image" "8" "$CHANGE_SET_IMAGES"
     else
         fail "aws: the change set builds"
         sed 's/^/        /' "${WORK_DIR}/aws-change-set.log" | tail -10

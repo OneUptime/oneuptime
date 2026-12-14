@@ -41,19 +41,19 @@ tests:
           path: spec.template.spec.automountServiceAccountToken
           value: false
       - contains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
             value: "false"
-      # Unset, the probe fits it to its memory limit (1.5 GiB at most):
+      # Unset, the runner fits it to its memory limit (1.5 GiB at most):
       # probe-synthetic-memory_test.yaml.
       - notContains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
           any: true
       - contains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES
             value: "268435456"
@@ -75,7 +75,7 @@ tests:
       probes.one.syntheticMonitorTempStorageSizeLimit: 3Gi
     asserts:
       - contains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES
             value: "536870912"
@@ -119,7 +119,7 @@ tests:
           path: spec.template.spec.containers[0].securityContext.capabilities.add
           content: SETUID
       - contains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
             value: "true"

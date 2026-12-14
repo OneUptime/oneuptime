@@ -150,14 +150,16 @@ spec:
           {{- end }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           volumeMounts:
+            # The browser runner's browsers write here (_browser-runner.tpl
+            # mounts both volumes into its container too).
             - name: synthetic-runtime-tmp
               mountPath: /tmp
-            # Not used by the synthetic runtime's browsers: Playwright starts
-            # Chromium with --disable-dev-shm-usage, so Chromium keeps its
-            # shared memory in the per-execution run directory under /tmp
-            # (above), and Firefox uses memfd.
+            # Not used by the browsers: Playwright starts Chromium with
+            # --disable-dev-shm-usage, so Chromium keeps its shared memory
+            # under /tmp (above), and Firefox uses memfd.
             - name: dshm
               mountPath: /dev/shm
+            {{- with include "oneuptime.probe.browserRunner.keyVolumeMount" (dict "Probe" $val) }}{{ . | trim | nindent 12 }}{{- end }}
             {{- if $probeExtraVolumeMounts }}
             {{- $probeExtraVolumeMounts | nindent 12 }}
             {{- end }}
@@ -260,14 +262,9 @@ spec:
             - name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
               value: {{ $val.syntheticMonitorMaxConcurrency | squote }}
             {{- end }}
-            {{- if $val.syntheticMonitorMaxProcessTreeRssBytes }}
-            - name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
-              value: {{ printf "%.0f" (float64 $val.syntheticMonitorMaxProcessTreeRssBytes) | squote }}
-            {{- end }}
-            - name: PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES
-              value: {{ printf "%.0f" (float64 (default 268435456 $val.syntheticMonitorMaxDiskBytes)) | squote }}
-            - name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
-              value: {{ default false $val.syntheticMonitorChromiumSandboxEnabled | squote }}
+            # The browser runner beside it runs its synthetic checks, and holds
+            # each to the disk and memory limits (_browser-runner.tpl).
+            {{- with include "oneuptime.probe.browserRunner.env" (dict "Probe" $val) }}{{ . | trim | nindent 12 }}{{- end }}
             # Whether API, Website, External Status Page, Custom JavaScript
             # Code and Synthetic monitors on this probe may reach private
             # network addresses.
@@ -372,6 +369,7 @@ spec:
           resources:
             {{- toYaml $probeEffResources | nindent 12 }}
           {{- end }}
+        {{- with include "oneuptime.probe.browserRunner.container" (dict "Probe" $val "Root" $) }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if $val.additionalContainers }}
         {{ toYaml $val.additionalContainers | nindent 8 }}
         {{- end }}
@@ -383,6 +381,7 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: {{ default "512Mi" $val.syntheticMonitorSharedMemorySizeLimit | quote }}
+        {{- with include "oneuptime.probe.browserRunner.keyVolume" (dict "Probe" $val) }}{{ . | trim | nindent 8 }}{{- end }}
         {{- if $probeExtraVolumes }}
         {{- $probeExtraVolumes | nindent 8 }}
         {{- end }}

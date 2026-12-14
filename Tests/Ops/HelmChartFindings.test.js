@@ -94,12 +94,8 @@ const NOTES_WARNINGS = [
     "autoscaler-unmeasurable",
   ],
   [
-    /^WARNING: some Node\.js services run without a memory limit/m,
+    /^WARNING: some services run without a memory limit/m,
     "node-memory-unlimited",
-  ],
-  [
-    /^WARNING: some services autoscale on a CPU target their pods cannot reach/m,
-    "cpu-target-unreachable",
   ],
   [
     /^WARNING: migrate\.runtimeWaitTimeoutSeconds/m,
@@ -214,20 +210,9 @@ const CASES = [
     "autoscaler-unmeasurable",
   ],
   [
-    "a Node.js service without a memory limit",
+    "a service without a memory limit",
     { app: { resources: { requests: { cpu: "500m", memory: "1Gi" } } } },
     "node-memory-unlimited",
-  ],
-  [
-    "a CPU target a pod cannot reach",
-    {
-      keda: { enabled: true },
-      app: {
-        keda: { enabled: true, targetCPUUtilizationPercentage: 65 },
-        resources: { requests: { cpu: 2 } },
-      },
-    },
-    "cpu-target-unreachable",
   ],
   [
     "a migration wait past the startup probe",

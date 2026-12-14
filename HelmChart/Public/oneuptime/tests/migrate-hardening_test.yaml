@@ -31,6 +31,24 @@ tests:
             name: CHPORT
             value: "8123"
 
+  # The app image holds no shell, Node.js or npm: each container runs the
+  # oneuptime binary, and Kubernetes puts the host and port in its words.
+  - it: waits and migrates with the oneuptime binary, which needs no shell
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: ["/usr/local/bin/oneuptime", "wait-for", "postgres", "--host", "$(PGHOST)", "--port", "$(PGPORT)"]
+      - equal:
+          path: spec.template.spec.initContainers[1].command
+          value: ["/usr/local/bin/oneuptime", "wait-for", "clickhouse", "--host", "$(CHHOST)", "--port", "$(CHPORT)"]
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: ["/usr/local/bin/oneuptime", "migrate"]
+      - notExists:
+          path: spec.template.spec.containers[0].workingDir
+      - notExists:
+          path: spec.template.spec.containers[0].args
+
   - it: waits for Altinity-managed ClickHouse when clickhouseOperator.altinity.enabled is true
     set:
       clickhouse.enabled: false

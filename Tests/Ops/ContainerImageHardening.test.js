@@ -2216,13 +2216,10 @@ describe("App", () => {
       expect(appPackage.scripts.start).toMatch(
         /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Index\.js$/,
       );
-      // The Helm chart's migrate job runs `npm run migrate` in this image.
+      // npm run migrate, this image's migrate command.
       expect(appPackage.scripts.migrate).toMatch(
         /exec node --no-node-snapshot --require Common\/Server\/Utils\/TsNode\/PrecompiledSourceMaps\.js Migrate\.js$/,
       );
-      expect(
-        read("HelmChart/Public/oneuptime/templates/migrate-job.yaml"),
-      ).toContain('command: ["npm", "run", "migrate"]');
       // The image runs JavaScript: ts-node is a development package, and
       // goes with the prune.
       expect(appPackage.dependencies["ts-node"]).toBeUndefined();
@@ -3692,6 +3689,70 @@ describe("the OpenTelemetry collector pin", () => {
       }).toEqual({ file, isOfThePin: true });
       // Everything that leaves the collector has passed the processor that stamps it.
       expect(pipelinesThatSendUnstamped(config)).toEqual([]);
+    },
+  );
+});
+
+/*
+ * The Rust images run as numeric nonroot 65532:65532: Kubernetes checks
+ * runAsNonRoot only against a numeric user, so with a name a pod that sets
+ * runAsNonRoot: true and no runAsUser is refused ("image has non-numeric
+ * user (nonroot), cannot verify user is non-root").
+ */
+describe("the Rust images run as a numeric non-root user", () => {
+  const RUST_DOCKERFILES = [
+    "rust/Dockerfile.app",
+    "rust/Dockerfile.oneuptime",
+    "rust/Dockerfile.oneuptime-agent",
+    "rust/Dockerfile.oneuptime-home",
+    "rust/Dockerfile.probe",
+    "rust/Dockerfile.runner",
+  ];
+
+  test("every Rust Dockerfile is checked", () => {
+    const found = fs
+      .readdirSync(path.join(REPO_ROOT, "rust"))
+      .filter((name) => {
+        return /^Dockerfile\./.test(name);
+      })
+      .map((name) => {
+        return `rust/${name}`;
+      })
+      .sort();
+
+    expect(found).toEqual([...RUST_DOCKERFILES].sort());
+  });
+
+  test.each(RUST_DOCKERFILES)(
+    "%s runs as 65532:65532, distroless's nonroot user",
+    (dockerfile) => {
+      const stages = parseStages(read(dockerfile));
+      const byName = new Map(
+        stages
+          .filter((stage) => {
+            return stage.name;
+          })
+          .map((stage) => {
+            return [stage.name, stage];
+          }),
+      );
+      // Walk the final stage's FROM chain so multi-target files (Dockerfile.app's
+      // community/enterprise inheriting from runtime) pick up runtime's USER.
+      const chain = [];
+      let current = stages[stages.length - 1];
+      while (current) {
+        chain.unshift(current);
+        current = byName.get(current.from);
+      }
+      const users = chain
+        .flatMap((stage) => {
+          return instructions(stage.body);
+        })
+        .filter((line) => {
+          return /^USER /.test(line);
+        });
+
+      expect(users[users.length - 1]).toBe("USER 65532:65532");
     },
   );
 });

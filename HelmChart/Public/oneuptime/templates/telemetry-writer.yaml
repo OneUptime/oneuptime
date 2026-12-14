@@ -78,7 +78,7 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.telemetryWriter.podSecurityContext "User" "node" "Indent" 6) }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.telemetryWriter.podSecurityContext "User" "nonroot" "Indent" 6) }}
       {{- if $.Values.telemetryWriter.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.telemetryWriter.hostAliases | nindent 8 }}
@@ -120,7 +120,7 @@ spec:
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "telemetry-writer" "ImageName" "app") }}
           name: {{ printf "%s-%s" $.Release.Name "telemetry-writer"  }}
-          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $.Values.telemetryWriter.preStopSleepSeconds "DefaultSeconds" ($.Values.deployment.preStopSleepSeconds | default 10)) | nindent 10 }}
+          {{- include "oneuptime.preStopLifecycle" (dict "Sleep" (list "/usr/local/bin/oneuptime" "sleep") "ServiceSeconds" $.Values.telemetryWriter.preStopSleepSeconds "DefaultSeconds" ($.Values.deployment.preStopSleepSeconds | default 10)) | nindent 10 }}
           {{- if $.Values.startupProbe.enabled }}
           # Startup probe
           startupProbe:

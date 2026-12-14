@@ -189,6 +189,7 @@ const ONLY_AGAINST_A_CLUSTER = [
 const HELPERS_OF_RENDERED_PODS = [
   "oneuptime.deployment",
   "oneuptime.postgres.runtimeWaitInitContainer",
+  "oneuptime.probe.browserRunner.container",
 ];
 
 describe("every place the chart writes an image is one air-gap.sh's list follows", () => {
@@ -623,28 +624,24 @@ describeWithHelm("air-gap.sh lists every image the chart can run", () => {
 
 describe("the kubectl Jobs' image, the release's Runner, runs their scripts", () => {
   const dockerfile = fs.readFileSync(
-    path.join(REPO_ROOT, "packages", "Runner", "Dockerfile.tpl"),
+    path.join(REPO_ROOT, "rust", "Dockerfile.runner"),
     "utf8",
   );
   const stages = dockerfile.split(/^FROM /m).slice(1);
 
-  test("the stage the shipped image is built from installs bash and kubectl, and the image runs as node", () => {
-    const base = stages.find((stage) => {
-      return / AS base$/.test(stage.split("\n")[0]);
-    });
-    const shipped = stages[stages.length - 1];
+  test("the runtime stage installs bash and kubectl, and the image runs as numeric nonroot 65532:65532", () => {
+    const runtime = stages[stages.length - 1];
 
-    expect(base).toMatch(
-      /apt-get install -y --no-install-recommends \\\n\s+bash /,
+    expect(runtime).toMatch(
+      /apt-get install -y -qq --no-install-recommends \\\n\s+bash /,
     );
-    expect(base).toContain(
+    expect(runtime).toContain(
       "install -o root -g root -m 0755 /tmp/kubectl /usr/local/bin/kubectl",
     );
-    expect(shipped.split("\n")[0].trim()).toBe("base");
-    expect(shipped).toMatch(/^USER node$/m);
+    expect(runtime).toMatch(/^USER 65532:65532$/m);
   });
 
-  test("each kubectl Job runs its script with bash, as the Runner's node user under a platform preset", () => {
+  test("each kubectl Job runs its script with bash, as the Runner's nonroot user under a platform preset", () => {
     const kubectlSites = imageSites().filter((site) => {
       return howBuilt(site).how === "kubectl";
     });
@@ -676,9 +673,9 @@ describe("the kubectl Jobs' image, the release's Runner, runs their scripts", ()
 
     expect(kubectlUser).not.toBeNull();
     expect(yaml.load(kubectlUser[1])).toEqual({
-      runAsUser: 1000,
-      runAsGroup: 1000,
-      fsGroup: 1000,
+      runAsUser: 65532,
+      runAsGroup: 65532,
+      fsGroup: 65532,
     });
   });
 });

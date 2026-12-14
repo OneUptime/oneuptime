@@ -975,11 +975,11 @@ visits load them from the gateway, also while the app restarts. They have a
 ## Resources
 
 Without a `scale` profile, each service whose `resources` you leave empty
-requests the CPU and memory below, and each Node.js service and ClamAV gets a
-memory limit. So every pod is Burstable: the scheduler reserves room for it,
-the kubelet does not evict it first when a node runs short of memory, and the
-cluster autoscaler adds a node when one is full. Nothing gets a CPU limit,
-which would throttle the one thread that serves each Node.js process. A
+requests the CPU and memory below, and each but PostgreSQL and ClickHouse
+gets a memory limit. So every pod is Burstable: the scheduler reserves room
+for it, the kubelet does not evict it first when a node runs short of memory,
+and the cluster autoscaler adds a node when one is full. Nothing gets a CPU
+limit, which would throttle a service just when it is busiest. A
 `scale` profile sets its own resources instead, but for ClamAV's and the test
 server's, which no profile sizes: they keep these.
 
@@ -1001,12 +1001,14 @@ server's, which no profile sizes: they keep these.
 | ClickHouse | `clickhouse.resources` | 500m, 1Gi | none |
 | Valkey | `valkey.master.resources` | 250m, 512Mi | 4Gi |
 
-Each Node.js service sizes its heap to three quarters of its memory limit
+OneUptime's services run Rust, which has no heap to size: a service's
+memory limit caps what it uses. The test server runs Node.js, which sizes its
+heap to three quarters of the memory limit
 ([Example: the Node.js heap](#example-the-nodejs-heap)). The app's 4Gi is
-about five times what it was measured to use with 100 monitors, and a probe's
-4Gi holds two synthetic checks at once. nginx starts a worker per core of its
-node, about 510 MiB in all on 32 cores, so its 2Gi holds a node of about 240
-cores.
+about five times what the Node.js app it replaced was measured to use with
+100 monitors, and a probe's 4Gi holds two synthetic checks at once. nginx
+starts a worker per core of its node, about 510 MiB in all on 32 cores, so
+its 2Gi holds a node of about 240 cores.
 
 ClamAV keeps its signatures in memory: 952 MiB measured with
 `clamav/clamav:1.4`. After each update it loads the new ones while the old
@@ -1500,10 +1502,11 @@ over the one `ssl.trustedCaBundle` adds. They also reach the pods that
 `ssl.trustedCaBundle` leaves out, which do not run OneUptime's code:
 pgbouncer and vLLM.
 
-OneUptime's services are Node.js, so pointing `NODE_EXTRA_CA_CERTS` at a
-mounted bundle is enough for every outbound TLS call — webhooks, SMTP, custom
-monitors, an internal container registry, an OIDC provider with a private
-issuer.
+OneUptime's services, Rust and Node.js alike, add the certificates
+`NODE_EXTRA_CA_CERTS` names to the public ones they trust (#14233), so
+pointing it at a mounted bundle is enough for every outbound TLS call —
+webhooks, SMTP, custom monitors, an internal container registry, an OIDC
+provider with a private issuer.
 
 Put the bundle in a ConfigMap first:
 
@@ -1536,9 +1539,10 @@ steps or AI code fixes need the CA too, set the same three under
 `globalRunner.extraVolumes`, `globalRunner.extraVolumeMounts` and
 `globalRunner.extraEnv`.
 
-`NODE_EXTRA_CA_CERTS` covers Node.js, which is every outbound call OneUptime's
-own code makes. As they start, the probes also give the file it names to the
-browsers of synthetic monitors. The browser of the e2e cron does not read it.
+`NODE_EXTRA_CA_CERTS` covers every outbound call OneUptime's own code makes,
+in its Rust and its Node.js services alike (#14233). As they start, the
+probes also give the file it names to the browsers of synthetic monitors. The
+browser of the e2e cron does not read it.
 
 Confirm what an upgrade would actually change before you run it:
 
@@ -1548,79 +1552,59 @@ helm template my-oneuptime oneuptime/oneuptime -f values.yaml | grep -c NODE_EXT
 
 ### Example: the Node.js heap
 
-Every Node.js service (app, worker, every probe, home, telemetry-writer, the
-nginx pod's sidecar, test-server, the global Runner and the migrate Job) sizes
-its heap to its container's memory limit when it starts: three quarters of
-`<service>.resources.limits.memory`, at least 256 MB and at most 8096 MB, and
-8096 MB when the container has no limit. The quarter left is for the memory
-Node.js uses outside its heap. So to give a service more heap, raise its memory
-limit, and the heap follows. Without a `scale` profile, each but home and
-test-server has a limit by default: see [Resources](#resources).
+The test server runs Node.js, which sizes its heap to the container's memory
+limit when it starts: three quarters of `testServer.resources.limits.memory`,
+at least 256 MB and at most 8096 MB, and 8096 MB when the container has no
+limit. The quarter left is for the memory Node.js uses outside its heap. So
+to give it more heap, raise its memory limit, and the heap follows: see
+[Resources](#resources) for its default.
 
-To choose the heap yourself, set `--max-old-space-size` (in MB) in the
-service's `NODE_OPTIONS`. It comes after the one the service derives from its
-limit, and Node.js takes the last one, so yours wins:
+To choose the heap yourself, set `--max-old-space-size` (in MB) in its
+`NODE_OPTIONS`. It comes after the one it derives from its limit, and Node.js
+takes the last one, so yours wins:
 
 ```yaml
-app:
+testServer:
   resources:
     limits:
-      memory: 4Gi
+      memory: 2Gi
   extraEnv:
     - name: NODE_OPTIONS
-      value: --max-old-space-size=2048
+      value: --max-old-space-size=1024
 ```
 
-The probe and Runner images set `NODE_OPTIONS=--use-openssl-ca` themselves (so
-Node.js trusts the system's certificate store), and a `NODE_OPTIONS` you set
-replaces it: keep it in your value for them, as in
-`--use-openssl-ca --max-old-space-size=2048`.
+The app, worker, critical worker, ingest, telemetry writer, migrate Job,
+home, nginx's certificate sidecar, probes and global Runner run Rust, which
+has no heap to size: the memory limit caps what each uses, and neither
+`NODE_OPTIONS` nor `<service>.nodeMaxHeapMb` changes it.
 
 ### Example: libuv's threadpool
 
-Node.js does part of a server's work on libuv's threadpool, off its event loop:
-it inflates gzip and deflate request bodies (telemetry ingest), derives the
-scrypt key of every password sign-in, reads files and looks up DNS names. The
-services the App image runs (app, worker, ingest and telemetry-writer) and the
-probes size that pool when they start: twice the CPUs the container may use, at
-least 4 and at most 64 threads. The CPUs it may use are those of its CPU limit
-(`<service>.resources.limits.cpu`, `probes.<name>.resources.limits.cpu`), and
-the node's when it has no limit. Each pod logs the size it chose:
+`UV_THREADPOOL_SIZE` sized Node.js's libuv threadpool in the services the App
+image runs (app, worker, ingest and telemetry-writer) and in the probes. They
+run Rust now, which has no libuv threadpool, so it does nothing for them, and
+an `extraEnv` entry that sets it can go.
 
-```text
-libuv threadpool: 16 threads for the 8 CPUs this process may use (UV_THREADPOOL_SIZE overrides it).
-```
-
-However big the pool, a pod derives at most four sign-ins' keys at once, and
-at most half the pool, so a burst of sign-ins leaves threads for everything
-else.
-
-A probe looks host names up on that pool for its Port and SSL Certificate
-checks, for HTTP checks whose host the DNS resolver's direct queries do not
-find (search domains, the hosts file), and for its own connections to
-OneUptime. A lookup holds its thread until the resolver answers or gives up,
-and lookups may take at most half of the pool: with Node.js's 4 threads, two
-lookups that a slow or unreachable resolver kept waiting held up every other
-lookup until they ended.
-
-To choose the size yourself, set `UV_THREADPOOL_SIZE` in the service's
-`extraEnv`, or in the probe's:
+Each Rust service runs its work on as many threads as the whole CPUs it may
+use: those of its CPU limit (`<service>.resources.limits.cpu`,
+`probes.<name>.resources.limits.cpu`), rounded down and at least one, and the
+node's when it has no limit. To choose the number yourself, set
+`TOKIO_WORKER_THREADS` in the service's `extraEnv`, or in the probe's:
 
 ```yaml
 app:
   extraEnv:
-    - name: UV_THREADPOOL_SIZE
-      value: "32"
+    - name: TOKIO_WORKER_THREADS
+      value: "8"
 probes:
   one:
     extraEnv:
-      - name: UV_THREADPOOL_SIZE
-        value: "16"
+      - name: TOKIO_WORKER_THREADS
+        value: "4"
 ```
 
-A value that is not a number of threads (`0`, `abc`) is replaced with the
-size for the CPUs, and the pod's log says so. The Runner image keeps Node.js's
-4 threads: it runs one job at a time unless you raise its concurrency.
+It takes a whole number above 0: any other value stops the service as it
+starts.
 
 ## Migration Job annotations
 
@@ -2063,7 +2047,8 @@ Then run `helm upgrade`. The chart mounts the certificates, read-only, in
 every pod that runs OneUptime's code: the app, worker, telemetry writer,
 ingest, nginx, home, the test server, the migrate Job, the
 `ENCRYPTION_SECRET` rotation Job, the e2e cron, the global Runner and the
-probes. It points `NODE_EXTRA_CA_CERTS` at them, so each pod trusts your
+probes. It points `NODE_EXTRA_CA_CERTS` at them, which the Rust and the
+Node.js services alike read (#14233), so each pod trusts your
 certificate authorities besides the public ones: for email, single sign-on,
 webhooks, AI providers, Let's Encrypt or your own ACME server (see
 [Order certificates from another ACME server, or over DNS](#order-certificates-from-another-acme-server-or-over-dns)),

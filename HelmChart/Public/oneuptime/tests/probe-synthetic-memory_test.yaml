@@ -23,7 +23,7 @@ tests:
             name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
           any: true
       - notContains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
           any: true
@@ -42,7 +42,7 @@ tests:
             name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
             value: "2"
       - contains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
             value: "1073741824"
@@ -60,7 +60,7 @@ tests:
             name: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY
             value: "3"
       - notContains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
           any: true
@@ -142,7 +142,7 @@ tests:
           path: spec.template.spec.containers[0].resources.limits.memory
           value: 3Gi
       - notContains:
-          path: spec.template.spec.containers[0].env
+          path: spec.template.spec.containers[1].env
           content:
             name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
           any: true

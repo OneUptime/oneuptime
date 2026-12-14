@@ -1,0 +1,167 @@
+suite: probe browser-runner sidecar
+templates:
+  - templates/probe.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: runs the browser-runner sidecar beside the Rust probe by default, wired over loopback with a shared key volume
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 2
+      - equal:
+          path: spec.template.spec.containers[1].name
+          value: browser-runner
+      - equal:
+          path: spec.template.spec.containers[1].image
+          value: docker.io/oneuptime/browser-runner:release
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_URL
+            value: "http://127.0.0.1:4100"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_KEY_FILE
+            value: "/run/oneuptime-browser-runner/key"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: BIND_HOST
+            value: "127.0.0.1"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PORT
+            value: "4100"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PROBE_BROWSER_RUNNER_KEY_FILE
+            value: "/run/oneuptime-browser-runner/key"
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: browser-runner-key
+            mountPath: /run/oneuptime-browser-runner
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content:
+            name: browser-runner-key
+            mountPath: /run/oneuptime-browser-runner
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: browser-runner-key
+            emptyDir:
+              medium: Memory
+              sizeLimit: "1Mi"
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+          value: 65532
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.allowPrivilegeEscalation
+          value: false
+
+  - it: omits the sidecar, its env vars, and its key volume when disabled
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probes.one.browserRunner.enabled: false
+    asserts:
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 1
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_URL
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_KEY_FILE
+          any: true
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: browser-runner-key
+          any: true
+
+  - it: honours custom port, maxRunsBeforeRecycle, resources, and image override
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      image.overrides.browser-runner: registry.example.com/oneuptime/browser-runner:18.9.0
+      probes.one.browserRunner.port: 4200
+      probes.one.browserRunner.maxRunsBeforeRecycle: 25
+      probes.one.browserRunner.resources:
+        requests:
+          cpu: 200m
+          memory: 512Mi
+        limits:
+          memory: 2Gi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[1].image
+          value: registry.example.com/oneuptime/browser-runner:18.9.0
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PROBE_BROWSER_RUNNER_URL
+            value: "http://127.0.0.1:4200"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: PORT
+            value: "4200"
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: MAX_RUNS_BEFORE_RECYCLE
+            value: "25"
+      - equal:
+          path: spec.template.spec.containers[1].resources.limits.memory
+          value: 2Gi
+
+  - it: mounts ssl.trustedCaBundle into the browser-runner sidecar too
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      ssl.trustedCaBundle.existingConfigMap: corp-ca
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[1].env
+          content:
+            name: NODE_EXTRA_CA_CERTS
+            value: /etc/oneuptime/trusted-ca/ca-certificates.pem
+      - contains:
+          path: spec.template.spec.containers[1].volumeMounts
+          content:
+            name: oneuptime-trusted-ca-certificates
+            mountPath: /etc/oneuptime/trusted-ca
+            readOnly: true
+
+  - it: leaves runAsUser unset on browser-runner under platform.preset=openshift
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      platform.preset: openshift
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[1].securityContext.runAsUser
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.allowPrivilegeEscalation
+          value: false
+      - equal:
+          path: spec.template.spec.containers[1].securityContext.capabilities.drop
+          value: ["ALL"]

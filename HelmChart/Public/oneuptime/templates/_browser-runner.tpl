@@ -1,0 +1,136 @@
+{{- /*
+The browser runner (packages/BrowserRunner, the oneuptime/browser-runner
+image), where a probe's synthetic monitors run their scripts in Chromium and
+Firefox. The probe image is the Rust probe, which has no browsers (#14006), so
+every probe pod runs the browser runner beside the probe, and the probe sends
+it each synthetic check at PROBE_BROWSER_RUNNER_URL with the key written to
+PROBE_BROWSER_RUNNER_KEY_FILE.
+
+A container in the probe's pod, not a Deployment and Service of its own:
+
+  - it runs whatever script a monitor holds, so it listens on the pod's
+    loopback address only and authenticates every submission with a per-start
+    key written to a shared memory-backed emptyDir volume; as a Service, every
+    pod in the cluster could reach it;
+  - its browsers go out from the probe's pod, as the Node.js probe's browsers
+    did, so a NetworkPolicy, an egress address or a firewall rule written for
+    the probe means the same for its synthetic monitors;
+  - and it scales with the probe: each replica has its own, so a probe never
+    waits on another's browsers, and one runner's restart stops only its own
+    probe's checks.
+
+The probe's synthetic limits are the runner's now: the Chromium sandbox, and
+the disk and memory each check may use. The volumes the probe's browsers had,
+/tmp and /dev/shm, are mounted here too, along with the shared key directory
+at /run/oneuptime-browser-runner.
+
+probes.<name>.browserRunner:
+  enabled               false runs no runner: the probe's synthetic checks
+                        then fail, saying no browser runner is configured.
+  port                  where it listens, on 127.0.0.1 (4100).
+  maxRunsBeforeRecycle  checks it runs before it restarts itself with fresh
+                        browsers (the runner's own default, 50, when unset).
+  resources             the container's requests and limits.
+  containerSecurityContext
+                        its securityContext, laid over the chart-wide
+                        containerSecurityContext (or platform.preset's).
+*/}}
+
+{{- define "oneuptime.probe.browserRunner.enabled" -}}
+{{- $runner := default dict .Probe.browserRunner -}}
+{{- if or (not (hasKey $runner "enabled")) $runner.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "oneuptime.probe.browserRunner.port" -}}
+{{- $runner := default dict .Probe.browserRunner -}}
+{{- default 4100 $runner.port -}}
+{{- end -}}
+
+{{- /* The probe's settings that reach the runner on loopback with its per-start key. */}}
+{{- define "oneuptime.probe.browserRunner.env" -}}
+{{- if include "oneuptime.probe.browserRunner.enabled" . }}
+- name: PROBE_BROWSER_RUNNER_URL
+  value: {{ printf "http://127.0.0.1:%v" (include "oneuptime.probe.browserRunner.port" .) | quote }}
+- name: PROBE_BROWSER_RUNNER_KEY_FILE
+  value: "/run/oneuptime-browser-runner/key"
+{{- end }}
+{{- end -}}
+
+{{- /* Shared memory-backed volume mount holding the per-start key file. */}}
+{{- define "oneuptime.probe.browserRunner.keyVolumeMount" -}}
+{{- if include "oneuptime.probe.browserRunner.enabled" . }}
+- name: browser-runner-key
+  mountPath: /run/oneuptime-browser-runner
+{{- end }}
+{{- end -}}
+
+{{- define "oneuptime.probe.browserRunner.keyVolume" -}}
+{{- if include "oneuptime.probe.browserRunner.enabled" . }}
+- name: browser-runner-key
+  emptyDir:
+    medium: Memory
+    sizeLimit: "1Mi"
+{{- end }}
+{{- end -}}
+
+{{- define "oneuptime.probe.browserRunner.container" -}}
+{{- if include "oneuptime.probe.browserRunner.enabled" . }}
+{{- $val := .Probe -}}
+{{- $runner := default dict $val.browserRunner -}}
+{{- $root := .Root -}}
+{{- $ownSc := $runner.containerSecurityContext -}}
+{{- /* Without a platform.preset, align the sidecar's UID with the Rust probe's 65532:65532 so both read/write the 0600 key file in /run/oneuptime-browser-runner. Under a preset, pod securityContext aligns both containers (or OpenShift SCC assigns one UID to the whole pod). */}}
+{{- if and (not (include "oneuptime.platformPreset" $root)) (not $ownSc) (not $root.Values.containerSecurityContext) -}}
+{{- $ownSc = dict "runAsUser" 65532 "runAsGroup" 65532 "allowPrivilegeEscalation" false "capabilities" (dict "drop" (list "ALL")) -}}
+{{- end -}}
+- name: browser-runner
+  image: {{ include "oneuptime.image" (dict "Values" $root.Values "ServiceName" "browser-runner") }}
+  imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+  {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Own" $ownSc "Indent" 2) }}
+  env:
+    # 127.0.0.1: nothing outside the pod reaches it.
+    - name: BIND_HOST
+      value: "127.0.0.1"
+    - name: PORT
+      value: {{ include "oneuptime.probe.browserRunner.port" . | quote }}
+    - name: PROBE_BROWSER_RUNNER_KEY_FILE
+      value: "/run/oneuptime-browser-runner/key"
+    {{- if $runner.maxRunsBeforeRecycle }}
+    - name: MAX_RUNS_BEFORE_RECYCLE
+      value: {{ $runner.maxRunsBeforeRecycle | quote }}
+    {{- end }}
+    {{- if $val.syntheticMonitorMaxProcessTreeRssBytes }}
+    - name: PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES
+      value: {{ printf "%.0f" (float64 $val.syntheticMonitorMaxProcessTreeRssBytes) | squote }}
+    {{- end }}
+    - name: PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES
+      value: {{ printf "%.0f" (float64 (default 268435456 $val.syntheticMonitorMaxDiskBytes)) | squote }}
+    - name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
+      value: {{ default false $val.syntheticMonitorChromiumSandboxEnabled | squote }}
+    {{- with include "oneuptime.trustedCa.entries" (dict "Root" $root "Kind" "env") }}{{ . | trim | nindent 4 }}{{- end }}
+  # It answers on 127.0.0.1 only, so the kubelet asks it from inside the
+  # container, as the image's own HEALTHCHECK does. While it recycles its
+  # browsers it answers 503 and exits; Kubernetes starts it again.
+  livenessProbe:
+    exec:
+      command:
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:' + (process.env.PORT || 4100) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+    periodSeconds: 30
+    timeoutSeconds: 10
+    failureThreshold: 3
+  volumeMounts:
+    - name: synthetic-runtime-tmp
+      mountPath: /tmp
+    - name: dshm
+      mountPath: /dev/shm
+    - name: browser-runner-key
+      mountPath: /run/oneuptime-browser-runner
+    {{- with include "oneuptime.trustedCa.entries" (dict "Root" $root "Kind" "volumeMount") }}{{ . | trim | nindent 4 }}{{- end }}
+  {{- with $runner.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end -}}

@@ -95,8 +95,8 @@ helm upgrade --install my-oneuptime oneuptime/oneuptime \
 
 Every explicit value in your `values.yaml` or `--set` flags always overrides the
 profile. Leave `scale` empty (`""`, the default) for the stock single-replica
-defaults: each service requests a little CPU and memory, and each Node.js
-service gets a memory limit (see
+defaults: each service requests a little CPU and memory, and each but home,
+PostgreSQL and ClickHouse gets a memory limit (see
 [Resources](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/oneuptime/docs/configuration.md#resources)).
 The install notes then say what that leaves out, and the command that
 chooses a profile.

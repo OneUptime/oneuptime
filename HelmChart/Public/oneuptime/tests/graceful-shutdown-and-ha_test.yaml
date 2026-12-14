@@ -106,9 +106,9 @@ tests:
         equal:
           path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
           value:
-            - /bin/sh
-            - -c
-            - sleep 10
+            - /usr/local/bin/oneuptime
+            - sleep
+            - "10"
       - template: templates/nginx.yaml
         documentSelector:
           path: kind
@@ -126,9 +126,9 @@ tests:
         equal:
           path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
           value:
-            - /bin/sh
-            - -c
-            - sleep 10
+            - /usr/local/bin/oneuptime
+            - sleep
+            - "10"
       - template: templates/pgbouncer.yaml
         documentSelector:
           path: kind
@@ -166,9 +166,9 @@ tests:
         equal:
           path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
           value:
-            - /bin/sh
-            - -c
-            - sleep 10
+            - /usr/local/bin/oneuptime
+            - sleep
+            - "10"
       - template: templates/probe.yaml
         documentSelector:
           path: kind
@@ -191,6 +191,38 @@ tests:
         equal:
           path: spec.template.spec.terminationGracePeriodSeconds
           value: 120
+
+  # The app image holds no shell: its pods sleep with the oneuptime binary.
+  - it: sleeps with the oneuptime binary in every pod of the app image
+    templates:
+      - templates/worker.yaml
+      - templates/critical-worker.yaml
+    set:
+      worker.enabled: true
+      worker.preStopSleepSeconds: 5
+      criticalWorker.enabled: true
+      criticalWorker.preStopSleepSeconds: 7
+    asserts:
+      - template: templates/worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
+          value:
+            - /usr/local/bin/oneuptime
+            - sleep
+            - "5"
+      - template: templates/critical-worker.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].lifecycle.preStop.exec.command
+          value:
+            - /usr/local/bin/oneuptime
+            - sleep
+            - "7"
 
   - it: disables preStop hook when preStopSleepSeconds is 0 and honors explicit terminationGracePeriodSeconds 0
     templates:
