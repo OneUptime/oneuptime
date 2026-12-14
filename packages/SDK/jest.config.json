@@ -12,7 +12,8 @@
   ],
   "collectCoverageFrom": [
     "<rootDir>/src/runtime/**/*.ts",
-    "<rootDir>/src/index.ts"
+    "<rootDir>/src/index.ts",
+    "<rootDir>/src/internal.ts"
   ],
   "coverageReporters": [
     "text",

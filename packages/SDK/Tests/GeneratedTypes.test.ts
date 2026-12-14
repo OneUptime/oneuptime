@@ -24,6 +24,11 @@ const RUNTIME_DIRECTORY: string = path.join(
   "src",
   "runtime",
 );
+const INTERNAL_ENTRY: string = path.join(
+  PACKAGE_DIRECTORY,
+  "src",
+  "internal.ts",
+);
 const GENERATED_DIRECTORY: string = path.join(
   PACKAGE_DIRECTORY,
   "src",
@@ -155,6 +160,37 @@ describe("the generated types", () => {
 
     expect(generated.sort()).toEqual(onDisk.sort());
     expect(generated.length).toBeGreaterThan(600);
+    // Public root never pulls in InternalModels/.
+    expect(
+      generated.filter((fileName: string): boolean => {
+        return fileName.includes(`${path.sep}InternalModels${path.sep}`);
+      }),
+    ).toEqual([]);
+  });
+
+  test("the @oneuptime/sdk/internal entry compiles every generated internal model against its descriptor", () => {
+    const internalProgram: ts.Program = ts.createProgram(
+      [INTERNAL_ENTRY],
+      compilerOptions(),
+    );
+    expect(problemsOf(internalProgram)).toEqual([]);
+
+    const internalDir: string = path.join(
+      GENERATED_DIRECTORY,
+      "InternalModels",
+    );
+    const compiledInternal: Array<string> = sourceFilesUnder(
+      internalProgram,
+      internalDir,
+    );
+    const onDiskInternal: Array<string> = fs
+      .readdirSync(internalDir)
+      .map((name: string): string => {
+        return path.join(internalDir, name);
+      });
+
+    expect(compiledInternal.sort()).toEqual(onDiskInternal.sort());
+    expect(onDiskInternal).toHaveLength(9); // 8 UI-used internal models + Index.ts
   });
 
   test("a descriptor that says otherwise than its model's interface does not compile", () => {

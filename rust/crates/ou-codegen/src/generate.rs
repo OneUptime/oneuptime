@@ -550,8 +550,8 @@ mod tests {
         }
     }
 
-    /// The files `generate ts-sdk` writes: one for each model some permission may use, and the
-    /// index.
+    /// The files `generate ts-sdk` writes: one for each public model, the public index, and the
+    /// UI-used internal/admin models with their own `InternalModels/Index.ts`.
     fn sdk_file_count() -> usize {
         let any = |lists: [&[&str]; 4]| lists.iter().any(|list| !list.is_empty());
         let pg = ou_schema_ir::PG_TABLES.iter().filter(|t| {
@@ -570,7 +570,7 @@ mod tests {
                 t.delete_permissions(),
             ])
         });
-        pg.count() + ch.count() + 1
+        pg.count() + ch.count() + 1 + crate::ts_sdk::UI_INTERNAL_DATABASE_MODELS.len() + 1
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub use terraform::{
     PROVIDER_PACKAGE_DIR, SHARD_COUNT, TERRAFORM_GO_MODULE,
 };
 pub use ts_sdk::{
-    ch_ts_type, generate_ts_sdk, generate_ts_sdk_from_schema_ir, pg_ts_type, schema_ir_models,
-    AnalyticsModelSpec, DatabaseModelSpec, TsSdkError, TsType,
+    ch_ts_type, generate_ts_sdk, generate_ts_sdk_from_schema_ir, generate_ts_sdk_with_internal,
+    pg_ts_type, schema_ir_models, AnalyticsModelSpec, DatabaseModelSpec, TsSdkError, TsType,
+    INTERNAL_MODELS_DIRECTORY, UI_INTERNAL_DATABASE_MODELS,
 };
