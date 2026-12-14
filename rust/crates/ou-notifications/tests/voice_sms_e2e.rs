@@ -6,7 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
-use ou_http_kit::sign_oneuptime_webhook;
+use ou_http_kit::{sign_oneuptime_webhook, AllowlistEntry, SsrfPolicy};
 use ou_markdown::{MAX_CALL_TWIML_LENGTH, MAX_SMS_LENGTH};
 use ou_notifications::voice_sms::{
     build_call_and_sms_gateway_payload, build_twiml_for_call, compute_twilio_signature,
@@ -432,7 +432,10 @@ async fn call_and_sms_gateway_retries_signing_and_all_ten_alternative_providers(
     ));
 
     // Exercise ALL 10 alternative telephony providers (both SMS & Call modes where supported)
-    let dispatcher = AlternativeTelephonyDispatcher::new();
+    let dispatcher = AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
     let providers = [
         (
             TelephonyProviderKind::Gateway,

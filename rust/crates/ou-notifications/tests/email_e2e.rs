@@ -13,6 +13,7 @@ use base64::Engine as _;
 use chrono::Utc;
 use hmac::{Hmac, Mac};
 use ou_cache::LocalCacheBackend;
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_markdown::email::{EmailInlineImage, EmailOwnImage};
 use ou_notifications::email::{
     build_mime_message, format_mailbox, send_broadcast_email, send_even_without_images,
@@ -794,7 +795,10 @@ async fn smtp_transport_plain_xoauth2_and_image_refusal_fallback() -> TestResult
     });
 
     let cache = Arc::new(LocalCacheBackend::new(100));
-    let oauth_svc = SmtpOAuthService::new(cache);
+    let oauth_svc = SmtpOAuthService::new(cache).with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    });
 
     // Client credentials grant + cache hit check
     let cc_cfg = SmtpOAuthConfig {

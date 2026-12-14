@@ -7,6 +7,7 @@ mod support;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::{
     AlternativeProviderConfig, AlternativeTelephonyDispatcher, TelephonyError,
     TelephonyProviderKind,
@@ -28,6 +29,13 @@ fn config(kind: TelephonyProviderKind, base: &str) -> AlternativeProviderConfig 
     }
 }
 
+fn loopback_dispatcher() -> AlternativeTelephonyDispatcher {
+    AlternativeTelephonyDispatcher::new().with_ssrf_policy(SsrfPolicy {
+        allowlist: AllowlistEntry::parse("127.0.0.1").into_iter().collect(),
+        ..SsrfPolicy::default()
+    })
+}
+
 /// Dispatches through a fake provider answering `answer`; the request it got and the
 /// ID read from the answer.
 async fn dispatch_with(
@@ -37,7 +45,7 @@ async fn dispatch_with(
 ) -> Result<(Captured, Option<String>), Box<dyn std::error::Error>> {
     let server = FakeServer::start(vec![answer]).await?;
     let cfg = cfg_for(&server.base);
-    let result = AlternativeTelephonyDispatcher::new()
+    let result = loopback_dispatcher()
         .dispatch(&cfg, "+15551112222", "Disk full on db-1", is_call)
         .await?;
     assert_eq!(result.provider, cfg.kind);
@@ -409,7 +417,7 @@ async fn azure_text_is_signed_with_the_access_key_never_sent() -> TestResult {
         api_key: AZURE_KEY.to_owned(),
         ..config(TelephonyProviderKind::AzureAcs, &server.base)
     };
-    let result = AlternativeTelephonyDispatcher::new()
+    let result = loopback_dispatcher()
         .dispatch(&cfg, "+15551112222", "Disk full on db-1", false)
         .await?;
     assert_eq!(result.external_id.as_deref(), Some("az-msg-1"));
@@ -589,7 +597,7 @@ async fn an_empty_or_unnamed_id_is_no_id() -> TestResult {
 #[tokio::test]
 async fn provider_refusal_is_a_provider_error_with_its_answer() -> TestResult {
     let server = FakeServer::start(vec![Answer::new(401, "invalid credentials")]).await?;
-    let error = AlternativeTelephonyDispatcher::new()
+    let error = loopback_dispatcher()
         .dispatch(
             &config(TelephonyProviderKind::Sinch, &server.base),
             "+1555",
@@ -609,7 +617,7 @@ async fn provider_refusal_is_a_provider_error_with_its_answer() -> TestResult {
 
 #[tokio::test]
 async fn unreachable_provider_is_a_transport_error() -> TestResult {
-    let error = AlternativeTelephonyDispatcher::new()
+    let error = loopback_dispatcher()
         .dispatch(
             &config(TelephonyProviderKind::Telnyx, &refused_url().await?),
             "+1555",
@@ -657,7 +665,7 @@ async fn call_text_is_fitted_longer_than_a_texts() -> TestResult {
     let long = "word ".repeat(1_000);
     for (is_call, expected_longer) in [(false, false), (true, true)] {
         let server = FakeServer::start(vec![Answer::json(200, &json!({}))]).await?;
-        AlternativeTelephonyDispatcher::new()
+        loopback_dispatcher()
             .dispatch(
                 &config(TelephonyProviderKind::SipVoiceGateway, &server.base),
                 "+1555",
@@ -685,7 +693,7 @@ async fn twilio_text_through_the_dispatcher_is_twilios_send() -> TestResult {
         Answer::json(201, &json!({ "sid": "SM9" })),
     ])
     .await?;
-    let mut dispatcher = AlternativeTelephonyDispatcher::new();
+    let mut dispatcher = loopback_dispatcher();
     dispatcher.twilio_retry.max_retry_delay = Duration::from_millis(1);
     let cfg = AlternativeProviderConfig {
         api_key: "AC1".to_owned(),
@@ -712,7 +720,7 @@ async fn twilio_call_through_the_dispatcher_says_the_message_and_hangs_up() -> T
         api_secret: None,
         ..config(TelephonyProviderKind::Twilio, &server.base)
     };
-    let result = AlternativeTelephonyDispatcher::new()
+    let result = loopback_dispatcher()
         .dispatch(&cfg, "+1555", "Disk full", true)
         .await?;
     assert_eq!(result.external_id.as_deref(), Some("CA9"));
@@ -745,7 +753,7 @@ fn gateway_config(base: &str) -> AlternativeProviderConfig {
 }
 
 fn dispatcher() -> AlternativeTelephonyDispatcher {
-    let mut dispatcher = AlternativeTelephonyDispatcher::new();
+    let mut dispatcher = loopback_dispatcher();
     dispatcher.gateway_retry_delays = [Duration::from_millis(1), Duration::from_millis(1)];
     dispatcher
 }
@@ -808,5 +816,51 @@ async fn unreachable_dispatch_is_a_bad_gateway() -> TestResult {
         TelephonyError::Provider { status_code: 502, message, .. }
             if message.contains("could not be reached")
     ));
+    Ok(())
+}
+
+/// Regression test for CRITICAL #6B: default `AlternativeTelephonyDispatcher`
+/// MUST block loopback, RFC 1918 private, link-local, and cloud metadata URLs
+/// across all telephony provider kinds without ever connecting to the target.
+#[tokio::test]
+async fn default_dispatcher_blocks_ssrf_telephony_base_urls() -> TestResult {
+    let server = FakeServer::start(vec![Answer::json(200, &json!({ "id": "should-not-hit" }))]).await?;
+    let dispatcher = AlternativeTelephonyDispatcher::new();
+
+    for kind in [
+        TelephonyProviderKind::HttpTemplate,
+        TelephonyProviderKind::Telnyx,
+        TelephonyProviderKind::Twilio,
+        TelephonyProviderKind::Gateway,
+        TelephonyProviderKind::SipVoiceGateway,
+    ] {
+        for blocked in [
+            server.base.as_str(),
+            "http://localhost:8080",
+            "http://127.0.0.1:9999",
+            "http://[::1]:8080",
+            "http://10.0.0.1",
+            "http://172.16.0.1",
+            "http://192.168.1.1",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "file:///etc/passwd",
+        ] {
+            let cfg = AlternativeProviderConfig {
+                base_url: blocked.to_owned(),
+                ..config(kind, blocked)
+            };
+            let res = dispatcher.dispatch(&cfg, "+15551112222", "hi", false).await;
+            assert!(
+                matches!(&res, Err(TelephonyError::Validation(m)) if m.contains("SSRF")),
+                "expected SSRF block for {kind:?} -> {blocked}, got {res:?}"
+            );
+        }
+    }
+    assert_eq!(
+        server.hits(),
+        0,
+        "local fake telephony server must receive zero hits when SSRF-blocked"
+    );
     Ok(())
 }

@@ -11,7 +11,8 @@ use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use http::{HeaderName, StatusCode};
 use ou_http_kit::{
-    sign_oneuptime_webhook, trusting_only, trusting_process_roots, verify_sha256_signature,
+    is_forbidden_hostname, sign_oneuptime_webhook, trusting_only, trusting_process_roots,
+    verify_sha256_signature, PinnedDnsResolver, SsrfPolicy,
 };
 use ou_markdown::{
     fit_text_to_length, fit_texts_to_budget, utf16_len, MAX_CALL_AND_SMS_GATEWAY_MESSAGE_LENGTH,
@@ -28,12 +29,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read as _};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
-use url::{Position, Url};
+use url::{Host, Position, Url};
 use uuid::Uuid;
 
 // ============================================================================
@@ -1458,6 +1460,81 @@ fn aws_signing_error(error: EmailError) -> TelephonyError {
     TelephonyError::Validation(error.to_string())
 }
 
+/// Resolves and validates a telephony provider base URL against `policy` and builds
+/// a DNS-pinned, non-redirecting HTTP client so SSRF, redirects, and DNS rebinding
+/// cannot reach loopback, private, link-local, or cloud metadata addresses.
+async fn build_pinned_telephony_client(
+    policy: &SsrfPolicy,
+    raw_url: &str,
+    timeout: Duration,
+    ca_bundle: Option<&OsStr>,
+) -> Result<Client, TelephonyError> {
+    let parsed = Url::parse(raw_url).map_err(|e| {
+        TelephonyError::Validation(format!("invalid telephony provider base URL: {e}"))
+    })?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    if !policy.allowed_protocols.iter().any(|p| p == &scheme) {
+        return Err(TelephonyError::Validation(format!(
+            "telephony provider URL blocked by SSRF policy: disallowed protocol '{scheme}'"
+        )));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| TelephonyError::Validation("telephony provider URL missing host".to_owned()))?;
+    let bare_host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(bare_host));
+    if is_forbidden_hostname(bare_host) && !host_allowlisted {
+        return Err(TelephonyError::Validation(format!(
+            "telephony provider URL blocked by SSRF policy: forbidden host '{bare_host}'"
+        )));
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let resolved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        let mut ips = Vec::new();
+        let addrs = tokio::net::lookup_host((bare_host, port))
+            .await
+            .map_err(|e| {
+                TelephonyError::Validation(format!(
+                    "failed to resolve telephony provider host: {e}"
+                ))
+            })?;
+        for addr in addrs {
+            let ip = addr.ip();
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+        ips
+    };
+    let validated = policy
+        .validate_url_and_ips(raw_url, &resolved_ips)
+        .map_err(|e| {
+            TelephonyError::Validation(format!(
+                "telephony provider URL blocked by SSRF policy: {e}"
+            ))
+        })?;
+    let mut builder = match ca_bundle {
+        Some(path) => trusting_only(
+            Client::builder(),
+            &ca_bundle_contents(path).map_err(TelephonyError::Transport)?,
+        ),
+        None => trusting_process_roots(Client::builder()),
+    }
+    .redirect(redirect::Policy::none())
+    .timeout(timeout);
+    if let Some(Host::Domain(domain)) = validated.host() {
+        builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(domain, resolved_ips)));
+    }
+    builder
+        .build()
+        .map_err(|e| TelephonyError::Transport(e.to_string()))
+}
+
 /// Unified dispatcher across all alternative telephony providers.
 #[derive(Debug, Clone)]
 pub struct AlternativeTelephonyDispatcher {
@@ -1465,7 +1542,7 @@ pub struct AlternativeTelephonyDispatcher {
     pub gateway_retry_delays: [Duration; 2],
     /// When a request to Twilio is sent again.
     pub twilio_retry: TwilioRetryPolicy,
-    client: Client,
+    ssrf_policy: SsrfPolicy,
 }
 
 impl Default for AlternativeTelephonyDispatcher {
@@ -1475,13 +1552,21 @@ impl Default for AlternativeTelephonyDispatcher {
 }
 
 impl AlternativeTelephonyDispatcher {
-    /// Creates a new non-redirecting dispatcher.
+    /// Creates a new non-redirecting, SSRF-hardened dispatcher using strict
+    /// public-only [`SsrfPolicy::default`].
     pub fn new() -> Self {
         Self {
             gateway_retry_delays: CALL_AND_SMS_GATEWAY_RETRY_DELAYS,
             twilio_retry: TwilioRetryPolicy::default(),
-            client: non_redirecting_client(Duration::from_secs(20)),
+            ssrf_policy: SsrfPolicy::default(),
         }
+    }
+
+    /// Overrides the SSRF policy applied to telephony provider `base_url`s.
+    /// Production defaults use strict public-only [`SsrfPolicy::default`].
+    pub fn with_ssrf_policy(mut self, ssrf_policy: SsrfPolicy) -> Self {
+        self.ssrf_policy = ssrf_policy;
+        self
     }
 
     /// Dispatches an SMS (`is_call == false`) or voice call (`is_call == true`)
@@ -1500,12 +1585,57 @@ impl AlternativeTelephonyDispatcher {
         };
         let base = cfg.base_url.trim_end_matches('/');
 
-        let request = match cfg.kind {
+        match cfg.kind {
             TelephonyProviderKind::Twilio => {
-                return self.dispatch_twilio(cfg, to, fitted, is_call).await;
+                let ca_bundle = std::env::var_os(TWILIO_CA_BUNDLE);
+                let client = build_pinned_telephony_client(
+                    &self.ssrf_policy,
+                    &cfg.base_url,
+                    Duration::from_secs(30),
+                    ca_bundle.as_deref(),
+                )
+                .await?;
+                return self.dispatch_twilio(cfg, to, fitted, is_call, client).await;
             }
             TelephonyProviderKind::Gateway => {
-                return self.dispatch_gateway(cfg, to, fitted, is_call).await;
+                let client = build_pinned_telephony_client(
+                    &self.ssrf_policy,
+                    &cfg.base_url,
+                    Duration::from_secs(10),
+                    None,
+                )
+                .await?;
+                return self
+                    .dispatch_gateway(cfg, to, fitted, is_call, client)
+                    .await;
+            }
+            _ => {}
+        }
+
+        if cfg.kind == TelephonyProviderKind::AzureAcs {
+            Url::parse(&cfg.base_url).map_err(|e| {
+                TelephonyError::Validation(format!("Azure Communication Services URL: {e}"))
+            })?;
+            STANDARD.decode(cfg.api_key.trim()).map_err(|e| {
+                TelephonyError::Validation(format!(
+                    "Azure Communication Services access key must be base64: {e}"
+                ))
+            })?;
+        }
+
+        let client = build_pinned_telephony_client(
+            &self.ssrf_policy,
+            &cfg.base_url,
+            Duration::from_secs(20),
+            None,
+        )
+        .await?;
+
+        let request = match cfg.kind {
+            TelephonyProviderKind::Twilio | TelephonyProviderKind::Gateway => {
+                return Err(TelephonyError::Validation(
+                    "unexpected telephony provider dispatch branch".to_owned(),
+                ));
             }
             TelephonyProviderKind::HttpTemplate => {
                 let tpl = cfg
@@ -1516,8 +1646,7 @@ impl AlternativeTelephonyDispatcher {
                     .replace("{{to}}", &json_escape_inner(to))
                     .replace("{{from}}", &json_escape_inner(&cfg.from))
                     .replace("{{message}}", &json_escape_inner(&fitted));
-                let request = self
-                    .client
+                let request = client
                     .post(base)
                     .header(http::header::CONTENT_TYPE, "application/json")
                     .body(rendered);
@@ -1554,7 +1683,7 @@ impl AlternativeTelephonyDispatcher {
                     Utc::now(),
                 )
                 .map_err(aws_signing_error)?;
-                self.client
+                client
                     .post(url)
                     .headers(signed)
                     .header(HeaderName::from_static("x-amz-target"), target)
@@ -1582,7 +1711,7 @@ impl AlternativeTelephonyDispatcher {
                     Utc::now(),
                 )
                 .map_err(aws_signing_error)?;
-                self.client
+                client
                     .post(url)
                     .headers(signed)
                     .header(
@@ -1598,7 +1727,7 @@ impl AlternativeTelephonyDispatcher {
                 } else {
                     json!({ "to": to, "from": cfg.from, "text": fitted })
                 };
-                self.client
+                client
                     .post(format!("{base}{path}"))
                     .bearer_auth(&cfg.api_key)
                     .json(&body)
@@ -1610,7 +1739,7 @@ impl AlternativeTelephonyDispatcher {
                         "from": { "type": "phone", "number": cfg.from },
                         "ncco": [{ "action": "talk", "text": fitted }]
                     });
-                    self.client
+                    client
                         .post(format!("{base}/v1/calls"))
                         .bearer_auth(&cfg.api_key)
                         .json(&body)
@@ -1622,7 +1751,7 @@ impl AlternativeTelephonyDispatcher {
                         "from": cfg.from,
                         "text": fitted
                     });
-                    self.client.post(format!("{base}/sms/json")).json(&body)
+                    client.post(format!("{base}/sms/json")).json(&body)
                 }
             }
             TelephonyProviderKind::Plivo => {
@@ -1638,7 +1767,7 @@ impl AlternativeTelephonyDispatcher {
                         json!({ "dst": to, "src": cfg.from, "text": fitted }),
                     )
                 };
-                self.client
+                client
                     .post(format!("{base}{path}"))
                     .basic_auth(&cfg.api_key, cfg.api_secret.as_deref())
                     .json(&body)
@@ -1654,7 +1783,7 @@ impl AlternativeTelephonyDispatcher {
                 } else {
                     json!({ "from": cfg.from, "smsRecipients": [{ "to": to }], "message": fitted })
                 };
-                self.azure_acs_request(&format!("{base}{path}"), body.to_string(), &cfg.api_key)?
+                Self::azure_acs_request(&client, &format!("{base}{path}"), body.to_string(), &cfg.api_key)?
             }
             TelephonyProviderKind::Sinch => {
                 let plan = path_segment(cfg.region_or_plan.as_deref().unwrap_or("plan"));
@@ -1669,14 +1798,14 @@ impl AlternativeTelephonyDispatcher {
                         json!({ "from": cfg.from, "to": [to], "body": fitted }),
                     )
                 };
-                self.client
+                client
                     .post(format!("{base}{path}"))
                     .bearer_auth(&cfg.api_key)
                     .json(&body)
             }
             TelephonyProviderKind::SipVoiceGateway => {
                 let body = json!({ "to": to, "from": cfg.from, "text": fitted, "mode": if is_call { "call" } else { "sms" } });
-                self.client
+                client
                     .post(format!("{base}/v1/calls"))
                     .bearer_auth(&cfg.api_key)
                     .json(&body)
@@ -1706,7 +1835,7 @@ impl AlternativeTelephonyDispatcher {
     /// `Providers/AzureAcs/AzureAcsAuth.ts` `signAzureAcsRequest` signs it. The key
     /// itself is never sent.
     fn azure_acs_request(
-        &self,
+        client: &Client,
         url: &str,
         body: String,
         access_key: &str,
@@ -1727,8 +1856,7 @@ impl AlternativeTelephonyDispatcher {
             &parsed[Position::BeforeHost..Position::AfterPort]
         );
         let signature = STANDARD.encode(hmac_sha256(&key, string_to_sign.as_bytes()));
-        Ok(self
-            .client
+        Ok(client
             .post(parsed)
             .header(HeaderName::from_static("x-ms-date"), date)
             .header(HeaderName::from_static("x-ms-content-sha256"), content_hash)
@@ -1749,6 +1877,7 @@ impl AlternativeTelephonyDispatcher {
         to: &str,
         message: String,
         is_call: bool,
+        client: Client,
     ) -> Result<ProviderDispatchResult, TelephonyError> {
         let mut twilio = TwilioClient::from_parts(
             cfg.api_key.clone(),
@@ -1756,6 +1885,7 @@ impl AlternativeTelephonyDispatcher {
             cfg.from.clone(),
             Some(cfg.base_url.clone()),
         );
+        twilio.client = Ok(client);
         twilio.retry = self.twilio_retry;
         let sid = if is_call {
             twilio
@@ -1787,8 +1917,10 @@ impl AlternativeTelephonyDispatcher {
         to: &str,
         message: String,
         is_call: bool,
+        client: Client,
     ) -> Result<ProviderDispatchResult, TelephonyError> {
         let mut gateway = CallAndSmsGatewayClient::new(cfg.base_url.clone(), cfg.api_key.clone());
+        gateway.client = client;
         gateway.retry_delays = self.gateway_retry_delays;
         let event = if is_call {
             CallAndSmsGatewayEvent::Call
