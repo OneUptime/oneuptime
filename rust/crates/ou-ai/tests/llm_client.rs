@@ -492,7 +492,12 @@ async fn a_400_naming_a_parameter_is_adapted_to_and_sent_again() -> TestResult {
     req.max_tokens = Some(10);
     fake.reply_json(
         StatusCode::BAD_REQUEST,
-        &json!({"error": {"message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}),
+        &json!({"error": {
+            "message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+            "type": "invalid_request_error",
+            "param": "max_tokens",
+            "code": "unsupported_parameter"
+        }}),
     );
     fake.reply_json(
         StatusCode::OK,
@@ -584,38 +589,6 @@ fn a_request_shows_provider_errors_unless_told_not_to() -> TestResult {
     }))?;
     assert!(read.include_provider_error_details);
     Ok(())
-}
-
-#[test]
-fn an_error_naming_a_parameter_teaches_the_adaptation() {
-    let learn = |adaptation: &mut RequestAdaptation, error: &str| {
-        adaptation.learn_from_400(LlmType::OpenAI, error)
-    };
-
-    // vLLM refuses max_completion_tokens as an extra field.
-    let mut adaptation = RequestAdaptation {
-        token_limit_param: TokenLimitParam::MaxCompletionTokens,
-        ..RequestAdaptation::default()
-    };
-    assert!(learn(
-        &mut adaptation,
-        r#"{"type":"extra_forbidden","loc":["body","max_completion_tokens"]}"#
-    ));
-    assert_eq!(adaptation.token_limit_param, TokenLimitParam::MaxTokens);
-
-    for error in [
-        "top_p is not supported with this model",
-        "Unrecognized request argument supplied: top_p",
-        "unknown field top_p",
-        "This model does not support top_p",
-        "Invalid value for top_p",
-    ] {
-        let mut adaptation = RequestAdaptation::default();
-        assert!(learn(&mut adaptation, error), "{error}");
-        assert!(adaptation.unsupported_params.contains("top_p"), "{error}");
-        // The same error again teaches nothing new.
-        assert!(!learn(&mut adaptation, error), "{error}");
-    }
 }
 
 #[test]

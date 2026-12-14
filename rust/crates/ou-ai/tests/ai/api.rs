@@ -324,6 +324,106 @@ async fn daily_usage(app: &App, is_billing_enabled: bool) -> TestResult {
         assert_eq!(answer.1["spendLimitInUSD"], Value::Null);
         assert_eq!(answer.1["reachedLimit"], Value::Null);
     }
+
+    // A project API key is asked what a member is: LlmLog's read list
+    // (assertAuthenticatedProjectPrincipal, then assertCanReadTable).
+    let tenant = PROJECT.to_string();
+    let key = |id: u128, permission: &str| {
+        let key = Uuid::from_u128(id);
+        app.resolver.add_project_api_key(
+            key,
+            PROJECT.to_string(),
+            Uuid::from_u128(id + 1).to_string(),
+            "Usage",
+            UserTenantAccessPermission {
+                permissions: vec![UserPermission::allow(permission)],
+                is_sso_sign_in_awaited: false,
+            },
+            false,
+        );
+        key.to_string()
+    };
+    let reader = key(0x5555_0000_0000_4000_8000_0000_0000_0001, "ReadLlmLog");
+    let (status, _, answer) = app
+        .send_headers(
+            "POST",
+            path,
+            &[("apikey", &reader), ("tenantid", &tenant)],
+            None,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{answer:?}");
+    assert_eq!(answer["usedTokensToday"], json!(1500));
+    let monitors = key(
+        0x5555_0000_0000_4000_8000_0000_0000_0003,
+        "ReadProjectMonitor",
+    );
+    let (status, _, answer) = app
+        .send_headers(
+            "POST",
+            path,
+            &[("apikey", &monitors), ("tenantid", &tenant)],
+            None,
+        )
+        .await?;
+    // NotAuthorizedException is Node's 422.
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer["error"], json!(AI_USAGE_NOT_PERMITTED_MESSAGE));
+
+    // A team's block without labels takes the read away, in the block's words
+    // (TablePermission.checkTableLevelBlockPermissions). A block with labels is
+    // a rule on rows, and the day's figures are no rows: they are summed as
+    // Node sums them, read by no filter (getProjectUsageByModelSince).
+    let blocked_by = |block: UserPermission| {
+        app.resolver.set_user_tenant_permissions(
+            OTHER_USER.to_string(),
+            PROJECT.to_string(),
+            UserTenantAccessPermission {
+                permissions: vec![
+                    UserPermission::allow("ProjectMember"),
+                    UserPermission {
+                        team_name: Some("SRE".to_string()),
+                        ..block
+                    },
+                ],
+                is_sso_sign_in_awaited: false,
+            },
+            Vec::new(),
+        );
+        app.session(OTHER_USER, false)
+    };
+    let member = blocked_by(UserPermission::block("ReadLlmLog"))?;
+    let answer = app
+        .send("POST", path, Some(&member), Some(PROJECT), None)
+        .await?;
+    assert_eq!(answer.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        said(&answer, "error").as_deref(),
+        Some(
+            "You are not authorized to read LLM Log because Read LLM Log is in the \"SRE\" team's permission block list."
+        )
+    );
+    let member = blocked_by(UserPermission::block("ReadLlmLog").with_labels(["label"]))?;
+    let answer = app
+        .send("POST", path, Some(&member), Some(PROJECT), None)
+        .await?;
+    assert_eq!(answer.1["usedTokensToday"], json!(1500), "{answer:?}");
+
+    // A master admin needs no permission to read, but asks about a project
+    // they are in.
+    app.member(MASTER_ADMIN, PROJECT, &["ReadProjectMonitor"])?;
+    let admin = app.session(MASTER_ADMIN, true)?;
+    let answer = app
+        .send("POST", path, Some(&admin), Some(PROJECT), None)
+        .await?;
+    assert_eq!(answer.1["usedTokensToday"], json!(1500), "{answer:?}");
+    let answer = app
+        .send("POST", path, Some(&admin), Some(OTHER_PROJECT), None)
+        .await?;
+    assert_eq!(
+        said(&answer, "error").as_deref(),
+        Some(NOT_AUTHORIZED_FOR_PROJECT_MESSAGE)
+    );
     Ok(())
 }
 
