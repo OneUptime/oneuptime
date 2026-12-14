@@ -2843,6 +2843,7 @@ dependencies = [
  "ou-cache",
  "ou-config",
  "ou-db-pg",
+ "ou-markdown",
  "ou-schema-ir",
  "ou-testkit",
  "ou-wire",

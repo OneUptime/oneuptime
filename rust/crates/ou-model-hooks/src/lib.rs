@@ -15,6 +15,7 @@ pub mod archivable_value_guard;
 pub mod archivable_values;
 pub mod budgets;
 pub mod deps;
+pub mod feed;
 pub mod js;
 pub mod label_and_owner_rules;
 pub mod line_items;
