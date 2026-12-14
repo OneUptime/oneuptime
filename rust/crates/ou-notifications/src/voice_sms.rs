@@ -595,7 +595,7 @@ fn random_fraction() -> f64 {
 }
 
 /// Twilio REST API v2010 client (SMS, Voice Call, Phone Numbers).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TwilioClient {
     /// Twilio Account SID (`AC...`).
     pub account_sid: String,
@@ -610,6 +610,18 @@ pub struct TwilioClient {
     /// What its requests go out on, or why it could not be made (see
     /// [`twilio_http_client`]).
     client: Result<Client, String>,
+}
+
+impl std::fmt::Debug for TwilioClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TwilioClient")
+            .field("account_sid", &self.account_sid)
+            .field("auth_token", &"[REDACTED]")
+            .field("from_number", &self.from_number)
+            .field("base_url", &self.base_url)
+            .field("retry", &self.retry)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The body of Twilio's 2xx answer; any other answer is its refusal.
@@ -1240,7 +1252,7 @@ pub struct GatewaySendOutcome {
 }
 
 /// Signed HTTP client for the installation's own Call & SMS Gateway (3 attempts `[1s, 4s]`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CallAndSmsGatewayClient {
     /// Gateway endpoint URL.
     pub url: String,
@@ -1249,6 +1261,16 @@ pub struct CallAndSmsGatewayClient {
     /// Retry delays before attempt 2 and attempt 3 (default `[1s, 4s]`).
     pub retry_delays: [Duration; 2],
     client: Client,
+}
+
+impl std::fmt::Debug for CallAndSmsGatewayClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallAndSmsGatewayClient")
+            .field("url", &self.url)
+            .field("secret", &"[REDACTED]")
+            .field("retry_delays", &self.retry_delays)
+            .finish_non_exhaustive()
+    }
 }
 
 impl CallAndSmsGatewayClient {
@@ -1398,7 +1420,7 @@ pub enum TelephonyProviderKind {
 }
 
 /// Configuration for dispatching through any alternative telephony provider.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AlternativeProviderConfig {
     /// Selected provider kind.
     pub kind: TelephonyProviderKind,
@@ -1414,6 +1436,23 @@ pub struct AlternativeProviderConfig {
     pub region_or_plan: Option<String>,
     /// Optional custom JSON body template for `HttpTemplate` (`{{to}}`, `{{message}}`, `{{from}}`).
     pub body_template: Option<String>,
+}
+
+impl std::fmt::Debug for AlternativeProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlternativeProviderConfig")
+            .field("kind", &self.kind)
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[REDACTED]")
+            .field(
+                "api_secret",
+                &self.api_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("from", &self.from)
+            .field("region_or_plan", &self.region_or_plan)
+            .field("body_template", &self.body_template)
+            .finish()
+    }
 }
 
 /// Result of dispatching an SMS or Voice call via [`AlternativeTelephonyDispatcher`].
@@ -1478,9 +1517,9 @@ async fn build_pinned_telephony_client(
             "telephony provider URL blocked by SSRF policy: disallowed protocol '{scheme}'"
         )));
     }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| TelephonyError::Validation("telephony provider URL missing host".to_owned()))?;
+    let host = parsed.host_str().ok_or_else(|| {
+        TelephonyError::Validation("telephony provider URL missing host".to_owned())
+    })?;
     let bare_host = host
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
@@ -1783,7 +1822,12 @@ impl AlternativeTelephonyDispatcher {
                 } else {
                     json!({ "from": cfg.from, "smsRecipients": [{ "to": to }], "message": fitted })
                 };
-                Self::azure_acs_request(&client, &format!("{base}{path}"), body.to_string(), &cfg.api_key)?
+                Self::azure_acs_request(
+                    &client,
+                    &format!("{base}{path}"),
+                    body.to_string(),
+                    &cfg.api_key,
+                )?
             }
             TelephonyProviderKind::Sinch => {
                 let plan = path_segment(cfg.region_or_plan.as_deref().unwrap_or("plan"));
@@ -2364,5 +2408,32 @@ mod tests {
         std::fs::write(&later, "x")?;
         assert!(twilio_http_client(Some(later.as_os_str())).is_ok());
         Ok(())
+    }
+
+    #[test]
+    fn telephony_configs_redact_secrets_in_debug() {
+        let gw = CallAndSmsGatewayClient::new("https://gw.example", "gateway-hmac-secret-999");
+        let gw_dbg = format!("{gw:?}");
+        assert!(gw_dbg.contains("[REDACTED]"));
+        assert!(!gw_dbg.contains("gateway-hmac-secret-999"));
+
+        let alt = AlternativeProviderConfig {
+            kind: TelephonyProviderKind::Telnyx,
+            base_url: "https://api.telnyx.com".into(),
+            api_key: "telnyx-key-secret".into(),
+            api_secret: Some("telnyx-secondary-secret".into()),
+            from: "+15550000000".into(),
+            region_or_plan: None,
+            body_template: None,
+        };
+        let alt_dbg = format!("{alt:?}");
+        assert!(alt_dbg.contains("[REDACTED]"));
+        assert!(!alt_dbg.contains("telnyx-key-secret"));
+        assert!(!alt_dbg.contains("telnyx-secondary-secret"));
+
+        let twilio = TwilioClient::new("AC123456", "twilio-auth-secret-777", "+15550001111", None);
+        let twilio_dbg = format!("{twilio:?}");
+        assert!(twilio_dbg.contains("[REDACTED]"));
+        assert!(!twilio_dbg.contains("twilio-auth-secret-777"));
     }
 }

@@ -555,7 +555,7 @@ fn ses_request(message: &EmailMessage) -> SesRequest {
 }
 
 /// Amazon SES v2 (`POST /v2/email/outbound-emails`, signed with an access key).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AmazonSesTransport {
     /// AWS region (e.g. `us-east-1`).
     pub region: String,
@@ -570,6 +570,22 @@ pub struct AmazonSesTransport {
     pub base_url: Option<String>,
     /// Shared HTTP mail retry engine.
     pub api: HttpMailApi,
+}
+
+impl std::fmt::Debug for AmazonSesTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AmazonSesTransport")
+            .field("region", &self.region)
+            .field("access_key_id", &"[REDACTED]")
+            .field("secret_access_key", &"[REDACTED]")
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("base_url", &self.base_url)
+            .field("api", &self.api)
+            .finish()
+    }
 }
 
 /// The SES error an answer carries (`readError`): its code and its words.
@@ -880,7 +896,7 @@ pub struct GraphOAuth {
 }
 
 /// Microsoft Graph `/v1.0/users/{from}/sendMail` (accepted with HTTP `202`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MicrosoftGraphTransport {
     /// Bearer OAuth2 access token with `Mail.Send`, when no [`GraphOAuth`] fetches one.
     pub access_token: String,
@@ -890,6 +906,17 @@ pub struct MicrosoftGraphTransport {
     pub base_url: String,
     /// Shared HTTP mail retry engine.
     pub api: HttpMailApi,
+}
+
+impl std::fmt::Debug for MicrosoftGraphTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MicrosoftGraphTransport")
+            .field("access_token", &"[REDACTED]")
+            .field("oauth", &self.oauth)
+            .field("base_url", &self.base_url)
+            .field("api", &self.api)
+            .finish()
+    }
 }
 
 /// Node's `MicrosoftGraphMailProvider.explainGraphError`.
@@ -1131,7 +1158,7 @@ pub fn is_mailgun_domain(value: &str) -> bool {
 }
 
 /// Mailgun `/v3/{domain}/messages.mime` (Basic auth `api:<key>`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MailgunTransport {
     /// Mailgun sending domain.
     pub domain: String,
@@ -1143,6 +1170,18 @@ pub struct MailgunTransport {
     pub base_url: String,
     /// Shared HTTP mail retry engine.
     pub api: HttpMailApi,
+}
+
+impl std::fmt::Debug for MailgunTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MailgunTransport")
+            .field("domain", &self.domain)
+            .field("api_key", &"[REDACTED]")
+            .field("region", &self.region)
+            .field("base_url", &self.base_url)
+            .field("api", &self.api)
+            .finish()
+    }
 }
 
 /// How long Mailgun asks to wait: its `Retry-After`, else until its
@@ -1364,7 +1403,7 @@ struct PostmarkAttachment {
 }
 
 /// Postmark `/email` (`X-Postmark-Server-Token`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PostmarkTransport {
     /// Postmark Server API token.
     pub server_token: String,
@@ -1372,6 +1411,16 @@ pub struct PostmarkTransport {
     pub base_url: String,
     /// Shared HTTP mail retry engine.
     pub api: HttpMailApi,
+}
+
+impl std::fmt::Debug for PostmarkTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostmarkTransport")
+            .field("server_token", &"[REDACTED]")
+            .field("base_url", &self.base_url)
+            .field("api", &self.api)
+            .finish()
+    }
 }
 
 /// The Postmark error an answer carries (`readError`): its `ErrorCode`, from the
@@ -1560,7 +1609,7 @@ struct ResendAttachment {
 }
 
 /// Resend `/emails` (Bearer auth, an `Idempotency-Key` for every attempt of a send).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResendTransport {
     /// Resend API key.
     pub api_key: String,
@@ -1568,6 +1617,16 @@ pub struct ResendTransport {
     pub base_url: String,
     /// Shared HTTP mail retry engine.
     pub api: HttpMailApi,
+}
+
+impl std::fmt::Debug for ResendTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResendTransport")
+            .field("api_key", &"[REDACTED]")
+            .field("base_url", &self.base_url)
+            .field("api", &self.api)
+            .finish()
+    }
 }
 
 /// The User-Agent Resend asks for: the product's name (`getUserAgent`).
@@ -1791,7 +1850,7 @@ fn sendgrid_address(email: String) -> SendGridAddress {
 }
 
 /// SendGrid `/v3/mail/send` (Bearer auth; the id is its `X-Message-Id`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SendGridTransport {
     /// SendGrid API key.
     pub api_key: String,
@@ -1802,6 +1861,17 @@ pub struct SendGridTransport {
     pub is_project_config: bool,
     /// Shared HTTP mail retry engine.
     pub api: HttpMailApi,
+}
+
+impl std::fmt::Debug for SendGridTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendGridTransport")
+            .field("api_key", &"[REDACTED]")
+            .field("base_url", &self.base_url)
+            .field("is_project_config", &self.is_project_config)
+            .field("api", &self.api)
+            .finish()
+    }
 }
 
 /// What a SendGrid refusal says (`describeApiErrors`): each reason once, with
@@ -2008,5 +2078,43 @@ impl MailTransport for SendGridTransport {
             },
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn email_provider_transports_redact_api_keys_in_debug() {
+        let mg = MailgunTransport {
+            domain: "mg.example.com".into(),
+            api_key: "key-mailgun-secret".into(),
+            region: MailgunRegion::Us,
+            base_url: "https://api.mailgun.net".into(),
+            api: HttpMailApi::default(),
+        };
+        let mg_dbg = format!("{mg:?}");
+        assert!(mg_dbg.contains("[REDACTED]"));
+        assert!(!mg_dbg.contains("key-mailgun-secret"));
+
+        let rs = ResendTransport {
+            api_key: "re_resend_secret".into(),
+            base_url: "https://api.resend.com".into(),
+            api: HttpMailApi::default(),
+        };
+        let rs_dbg = format!("{rs:?}");
+        assert!(rs_dbg.contains("[REDACTED]"));
+        assert!(!rs_dbg.contains("re_resend_secret"));
+
+        let sg = SendGridTransport {
+            api_key: "SG.sendgrid_secret".into(),
+            base_url: "https://api.sendgrid.com".into(),
+            is_project_config: true,
+            api: HttpMailApi::default(),
+        };
+        let sg_dbg = format!("{sg:?}");
+        assert!(sg_dbg.contains("[REDACTED]"));
+        assert!(!sg_dbg.contains("SG.sendgrid_secret"));
     }
 }

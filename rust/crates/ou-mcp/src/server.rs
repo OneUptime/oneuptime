@@ -481,9 +481,18 @@ pub trait ApiKeyVerifier: Send + Sync + std::fmt::Debug {
 }
 
 /// In-memory API key store for unit & integration tests.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct InMemoryApiKeyVerifier {
     keys: RwLock<HashMap<String, ApiKeyIdentity>>,
+}
+
+impl std::fmt::Debug for InMemoryApiKeyVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InMemoryApiKeyVerifier")
+            .field("key_count", &self.keys.read().len())
+            .field("keys", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl InMemoryApiKeyVerifier {
@@ -506,7 +515,7 @@ impl ApiKeyVerifier for InMemoryApiKeyVerifier {
 }
 
 /// Resolved request credential from `RequestGate`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum McpCredential {
     /// Anonymous unauthenticated caller (allowed for `initialize`, `tools/list`, public tools).
     None,
@@ -519,6 +528,20 @@ pub enum McpCredential {
     },
     /// Live-verified OAuth 2.1 principal carrying a 60s signed `McpDelegationToken`.
     OAuth(AuthenticatedOAuthPrincipal),
+}
+
+impl std::fmt::Debug for McpCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::ApiKey { identity, .. } => f
+                .debug_struct("ApiKey")
+                .field("raw_key", &"[REDACTED]")
+                .field("identity", identity)
+                .finish(),
+            Self::OAuth(principal) => f.debug_tuple("OAuth").field(principal).finish(),
+        }
+    }
 }
 
 impl McpCredential {
@@ -606,7 +629,7 @@ pub struct McpClosedLoopEvent {
 }
 
 /// Project-scoped outbound webhook registered via `POST /mcp/webhooks`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpWebhookSubscription {
     /// Webhook UUID.
@@ -622,6 +645,19 @@ pub struct McpWebhookSubscription {
     pub secret: Option<String>,
     /// Created UTC timestamp.
     pub created_at: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for McpWebhookSubscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpWebhookSubscription")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("url", &self.url)
+            .field("events", &self.events)
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .field("created_at", &self.created_at)
+            .finish()
+    }
 }
 
 /// Pluggable persistence backend for [`McpAuditEntry`] records.
@@ -2743,5 +2779,43 @@ mod tests {
             refused.err().map(BodyRefusal::message),
             Some("The request body holds more than 2 JSON objects, arrays and strings, the most OneUptime reads in one request to this address, so this did not finish. Send less in each request.".to_string())
         );
+    }
+
+    #[test]
+    fn mcp_server_credentials_and_webhook_secrets_redacted_in_debug() {
+        let cred = McpCredential::ApiKey {
+            raw_key: "raw-mcp-api-key-123".into(),
+            identity: None,
+        };
+        let cred_dbg = format!("{cred:?}");
+        assert!(cred_dbg.contains("[REDACTED]"));
+        assert!(!cred_dbg.contains("raw-mcp-api-key-123"));
+
+        let verifier = InMemoryApiKeyVerifier::new();
+        verifier.insert(
+            "secret-map-api-key",
+            ApiKeyIdentity {
+                project_id: None,
+                key_name: "k".into(),
+                permissions: BTreeSet::new(),
+                can_write: false,
+                is_master_admin: false,
+            },
+        );
+        let ver_dbg = format!("{verifier:?}");
+        assert!(ver_dbg.contains("[REDACTED]"));
+        assert!(!ver_dbg.contains("secret-map-api-key"));
+
+        let sub = McpWebhookSubscription {
+            id: "wh-1".into(),
+            project_id: "p-1".into(),
+            url: "https://hooks.example".into(),
+            events: vec!["incident.created".into()],
+            secret: Some("whsec_mcp_secret_999".into()),
+            created_at: Utc::now(),
+        };
+        let sub_dbg = format!("{sub:?}");
+        assert!(sub_dbg.contains("[REDACTED]"));
+        assert!(!sub_dbg.contains("whsec_mcp_secret_999"));
     }
 }

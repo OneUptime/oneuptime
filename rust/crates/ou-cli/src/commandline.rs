@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 const OUTPUT_CHOICES: &[&str] = &["json", "table", "wide", "yaml"];
 
 /// What the root program's options say.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RootOptions {
     /// `-V, --version`: print the version and stop, as soon as it is read.
     pub version: bool,
@@ -26,6 +26,20 @@ pub struct RootOptions {
     pub json: bool,
     /// `-q, --quiet`.
     pub quiet: bool,
+}
+
+impl std::fmt::Debug for RootOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RootOptions")
+            .field("version", &self.version)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("url", &self.url)
+            .field("context", &self.context)
+            .field("output", &self.output)
+            .field("json", &self.json)
+            .field("quiet", &self.quiet)
+            .finish()
+    }
 }
 
 /// A command line read by the root program: its options, and the other words in their order,
@@ -291,5 +305,17 @@ mod tests {
         for (words, error) in cases {
             assert_eq!(read(words), Err(error.to_string()), "{words:?}");
         }
+    }
+
+    #[test]
+    fn root_options_redacts_api_key_in_debug() {
+        let opts = RootOptions {
+            api_key: Some("root-cli-secret-key".to_string()),
+            url: Some("https://oneuptime.example.com".to_string()),
+            ..RootOptions::default()
+        };
+        let dbg = format!("{opts:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("root-cli-secret-key"));
     }
 }

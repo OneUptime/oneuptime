@@ -77,12 +77,21 @@ pub const DEFAULT_LIST_LIMIT: u64 = 10;
 // ============================================================================
 
 /// Credentials extracted from the opening bytes of a probe collection JSON body.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProbeOpeningCredentials {
     /// Probe ID string.
     pub probe_id: String,
     /// Probe key string.
     pub probe_key: String,
+}
+
+impl std::fmt::Debug for ProbeOpeningCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeOpeningCredentials")
+            .field("probe_id", &self.probe_id)
+            .field("probe_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 /// Reads `probeKey` and `probeId` (in either order) from the opening bytes of a
@@ -411,12 +420,24 @@ impl std::fmt::Debug for ProbeRecord {
 }
 
 /// Configuration for SendGrid inbound email webhook (`/incoming-email/sendgrid/{secret}`).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct InboundEmailConfig {
     /// Configured inbound domain (e.g. `inbound.oneuptime.com`). `None` -> HTTP 400.
     pub domain: Option<String>,
     /// Installation webhook secret. `None` or shipped placeholder -> HTTP 503.
     pub webhook_secret: Option<String>,
+}
+
+impl std::fmt::Debug for InboundEmailConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InboundEmailConfig")
+            .field("domain", &self.domain)
+            .field(
+                "webhook_secret",
+                &self.webhook_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Shared runtime state for all 19 `ProbeIngest/*` route groups.
@@ -2154,5 +2175,24 @@ mod tests {
                 .map(HeaderValue::as_bytes),
             Some(&b"5"[..])
         );
+    }
+
+    #[test]
+    fn probe_ingest_secrets_are_redacted_in_debug() {
+        let creds = ProbeOpeningCredentials {
+            probe_id: "probe-1".to_string(),
+            probe_key: "super-secret-probe-key".to_string(),
+        };
+        let creds_dbg = format!("{creds:?}");
+        assert!(creds_dbg.contains("[REDACTED]"));
+        assert!(!creds_dbg.contains("super-secret-probe-key"));
+
+        let email_cfg = InboundEmailConfig {
+            domain: Some("inbound.example.com".to_string()),
+            webhook_secret: Some("sendgrid-secret-xyz".to_string()),
+        };
+        let cfg_dbg = format!("{email_cfg:?}");
+        assert!(cfg_dbg.contains("[REDACTED]"));
+        assert!(!cfg_dbg.contains("sendgrid-secret-xyz"));
     }
 }

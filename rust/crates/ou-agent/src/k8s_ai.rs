@@ -214,7 +214,7 @@ pub fn refused_gzipped_body(resp: &IngestResponse) -> bool {
 }
 
 /// Credentials issued by OneUptime on `/register`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct K8sAiCredentials {
     /// Server-assigned agent ID.
@@ -223,6 +223,16 @@ pub struct K8sAiCredentials {
     pub agent_key: String,
     /// Optional cluster ID.
     pub cluster_id: Option<String>,
+}
+
+impl std::fmt::Debug for K8sAiCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("K8sAiCredentials")
+            .field("agent_id", &self.agent_id)
+            .field("agent_key", &"[REDACTED]")
+            .field("cluster_id", &self.cluster_id)
+            .finish()
+    }
 }
 
 /// Mounted ServiceAccount file paths.
@@ -765,12 +775,22 @@ impl KubectlExecutor {
 // ============================================================================
 
 /// HTTP client for `/kubernetes-ai-agent-ingest/*`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct K8sAiIngestClient {
     base_url: String,
     api_key: String,
     user_agent: String,
     http: Client,
+}
+
+impl std::fmt::Debug for K8sAiIngestClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("K8sAiIngestClient")
+            .field("base_url", &self.base_url)
+            .field("api_key", &"[REDACTED]")
+            .field("user_agent", &self.user_agent)
+            .finish_non_exhaustive()
+    }
 }
 
 impl K8sAiIngestClient {
@@ -2433,6 +2453,29 @@ mod tests {
         };
         let (_tx2, rx2) = watch::channel(true);
         assert!(def_col.run(ctx_nc, rx2).await.is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn k8s_ai_secrets_are_redacted_in_debug() -> Result<(), Box<dyn std::error::Error>> {
+        let creds = K8sAiCredentials {
+            agent_id: "agent-1".to_string(),
+            agent_key: "k8s-ai-agent-secret-999".to_string(),
+            cluster_id: Some("cluster-1".to_string()),
+        };
+        let creds_dbg = format!("{creds:?}");
+        assert!(creds_dbg.contains("[REDACTED]"));
+        assert!(!creds_dbg.contains("k8s-ai-agent-secret-999"));
+
+        let client = K8sAiIngestClient::new(
+            "https://oneuptime.example.com",
+            "k8s-ai-api-secret-888",
+            "1.0.0",
+            None,
+        )?;
+        let client_dbg = format!("{client:?}");
+        assert!(client_dbg.contains("[REDACTED]"));
+        assert!(!client_dbg.contains("k8s-ai-api-secret-888"));
         Ok(())
     }
 }

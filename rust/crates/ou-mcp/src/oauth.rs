@@ -112,7 +112,7 @@ pub const AUTHORIZATION_SERVER_WELL_KNOWN_SUFFIX: &str = "/.well-known/oauth-aut
 // ============================================================================
 
 /// Canonical OAuth 2.1 configuration strictly derived from server settings (NEVER from `Host` header).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct McpOAuthConfig {
     /// Server scheme (`"https"` or `"http"`).
     pub protocol: String,
@@ -126,6 +126,19 @@ pub struct McpOAuthConfig {
     pub token_signing_key: String,
     /// Optional documentation URL advertised in discovery metadata.
     pub documentation_url: String,
+}
+
+impl std::fmt::Debug for McpOAuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpOAuthConfig")
+            .field("protocol", &self.protocol)
+            .field("host", &self.host)
+            .field("disabled", &self.disabled)
+            .field("cimd_enabled", &self.cimd_enabled)
+            .field("token_signing_key", &"[REDACTED]")
+            .field("documentation_url", &self.documentation_url)
+            .finish()
+    }
 }
 
 impl McpOAuthConfig {
@@ -1083,7 +1096,7 @@ impl CimdDnsLookup for SystemCimdDnsLookup {
 }
 
 /// Resolved OAuth client metadata (from DCR or CIMD).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisteredOAuthClient {
     /// Unique client identifier (UUID/DCR ID or `https://...` CIMD URL).
     pub client_id: String,
@@ -1100,6 +1113,26 @@ pub struct RegisteredOAuthClient {
     pub client_secret_hash: Option<String>,
     /// True if resolved dynamically from a CIMD URL.
     pub is_cimd: bool,
+}
+
+impl std::fmt::Debug for RegisteredOAuthClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredOAuthClient")
+            .field("client_id", &self.client_id)
+            .field("client_name", &self.client_name)
+            .field("client_uri", &self.client_uri)
+            .field("redirect_uris", &self.redirect_uris)
+            .field(
+                "token_endpoint_auth_method",
+                &self.token_endpoint_auth_method,
+            )
+            .field(
+                "client_secret_hash",
+                &self.client_secret_hash.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("is_cimd", &self.is_cimd)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1589,7 +1622,7 @@ impl LiveAccessChecker for InMemoryLiveAccessChecker {
 }
 
 /// Authenticated OAuth principal returned after live uncached access checks succeed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthenticatedOAuthPrincipal {
     /// Grant UUID.
     pub grant_id: String,
@@ -1615,13 +1648,31 @@ pub struct AuthenticatedOAuthPrincipal {
     pub delegation_token: String,
 }
 
+impl std::fmt::Debug for AuthenticatedOAuthPrincipal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthenticatedOAuthPrincipal")
+            .field("grant_id", &self.grant_id)
+            .field("client_id", &self.client_id)
+            .field("client_name", &self.client_name)
+            .field("user_id", &self.user_id)
+            .field("user_email", &self.user_email)
+            .field("user_name", &self.user_name)
+            .field("project_id", &self.project_id)
+            .field("scopes", &self.scopes)
+            .field("can_write", &self.can_write)
+            .field("permissions", &self.permissions)
+            .field("delegation_token", &"[REDACTED]")
+            .finish()
+    }
+}
+
 // ============================================================================
 // 8. Core OAuth 2.1 Server Engine (DCR, Authorize, Consent, Token, Revoke)
 // ============================================================================
 
 /// Response returned by `POST /mcp/oauth/register` (`RegistrationEndpoint.ts`): what was
 /// registered, which is not always what was asked for.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RegisterClientResponse {
     /// Issued client ID (a UUID).
     pub client_id: String,
@@ -1646,6 +1697,29 @@ pub struct RegisterClientResponse {
     /// `0` (the secret does not expire), sent alongside a secret as RFC 7591 requires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret_expires_at: Option<i64>,
+}
+
+impl std::fmt::Debug for RegisterClientResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisterClientResponse")
+            .field("client_id", &self.client_id)
+            .field("client_id_issued_at", &self.client_id_issued_at)
+            .field("client_name", &self.client_name)
+            .field("redirect_uris", &self.redirect_uris)
+            .field(
+                "token_endpoint_auth_method",
+                &self.token_endpoint_auth_method,
+            )
+            .field("grant_types", &self.grant_types)
+            .field("response_types", &self.response_types)
+            .field("client_uri", &self.client_uri)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("client_secret_expires_at", &self.client_secret_expires_at)
+            .finish()
+    }
 }
 
 /// A request's parameters as Node's OAuth endpoints read them (`OAuthHttp.getParameters`): the
@@ -1739,7 +1813,7 @@ impl AuthorizeParams {
 
 /// Parameters for `POST /mcp/oauth/token`. A parameter sent empty counts as not sent
 /// (`OAuthHttp.getString`).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TokenEndpointParams {
     /// `"authorization_code"` or `"refresh_token"`.
     pub grant_type: String,
@@ -1761,6 +1835,31 @@ pub struct TokenEndpointParams {
     pub scope: ParamValue,
 }
 
+impl std::fmt::Debug for TokenEndpointParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenEndpointParams")
+            .field("grant_type", &self.grant_type)
+            .field("code", &self.code.as_ref().map(|_| "[REDACTED]"))
+            .field("redirect_uri", &self.redirect_uri)
+            .field(
+                "code_verifier",
+                &self.code_verifier.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("resource", &self.resource)
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
 impl TokenEndpointParams {
     /// A token request's parameters, read as `TokenEndpoint` and `ClientAuthentication` read them.
     pub fn from_parameters(parameters: &OAuthParameters) -> Self {
@@ -1780,7 +1879,7 @@ impl TokenEndpointParams {
 
 /// Parameters for `POST /mcp/oauth/revoke` (RFC 7009). `token_type_hint` is only a hint, and
 /// both kinds of token are simply tried, so it is not read.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RevocationParams {
     /// The access or refresh token to revoke.
     pub token: Option<String>,
@@ -1788,6 +1887,19 @@ pub struct RevocationParams {
     pub client_id: Option<String>,
     /// Client secret (may also arrive via HTTP Basic auth).
     pub client_secret: Option<String>,
+}
+
+impl std::fmt::Debug for RevocationParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RevocationParams")
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl RevocationParams {
@@ -1802,7 +1914,7 @@ impl RevocationParams {
 }
 
 /// Response returned by `POST /mcp/oauth/token`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct TokenEndpointResponse {
     /// Opaque access token (`oumcp_at_*`).
     pub access_token: String,
@@ -1814,6 +1926,18 @@ pub struct TokenEndpointResponse {
     pub refresh_token: String,
     /// Canonical space-delimited granted scopes.
     pub scope: String,
+}
+
+impl std::fmt::Debug for TokenEndpointResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenEndpointResponse")
+            .field("access_token", &"[REDACTED]")
+            .field("token_type", &self.token_type)
+            .field("expires_in", &self.expires_in)
+            .field("refresh_token", &"[REDACTED]")
+            .field("scope", &self.scope)
+            .finish()
+    }
 }
 
 /// Persisted OAuth 2.1 grant record (`"McpOAuthGrant"`).
@@ -3146,5 +3270,73 @@ mod tests {
             delegation_token(&grant, &live, true, SIGNING_KEY, Utc::now()),
             None
         );
+    }
+
+    #[test]
+    fn oauth_structs_redact_secrets_and_tokens_in_debug() {
+        let cfg = McpOAuthConfig::new("https", "oneuptime.example", "signing-secret-key-xyz");
+        let cfg_dbg = format!("{cfg:?}");
+        assert!(cfg_dbg.contains("[REDACTED]"));
+        assert!(!cfg_dbg.contains("signing-secret-key-xyz"));
+
+        let reg = RegisterClientResponse {
+            client_id: "cid".into(),
+            client_id_issued_at: 1,
+            client_name: "c".into(),
+            redirect_uris: vec![],
+            token_endpoint_auth_method: ClientAuthMethod::ClientSecretPost,
+            grant_types: vec![],
+            response_types: vec![],
+            client_uri: None,
+            client_secret: Some("oumcp_cs_raw_client_secret".into()),
+            client_secret_expires_at: Some(0),
+        };
+        let reg_dbg = format!("{reg:?}");
+        assert!(reg_dbg.contains("[REDACTED]"));
+        assert!(!reg_dbg.contains("oumcp_cs_raw_client_secret"));
+
+        let params = TokenEndpointParams {
+            grant_type: "authorization_code".into(),
+            code: Some("oumcp_ac_secret_code".into()),
+            redirect_uri: None,
+            code_verifier: Some("pkce-secret-verifier".into()),
+            refresh_token: Some("oumcp_rt_secret_refresh".into()),
+            client_id: Some("cid".into()),
+            client_secret: Some("oumcp_cs_secret_param".into()),
+            resource: None,
+            scope: ParamValue::Absent,
+        };
+        let params_dbg = format!("{params:?}");
+        assert!(params_dbg.contains("[REDACTED]"));
+        for s in [
+            "oumcp_ac_secret_code",
+            "pkce-secret-verifier",
+            "oumcp_rt_secret_refresh",
+            "oumcp_cs_secret_param",
+        ] {
+            assert!(!params_dbg.contains(s), "leaked {s}: {params_dbg}");
+        }
+
+        let rev = RevocationParams {
+            token: Some("oumcp_at_revoke_secret".into()),
+            client_id: Some("cid".into()),
+            client_secret: Some("oumcp_cs_revoke_secret".into()),
+        };
+        let rev_dbg = format!("{rev:?}");
+        assert!(rev_dbg.contains("[REDACTED]"));
+        assert!(!rev_dbg.contains("oumcp_at_revoke_secret"));
+        assert!(!rev_dbg.contains("oumcp_cs_revoke_secret"));
+
+        let resp = TokenEndpointResponse {
+            access_token: "oumcp_at_issued_secret".into(),
+            token_type: "Bearer".into(),
+            expires_in: 3600,
+            refresh_token: "oumcp_rt_issued_secret".into(),
+            scope: "mcp:read".into(),
+        };
+        let resp_dbg = format!("{resp:?}");
+        assert!(resp_dbg.contains("[REDACTED]"));
+        assert!(!resp_dbg.contains("oumcp_at_issued_secret"));
+        assert!(!resp_dbg.contains("oumcp_rt_issued_secret"));
     }
 }

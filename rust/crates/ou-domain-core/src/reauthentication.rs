@@ -581,13 +581,34 @@ pub(crate) async fn status(
 }
 
 /// What a confirmation is checked with, as the request's body names it.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Proof {
     password: Option<String>,
     code: Option<String>,
     backup_code: Option<String>,
     security_key_credential: Option<Value>,
     passkey_credential: Option<Value>,
+}
+
+impl std::fmt::Debug for Proof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Proof")
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("code", &self.code.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "backup_code",
+                &self.backup_code.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "security_key_credential",
+                &self.security_key_credential.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "passkey_credential",
+                &self.passkey_credential.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 impl Proof {
@@ -978,4 +999,43 @@ fn attempts_key(session: &Session) -> String {
         "{ATTEMPTS_KEY_PREFIX}{}",
         session.session_id.to_ascii_lowercase()
     )
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+    use crate::state::UserTotpAuthenticator;
+
+    #[test]
+    fn proof_and_totp_debug_redact_secrets() {
+        let mut body = Map::new();
+        body.insert("password".into(), Value::String("super-secret-pw".into()));
+        body.insert("code".into(), Value::String("123456".into()));
+        body.insert("backupCode".into(), Value::String("BACKUP-9999".into()));
+        body.insert(
+            "passkeyCredential".into(),
+            Value::String("raw-passkey-assertion".into()),
+        );
+        let proof = Proof::from_body(&body);
+        let printed = format!("{proof:?}");
+        assert!(printed.contains("[REDACTED]"));
+        for secret in [
+            "super-secret-pw",
+            "123456",
+            "BACKUP-9999",
+            "raw-passkey-assertion",
+        ] {
+            assert!(!printed.contains(secret), "leaked {secret}: {printed}");
+        }
+
+        let totp = UserTotpAuthenticator {
+            id: "totp-1".into(),
+            name: "Work".into(),
+            secret: "JBSWY3DPEHPK3PXP".into(),
+            is_verified: true,
+        };
+        let printed_totp = format!("{totp:?}");
+        assert!(printed_totp.contains("[REDACTED]"));
+        assert!(!printed_totp.contains("JBSWY3DPEHPK3PXP"));
+    }
 }

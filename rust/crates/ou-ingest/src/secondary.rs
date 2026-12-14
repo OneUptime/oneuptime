@@ -939,7 +939,7 @@ pub const MQTT_CONNACK_BAD_CREDENTIALS: u8 = 4;
 pub const MQTT_SUBACK_FAILURE: u8 = 0x80;
 
 /// Decoded MQTT v3.1.1 control packet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum MqttPacket {
     /// Client CONNECT packet.
     Connect {
@@ -997,6 +997,67 @@ pub enum MqttPacket {
     PingResp,
     /// DISCONNECT packet.
     Disconnect,
+}
+
+impl std::fmt::Debug for MqttPacket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connect {
+                client_id,
+                username,
+                password,
+                will,
+                keep_alive,
+            } => f
+                .debug_struct("Connect")
+                .field("client_id", client_id)
+                .field("username", username)
+                .field("password", &password.as_ref().map(|_| "[REDACTED]"))
+                .field("will", will)
+                .field("keep_alive", keep_alive)
+                .finish(),
+            Self::ConnAck {
+                session_present,
+                return_code,
+            } => f
+                .debug_struct("ConnAck")
+                .field("session_present", session_present)
+                .field("return_code", return_code)
+                .finish(),
+            Self::Publish {
+                topic,
+                qos,
+                packet_id,
+                payload,
+            } => f
+                .debug_struct("Publish")
+                .field("topic", topic)
+                .field("qos", qos)
+                .field("packet_id", packet_id)
+                .field("payload", payload)
+                .finish(),
+            Self::PubAck { packet_id } => f
+                .debug_struct("PubAck")
+                .field("packet_id", packet_id)
+                .finish(),
+            Self::Subscribe { packet_id, topics } => f
+                .debug_struct("Subscribe")
+                .field("packet_id", packet_id)
+                .field("topics", topics)
+                .finish(),
+            Self::SubAck {
+                packet_id,
+                return_codes,
+            } => f
+                .debug_struct("SubAck")
+                .field("packet_id", packet_id)
+                .field("return_codes", return_codes)
+                .finish(),
+            Self::PingReq => f.write_str("PingReq"),
+            Self::PingResp => f.write_str("PingResp"),
+            Self::Disconnect => f.write_str("Disconnect"),
+        }
+    }
 }
 
 impl MqttPacket {
@@ -1281,7 +1342,7 @@ fn mqtt_read_str(body: &[u8], cursor: &mut usize) -> Result<String, String> {
     String::from_utf8(bin).map_err(|e| format!("invalid utf8 in mqtt string: {e}"))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum MqttSessionAuth {
     ServerKey {
         project_id: String,
@@ -1295,6 +1356,35 @@ enum MqttSessionAuth {
         external_id: String,
         secret_digest: String,
     },
+}
+
+impl std::fmt::Debug for MqttSessionAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ServerKey {
+                project_id, key_id, ..
+            } => f
+                .debug_struct("ServerKey")
+                .field("project_id", project_id)
+                .field("key_id", key_id)
+                .field("secret_digest", &"[REDACTED]")
+                .finish(),
+            Self::Device {
+                project_id,
+                credential_id,
+                fleet_name,
+                external_id,
+                ..
+            } => f
+                .debug_struct("Device")
+                .field("project_id", project_id)
+                .field("credential_id", credential_id)
+                .field("fleet_name", fleet_name)
+                .field("external_id", external_id)
+                .field("secret_digest", &"[REDACTED]")
+                .finish(),
+        }
+    }
 }
 
 /// Pure-Rust MQTT v3.1.1 ingestion broker (replaces Node `aedes`).
@@ -4130,5 +4220,45 @@ pub(crate) fn severity_number_from_text(sev: &str) -> u8 {
         "ERROR" | "ERR" => 17,
         "FATAL" | "CRITICAL" | "CRIT" | "ALERT" | "EMERG" => 21,
         _ => 9,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mqtt_auth_secrets_are_redacted_in_debug() {
+        let pkt = MqttPacket::Connect {
+            client_id: "device-1".to_string(),
+            username: Some("user".to_string()),
+            password: Some(b"mqtt-secret-pass".to_vec()),
+            will: None,
+            keep_alive: 60,
+        };
+        let pkt_dbg = format!("{pkt:?}");
+        assert!(pkt_dbg.contains("[REDACTED]"));
+        assert!(!pkt_dbg.contains("mqtt-secret-pass"));
+        assert!(!pkt_dbg.contains(&format!("{:?}", b"mqtt-secret-pass")));
+
+        let auth = MqttSessionAuth::ServerKey {
+            project_id: "proj-1".to_string(),
+            key_id: "key-1".to_string(),
+            secret_digest: "deadbeefsecret123456".to_string(),
+        };
+        let auth_dbg = format!("{auth:?}");
+        assert!(auth_dbg.contains("[REDACTED]"));
+        assert!(!auth_dbg.contains("deadbeefsecret123456"));
+
+        let dev = MqttSessionAuth::Device {
+            project_id: "proj-1".to_string(),
+            credential_id: "cred-1".to_string(),
+            fleet_name: "fleet-a".to_string(),
+            external_id: "ext-1".to_string(),
+            secret_digest: "device-secret-digest-999".to_string(),
+        };
+        let dev_dbg = format!("{dev:?}");
+        assert!(dev_dbg.contains("[REDACTED]"));
+        assert!(!dev_dbg.contains("device-secret-digest-999"));
     }
 }

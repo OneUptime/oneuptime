@@ -28,7 +28,7 @@ pub enum TotpAlgorithm {
 }
 
 /// Parameters describing one TOTP monitor secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TotpSecretSpec {
     /// Base32-encoded shared secret (spaces/dashes/padding tolerated).
@@ -42,6 +42,17 @@ pub struct TotpSecretSpec {
     /// Time step period in seconds (default `30`).
     #[serde(default = "default_period")]
     pub period: u64,
+}
+
+impl std::fmt::Debug for TotpSecretSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpSecretSpec")
+            .field("secret", &"[REDACTED]")
+            .field("algorithm", &self.algorithm)
+            .field("digits", &self.digits)
+            .field("period", &self.period)
+            .finish()
+    }
 }
 
 const fn default_digits() -> u32 {
@@ -131,10 +142,19 @@ fn dynamic_truncate(digest: &[u8]) -> u32 {
 }
 
 /// Stateful TOTP code issuer and redactor for a single monitor check execution.
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct TotpCodeIssuer {
     secrets: BTreeMap<String, TotpSecretSpec>,
     issued_codes: Vec<String>,
+}
+
+impl std::fmt::Debug for TotpCodeIssuer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TotpCodeIssuer")
+            .field("secrets", &self.secrets)
+            .field("issued_codes", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl TotpCodeIssuer {
@@ -405,5 +425,27 @@ mod tests {
         let mut high_bit = digest;
         high_bit[10] = 0xd0;
         assert_eq!(dynamic_truncate(&high_bit), 0x50ef_7f19);
+    }
+
+    #[test]
+    fn totp_secret_spec_and_issuer_redact_secrets_in_debug(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let spec = TotpSecretSpec {
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            algorithm: TotpAlgorithm::Sha1,
+            digits: 6,
+            period: 30,
+        };
+        let spec_dbg = format!("{spec:?}");
+        assert!(spec_dbg.contains("[REDACTED]"));
+        assert!(!spec_dbg.contains("JBSWY3DPEHPK3PXP"));
+
+        let mut issuer = TotpCodeIssuer::new(BTreeMap::from([("AUTH".to_string(), spec)]));
+        let code = issuer.issue_at("AUTH", 59)?;
+        let issuer_dbg = format!("{issuer:?}");
+        assert!(issuer_dbg.contains("[REDACTED]"));
+        assert!(!issuer_dbg.contains("JBSWY3DPEHPK3PXP"));
+        assert!(!issuer_dbg.contains(&code));
+        Ok(())
     }
 }

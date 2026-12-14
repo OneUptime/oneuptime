@@ -282,7 +282,7 @@ impl ScopeError {
 }
 
 /// Authenticated caller identity, tenant binding, permissions, and resource scopes.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CallerContext {
     /// Active single-tenant project ID (`tenantid` header or resolved from API key).
@@ -323,6 +323,32 @@ pub struct CallerContext {
     pub llm_restricted_service_ids: Vec<String>,
     /// Columns explicitly denied to this caller on read or write.
     pub denied_columns: BTreeSet<String>,
+}
+
+impl std::fmt::Debug for CallerContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallerContext")
+            .field("tenant_id", &self.tenant_id)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("is_multi_tenant_query", &self.is_multi_tenant_query)
+            .field("user_id", &self.user_id)
+            .field("is_root", &self.is_root)
+            .field("is_master_admin", &self.is_master_admin)
+            .field("can_write", &self.can_write)
+            .field("permissions", &self.permissions)
+            .field("blocked_permissions", &self.blocked_permissions)
+            .field("permission_rows", &self.permission_rows)
+            .field("allowed_project_ids", &self.allowed_project_ids)
+            .field("readable_resource_ids", &self.readable_resource_ids)
+            .field("writable_resource_ids", &self.writable_resource_ids)
+            .field("blocked_resource_ids", &self.blocked_resource_ids)
+            .field(
+                "llm_restricted_service_ids",
+                &self.llm_restricted_service_ids,
+            )
+            .field("denied_columns", &self.denied_columns)
+            .finish()
+    }
 }
 
 impl CallerContext {
@@ -1221,5 +1247,22 @@ impl SnappedWindowCache {
             .backend
             .set(key, value.to_string(), bucket.effective_ttl())
             .await;
+    }
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn caller_context_redacts_api_key_in_debug() {
+        let ctx = CallerContext {
+            tenant_id: Some("t-1".into()),
+            api_key: Some("secret-analytics-api-key-999".into()),
+            ..CallerContext::default()
+        };
+        let printed = format!("{ctx:?}");
+        assert!(printed.contains("[REDACTED]"));
+        assert!(!printed.contains("secret-analytics-api-key-999"));
     }
 }

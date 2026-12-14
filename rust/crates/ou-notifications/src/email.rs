@@ -826,7 +826,7 @@ fn compose_with(
 }
 
 /// SMTP OAuth2 grant mode (`client_credentials` or RS256 `jwt-bearer`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum SmtpOAuthGrant {
     /// Standard OAuth2 `client_credentials` grant.
     ClientCredentials {
@@ -842,6 +842,22 @@ pub enum SmtpOAuthGrant {
         /// Required: [`SmtpOAuthService::get_access_token`] refuses a config without one.
         subject: Option<String>,
     },
+}
+
+impl std::fmt::Debug for SmtpOAuthGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ClientCredentials { .. } => f
+                .debug_struct("ClientCredentials")
+                .field("client_secret", &"[REDACTED]")
+                .finish(),
+            Self::JwtBearer { subject, .. } => f
+                .debug_struct("JwtBearer")
+                .field("private_key_pem", &"[REDACTED]")
+                .field("subject", subject)
+                .finish(),
+        }
+    }
 }
 
 /// Configuration for [`SmtpOAuthService`].
@@ -888,8 +904,8 @@ async fn build_pinned_oauth_client(
     raw_url: &str,
     timeout: Duration,
 ) -> Result<(Url, Client), EmailError> {
-    let parsed = Url::parse(raw_url)
-        .map_err(|e| EmailError::OAuth(format!("invalid token URL: {e}")))?;
+    let parsed =
+        Url::parse(raw_url).map_err(|e| EmailError::OAuth(format!("invalid token URL: {e}")))?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     if !policy.allowed_protocols.iter().any(|p| p == &scheme) {
         return Err(EmailError::OAuth(format!(
@@ -1229,7 +1245,7 @@ pub enum SmtpTlsMode {
 }
 
 /// SMTP authentication mechanism.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum SmtpAuth {
     /// No SMTP authentication.
     None,
@@ -1249,6 +1265,29 @@ pub enum SmtpAuth {
         /// Dynamic OAuth2 configuration.
         oauth_config: Option<SmtpOAuthConfig>,
     },
+}
+
+impl std::fmt::Debug for SmtpAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("None"),
+            Self::Plain { username, .. } => f
+                .debug_struct("Plain")
+                .field("username", username)
+                .field("password", &"[REDACTED]")
+                .finish(),
+            Self::XOAuth2 {
+                username,
+                access_token,
+                oauth_config,
+            } => f
+                .debug_struct("XOAuth2")
+                .field("username", username)
+                .field("access_token", &access_token.as_ref().map(|_| "[REDACTED]"))
+                .field("oauth_config", oauth_config)
+                .finish(),
+        }
+    }
 }
 
 /// Pure-Rust async RFC 5321 SMTP transport (TCP / STARTTLS / implicit TLS 465 + XOAUTH2).
@@ -2906,5 +2945,40 @@ mod tests {
         let result = smtp_exchange(&mut conn, "NOOP").await;
         let message = result.err().map(|e| e.to_string()).unwrap_or_default();
         assert!(message.starts_with("email transport error: SMTP write error:"));
+    }
+
+    #[test]
+    fn smtp_auth_and_oauth_grant_redact_secrets_in_debug() {
+        let cc = SmtpOAuthGrant::ClientCredentials {
+            client_secret: "oauth-client-secret-777".into(),
+        };
+        let cc_dbg = format!("{cc:?}");
+        assert!(cc_dbg.contains("[REDACTED]"));
+        assert!(!cc_dbg.contains("oauth-client-secret-777"));
+
+        let jwt = SmtpOAuthGrant::JwtBearer {
+            private_key_pem: "-----BEGIN PRIVATE KEY-----\nSECRET_RSA_PEM".into(),
+            subject: Some("ops@example.com".into()),
+        };
+        let jwt_dbg = format!("{jwt:?}");
+        assert!(jwt_dbg.contains("[REDACTED]"));
+        assert!(!jwt_dbg.contains("SECRET_RSA_PEM"));
+
+        let plain = SmtpAuth::Plain {
+            username: "mailer".into(),
+            password: "smtp-password-888".into(),
+        };
+        let plain_dbg = format!("{plain:?}");
+        assert!(plain_dbg.contains("[REDACTED]"));
+        assert!(!plain_dbg.contains("smtp-password-888"));
+
+        let xoauth = SmtpAuth::XOAuth2 {
+            username: "mailer".into(),
+            access_token: Some("ya29.secret-access-token".into()),
+            oauth_config: None,
+        };
+        let xoauth_dbg = format!("{xoauth:?}");
+        assert!(xoauth_dbg.contains("[REDACTED]"));
+        assert!(!xoauth_dbg.contains("ya29.secret-access-token"));
     }
 }

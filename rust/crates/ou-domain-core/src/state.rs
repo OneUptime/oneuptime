@@ -420,7 +420,7 @@ pub struct UserWebAuthnCredential {
 }
 
 /// An authenticator app of an account (Node's `UserTotpAuth` row).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UserTotpAuthenticator {
     /// Row ID.
@@ -434,8 +434,19 @@ pub struct UserTotpAuthenticator {
     pub is_verified: bool,
 }
 
+impl std::fmt::Debug for UserTotpAuthenticator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserTotpAuthenticator")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("secret", &"[REDACTED]")
+            .field("is_verified", &self.is_verified)
+            .finish()
+    }
+}
+
 /// User account record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserRecord {
     /// User UUID.
@@ -488,6 +499,62 @@ pub struct UserRecord {
     pub reduce_routine_emails: bool,
     /// Active session count (non-SSO).
     pub sessions_without_sso: u32,
+}
+
+impl std::fmt::Debug for UserRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserRecord")
+            .field("id", &self.id)
+            .field("email", &self.email)
+            .field("name", &self.name)
+            .field("timezone", &self.timezone)
+            .field("company_name", &self.company_name)
+            .field("is_master_admin", &self.is_master_admin)
+            .field(
+                "password_hash",
+                &self.password_hash.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "password_salt",
+                &self.password_salt.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("has_local_sign_in", &self.has_local_sign_in)
+            .field("is_password_generated", &self.is_password_generated)
+            .field("enable_two_factor_auth", &self.enable_two_factor_auth)
+            .field(
+                "is_two_factor_auth_required",
+                &self.is_two_factor_auth_required,
+            )
+            .field("totp_authenticators", &self.totp_authenticators)
+            .field("backup_code_hashes", &"[REDACTED]")
+            .field(
+                "backup_codes_generated_at_ms",
+                &self.backup_codes_generated_at_ms,
+            )
+            .field("webauthn_credentials", &self.webauthn_credentials)
+            .field(
+                "pending_webauthn_challenge",
+                &self
+                    .pending_webauthn_challenge
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .field(
+                "reset_password_token_hash",
+                &self
+                    .reset_password_token_hash
+                    .as_ref()
+                    .map(|_| "[REDACTED]"),
+            )
+            .field(
+                "reset_password_expires_at_ms",
+                &self.reset_password_expires_at_ms,
+            )
+            .field("profile_picture_mime", &self.profile_picture_mime)
+            .field("reduce_routine_emails", &self.reduce_routine_emails)
+            .field("sessions_without_sso", &self.sessions_without_sso)
+            .finish()
+    }
 }
 
 impl UserRecord {
@@ -4149,5 +4216,40 @@ impl CoreDomainState {
     /// Helper returning an empty JSON map for optional request payloads.
     pub fn empty_object() -> Map<String, Value> {
         Map::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_totp_and_record_redact_secrets_in_debug() {
+        let totp = UserTotpAuthenticator {
+            id: "totp-1".to_string(),
+            name: "Authenticator".to_string(),
+            secret: "JBSWY3DPEHPK3PXP".to_string(),
+            is_verified: true,
+        };
+        let totp_dbg = format!("{totp:?}");
+        assert!(totp_dbg.contains("[REDACTED]"));
+        assert!(!totp_dbg.contains("JBSWY3DPEHPK3PXP"));
+
+        let mut user = UserRecord::new("u1", "alice@example.com", "Alice");
+        user.password_hash = Some("argon2-hash-secret".to_string());
+        user.password_salt = Some("salt-secret-value".to_string());
+        user.backup_code_hashes = vec!["backup-hash-1".to_string()];
+        user.pending_webauthn_challenge = Some("challenge-secret-xyz".to_string());
+        user.reset_password_token_hash = Some("reset-token-secret".to_string());
+        user.totp_authenticators = vec![totp];
+
+        let user_dbg = format!("{user:?}");
+        assert!(user_dbg.contains("[REDACTED]"));
+        assert!(!user_dbg.contains("argon2-hash-secret"));
+        assert!(!user_dbg.contains("salt-secret-value"));
+        assert!(!user_dbg.contains("backup-hash-1"));
+        assert!(!user_dbg.contains("challenge-secret-xyz"));
+        assert!(!user_dbg.contains("reset-token-secret"));
+        assert!(!user_dbg.contains("JBSWY3DPEHPK3PXP"));
     }
 }

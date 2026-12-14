@@ -67,7 +67,7 @@ impl OtlpSignal {
 }
 
 /// Configuration for [`OtlpExporter`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OtlpExporterConfig {
     /// Root OneUptime URL (without trailing slash).
     pub base_url: String,
@@ -93,6 +93,28 @@ pub struct OtlpExporterConfig {
     pub wal_dir: Option<PathBuf>,
     /// Maximum total bytes stored in the disk WAL.
     pub wal_max_bytes: u64,
+}
+
+impl std::fmt::Debug for OtlpExporterConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtlpExporterConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &"[REDACTED]")
+            .field(
+                "service_token",
+                &self.service_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("proxy_url", &self.proxy_url)
+            .field("timeout", &self.timeout)
+            .field("max_retries", &self.max_retries)
+            .field("base_retry_delay", &self.base_retry_delay)
+            .field("max_retry_delay", &self.max_retry_delay)
+            .field("max_queued_batches", &self.max_queued_batches)
+            .field("max_queued_bytes", &self.max_queued_bytes)
+            .field("wal_dir", &self.wal_dir)
+            .field("wal_max_bytes", &self.wal_max_bytes)
+            .finish()
+    }
 }
 
 impl OtlpExporterConfig {
@@ -1105,5 +1127,15 @@ mod tests {
         assert!(text.contains("dropping batch on permanent 4xx"), "{text}");
         assert!(text.contains("status=400"), "{text}");
         Ok(())
+    }
+
+    #[test]
+    fn otlp_exporter_config_redacts_tokens_in_debug() {
+        let mut cfg = OtlpExporterConfig::new("https://oneuptime.example.com", "otlp-secret-tok");
+        cfg.service_token = Some("otlp-service-secret-tok".to_string());
+        let dbg = format!("{cfg:?}");
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("otlp-secret-tok"));
+        assert!(!dbg.contains("otlp-service-secret-tok"));
     }
 }

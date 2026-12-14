@@ -57,7 +57,7 @@ pub const RESELLER_INQUIRY_MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_IP_CANDIDATE_LENGTH: usize = 64;
 
 /// Configuration for booting the `ou-home` marketing & blog server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HomeServerConfig {
     /// Canonical host name (e.g. `oneuptime.com` or `localhost`).
     pub host: String,
@@ -97,6 +97,35 @@ pub struct HomeServerConfig {
     pub trusted_proxy_hops: usize,
     /// `Strict-Transport-Security` `max-age` in seconds when served over HTTPS (`HSTS_MAX_AGE_SECONDS`).
     pub hsts_max_age_seconds: u64,
+}
+
+impl std::fmt::Debug for HomeServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HomeServerConfig")
+            .field("host", &self.host)
+            .field("home_url", &self.home_url)
+            .field("enable_google_tag_manager", &self.enable_google_tag_manager)
+            .field("mcp_oauth_enabled", &self.mcp_oauth_enabled)
+            .field("static_dir", &self.static_dir)
+            .field("tailwind_dir", &self.tailwind_dir)
+            .field("blog_root", &self.blog_root)
+            .field("blog_history_root", &self.blog_history_root)
+            .field("install_script_path", &self.install_script_path)
+            .field("compose_quickstart_path", &self.compose_quickstart_path)
+            .field("compose_seccomp_path", &self.compose_seccomp_path)
+            .field("vendor_assets_dir", &self.vendor_assets_dir)
+            .field("brand_assets_dir", &self.brand_assets_dir)
+            .field("mermaid_assets_dir", &self.mermaid_assets_dir)
+            .field("reseller_inquiry_email", &self.reseller_inquiry_email)
+            .field("notification_email_url", &self.notification_email_url)
+            .field(
+                "cluster_key",
+                &self.cluster_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("trusted_proxy_hops", &self.trusted_proxy_hops)
+            .field("hsts_max_age_seconds", &self.hsts_max_age_seconds)
+            .finish()
+    }
 }
 
 impl Default for HomeServerConfig {
@@ -3528,5 +3557,16 @@ mod tests {
         let two_blank = forwarded(&[b"", b""])?;
         assert_eq!(extract_client_ip(&two_blank, Some(peer), 1), None);
         Ok(())
+    }
+
+    #[test]
+    fn home_server_config_redacts_cluster_key_in_debug() {
+        let cfg = HomeServerConfig {
+            cluster_key: Some("super-secret-cluster-key-123".to_string()),
+            ..HomeServerConfig::default()
+        };
+        let printed = format!("{cfg:?}");
+        assert!(printed.contains("[REDACTED]"));
+        assert!(!printed.contains("super-secret-cluster-key-123"));
     }
 }

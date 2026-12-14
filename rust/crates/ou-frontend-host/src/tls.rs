@@ -1742,7 +1742,7 @@ pub fn is_valid_cert_domain(domain: &str) -> bool {
 }
 
 /// A single NDJSON record streamed by `/api/ingress/certificates`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NdjsonCertRecord {
     /// Domain name covered by this certificate.
@@ -1757,6 +1757,18 @@ pub struct NdjsonCertRecord {
     /// Internal ACME account key marker — MUST NEVER be served over TLS.
     #[serde(default)]
     pub is_account_key: bool,
+}
+
+impl std::fmt::Debug for NdjsonCertRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NdjsonCertRecord")
+            .field("domain", &self.domain)
+            .field("certificate", &self.certificate)
+            .field("private_key", &"[REDACTED]")
+            .field("source", &self.source)
+            .field("is_account_key", &self.is_account_key)
+            .finish()
+    }
 }
 
 fn default_cert_source() -> CertificateSource {
@@ -3161,4 +3173,23 @@ pub fn summarize_tls_policy(policy: &TlsPolicy) -> BTreeMap<&'static str, String
     );
     map.insert("http2", policy.http2_enabled.to_string());
     map
+}
+
+#[cfg(test)]
+mod debug_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn ndjson_cert_record_redacts_private_key_in_debug() {
+        let rec = NdjsonCertRecord {
+            domain: "status.example.com".to_string(),
+            certificate: "-----BEGIN CERTIFICATE-----\nCERT".to_string(),
+            private_key: "-----BEGIN PRIVATE KEY-----\nTOPSECRETKEYDATA".to_string(),
+            source: CertificateSource::AcmeCertificate,
+            is_account_key: false,
+        };
+        let printed = format!("{rec:?}");
+        assert!(printed.contains("[REDACTED]"));
+        assert!(!printed.contains("TOPSECRETKEYDATA"));
+    }
 }
