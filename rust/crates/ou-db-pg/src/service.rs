@@ -1148,11 +1148,44 @@ pub struct RealtimeEvent {
     pub tenant_id: Option<String>,
 }
 
+/// What a realtime emitter decided, before a delete's `DELETE` ran, about who may hear of it
+/// (Node's `Realtime.snapshotReadAccess`): opaque to `PgService`, which hands it back with the
+/// delete's events. The emitter downcasts it to its own type.
+pub type RealtimeDeleteDecision = Arc<dyn std::any::Any + Send + Sync>;
+
 /// Async realtime event emitter trait.
 #[async_trait]
 pub trait RealtimeEventEmitter: Send + Sync {
     /// Publishes a realtime model change event.
     async fn emit_realtime(&self, event: RealtimeEvent);
+
+    /// Node's `getRealtimeAccessBeforeDelete`: asked by a delete that tells open pages of it
+    /// (`delete_by`, not `hard_delete_by`) before its `DELETE`, while a read can still find
+    /// `rows` - the rows it is about to delete, each with its `_id` and its tenant column - with
+    /// the caller's `props`. What it decides comes back with each of the delete's events
+    /// (`emit_realtime_delete`). The delete waits for it: an emitter bounds it itself, as Node's
+    /// `BEFORE_WRITE_DECISION_TIMEOUT_IN_MS` does. By default nothing is decided.
+    async fn decide_before_delete(
+        &self,
+        table: &'static PgTableDescriptor,
+        rows: &[PgRow],
+        props: &InteractionProps,
+    ) -> Option<RealtimeDeleteDecision> {
+        let _ = (table, rows, props);
+        None
+    }
+
+    /// A delete's event, one per row it deleted, once the `DELETE` has run, with what
+    /// `decide_before_delete` decided for the delete (the same for each of its rows). Not called
+    /// when the `DELETE` fails. By default it is told as any other event (`emit_realtime`).
+    async fn emit_realtime_delete(
+        &self,
+        event: RealtimeEvent,
+        decision: Option<RealtimeDeleteDecision>,
+    ) {
+        let _ = decision;
+        self.emit_realtime(event).await;
+    }
 }
 
 /// `ou-cache::PubSubBackend`-backed realtime event emitter.
@@ -8737,6 +8770,37 @@ mod tests {
                 .check_moved_private_parent(notes, &update_by, branches())
                 .await?;
         }
+        Ok(())
+    }
+
+    /// An emitter that decides nothing before a delete tells the delete's events as any other.
+    #[tokio::test]
+    async fn an_emitter_that_decides_nothing_tells_a_delete_as_any_event(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        struct Told(Mutex<Vec<RealtimeEvent>>);
+
+        #[async_trait]
+        impl RealtimeEventEmitter for Told {
+            async fn emit_realtime(&self, event: RealtimeEvent) {
+                self.0.lock().push(event);
+            }
+        }
+
+        let told = Told(Mutex::new(Vec::new()));
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let rows = [row_of(json!({"_id": U1, "projectId": P1}))];
+        let decision = told
+            .decide_before_delete(incident, &rows, &InteractionProps::root())
+            .await;
+        assert!(decision.is_none());
+        let event = RealtimeEvent {
+            table_name: "Incident".to_string(),
+            event_type: "delete".to_string(),
+            record_id: U1.to_string(),
+            tenant_id: Some(P1.to_string()),
+        };
+        told.emit_realtime_delete(event.clone(), decision).await;
+        assert_eq!(*told.0.lock(), vec![event]);
         Ok(())
     }
 }

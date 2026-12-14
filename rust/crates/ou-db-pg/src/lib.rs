@@ -94,9 +94,9 @@ pub use service::{
     InsertExecRequest, ListChange, ListChanges, M2mWrite, MoveInListExecRequest, MoveInListResult,
     MovedRow, NoopPgHooks, OneRowOfWrite, PgDriverErrorInfo, PgExecutor, PgHooks, PgRow, PgService,
     PgServiceConfig, PostgresErrorTranslator, PubSubRealtimeEmitter, ReadReplicaDecision,
-    ReadReplicaRouter, RealtimeEvent, RealtimeEventEmitter, RecordingAuditEmitter,
-    RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest, WorkflowTriggerEmitter,
-    WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+    ReadReplicaRouter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
+    RecordingAuditEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
+    WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
 };
 
 use async_trait::async_trait;
