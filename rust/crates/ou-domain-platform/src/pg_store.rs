@@ -1,16 +1,10 @@
-//! The platform's store over the tables Node's release keeps (#13962): a
-//! status page and its domains, ACME challenges, subscribers, scheduled
-//! maintenance events, the announcements and notes files are attached to,
-//! the files themselves, and forms - read and written in the columns and
-//! shapes Node's services read and write, so either release reads what the
-//! other wrote.
-//!
-//! What is not stored here yet answers as a store that cannot be reached,
-//! never as "nothing there": SLOs, form follow-ups, security cases and
-//! playbook runs, blocklist feeds, data sources, dashboards, calendar feeds,
-//! short links and tool imports; and what a status page shows (its
-//! overview, incidents and the rest), which Node computes from monitors and
-//! incidents this crate does not read.
+//! The platform's store over the tables Node's release keeps (#13962):
+//! SLOs, status pages and their computed contents, domains, ACME challenges,
+//! subscribers, scheduled maintenance events, attachments, files, forms and
+//! follow-ups, security cases, playbook runs, blocklist feeds, data sources,
+//! dashboards, calendar feeds and on-call shifts, short links, and tool
+//! import runs — read and written in the columns and shapes Node's services
+//! read and write, so either release reads what the other wrote.
 
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::state::{
@@ -71,7 +65,7 @@ impl PgPlatformStore {
     /// that is not ciphertext was kept before the column was encrypted and
     /// is read as it is; ciphertext that decrypts under neither secret is
     /// read as nothing, which matches nothing.
-    fn decrypted(&self, stored: String) -> String {
+    pub(crate) fn decrypted(&self, stored: String) -> String {
         if stored.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
             ou_crypto::decrypt_with_rotation(
                 &stored,
@@ -112,14 +106,6 @@ pub fn failed(err: sqlx::Error) -> PlatformError {
     }
 }
 
-/// What this store does not keep in PostgreSQL yet.
-pub fn not_stored(what: &str) -> PlatformError {
-    PlatformError::ServiceUnavailable {
-        message: format!("{what} are not stored in PostgreSQL by this OneUptime server yet."),
-        retry_after_secs: None,
-    }
-}
-
 /// An ID as Node's `ObjectID.isValidUUID` takes one: 8-4-4-4-12 hex digits.
 pub fn id_of(value: &str) -> Option<Uuid> {
     let is_hyphenated = value.len() == 36
@@ -129,7 +115,7 @@ pub fn id_of(value: &str) -> Option<Uuid> {
     is_hyphenated.then(|| Uuid::parse_str(value).ok()).flatten()
 }
 
-fn id_text(row: &PgRow, column: &str) -> Result<String, sqlx::Error> {
+pub(crate) fn id_text(row: &PgRow, column: &str) -> Result<String, sqlx::Error> {
     Ok(row.try_get::<Uuid, _>(column)?.to_string())
 }
 
@@ -531,34 +517,34 @@ impl PgPlatformStore {
 
 #[async_trait]
 impl PlatformStore for PgPlatformStore {
-    async fn get_slo(&self, _project_id: &str, _slo_id: &str) -> StoreResult<Option<SloRecord>> {
-        Err(not_stored("SLOs"))
+    async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {
+        self.pg_get_slo(project_id, slo_id).await
     }
 
-    async fn list_slos(&self, _project_id: &str) -> StoreResult<Vec<SloRecord>> {
-        Err(not_stored("SLOs"))
+    async fn list_slos(&self, project_id: &str) -> StoreResult<Vec<SloRecord>> {
+        self.pg_list_slos(project_id).await
     }
 
-    async fn list_burn_rate_rules(&self, _slo_id: &str) -> StoreResult<Vec<SloBurnRateRuleRecord>> {
-        Err(not_stored("SLOs"))
+    async fn list_burn_rate_rules(&self, slo_id: &str) -> StoreResult<Vec<SloBurnRateRuleRecord>> {
+        self.pg_list_burn_rate_rules(slo_id).await
     }
 
-    async fn add_burn_rate_rules(&self, _rules: Vec<SloBurnRateRuleRecord>) -> StoreResult<()> {
-        Err(not_stored("SLOs"))
+    async fn add_burn_rate_rules(&self, rules: Vec<SloBurnRateRuleRecord>) -> StoreResult<()> {
+        self.pg_add_burn_rate_rules(rules).await
     }
 
     async fn list_policy_tiers(
         &self,
-        _slo_id: &str,
+        slo_id: &str,
     ) -> StoreResult<Vec<SloErrorBudgetPolicyTierRecord>> {
-        Err(not_stored("SLOs"))
+        self.pg_list_policy_tiers(slo_id).await
     }
 
     async fn add_policy_tiers(
         &self,
-        _tiers: Vec<SloErrorBudgetPolicyTierRecord>,
+        tiers: Vec<SloErrorBudgetPolicyTierRecord>,
     ) -> StoreResult<()> {
-        Err(not_stored("SLOs"))
+        self.pg_add_policy_tiers(tiers).await
     }
 
     async fn find_status_page(&self, id_or_domain: &str) -> StoreResult<Option<StatusPageRecord>> {
@@ -578,8 +564,8 @@ impl PlatformStore for PgPlatformStore {
         found.map_err(failed)
     }
 
-    async fn status_page_content(&self, _status_page_id: &str) -> StoreResult<StatusPageContent> {
-        Err(not_stored("Status page contents"))
+    async fn status_page_content(&self, status_page_id: &str) -> StoreResult<StatusPageContent> {
+        self.pg_status_page_content(status_page_id).await
     }
 
     async fn find_status_page_domains(
@@ -767,140 +753,145 @@ impl PlatformStore for PgPlatformStore {
 
     async fn get_follow_up(
         &self,
-        _record_type: &str,
-        _record_id: &str,
+        record_type: &str,
+        record_id: &str,
     ) -> StoreResult<Option<FormFollowUpRecord>> {
-        Err(not_stored("Form follow-ups"))
+        self.pg_get_follow_up(record_type, record_id).await
     }
 
-    async fn upsert_follow_up(&self, _record: FormFollowUpRecord) -> StoreResult<()> {
-        Err(not_stored("Form follow-ups"))
+    async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
+        self.pg_upsert_follow_up(record).await
     }
 
     async fn get_security_case(
         &self,
-        _project_id: &str,
-        _case_id: &str,
+        project_id: &str,
+        case_id: &str,
     ) -> StoreResult<Option<SecurityCaseRecord>> {
-        Err(not_stored("Security cases"))
+        self.pg_get_security_case(project_id, case_id).await
     }
 
-    async fn list_security_cases(&self, _project_id: &str) -> StoreResult<Vec<SecurityCaseRecord>> {
-        Err(not_stored("Security cases"))
+    async fn list_security_cases(&self, project_id: &str) -> StoreResult<Vec<SecurityCaseRecord>> {
+        self.pg_list_security_cases(project_id).await
     }
 
-    async fn upsert_security_case(&self, _record: SecurityCaseRecord) -> StoreResult<()> {
-        Err(not_stored("Security cases"))
+    async fn upsert_security_case(&self, record: SecurityCaseRecord) -> StoreResult<()> {
+        self.pg_upsert_security_case(record).await
     }
 
     async fn get_playbook_run(
         &self,
-        _project_id: &str,
-        _run_id: &str,
+        project_id: &str,
+        run_id: &str,
     ) -> StoreResult<Option<SecurityPlaybookRunRecord>> {
-        Err(not_stored("Security playbook runs"))
+        self.pg_get_playbook_run(project_id, run_id).await
     }
 
     async fn cas_playbook_run(
         &self,
-        _expected_version: u64,
-        _expected_status: PlaybookRunStatus,
-        _updated: SecurityPlaybookRunRecord,
+        expected_version: u64,
+        expected_status: PlaybookRunStatus,
+        updated: SecurityPlaybookRunRecord,
     ) -> StoreResult<bool> {
-        Err(not_stored("Security playbook runs"))
+        self.pg_cas_playbook_run(expected_version, expected_status, updated)
+            .await
     }
 
-    async fn upsert_playbook_run(&self, _record: SecurityPlaybookRunRecord) -> StoreResult<()> {
-        Err(not_stored("Security playbook runs"))
+    async fn upsert_playbook_run(&self, record: SecurityPlaybookRunRecord) -> StoreResult<()> {
+        self.pg_upsert_playbook_run(record).await
     }
 
     async fn get_blocklist_feed(
         &self,
-        _feed_id: &str,
+        feed_id: &str,
     ) -> StoreResult<Option<SecurityBlocklistFeedRecord>> {
-        Err(not_stored("Blocklist feeds"))
+        self.pg_get_blocklist_feed(feed_id).await
     }
 
-    async fn upsert_blocklist_feed(&self, _record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
-        Err(not_stored("Blocklist feeds"))
+    async fn upsert_blocklist_feed(&self, record: SecurityBlocklistFeedRecord) -> StoreResult<()> {
+        self.pg_upsert_blocklist_feed(record).await
     }
 
     async fn record_blocklist_feed_fetch(
         &self,
-        _feed_id: &str,
-        _fetched_at: DateTime<Utc>,
+        feed_id: &str,
+        fetched_at: DateTime<Utc>,
     ) -> StoreResult<()> {
-        Err(not_stored("Blocklist feeds"))
+        self.pg_record_blocklist_feed_fetch(feed_id, fetched_at)
+            .await
     }
 
     async fn get_data_source(
         &self,
-        _project_id: &str,
-        _id: &str,
+        project_id: &str,
+        id: &str,
     ) -> StoreResult<Option<DataSourceRecord>> {
-        Err(not_stored("Data sources"))
+        self.pg_get_data_source(project_id, id).await
     }
 
-    async fn find_dashboard(&self, _id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
-        Err(not_stored("Dashboards"))
+    async fn find_dashboard(&self, id_or_domain: &str) -> StoreResult<Option<DashboardRecord>> {
+        self.pg_find_dashboard(id_or_domain).await
     }
 
     async fn find_calendar_feed_by_token_hash(
         &self,
-        _kind: CalendarFeedKind,
-        _token_hash: &str,
+        kind: CalendarFeedKind,
+        token_hash: &str,
     ) -> StoreResult<Option<(CalendarFeedRecord, bool)>> {
-        Err(not_stored("Calendar feeds"))
+        self.pg_find_calendar_feed_by_token_hash(kind, token_hash)
+            .await
     }
 
     async fn find_calendar_feed_by_scope(
         &self,
-        _kind: CalendarFeedKind,
-        _project_id: &str,
-        _user_id: Option<&str>,
-        _schedule_id: Option<&str>,
+        kind: CalendarFeedKind,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
     ) -> StoreResult<Option<CalendarFeedRecord>> {
-        Err(not_stored("Calendar feeds"))
+        self.pg_find_calendar_feed_by_scope(kind, project_id, user_id, schedule_id)
+            .await
     }
 
-    async fn upsert_calendar_feed(&self, _feed: CalendarFeedRecord) -> StoreResult<()> {
-        Err(not_stored("Calendar feeds"))
+    async fn upsert_calendar_feed(&self, feed: CalendarFeedRecord) -> StoreResult<()> {
+        self.pg_upsert_calendar_feed(feed).await
     }
 
     async fn list_calendar_shifts(
         &self,
-        _project_id: &str,
-        _user_id: Option<&str>,
-        _schedule_id: Option<&str>,
+        project_id: &str,
+        user_id: Option<&str>,
+        schedule_id: Option<&str>,
     ) -> StoreResult<Vec<CalendarShiftEvent>> {
-        Err(not_stored("On-call shifts"))
+        self.pg_list_calendar_shifts(project_id, user_id, schedule_id)
+            .await
     }
 
-    async fn find_short_link(&self, _short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
-        Err(not_stored("Short links"))
+    async fn find_short_link(&self, short_id: &str) -> StoreResult<Option<ShortLinkRecord>> {
+        self.pg_find_short_link(short_id).await
     }
 
-    async fn delete_short_link(&self, _short_id: &str) -> StoreResult<()> {
-        Err(not_stored("Short links"))
+    async fn delete_short_link(&self, short_id: &str) -> StoreResult<()> {
+        self.pg_delete_short_link(short_id).await
     }
 
     async fn list_tool_import_runs(
         &self,
-        _project_id: &str,
-        _limit: usize,
+        project_id: &str,
+        limit: usize,
     ) -> StoreResult<Vec<ToolImportRunRecord>> {
-        Err(not_stored("Tool imports"))
+        self.pg_list_tool_import_runs(project_id, limit).await
     }
 
     async fn get_tool_import_run(
         &self,
-        _project_id: &str,
-        _run_id: &str,
+        project_id: &str,
+        run_id: &str,
     ) -> StoreResult<Option<ToolImportRunRecord>> {
-        Err(not_stored("Tool imports"))
+        self.pg_get_tool_import_run(project_id, run_id).await
     }
 
-    async fn upsert_tool_import_run(&self, _record: ToolImportRunRecord) -> StoreResult<()> {
-        Err(not_stored("Tool imports"))
+    async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
+        self.pg_upsert_tool_import_run(record).await
     }
 }
