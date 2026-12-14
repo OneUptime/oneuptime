@@ -1014,6 +1014,55 @@ async fn api_keys_and_the_servers_settings_are_nodes_rows() -> TestResult {
     Ok(())
 }
 
+/// What a write changes of the settings every server keeps is announced to
+/// every server, as Node's `GlobalConfigService.onUpdateSuccess` announces
+/// it: the master API key made, or turned on or off, then Require SSO to
+/// Sign In turned on or off. A write that changes neither says nothing.
+#[tokio::test]
+async fn the_settings_every_server_keeps_are_announced_when_they_change() -> TestResult {
+    let (_db, pool) = or_skip!(pool().await?);
+    let announced = Arc::new(Announced::default());
+    let store = PgCoreStore::new(pool.clone()).with_access_changes(announced.clone());
+    let mut config = store.get_global_config().await?;
+    store.set_global_config(config.clone()).await?;
+    assert!(announced.taken().is_empty(), "nothing changed");
+
+    config.master_api_key_hash = Some("master-hash".to_string());
+    config.is_master_api_key_enabled = true;
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(announced.taken(), vec![AccessChange::MasterApiKeyChanged]);
+    config.master_api_key_hash = Some("the-next-hash".to_string());
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(announced.taken(), vec![AccessChange::MasterApiKeyChanged]);
+    config.is_master_api_key_enabled = false;
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(announced.taken(), vec![AccessChange::MasterApiKeyChanged]);
+
+    let rules_changed = AccessChange::SignInRulesChanged { project_id: None };
+    config.require_sso_for_login = true;
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(announced.taken(), vec![rules_changed.clone()]);
+    config.disable_push_notifications = true;
+    config.master_api_key_hint = Some("wxyz".to_string());
+    store.set_global_config(config.clone()).await?;
+    assert!(announced.taken().is_empty(), "neither changed");
+    config.require_sso_for_login = false;
+    config.is_master_api_key_enabled = true;
+    store.set_global_config(config.clone()).await?;
+    assert_eq!(
+        announced.taken(),
+        vec![AccessChange::MasterApiKeyChanged, rules_changed]
+    );
+
+    // Without the row, the settings it gets are told against the defaults.
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    store.set_global_config(config).await?;
+    assert_eq!(announced.taken(), vec![AccessChange::MasterApiKeyChanged]);
+    Ok(())
+}
+
 /// A database that cannot be reached is said so, in ou-auth's words.
 #[tokio::test]
 async fn a_database_that_cannot_be_reached_is_said_so() -> TestResult {

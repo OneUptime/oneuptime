@@ -11,13 +11,67 @@
 //! server alert destinations, the server's products (`serverProducts` keeps
 //! the products switched off, of every product) and the email log
 //! (`EmailLog`'s rows).
+//!
+//! A write that changes the master API key, whether it is on, or Require SSO
+//! to Sign In is announced to every server, as Node's
+//! `GlobalConfigService.onUpdateSuccess` announces it.
 
 use super::{at, failed, flag, ms_of, uuid_text, PgCoreStore};
 use crate::state::{GlobalConfigState, GlobalConfigStore};
 use crate::DomainError;
 use async_trait::async_trait;
+use ou_db_pg::AccessChange;
+use sqlx::postgres::PgRow;
 use sqlx::Row;
 use uuid::Uuid;
+
+/// The settings every server keeps a copy of, and is told of when they
+/// change: the master API key, whether it is on, and Require SSO to Sign In.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct KeptEverywhere {
+    master_api_key: Option<String>,
+    is_master_api_key_enabled: bool,
+    require_sso_for_login: bool,
+}
+
+impl KeptEverywhere {
+    fn of_row(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            master_api_key: row.try_get("masterApiKey")?,
+            is_master_api_key_enabled: flag(row, "isMasterApiKeyEnabled")?,
+            require_sso_for_login: flag(row, "requireSsoForLogin")?,
+        })
+    }
+
+    fn of_config(config: &GlobalConfigState) -> Self {
+        Self {
+            master_api_key: config.master_api_key_hash.clone(),
+            is_master_api_key_enabled: config.is_master_api_key_enabled,
+            require_sso_for_login: config.require_sso_for_login,
+        }
+    }
+}
+
+impl PgCoreStore {
+    /// Announces what a write changed of the settings every server keeps,
+    /// in the order Node's `GlobalConfigService.onUpdateSuccess` does: the
+    /// master API key (made, or turned on or off), then Require SSO to Sign
+    /// In (turned on or off). Nothing when it changed neither.
+    async fn announce_settings_changed(&self, before: &KeptEverywhere, after: &KeptEverywhere) {
+        let Some(announcer) = self.access_changes.as_ref() else {
+            return;
+        };
+        if before.master_api_key != after.master_api_key
+            || before.is_master_api_key_enabled != after.is_master_api_key_enabled
+        {
+            announcer.announce(AccessChange::MasterApiKeyChanged).await;
+        }
+        if before.require_sso_for_login != after.require_sso_for_login {
+            let change = AccessChange::SignInRulesChanged { project_id: None };
+            announcer.announce(change).await;
+        }
+    }
+}
 
 #[async_trait]
 impl GlobalConfigStore for PgCoreStore {
@@ -62,6 +116,23 @@ impl GlobalConfigStore for PgCoreStore {
             .master_api_key_created_by_user_id
             .as_deref()
             .and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        // The row as it stands, held until this write is done: what the
+        // write changes of it is what is announced.
+        let before = sqlx::query(
+            r#"SELECT "masterApiKey", "isMasterApiKeyEnabled", "requireSsoForLogin"
+               FROM "GlobalConfig" WHERE "_id" = $1 FOR UPDATE"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let before = before
+            .as_ref()
+            .map(KeptEverywhere::of_row)
+            .transpose()
+            .map_err(failed)?
+            .unwrap_or_default();
         sqlx::query(
             r#"INSERT INTO "GlobalConfig" AS g ("_id", "masterApiKey", "masterApiKeyHint",
                "isMasterApiKeyEnabled", "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
@@ -95,9 +166,12 @@ impl GlobalConfigStore for PgCoreStore {
         .bind(cfg.require_sso_for_login)
         .bind(cfg.disable_magic_link_login)
         .bind(cfg.require_two_factor_auth_for_master_admins)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        let after = KeptEverywhere::of_config(&cfg);
+        self.announce_settings_changed(&before, &after).await;
         Ok(())
     }
 }
