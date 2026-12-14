@@ -37,6 +37,7 @@ use crate::monitors::network::{
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::ping::{ping, PingCheck, PingProgram, PingTarget};
 use crate::monitors::probe_egress::{CheckTarget, EgressReport};
+use crate::monitors::snmp::{poll_snmp_monitor, SnmpPollConfig};
 use crate::monitors::sql::js_truthy;
 use crate::monitors::sql::query::{execute_sql_query, SqlQueryConfig};
 use crate::monitors::ssl::check_certificate;
@@ -189,6 +190,155 @@ impl MonitorExecutor {
     /// and why (`ProbeCapabilityCheck.getSnapshot`).
     pub(crate) fn icmp_status(&self) -> IcmpStatus {
         self.icmp.status()
+    }
+
+    /// Runs a ping reachability check against `host` using the executor's configured ping program
+    /// (or TCP port-80 fallback if ICMP is unavailable). Used by network-device polling & diagnostics.
+    pub async fn ping_host_for_device(
+        &self,
+        host: &str,
+        timeout: Duration,
+    ) -> crate::wire::PingMonitorResponse {
+        let Some(target) = PingTarget::new(host) else {
+            return crate::wire::PingMonitorResponse {
+                packets_sent: 0,
+                packets_received: 0,
+                packet_loss_percent: 100.0,
+                min_round_trip_time_in_ms: None,
+                avg_round_trip_time_in_ms: None,
+                max_round_trip_time_in_ms: None,
+                jitter_in_ms: None,
+                is_reachable: Some(false),
+                failure_cause: Some(format!("\"{host}\" is not a valid hostname or IP address.")),
+            };
+        };
+        if self.icmp.is_fallback_active() {
+            let out = check_port(target.address(), self.icmp.fallback_port(), timeout, 0).await;
+            return crate::wire::PingMonitorResponse {
+                packets_sent: 1,
+                packets_received: u32::from(out.is_online),
+                packet_loss_percent: if out.is_online { 0.0 } else { 100.0 },
+                min_round_trip_time_in_ms: out.response_time_in_ms,
+                avg_round_trip_time_in_ms: out.response_time_in_ms,
+                max_round_trip_time_in_ms: out.response_time_in_ms,
+                jitter_in_ms: Some(0.0),
+                is_reachable: Some(out.is_online),
+                failure_cause: (!out.is_online && !out.failure_cause.is_empty())
+                    .then_some(out.failure_cause),
+            };
+        }
+        let check = PingCheck {
+            program: &self.ping_program,
+            timeout,
+            retries: 0,
+            monitor_id: None,
+            online_check: None,
+        };
+        match ping(&target, check).await {
+            Some(out) => out
+                .ping_response
+                .unwrap_or(crate::wire::PingMonitorResponse {
+                    packets_sent: 5,
+                    packets_received: if out.is_online { 5 } else { 0 },
+                    packet_loss_percent: if out.is_online { 0.0 } else { 100.0 },
+                    min_round_trip_time_in_ms: out.response_time_in_ms,
+                    avg_round_trip_time_in_ms: out.response_time_in_ms,
+                    max_round_trip_time_in_ms: out.response_time_in_ms,
+                    jitter_in_ms: None,
+                    is_reachable: Some(out.is_online),
+                    failure_cause: (!out.is_online && !out.failure_cause.is_empty())
+                        .then_some(out.failure_cause),
+                }),
+            None => crate::wire::PingMonitorResponse {
+                packets_sent: 0,
+                packets_received: 0,
+                packet_loss_percent: 100.0,
+                min_round_trip_time_in_ms: None,
+                avg_round_trip_time_in_ms: None,
+                max_round_trip_time_in_ms: None,
+                jitter_in_ms: None,
+                is_reachable: Some(false),
+                failure_cause: Some("Ping could not be executed".to_string()),
+            },
+        }
+    }
+
+    /// Runs a bounded ping check returning `(is_online, avg_rtt_ms, packet_loss_percent, failure_cause, ping_response)`.
+    pub async fn check_device_reachability(
+        &self,
+        host: &str,
+        timeout: Duration,
+    ) -> (
+        bool,
+        Option<f64>,
+        Option<f64>,
+        Option<String>,
+        Option<crate::wire::PingMonitorResponse>,
+    ) {
+        let Some(target) = PingTarget::new(host) else {
+            return (
+                false,
+                None,
+                None,
+                Some(format!("\"{host}\" is not a valid hostname or IP address.")),
+                None,
+            );
+        };
+        if self.icmp.is_fallback_active() {
+            let out = check_port(target.address(), self.icmp.fallback_port(), timeout, 0).await;
+            let failure =
+                (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
+            let ping_resp = crate::wire::PingMonitorResponse {
+                packets_sent: 1,
+                packets_received: u32::from(out.is_online),
+                packet_loss_percent: if out.is_online { 0.0 } else { 100.0 },
+                min_round_trip_time_in_ms: out.response_time_in_ms,
+                avg_round_trip_time_in_ms: out.response_time_in_ms,
+                max_round_trip_time_in_ms: out.response_time_in_ms,
+                jitter_in_ms: Some(0.0),
+                is_reachable: Some(out.is_online),
+                failure_cause: failure.clone(),
+            };
+            return (
+                out.is_online,
+                out.response_time_in_ms,
+                Some(ping_resp.packet_loss_percent),
+                failure,
+                Some(ping_resp),
+            );
+        }
+        let check = PingCheck {
+            program: &self.ping_program,
+            timeout,
+            retries: 0,
+            monitor_id: None,
+            online_check: None,
+        };
+        match ping(&target, check).await {
+            Some(out) => {
+                let avg = out
+                    .ping_response
+                    .as_ref()
+                    .and_then(|p| p.avg_round_trip_time_in_ms)
+                    .or(out.response_time_in_ms);
+                let loss = out.ping_response.as_ref().map(|p| p.packet_loss_percent);
+                let failure =
+                    (!out.is_online && !out.failure_cause.is_empty()).then_some(out.failure_cause);
+                (out.is_online, avg, loss, failure, out.ping_response)
+            }
+            None => (
+                false,
+                None,
+                Some(100.0),
+                Some("Ping could not be executed".to_string()),
+                None,
+            ),
+        }
+    }
+
+    /// Runs a traceroute path diagnostic using the executor's bounded `NetworkPathMonitor`.
+    pub async fn trace_network_path(&self, host: &str, timeout: Duration) -> NetworkPathTrace {
+        self.path_monitor.diagnose(host, false, timeout).await
     }
 
     /// Overrides the `SsrfPolicy` (useful in loopback integration tests).
@@ -820,6 +970,42 @@ impl MonitorExecutor {
                 resp.response_time_in_ms = Some(cc_res.execution_time_in_ms);
                 resp.failure_cause = cc_res.script_error.clone().unwrap_or_default();
                 resp.custom_code_monitor_response = Some(cc_res);
+            }
+            "Network Device" | "SNMP" => {
+                let Some(cfg) = step.get("snmpMonitor").filter(|cfg| js_truthy(Some(cfg))) else {
+                    resp.is_online = Some(false);
+                    resp.failure_cause = "SNMP monitor configuration not specified".to_string();
+                    return Some(resp);
+                };
+                let mut snmp_cfg = SnmpPollConfig::from_json(cfg);
+                if snmp_cfg.hostname.is_empty() {
+                    if let Some(dest) = extract_wrapped_str(step.get("monitorDestination")) {
+                        snmp_cfg.hostname = dest;
+                    }
+                }
+                if snmp_cfg.hostname.is_empty() {
+                    resp.is_online = Some(false);
+                    resp.failure_cause = "SNMP hostname not specified".to_string();
+                    return Some(resp);
+                }
+                snmp_cfg.timeout =
+                    resolve_timeout(step, cfg.get("timeout"), SHORT_REQUEST_TIMEOUT_MS);
+                snmp_cfg.retries = resolve_retry_count(
+                    step,
+                    cfg.get("retries"),
+                    self.retry_limit,
+                    snmp_cfg.retries,
+                );
+                resp.monitor_destination = Some(destination_for_host(&snmp_cfg.hostname));
+                resp.monitor_destination_port = Some(TaggedPort(snmp_cfg.port));
+                let snmp_res = poll_snmp_monitor(&snmp_cfg).await;
+                resp.is_online = Some(snmp_res.is_online);
+                resp.is_timeout = snmp_res.is_timeout;
+                resp.response_time_in_ms = Some(snmp_res.response_time_in_ms);
+                resp.failure_cause = snmp_res.failure_cause.clone();
+                resp.probe_attempts = snmp_res.probe_attempts.clone();
+                resp.total_attempts = snmp_res.total_attempts;
+                resp.snmp_response = Some(snmp_res);
             }
             "Synthetic Monitor" => {
                 let script = step
@@ -3127,5 +3313,89 @@ mod tests {
             destination_for_host("::1"),
             TaggedDestination::Ip(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn executes_network_device_and_snmp_monitor_steps(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use crate::monitors::snmp::{
+            decode_snmp_message, encode_snmp_v1_v2c_message, SnmpValue, SnmpVarbind,
+            PDU_GET_RESPONSE,
+        };
+        use tokio::net::UdpSocket;
+
+        let sock = UdpSocket::bind("127.0.0.1:0").await?;
+        let addr = sock.local_addr()?;
+        let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let agent = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            loop {
+                tokio::select! {
+                    _ = &mut stop_rx => break,
+                    recv = sock.recv_from(&mut buf) => {
+                        let Ok((len, peer)) = recv else { break };
+                        let Ok(req) = decode_snmp_message(&buf[..len]) else { continue };
+                        let vbs = vec![SnmpVarbind {
+                            oid: "1.3.6.1.2.1.1.1.0".to_string(),
+                            value: SnmpValue::OctetString(b"Core Firewall".to_vec()),
+                        }];
+                        if let Ok(pkt) = encode_snmp_v1_v2c_message(
+                            req.version,
+                            req.community.as_deref().unwrap_or("public"),
+                            PDU_GET_RESPONSE,
+                            req.request_id,
+                            0,
+                            0,
+                            &vbs,
+                        ) {
+                            let _ = sock.send_to(&pkt, peer).await;
+                        }
+                    }
+                }
+            }
+        });
+
+        let env = ou_config::EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:1"),
+            ("PROBE_ID", "probe-snmp-step"),
+            ("PROBE_KEY", "a-strong-random-key-for-snmp-step"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let exec = MonitorExecutor::from_config(&cfg);
+
+        for monitor_type in ["Network Device", "SNMP"] {
+            let monitor = json!({
+                "_id": "mon-snmp-1",
+                "projectId": "proj-1",
+                "monitorType": monitor_type,
+                "monitorSteps": {
+                    "monitorStepsInstanceArray": [{
+                        "id": "step-snmp-1",
+                        "snmpMonitor": {
+                            "snmpVersion": "2c",
+                            "hostname": "127.0.0.1",
+                            "port": addr.port(),
+                            "communityString": "public",
+                            "timeout": 2000,
+                            "retries": 0,
+                            "oids": [{ "oid": "1.3.6.1.2.1.1.1.0", "name": "sysDescr" }]
+                        }
+                    }]
+                }
+            });
+            let results = exec.execute_monitor_json(&monitor, "probe-snmp-step").await;
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].is_online, Some(true), "{monitor_type}");
+            let snmp = results[0]
+                .snmp_response
+                .as_ref()
+                .ok_or("expected snmp_response")?;
+            assert!(snmp.is_online);
+            assert_eq!(snmp.oid_responses[0].value, json!("Core Firewall"));
+        }
+
+        let _ = stop_tx.send(());
+        let _ = agent.await;
+        Ok(())
     }
 }
