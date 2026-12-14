@@ -2819,6 +2819,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-log-redaction"
+version = "18.7.0"
+dependencies = [
+ "regex-automata",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-markdown"
 version = "18.7.0"
 dependencies = [
