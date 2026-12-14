@@ -2195,6 +2195,12 @@ impl LLMClient {
         // send_pinned_request checks the URL and these addresses against the
         // policy before it connects, and refuses them as HttpClientError::Ssrf.
         let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
+        let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(&host));
+        if ou_http_kit::is_forbidden_hostname(&host) && !host_allowlisted {
+            return Err(LlmError::SsrfBlocked(scrub_internal_addresses(&format!(
+                "forbidden host '{host}'"
+            ))));
+        }
         let resolved_ips = self.dns.resolve(&host, port).await?;
 
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);

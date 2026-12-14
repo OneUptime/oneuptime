@@ -874,6 +874,30 @@ pub struct UpsertExternalMcpServerInput {
     pub discovered_tools: Vec<String>,
 }
 
+/// Registered AI agent credential record loaded from `"AIAgent"`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AiAgentRecord {
+    /// Agent UUID (`"_id"`).
+    pub id: String,
+    /// Owning project UUID (`"projectId"`), if project-scoped.
+    pub project_id: Option<String>,
+    /// Whether this agent is an instance-wide global AI agent (`"isGlobalAIAgent"`).
+    pub is_global_ai_agent: bool,
+    /// Stored secret key (plaintext or SHA-256 hex digest) used for constant-time auth.
+    pub key: String,
+}
+
+impl fmt::Debug for AiAgentRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AiAgentRecord")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("is_global_ai_agent", &self.is_global_ai_agent)
+            .field("key", &"[REDACTED]")
+            .finish()
+    }
+}
+
 // ============================================================================
 // Unified Async Persistence Trait (`AiPipelineStore`)
 // ============================================================================
@@ -1169,6 +1193,9 @@ pub trait AiPipelineStore: Send + Sync + fmt::Debug {
         repo_org: &str,
         repo_name: &str,
     ) -> Result<usize, DbError>;
+
+    /// Loads a non-deleted `"AIAgent"` credential record by ID for constant-time key verification.
+    async fn get_ai_agent(&self, ai_agent_id: &str) -> Result<Option<AiAgentRecord>, DbError>;
 
     /// Records a heartbeat by updating `"AIAgent"."lastAlive"`.
     async fn heartbeat_ai_agent(

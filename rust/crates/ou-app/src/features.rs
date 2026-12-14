@@ -992,11 +992,11 @@ fn ai(
 ) {
     let feature_set = Some(FeatureSet::BaseApi);
     let state = ou_ai::api::AiApiState::new(
-        resolver,
+        Arc::clone(&resolver),
         ai_core.store.clone(),
-        ai_core.store,
+        ai_core.store.clone(),
         ai_core.usage,
-        ai_core.billing,
+        ai_core.billing.clone(),
     );
     builder.mount(
         feature_set,
@@ -1014,19 +1014,26 @@ fn ai(
     };
     let pipeline_billing = Arc::new(ou_ai::AIBillingService::new(
         context.datastores.distributed_lock(),
-        Arc::new(ou_ai::AlwaysSucceedCharger),
+        Arc::new(ou_ai::LiveAiBillingCharger::new(ai_core.billing.clone())),
     ));
     let pipeline_store: Arc<dyn ou_ai::AiPipelineStore> =
         Arc::new(ou_ai::PgAiPipelinesStore::with_service(
             context.datastores.postgres.clone(),
             context.database.service(),
         ));
-    let pipeline_state = Arc::new(ou_ai::AiState::with_pipeline_store(
-        default_provider,
-        pipeline_billing,
-        ai_core.llm,
-        pipeline_store,
-    ));
+    let pipeline_state = Arc::new(
+        ou_ai::AiState::with_pipeline_store(
+            default_provider,
+            pipeline_billing,
+            ai_core.llm,
+            pipeline_store,
+        )
+        .with_auth_resolver(resolver)
+        .with_live_billing(
+            ai_core.billing,
+            ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
+        ),
+    );
     builder.mount(
         feature_set,
         AI_PIPELINES_ROUTER,
