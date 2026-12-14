@@ -35,7 +35,9 @@ async fn status(pool: &PgPool, id: i64) -> Result<String, sqlx::Error> {
 }
 
 /// A job running when the driver is told to stop ends within the drain,
-/// and the driver with it.
+/// and the driver with it. The runtime says the server has begun to shut
+/// down before the drain waits for the job: a job that hands its work back
+/// on shutdown hears it while it runs.
 #[tokio::test]
 async fn shutdown_waits_for_the_running_jobs() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(queue_db().await?);
@@ -52,16 +54,23 @@ async fn shutdown_waits_for_the_running_jobs() -> TestResult {
         drain: WITHIN,
         ..quick()
     };
+    let mut begun = runtime.shutdown_begun();
+    assert!(!*begun.borrow());
     let driving = drive(&runtime, settings);
     eventually("start", WITHIN, || async { Ok(probe.runs() == 1) }).await?;
+    assert!(!*begun.borrow());
+    // The job is let go once the server has begun to shut down, and only
+    // then: had the drain not said so first, it would wait for nothing.
     let releasing = Arc::clone(&probe);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        releasing.let_go();
+        if begun.wait_for(|begun| *begun).await.is_ok() {
+            releasing.let_go();
+        }
     });
     let report = driving.stop(2 * WITHIN).await?;
     assert!(report.unfinished.is_empty());
     assert_eq!(status(&pool, id).await?, "completed");
+    assert!(*runtime.shutdown_begun().borrow());
     Ok(())
 }
 

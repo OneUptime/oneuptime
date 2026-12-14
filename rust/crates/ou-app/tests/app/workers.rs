@@ -5,15 +5,19 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use ou_app::datastores::Datastores;
+use ou_app::edition::decide;
+use ou_app::enterprise::{EnterpriseBranding, EnterpriseModule};
 use ou_app::workers;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_frontend_host::spa::ProductBranding;
 use ou_jobs::EnqueueJob;
 use ou_runtime::StartupGate;
 use ou_workers::{
-    DriverSettings, PgQueueBackend, WorkerConfig, WorkerError, WorkerQueueBackend, WorkerRuntime,
-    TELEMETRY_INSERT_BACKPRESSURE_KEY,
+    BrandingSource, DriverSettings, PgQueueBackend, WorkerConfig, WorkerError, WorkerQueueBackend,
+    WorkerRuntime, TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
 use serde_json::json;
 
@@ -48,16 +52,30 @@ async fn the_background_jobs_work_node_s_queues_until_the_server_shuts_down() ->
         "{info}"
     );
     assert!(info["unportedJobs"].is_array(), "{info}");
-    // The on-call policy runs' jobs run here.
-    let stuck_runs = ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS;
-    assert!(
-        !jobs
-            .runtime
-            .unported_jobs()
+    // The on-call policy runs' jobs, the packet capture sweeps, every kind's connection test
+    // expiry, the discovered devices' age-out and the telemetry retention sweeps run here.
+    let mut ported = vec![
+        ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS,
+        ou_domain_core::infra_jobs::packet_capture::FAIL_STALE_CAPTURES,
+        ou_domain_core::infra_jobs::packet_capture::DELETE_EXPIRED_CAPTURES,
+        ou_domain_core::infra_jobs::discovered_device_age_out::AGE_OUT_DISCOVERED_DEVICES,
+        ou_telemetry_jobs::telemetry_usage::jobs::DELETE_OLD_TELEMETRY_USAGE,
+    ];
+    ported.extend(
+        ou_domain_core::infra_jobs::connection_tests::KINDS
             .iter()
-            .any(|job| job.job_name == stuck_runs),
-        "{info}"
+            .map(|kind| kind.job_name),
     );
+    for ported in ported {
+        assert!(
+            !jobs
+                .runtime
+                .unported_jobs()
+                .iter()
+                .any(|job| job.job_name == ported),
+            "{ported}: {info}"
+        );
+    }
     assert!(!jobs.driver.is_finished());
 
     composition.gate.begin_shutdown();
@@ -166,5 +184,76 @@ async fn the_queue_size_leaves_out_the_clickhouse_inserts_while_clickhouse_pushe
     assert_eq!(pushing_back?.json()?, json!({"queueSize": 0}));
     let size = get(&server.router, "/metrics/queue-size", &[]).await?;
     assert_eq!(size.json()?, json!({"queueSize": 1}));
+    Ok(())
+}
+
+/// An Enterprise module whose branding names the product, or names nothing.
+#[derive(Debug)]
+struct Branded(Option<&'static str>);
+
+#[async_trait]
+impl EnterpriseModule for Branded {
+    fn name(&self) -> &str {
+        "branded"
+    }
+
+    fn version(&self) -> &str {
+        "0.0.1"
+    }
+
+    async fn product_branding(&self) -> Option<ProductBranding> {
+        Some(ProductBranding {
+            product_name: self.0.map(str::to_string),
+            ..ProductBranding::default()
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_jobs_get_the_servers_stores_name_environment_and_billing() -> TestResult {
+    logged();
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let billing = [
+        ("BILLING_ENABLED", "true"),
+        ("ALLOW_BILLING_WITHOUT_ENTERPRISE", "true"),
+    ];
+    let mut composition = composition(&services, &billing).await?;
+    let valkey = composition
+        .datastores
+        .cache
+        .clone()
+        .ok_or("the test's Valkey")?;
+
+    let deps = workers::executor_deps(&composition, Arc::clone(&valkey), false);
+    assert!(deps.clickhouse.is_some());
+    assert!(deps
+        .valkey
+        .as_ref()
+        .is_some_and(|v| Arc::ptr_eq(v, &valkey)));
+    assert!(deps.pubsub.is_none());
+    assert!(deps.billing_enabled);
+    assert_eq!(deps.env.get("BILLING_ENABLED"), Some("true"));
+    // The Community Edition: OneUptime's own name.
+    assert_eq!(deps.branding.product_name().await, None);
+    let announcing = workers::executor_deps(&composition, Arc::clone(&valkey), true);
+    assert!(announcing.pubsub.is_some());
+
+    // An Enterprise server's jobs write the name its module gives.
+    let module: Arc<dyn EnterpriseModule> = Arc::new(Branded(Some("Acme Status")));
+    composition.edition = decide(&composition.env, Some(module))?;
+    let deps = workers::executor_deps(&composition, valkey, false);
+    assert_eq!(
+        deps.branding.product_name().await.as_deref(),
+        Some("Acme Status")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_module_that_names_nothing_leaves_oneuptime_s_own_name() -> TestResult {
+    let unnamed: Arc<dyn EnterpriseModule> = Arc::new(Branded(None));
+    assert_eq!(EnterpriseBranding(unnamed).product_name().await, None);
     Ok(())
 }

@@ -1846,6 +1846,7 @@ dependencies = [
  "http",
  "ou-base-api",
  "ou-cache",
+ "ou-config",
  "ou-db-pg",
  "ou-http-kit",
  "ou-markdown",
@@ -1928,6 +1929,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-security",
  "ou-telemetry",
+ "ou-telemetry-jobs",
  "ou-wire",
  "ou-workers",
  "percent-encoding",
@@ -2172,8 +2174,10 @@ dependencies = [
  "ou-crypto",
  "ou-db-pg",
  "ou-http-kit",
+ "ou-notifications",
  "ou-security",
  "ou-wire",
+ "ou-workers",
  "parking_lot",
  "rand 0.8.8",
  "serde",
@@ -2774,6 +2778,7 @@ dependencies = [
  "bytes",
  "chrono",
  "flate2",
+ "fred",
  "futures",
  "hex",
  "hmac",
@@ -2791,12 +2796,24 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "ou-telemetry-jobs"
+version = "18.7.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "ou-workers",
+ "sqlx",
+ "tracing",
 ]
 
 [[package]]
@@ -2831,6 +2848,7 @@ dependencies = [
  "fred",
  "ou-cache",
  "ou-config",
+ "ou-db-ch",
  "ou-db-pg",
  "ou-jobs",
  "ou-schema-ir",

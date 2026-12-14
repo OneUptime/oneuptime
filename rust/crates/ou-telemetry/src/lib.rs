@@ -4,10 +4,14 @@
 
 pub mod auth;
 pub mod cache_generations;
+pub mod container_stats_percent_unit;
 pub mod correlation;
 pub mod decompress;
 pub mod exception;
 pub mod ingestion_keys;
+pub mod key_rate_limit;
+pub mod metric_catalog;
+pub mod metric_rows;
 pub mod otlp_codec;
 pub mod otlp_grpc;
 pub mod otlp_http;
@@ -18,6 +22,7 @@ pub mod service_resolution;
 pub mod telemetry_config;
 pub mod ttl_cache;
 pub mod wal_writer;
+pub mod wall_clock;
 
 pub use auth::{
     authorize_before_body, authorize_budget_after_body, encode_google_rpc_status,

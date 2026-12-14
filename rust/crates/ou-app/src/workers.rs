@@ -18,18 +18,21 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use ou_cache::{CacheBackend, ValkeyCacheBackend};
+use ou_frontend_host::spa::ProductBrandingProvider;
 use ou_runtime::{GateState, StartupGate};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::execution::{InMemoryRunRecorder, NoopBootMigrationHooks, PgCronLeaseStore};
 use ou_workers::owner_dispatch::{OwnerNotificationDispatcher, PgOwnerProbeRunner};
 use ou_workers::{
-    register_executors, DriverSettings, ExecutorDeps, PgProcessRegistry, PgQueueBackend,
-    WorkerConfig, WorkerError, WorkerRunReport, WorkerRuntime,
+    register_executors, BrandingSource, DriverSettings, ExecutorDeps, OneUptimeBranding,
+    PgProcessRegistry, PgQueueBackend, WorkerConfig, WorkerError, WorkerRunReport, WorkerRuntime,
 };
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
+use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
 use crate::health;
 
@@ -101,13 +104,12 @@ pub async fn start(
             PgOwnerProbeRunner::new(pool.clone()),
         ))),
     ));
-    let mut deps = ExecutorDeps::new(pool, composition.database.service(), cache);
-    if announces {
-        deps = deps.with_pubsub(valkey);
-    }
+    let deps = executor_deps(composition, valkey, announces);
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
     ou_domain_incidents::register_executors(&mut executors, &deps);
+    ou_domain_core::register_executors(&mut executors, &deps);
+    ou_telemetry_jobs::register_executors(&mut executors, &deps);
     runtime.init_catalog(executors).await.map_err(not_started)?;
     // PostgreSQL answered: the catalog's jobs are on its queue.
     let clickhouse = health::check_clickhouse(&composition.datastores.clickhouse)
@@ -126,6 +128,47 @@ pub async fn start(
         shutting_down(composition.gate.clone()),
     );
     Ok(BackgroundJobs { runtime, driver })
+}
+
+/// What the ported jobs' executors read and write through: `composition`'s
+/// PostgreSQL, records' service and ClickHouse, `valkey` (as the shared
+/// cache and as itself), the name the product goes by, the server's
+/// environment and whether it bills its projects. Cache generations are
+/// announced through `valkey` where `announces`.
+pub fn executor_deps(
+    composition: &Composition,
+    valkey: Arc<ValkeyCacheBackend>,
+    announces: bool,
+) -> ExecutorDeps {
+    let cache: Arc<dyn CacheBackend> = valkey.clone();
+    let branding: Arc<dyn BrandingSource> = match composition.edition.module() {
+        Some(module) => Arc::new(EnterpriseBranding(Arc::clone(module))),
+        None => Arc::new(OneUptimeBranding),
+    };
+    let deps = ExecutorDeps::new(
+        composition.datastores.postgres.clone(),
+        composition.database.service(),
+        cache,
+    )
+    .with_clickhouse(composition.datastores.clickhouse.clone())
+    .with_valkey(Arc::clone(&valkey))
+    .with_branding(branding)
+    .with_env(composition.env.clone())
+    .with_billing_enabled(crate::billing_enabled(&composition.env));
+    if announces {
+        deps.with_pubsub(valkey)
+    } else {
+        deps
+    }
+}
+
+/// The jobs write the name the Enterprise module's branding gives the
+/// product (`EnterpriseEdition.getProductBranding().productName`).
+#[async_trait]
+impl BrandingSource for EnterpriseBranding {
+    async fn product_name(&self) -> Option<String> {
+        self.current_branding().await?.product_name
+    }
 }
 
 /// Why the background jobs did not start, for the boot step, which is

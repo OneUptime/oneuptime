@@ -41,6 +41,7 @@ ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
 ou-telemetry.workspace = true
+ou-telemetry-jobs = { version = "18.7.0", path = "../ou-telemetry-jobs" }
 ou-wire.workspace = true
 ou-workers = { version = "18.7.0", path = "../ou-workers" }
 percent-encoding.workspace = true

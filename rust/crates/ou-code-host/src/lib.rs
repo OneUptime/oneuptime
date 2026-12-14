@@ -1,0 +1,74 @@
+//! How OneUptime reaches the Git servers its projects' code is on: Node's
+//! `Server/Utils/CodeRepository` and the services it keeps its records with.
+//!
+//! - [`kind`]: where a repository is hosted (`CodeRepositoryType`).
+//! - [`allowance`]: which repositories OneUptime AI may use (`CodeRepositoryAllowance`).
+//! - [`task_type`]: a code-fix run's recipe (`CodeFixTaskType`).
+//! - [`ci_status`]: the CI conclusion of a fix pull request (`FixPullRequestCiStatus`).
+//! - [`pull_request_state`]: a pull request's state (`PullRequestState`).
+//! - [`connections`]: the connections a project reaches its Git servers with
+//!   (`CodeRepositoryConnectionService`).
+//! - [`github`]: GitHub, reached through the OneUptime GitHub App.
+//!
+//! What reads and writes OneUptime's database is built only with the `server` feature,
+//! on by default. Without it, only the Git-server clients are built, as the Runner links
+//! them.
+
+pub mod allowance;
+pub mod ci_status;
+mod js;
+pub mod kind;
+pub mod pull_request_state;
+pub mod task_type;
+
+#[cfg(feature = "server")]
+pub mod connections;
+
+#[cfg(feature = "server")]
+pub mod github;
+
+/// The table `name`, which is in the schema this release carries.
+#[cfg(feature = "server")]
+fn table(name: &str) -> Result<&'static ou_schema_ir::PgTableDescriptor, ou_db_pg::DbError> {
+    ou_db_pg::metadata::find_table(name)
+        .ok_or_else(|| ou_db_pg::DbError::Database(format!("No table is named {name}.")))
+}
+
+/// A query, select or record of `entries`.
+#[cfg(feature = "server")]
+fn object<const N: usize>(
+    entries: [(&str, serde_json::Value); N],
+) -> serde_json::Map<String, serde_json::Value> {
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value))
+        .collect()
+}
+
+/// The id `value` holds - a row's `_id` or a reference - as a UUID, if it holds one.
+#[cfg(feature = "server")]
+fn uuid_of(value: Option<&serde_json::Value>) -> Option<uuid::Uuid> {
+    value
+        .and_then(ou_db_pg::relation_id::read)
+        .and_then(|id| uuid::Uuid::parse_str(&id).ok())
+}
+
+/// The moment `at`, as Node writes a `Date`: to the millisecond.
+#[cfg(feature = "server")]
+fn millis_text(at: &chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_this_release_does_not_carry_is_refused_by_name() {
+        assert!(matches!(
+            table("NoSuchTable"),
+            Err(ou_db_pg::DbError::Database(message)) if message == "No table is named NoSuchTable."
+        ));
+        assert!(table(connections::CONNECTION_TABLE).is_ok());
+    }
+}

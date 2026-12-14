@@ -4,6 +4,7 @@
 
 pub mod files_settings;
 pub mod hooks;
+pub mod infra_jobs;
 pub mod monitors_probes;
 pub mod network_inventory;
 pub mod not_served;
@@ -14,6 +15,7 @@ pub mod server_config;
 pub mod state;
 pub mod users;
 
+pub use infra_jobs::register_executors;
 pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;
 pub use reauthentication::{

@@ -29,7 +29,7 @@ pub use crate::backlog::{
     backlog_of, is_clickhouse_pushing_back, WorkerQueueBacklog, TELEMETRY_INSERT_BACKPRESSURE_KEY,
 };
 pub use crate::driver::{DriverSettings, StalledJob, WorkerRunReport};
-pub use crate::executors::support::ExecutorDeps;
+pub use crate::executors::support::{BrandingSource, ExecutorDeps, OneUptimeBranding};
 pub use crate::process_registry::PgProcessRegistry;
 pub use crate::run_history::ValkeyRunRecorder;
 
@@ -1217,6 +1217,7 @@ pub struct WorkerRuntime {
     boot: Arc<BootCoordinator>,
     unported: Mutex<Vec<UnportedJob>>,
     also_worked: Mutex<Vec<QueueName>>,
+    shutdown_begun: tokio::sync::watch::Sender<bool>,
 }
 
 impl fmt::Debug for WorkerRuntime {
@@ -1255,7 +1256,17 @@ impl WorkerRuntime {
             boot: Arc::new(BootCoordinator::new()),
             unported: Mutex::new(Vec::new()),
             also_worked: Mutex::new(Vec::new()),
+            shutdown_begun: tokio::sync::watch::Sender::new(false),
         }
+    }
+
+    /// Whether the server has begun to shut down: `true` from when the
+    /// driver stops taking jobs, before it waits for the running ones, as
+    /// Node's `GracefulShutdown` handlers of the Workers tier run while its
+    /// workers close. A job that hands its work back on shutdown (Node's
+    /// `AIInvestigationQueue:HandBackRunsInFlight`) waits for it.
+    pub fn shutdown_begun(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown_begun.subscribe()
     }
 
     /// Creates a self-contained in-memory [`WorkerRuntime`] with working defaults for
@@ -1646,6 +1657,7 @@ impl WorkerRuntime {
                     queue,
                     payload: claimed.payload.clone(),
                     attempt: claimed.attempts,
+                    max_attempts: claimed.max_attempts,
                     timeout,
                     allow_overlap: meta.allow_overlap,
                     owner_id: format!("{}:job-{}", self.config.worker_id, claimed.id),
@@ -1719,6 +1731,7 @@ impl WorkerRuntime {
             deadline,
             report: report.clone(),
             attempt: claimed.attempts,
+            max_attempts: claimed.max_attempts,
         };
         let hard_cutoff = timeout.saturating_add(self.config.cron_lock.grace_duration);
         let res = match tokio::time::timeout(hard_cutoff, handler.run(ctx)).await {

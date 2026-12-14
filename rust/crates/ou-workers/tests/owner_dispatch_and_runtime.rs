@@ -751,14 +751,12 @@ async fn worker_runtime_end_to_end_keda_metrics_audit_retention_and_rolling_upgr
     let stop_res = mem_exec
         .execute(
             slo_spec,
-            &ou_workers::cron::WorkerJobContext {
-                job_name: slo_spec.name.to_string(),
-                queue: QueueName::Worker,
-                payload: json!({}),
-                deadline: done_dl,
-                report: ou_workers::execution::CronRunReport::new(),
-                attempt: 1,
-            },
+            &ou_workers::cron::WorkerJobContext::new(
+                slo_spec.name,
+                QueueName::Worker,
+                json!({}),
+                done_dl,
+            ),
         )
         .await?;
     assert_eq!(stop_res.records_processed, 0);
@@ -976,14 +974,12 @@ fn worker_config(pairs: &[(&str, &str)]) -> WorkerConfig {
 }
 
 fn dispatch_context() -> ou_workers::cron::WorkerJobContext {
-    ou_workers::cron::WorkerJobContext {
-        job_name: OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME.to_string(),
-        queue: QueueName::Worker,
-        payload: json!({}),
-        deadline: ou_workers::execution::JobDeadline::none(),
-        report: ou_workers::execution::CronRunReport::new(),
-        attempt: 1,
-    }
+    ou_workers::cron::WorkerJobContext::new(
+        OWNER_NOTIFICATIONS_DISPATCH_JOB_NAME,
+        QueueName::Worker,
+        json!({}),
+        ou_workers::execution::JobDeadline::none(),
+    )
 }
 
 /// An API pod (`DISABLE_QUEUE_WORKERS=true`) registers the catalog without

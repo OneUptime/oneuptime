@@ -9,7 +9,7 @@ use ou_db_pg::{
 use ou_schema_ir::PgTableDescriptor;
 use ou_workers::catalog::{find_job_spec, JobExecutionResult};
 use ou_workers::cron::{HandlerError, WorkerJobContext};
-use ou_workers::execution::{CronRunReport, DeadlineReason, JobDeadline};
+use ou_workers::execution::{DeadlineReason, JobDeadline};
 use ou_workers::{register_executors, ExecutorDeps, WorkerRuntime};
 use serde_json::json;
 use sqlx::PgPool;
@@ -47,14 +47,7 @@ pub async fn run_job(
     let (stub, mut registry) = WorkerRuntime::default_in_memory_executors();
     register_executors(&mut registry, deps);
     let spec = find_job_spec(job_name, false).ok_or("the catalog has the job")?;
-    let ctx = WorkerJobContext {
-        job_name: job_name.to_string(),
-        queue: spec.queue,
-        payload: json!({}),
-        deadline,
-        report: CronRunReport::new(),
-        attempt: 1,
-    };
+    let ctx = WorkerJobContext::new(job_name, spec.queue, json!({}), deadline);
     let result = registry.resolve(spec).execute(spec, &ctx).await;
     assert_eq!(stub.execution_count(job_name), 0, "{job_name} ran the stub");
     Ok(result?)

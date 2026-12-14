@@ -7,6 +7,8 @@
 //! - `AIConversation`, `AIConversationMessage` and `AIRunEvent` (`pinQueryToRequestingUser`):
 //!   a person's AI conversations, and the events of their AI runs, are theirs alone - reads
 //!   (and a conversation's updates and deletes) are held to the person's own.
+//! - `ExternalMcpToolReadOnlyMark` (`ExternalMcpToolReadOnlyMarkService`): see
+//!   [`external_mcp_tool_read_only_mark`].
 //!
 //! [`register_model_hooks`] registers them into the registry the server hands every
 //! `PgService`.
@@ -18,10 +20,15 @@ use async_trait::async_trait;
 use ou_db_pg::{
     operational_wildcard_for, DatabaseRequestType, DbError, DeleteBy, FindBy, HookContext,
     HookRegistryError, InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate,
-    PgHookRegistry, PgRow, RbacEngine, UpdateBy,
+    PgHookRegistry, PgRow, PgService, RbacEngine, UpdateBy,
 };
+use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
+
+pub mod external_mcp_tool_read_only_mark;
+
+pub use external_mcp_tool_read_only_mark::ExternalMcpToolReadOnlyMarkHooks;
 
 /// Who may change a provider's Base URL, told to anyone else (`getBaseUrlRefusal`): the
 /// titles of the column's update permissions.
@@ -60,6 +67,50 @@ fn may_change_base_url(ctx: &HookContext<'_>, props: &InteractionProps) -> bool 
 /// The id a row holds in `column`.
 fn id_in(row: &PgRow, column: &str) -> Option<String> {
     row.get(column).and_then(ou_db_pg::relation_id::read)
+}
+
+/// The table named `name`.
+fn table(name: &str) -> Result<&'static PgTableDescriptor, DbError> {
+    ou_db_pg::metadata::find_table(name)
+        .ok_or_else(|| DbError::Database(format!("No table is named {name}.")))
+}
+
+/// The first row of `table` that `query` matches, read as OneUptime with `columns`.
+async fn root_read(
+    service: &PgService,
+    table: &'static PgTableDescriptor,
+    query: Value,
+    columns: &[&str],
+) -> Result<Option<PgRow>, DbError> {
+    let select: Map<String, Value> = columns
+        .iter()
+        .map(|column| ((*column).to_string(), Value::Bool(true)))
+        .collect();
+    let query = query.as_object().cloned().unwrap_or_default();
+    let found = service
+        .find_by(
+            table,
+            query,
+            Some(&select),
+            None,
+            0,
+            1,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?;
+    Ok(found.rows.into_iter().next())
+}
+
+/// Whether `id` is an id as Node takes one (`ObjectID.isValidUUID`): five groups of hex digits,
+/// of either case, joined by hyphens.
+fn is_valid_uuid(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
 }
 
 /// Takes the default from every other row of `project_id` (`takeDefaultFromOtherRows`): the
@@ -248,9 +299,13 @@ impl ModelHooks for PersonalRecordHooks {
 }
 
 /// The tables whose hooks this crate holds, each with them.
-fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 4] {
+fn model_hooks() -> [(&'static str, Arc<dyn ModelHooks>); 5] {
     [
         ("LlmProvider", Arc::new(LlmProviderHooks)),
+        (
+            "ExternalMcpToolReadOnlyMark",
+            Arc::new(ExternalMcpToolReadOnlyMarkHooks),
+        ),
         (
             "AIConversation",
             Arc::new(PersonalRecordHooks {

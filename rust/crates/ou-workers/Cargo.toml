@@ -14,6 +14,7 @@ chrono.workspace = true
 fred.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
+ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-jobs.workspace = true
 ou-schema-ir.workspace = true

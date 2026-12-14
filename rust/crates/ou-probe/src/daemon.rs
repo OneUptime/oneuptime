@@ -1,7 +1,8 @@
 //! Native Rust Probe daemon orchestrator (`ProbeDaemon`).
 //!
 //! Coordinates:
-//! - Startup secret validation & probe registration (`/register` or `/alive`)
+//! - Startup secret validation & probe registration (`/register` or `/alive`), tried again
+//!   until OneUptime answers (`registration`)
 //! - Control HTTP server (`/status/live`, `/status/ready`, `/metrics/queue-size`, `/metrics/network-device-poll`)
 //! - Optional `IncomingRequestIngress` HTTP listener (`PROBE_INGRESS_PORT`)
 //! - Separate concurrency semaphores for lightweight monitors vs. synthetic browser monitors
@@ -24,6 +25,7 @@ use crate::monitors::MonitorExecutor;
 use crate::receivers::netflow::NetFlowReceiver;
 use crate::receivers::snmp_trap::SnmpTrapReceiver;
 use crate::receivers::syslog::SyslogReceiver;
+use crate::registration::{self, ProbeReadiness};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_runtime::{RuntimeState, ShutdownSignal};
 use serde_json::{json, Value};
@@ -53,6 +55,8 @@ pub struct ProbeDaemon {
     instance_id: String,
     /// When it started, for its uptime.
     started_at: Instant,
+    /// How long it waits before trying to register again (`registration::wait`).
+    registration_wait: fn(u32, &ProbeClientError, DateTime<Utc>) -> Duration,
 }
 
 impl ProbeDaemon {
@@ -80,6 +84,7 @@ impl ProbeDaemon {
             start_passive_receivers: true,
             instance_id: Uuid::new_v4().to_string(),
             started_at: Instant::now(),
+            registration_wait: registration::wait,
         })
     }
 
@@ -118,6 +123,58 @@ impl ProbeDaemon {
         self.poll_interval = poll_interval;
         self.alive_interval = alive_interval;
         self
+    }
+
+    /// Overrides how long it waits before trying to register again (for fast tests).
+    #[cfg(test)]
+    fn with_registration_wait(
+        mut self,
+        wait: fn(u32, &ProbeClientError, DateTime<Utc>) -> Duration,
+    ) -> Self {
+        self.registration_wait = wait;
+        self
+    }
+
+    /// Registers the probe, or checks its ID in, until OneUptime answers, as the Node probe's
+    /// `Register.registerProbe` does: a refusal stops the probe in OneUptime's words, and any
+    /// other failure is tried again after the wait `registration::wait` gives, logged as
+    /// `registration::describe_retry` words it. `None` when the probe is shut down first.
+    async fn register_until_answered(
+        &self,
+        readiness: &ProbeReadiness,
+        shutdown: &ShutdownSignal,
+    ) -> Result<Option<String>, String> {
+        let mut failed_attempts = 0u32;
+        loop {
+            let error = match self.client.register_or_validate().await {
+                Ok(probe_id) => {
+                    readiness.mark_registered();
+                    return Ok(Some(probe_id));
+                }
+                Err(error) => error,
+            };
+            if let Some(refusal) = registration::refusal(&error) {
+                tracing::error!("{refusal}");
+                return Err(refusal);
+            }
+            failed_attempts = failed_attempts.saturating_add(1);
+            let wait = (self.registration_wait)(failed_attempts, &error, Utc::now());
+            let line = registration::describe_retry(
+                failed_attempts,
+                &error,
+                wait,
+                &self.config.probe_ingest_url,
+            );
+            if registration::should_log_as_error(failed_attempts) {
+                tracing::error!("{line}");
+            } else {
+                tracing::warn!("{line}");
+            }
+            tokio::select! {
+                () = shutdown.clone().wait() => return Ok(None),
+                () = tokio::time::sleep(wait) => {}
+            }
+        }
     }
 
     /// Controls whether UDP/TCP passive receivers are bound on startup.
@@ -267,14 +324,14 @@ impl ProbeDaemon {
             tracing::warn!("{warning}");
         }
 
-        let probe_id = self
-            .client
-            .register_or_validate()
-            .await
-            .map_err(|e| format!("probe registration/validation failed: {e}"))?;
-        tracing::info!(%probe_id, "native Rust probe registered");
+        // `/status/ready` says the probe is not ready until it is registered, nor while its
+        // last three heartbeats failed (`ProbeReadiness`).
+        let readiness = ProbeReadiness::default();
+        let ready = readiness.clone();
+        let runtime_state = runtime_state.with_ready_check(Arc::new(move || ready.check()));
 
-        // Control HTTP server
+        // Control HTTP server: listening before the probe registers, as the Node probe's was,
+        // so it answers while registration is tried again.
         let control_router = build_probe_control_router(
             runtime_state.clone(),
             ProbeControlState {
@@ -321,6 +378,14 @@ impl ProbeDaemon {
             }
         }
 
+        runtime_state.gate().open();
+
+        let Some(probe_id) = self.register_until_answered(&readiness, &shutdown).await? else {
+            while bg_tasks.join_next().await.is_some() {}
+            return Ok(format!("stopped probe {local_control_addr}"));
+        };
+        tracing::info!(%probe_id, "native Rust probe registered");
+
         // Optional passive receivers (non-fatal bind warnings matching Config.ts)
         if self.start_passive_receivers {
             self.spawn_passive_receivers(&mut bg_tasks, &shutdown).await;
@@ -350,7 +415,6 @@ impl ProbeDaemon {
             }
         });
 
-        runtime_state.gate().open();
         tracing::info!(%local_control_addr, "native Rust probe daemon ready");
 
         let mut poll_tick = tokio::time::interval(self.poll_interval);
@@ -370,8 +434,12 @@ impl ProbeDaemon {
                         "hostname": self.config.hostname,
                         "diagnostics": self.diagnostics(Utc::now()),
                     });
-                    if let Err(err) = self.client.send_alive(check_in).await {
-                        tracing::warn!(error = %err, "probe /alive heartbeat failed");
+                    match self.client.send_alive(check_in).await {
+                        Ok(_) => readiness.mark_alive_success(),
+                        Err(err) => {
+                            readiness.mark_alive_failure(alive_failure_reason(&err));
+                            tracing::warn!(error = %err, "probe /alive heartbeat failed");
+                        }
                     }
                 }
                 _ = poll_tick.tick() => {
@@ -462,6 +530,17 @@ impl ProbeDaemon {
                 }
             }
         }
+    }
+}
+
+/// Why a heartbeat failed, as `/status/ready` says it (`checkAliveAndReport`): the status
+/// OneUptime answered, or the error's own words.
+fn alive_failure_reason(error: &ProbeClientError) -> String {
+    match error {
+        ProbeClientError::HttpStatus { status, .. } => format!("HTTP {}", status.as_u16()),
+        ProbeClientError::Transport(text)
+        | ProbeClientError::Json(text)
+        | ProbeClientError::Config(text) => text.clone(),
     }
 }
 
@@ -794,16 +873,197 @@ mod tests {
         Ok(())
     }
 
+    /// OneUptime refusing the probe's check-in, as it refuses a wrong ID or key.
+    async fn refusing_oneuptime() -> Result<String, Box<dyn std::error::Error>> {
+        let app = Router::new().route(
+            "/probe-ingest/alive",
+            post(|| async {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "message": "Invalid Probe ID or Probe Key" })),
+                )
+            }),
+        );
+        Ok(format!("http://{}", serve(app).await?))
+    }
+
+    /// What the probe stops with when `refusing_oneuptime` refuses it.
+    const REFUSED: &str = "This probe stops: OneUptime refused its registration, and trying again would not change that. OneUptime answered (HTTP 400): Invalid Probe ID or Probe Key";
+
+    /// A TCP port nothing listens on just now, for a control server a test talks to.
+    fn free_port() -> std::io::Result<u16> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        Ok(listener.local_addr()?.port())
+    }
+
     #[tokio::test]
-    async fn run_probe_daemon_reports_a_failed_registration() -> TestResult {
+    async fn a_refused_registration_stops_the_probe_in_oneuptime_s_words() -> TestResult {
+        let cfg = daemon_config(&refusing_oneuptime().await?, &[])?;
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let (logs, _guard) = capture_logs();
+        let res = run_probe_daemon_with_shutdown(cfg, runtime, shutdown.subscribe()).await;
+        assert_eq!(res.err().as_deref(), Some(REFUSED));
+        assert_eq!(logs.count(&format!("ERROR message={REFUSED}")), 1);
+        Ok(())
+    }
+
+    #[derive(Clone, Default)]
+    struct UpgradingOneUptime {
+        answers: Arc<AtomicBool>,
+        check_ins: Arc<AtomicUsize>,
+    }
+
+    /// Answers 503 while OneUptime is upgraded, then takes the probe's check-in.
+    async fn upgrading_alive(State(cp): State<UpgradingOneUptime>) -> (StatusCode, Json<Value>) {
+        cp.check_ins.fetch_add(1, Ordering::SeqCst);
+        if cp.answers.load(Ordering::SeqCst) {
+            return (StatusCode::OK, Json(json!({})));
+        }
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "message": "Upgrading" })),
+        )
+    }
+
+    #[tokio::test]
+    async fn registration_is_tried_again_until_oneuptime_answers() -> TestResult {
+        let cp = UpgradingOneUptime::default();
+        let app = Router::new()
+            .route("/probe-ingest/alive", post(upgrading_alive))
+            .with_state(cp.clone());
+        let base = format!("http://{}", serve(app).await?);
+        let mut cfg = daemon_config(&base, &[])?;
+        cfg.port = free_port()?;
+        let control = format!("http://127.0.0.1:{}", cfg.port);
+        let exec = executor_asking(&cfg, Vec::new());
+        let daemon = ProbeDaemon::new(cfg)?
+            .with_executor(exec)
+            .with_intervals(Duration::from_secs(60), Duration::from_secs(60))
+            .with_passive_receivers(false)
+            .with_registration_wait(|_, _, _| Duration::from_millis(20));
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let gate = runtime.gate().clone();
+        let (logs, _guard) = capture_logs();
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+        wait_until(&|| cp.check_ins.load(Ordering::SeqCst) >= 3).await?;
+
+        // Meanwhile it is live, and not ready, and says why.
+        let http = reqwest::Client::new();
+        let live = http.get(format!("{control}/status/live")).send().await?;
+        assert_eq!(live.status(), StatusCode::OK);
+        let ready = http.get(format!("{control}/status/ready")).send().await?;
+        assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            ready.json::<Value>().await?["error"],
+            "Probe is not registered with the OneUptime server yet."
+        );
+
+        cp.answers.store(true, Ordering::SeqCst);
+        wait_until(&|| logs.count("native Rust probe registered") == 1).await?;
+        let ready = http.get(format!("{control}/status/ready")).send().await?;
+        assert_eq!(ready.status(), StatusCode::OK);
+
+        // The first two failures are warnings, and the later ones errors.
+        let line = |attempt: u32| {
+            format!(
+                "message=Failed to register probe with OneUptime at {base}/probe-ingest (attempt {attempt}): OneUptime answered HTTP 503: Upgrading. Trying again in 1 second: the probe keeps trying until OneUptime answers, and /status/ready says it is not registered until then."
+            )
+        };
+        assert_eq!(logs.count(&format!("WARN {}", line(1))), 1);
+        assert_eq!(logs.count(&format!("WARN {}", line(2))), 1);
+        assert_eq!(logs.count(&format!("ERROR {}", line(3))), 1);
+        shutdown.trigger(&gate);
+        let stopped = joined(run).await??;
+        assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_shut_down_while_it_waits_to_register_again_stops() -> TestResult {
+        // Port 1 is closed: no answer, so the probe waits 30 seconds to try again.
         let cfg = daemon_config("http://127.0.0.1:1", &[])?;
         let (runtime, shutdown) = runtime_and_shutdown();
-        let res = run_probe_daemon_with_shutdown(cfg, runtime, shutdown.subscribe()).await;
-        let err = res.err().unwrap_or_default();
-        assert!(
-            err.starts_with("probe registration/validation failed: "),
-            "{err}"
+        let gate = runtime.gate().clone();
+        let (logs, _guard) = capture_logs();
+        let daemon = ProbeDaemon::new(cfg)?.with_passive_receivers(false);
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+        let failed = "WARN message=Failed to register probe with OneUptime at http://127.0.0.1:1/probe-ingest (attempt 1): error sending request for url (http://127.0.0.1:1/probe-ingest/alive): ";
+        wait_until(&|| logs.count(failed) == 1).await?;
+        assert_eq!(logs.count("Trying again in 30 seconds: "), 1);
+        shutdown.trigger(&gate);
+        let stopped = joined(run).await??;
+        assert!(stopped.starts_with("stopped probe 127.0.0.1:"), "{stopped}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_heartbeat_with_no_answer_is_not_ready_for_the_error_s_own_words() {
+        let unanswered = ProbeClientError::Transport(
+            "error sending request for url (http://127.0.0.1:1/probe-ingest/alive)".to_string(),
         );
+        assert_eq!(
+            alive_failure_reason(&unanswered),
+            "error sending request for url (http://127.0.0.1:1/probe-ingest/alive)"
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct FailingHeartbeats {
+        check_ins: Arc<AtomicUsize>,
+        failing: Arc<AtomicBool>,
+    }
+
+    /// Takes the startup check-in, then answers 500 while `failing`.
+    async fn failing_heartbeats(State(cp): State<FailingHeartbeats>) -> StatusCode {
+        let startup = cp.check_ins.fetch_add(1, Ordering::SeqCst) == 0;
+        if !startup && cp.failing.load(Ordering::SeqCst) {
+            return StatusCode::INTERNAL_SERVER_ERROR;
+        }
+        StatusCode::OK
+    }
+
+    #[tokio::test]
+    async fn three_failed_heartbeats_in_a_row_make_the_probe_not_ready() -> TestResult {
+        let cp = FailingHeartbeats {
+            failing: Arc::new(AtomicBool::new(true)),
+            ..FailingHeartbeats::default()
+        };
+        let app = Router::new()
+            .route("/probe-ingest/alive", post(failing_heartbeats))
+            .with_state(cp.clone());
+        let mut cfg = daemon_config(&format!("http://{}", serve(app).await?), &[])?;
+        cfg.port = free_port()?;
+        let control = format!("http://127.0.0.1:{}", cfg.port);
+        let exec = executor_asking(&cfg, Vec::new());
+        let daemon = ProbeDaemon::new(cfg)?
+            .with_executor(exec)
+            .with_intervals(Duration::from_secs(60), Duration::from_millis(20))
+            .with_passive_receivers(false);
+        let (runtime, shutdown) = runtime_and_shutdown();
+        let gate = runtime.gate().clone();
+        let run = tokio::spawn(daemon.run_with_shutdown(runtime, shutdown.subscribe()));
+        // The check-in and three failed heartbeats, the third one's answer read before a fourth
+        // heartbeat is sent.
+        wait_until(&|| cp.check_ins.load(Ordering::SeqCst) >= 5).await?;
+        let http = reqwest::Client::new();
+        let ready = http.get(format!("{control}/status/ready")).send().await?;
+        assert_eq!(ready.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let said = ready.json::<Value>().await?["error"].clone();
+        let said = said.as_str().unwrap_or_default();
+        assert!(
+            said.starts_with("Probe has failed ")
+                && said.ends_with(" consecutive alive heartbeats (HTTP 500)."),
+            "{said}"
+        );
+
+        // A heartbeat answered makes it ready again.
+        cp.failing.store(false, Ordering::SeqCst);
+        let answered = cp.check_ins.load(Ordering::SeqCst) + 2;
+        wait_until(&|| cp.check_ins.load(Ordering::SeqCst) >= answered).await?;
+        let ready = http.get(format!("{control}/status/ready")).send().await?;
+        assert_eq!(ready.status(), StatusCode::OK);
+        shutdown.trigger(&gate);
+        joined(run).await??;
         Ok(())
     }
 
@@ -1136,8 +1396,9 @@ mod tests {
 
     #[tokio::test]
     async fn run_logs_each_configuration_fallback_once() -> TestResult {
+        let oneuptime = refusing_oneuptime().await?;
         let cfg = daemon_config(
-            "http://127.0.0.1:1",
+            &oneuptime,
             &[
                 ("PROBE_MONITOR_CHECK_TIMEOUT_IN_MS", "soon"),
                 ("PROBE_MONITOR_RETRY_LIMIT", "lots"),
@@ -1148,10 +1409,7 @@ mod tests {
         let res = ProbeDaemon::new(cfg)?
             .run_with_shutdown(runtime, shutdown.subscribe())
             .await;
-        assert!(
-            res.is_err(),
-            "registration with an unreachable server succeeded"
-        );
+        assert_eq!(res.err().as_deref(), Some(REFUSED));
         assert_eq!(
             logs.count(
                 "WARN message=PROBE_MONITOR_CHECK_TIMEOUT_IN_MS: invalid integer 'soon', falling back to 900000"
@@ -1169,8 +1427,9 @@ mod tests {
 
     #[tokio::test]
     async fn run_warns_about_inverted_batching_before_failing_registration() -> TestResult {
+        let oneuptime = refusing_oneuptime().await?;
         let cfg = daemon_config(
-            "http://127.0.0.1:1",
+            &oneuptime,
             &[
                 ("PROBE_MONITORING_WORKERS", "20"),
                 ("PROBE_MONITOR_FETCH_LIMIT", "5"),
@@ -1181,21 +1440,16 @@ mod tests {
         let res = ProbeDaemon::new(cfg)?
             .run_with_shutdown(runtime, shutdown.subscribe())
             .await;
-        let err = res.err().unwrap_or_default();
-        assert!(
-            err.starts_with("probe registration/validation failed: "),
-            "{err}"
-        );
+        assert_eq!(res.err().as_deref(), Some(REFUSED));
         assert_eq!(logs.count("Inverted monitor batching detected"), 1);
         Ok(())
     }
 
     #[tokio::test]
     async fn run_fails_when_the_control_port_is_taken() -> TestResult {
-        let app = Router::new().route("/probe-ingest/alive", post(|| async { Json(json!({})) }));
-        let base = format!("http://{}", serve(app).await?);
+        // The control server listens before the probe registers, so OneUptime is never asked.
         let taken = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let mut cfg = daemon_config(&base, &[])?;
+        let mut cfg = daemon_config("http://127.0.0.1:1", &[])?;
         cfg.port = taken.local_addr()?.port();
         let (runtime, shutdown) = runtime_and_shutdown();
         let res = ProbeDaemon::new(cfg)?

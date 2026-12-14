@@ -9,7 +9,10 @@
 //! of its own) is made straight to the table here too.
 
 use crate::cron::HandlerError;
-use ou_cache::{CacheBackend, PubSubBackend};
+use async_trait::async_trait;
+use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_config::EnvSource;
+use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{InteractionProps, PgService};
 use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgPool;
@@ -24,7 +27,10 @@ use uuid::Uuid;
 /// registered on it, so a record a job writes is written as any other write
 /// of it is. `cache` is the shared cache (Valkey), and `pubsub` its
 /// publisher; `None` where Node's `CACHE_GENERATIONS_PUBSUB_ENABLED` is off.
+/// The server sets the rest with the `with_` builders; [`ExecutorDeps::new`]
+/// leaves them as a server with no such store would have them, as tests do.
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct ExecutorDeps {
     /// The primary database.
     pub pool: PgPool,
@@ -34,25 +40,49 @@ pub struct ExecutorDeps {
     pub cache: Arc<dyn CacheBackend>,
     /// The shared cache's publisher, where generations are announced.
     pub pubsub: Option<Arc<dyn PubSubBackend>>,
+    /// The telemetry store, ClickHouse. The server always sets it.
+    pub clickhouse: Option<ClickHouseClient>,
+    /// The shared Valkey itself, for what Node's jobs do with its client
+    /// directly (locks, sorted sets, scripts). The server always sets it.
+    pub valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// Where the name the product goes by comes from.
+    pub branding: Arc<dyn BrandingSource>,
+    /// The server's environment as the server read it, `config.env`
+    /// included: what Node's jobs read from `process.env`.
+    pub env: Arc<EnvSource>,
+    /// Whether the server bills its projects (Node's `IsBillingEnabled`).
+    pub billing_enabled: bool,
 }
 
 impl fmt::Debug for ExecutorDeps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The environment is left out: it holds the server's secrets.
         f.debug_struct("ExecutorDeps")
             .field("service", &self.service)
             .field("has_pubsub", &self.pubsub.is_some())
-            .finish()
+            .field("has_clickhouse", &self.clickhouse.is_some())
+            .field("has_valkey", &self.valkey.is_some())
+            .field("branding", &self.branding)
+            .field("billing_enabled", &self.billing_enabled)
+            .finish_non_exhaustive()
     }
 }
 
 impl ExecutorDeps {
-    /// The executors' stores: `pool`, `service` and the shared `cache`, with no publisher.
+    /// The executors' stores: `pool`, `service` and the shared `cache`, with
+    /// no publisher, ClickHouse or Valkey client, OneUptime's own branding,
+    /// an empty environment and billing off.
     pub fn new(pool: PgPool, service: Arc<PgService>, cache: Arc<dyn CacheBackend>) -> Self {
         Self {
             pool,
             service,
             cache,
             pubsub: None,
+            clickhouse: None,
+            valkey: None,
+            branding: Arc::new(OneUptimeBranding),
+            env: Arc::new(EnvSource::default()),
+            billing_enabled: false,
         }
     }
 
@@ -61,6 +91,62 @@ impl ExecutorDeps {
     pub fn with_pubsub(mut self, pubsub: Arc<dyn PubSubBackend>) -> Self {
         self.pubsub = Some(pubsub);
         self
+    }
+
+    /// The same stores, with the telemetry store `clickhouse`.
+    #[must_use]
+    pub fn with_clickhouse(mut self, clickhouse: ClickHouseClient) -> Self {
+        self.clickhouse = Some(clickhouse);
+        self
+    }
+
+    /// The same stores, with the shared `valkey` itself.
+    #[must_use]
+    pub fn with_valkey(mut self, valkey: Arc<ValkeyCacheBackend>) -> Self {
+        self.valkey = Some(valkey);
+        self
+    }
+
+    /// The same stores, with the product's name read from `branding`.
+    #[must_use]
+    pub fn with_branding(mut self, branding: Arc<dyn BrandingSource>) -> Self {
+        self.branding = branding;
+        self
+    }
+
+    /// The same stores, with the server's environment `env`.
+    #[must_use]
+    pub fn with_env(mut self, env: impl Into<Arc<EnvSource>>) -> Self {
+        self.env = env.into();
+        self
+    }
+
+    /// The same stores, on a server that bills its projects or not.
+    #[must_use]
+    pub fn with_billing_enabled(mut self, billing_enabled: bool) -> Self {
+        self.billing_enabled = billing_enabled;
+        self
+    }
+}
+
+/// Where a job reads the name the product goes by: Node's
+/// `EnterpriseEdition.getProductBranding().productName`, which
+/// `ProductBrandingText` writes in place of OneUptime.
+#[async_trait]
+pub trait BrandingSource: Send + Sync + fmt::Debug {
+    /// The product name the installation set, as it set it; `None` for
+    /// OneUptime's own.
+    async fn product_name(&self) -> Option<String>;
+}
+
+/// OneUptime's own branding: no product name of its own.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OneUptimeBranding;
+
+#[async_trait]
+impl BrandingSource for OneUptimeBranding {
+    async fn product_name(&self) -> Option<String> {
+        None
     }
 }
 

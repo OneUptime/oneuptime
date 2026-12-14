@@ -18,21 +18,24 @@ use crate::common::{
 };
 
 /// A JSON object from `value`.
-fn object(value: Value) -> Map<String, Value> {
+pub(crate) fn object(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
 
-fn registry() -> Result<PgHookRegistry, HookRegistryError> {
+/// A registry holding this crate's hooks.
+pub(crate) fn registry() -> Result<PgHookRegistry, HookRegistryError> {
     let mut registry = PgHookRegistry::new();
     register_model_hooks(&mut registry)?;
     Ok(registry)
 }
 
-fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
+/// The table named `name`.
+pub(crate) fn table(name: &str) -> Result<&'static PgTableDescriptor, String> {
     ou_db_pg::metadata::find_table(name).ok_or(format!("no table {name}"))
 }
 
-fn service(stores: &Stores) -> Result<&PgService, &'static str> {
+/// The PostgreSQL service `stores` run on.
+pub(crate) fn service(stores: &Stores) -> Result<&PgService, &'static str> {
     match &stores.backing {
         Backing::Postgres { service, .. } => Ok(service.as_ref()),
         Backing::Memory(_) => Err("not on PostgreSQL"),
@@ -40,7 +43,7 @@ fn service(stores: &Stores) -> Result<&PgService, &'static str> {
 }
 
 /// `user`, in `PROJECT`, holding `permissions`.
-fn member(user: Uuid, permissions: &[&str]) -> InteractionProps {
+pub(crate) fn member(user: Uuid, permissions: &[&str]) -> InteractionProps {
     let mut props = InteractionProps::for_user(user.to_string(), Some(PROJECT.to_string()));
     props.user_tenant_access_permission.insert(
         PROJECT.to_string(),
@@ -62,7 +65,7 @@ fn master_admin() -> InteractionProps {
 }
 
 /// The ids of the rows of `table` `props` reads, of those `query` matches.
-async fn ids_read(
+pub(crate) async fn ids_read(
     service: &PgService,
     table: &'static PgTableDescriptor,
     query: Value,

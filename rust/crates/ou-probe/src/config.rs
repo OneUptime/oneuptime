@@ -760,9 +760,13 @@ mod tests {
             .any(|warning| warning.key == "NO_PROXY" && warning.message.contains("\"a*b\"")));
         // Without one, none.
         assert!(!with(&[])?.proxy.is_configured());
-        // A proxy setting that is not a proxy's URL stops the probe.
+        // A proxy setting of another scheme names a proxy, as on the Node probe; one that is
+        // no URL at all stops the probe, as it stopped the Node probe.
+        assert!(with(&[("HTTP_PROXY_URL", "proxy.internal:3128")])?
+            .proxy
+            .is_configured());
         assert!(matches!(
-            with(&[("HTTP_PROXY_URL", "proxy.internal:3128")]),
+            with(&[("HTTP_PROXY_URL", "10.0.0.1:3128")]),
             Err(ConfigError::InvalidValue { key, .. }) if key == "HTTP_PROXY_URL"
         ));
         Ok(())

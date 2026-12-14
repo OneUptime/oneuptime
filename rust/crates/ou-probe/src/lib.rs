@@ -14,6 +14,7 @@ pub mod monitors;
 pub mod outbound_proxy;
 pub mod proxy_tunnel;
 pub mod receivers;
+pub(crate) mod registration;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod trusted_ca;

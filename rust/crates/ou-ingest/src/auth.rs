@@ -3,7 +3,8 @@
 
 use crate::dsym::DsymStore;
 use crate::wire::{
-    ct_eq_bytes, header_str, json_error, json_refusal, sha256_hex, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    ct_eq_bytes, header_str, json_error, json_error_with_retry_after, json_refusal, sha256_hex,
+    UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::extract::{Request, State};
@@ -16,10 +17,12 @@ use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
 use ou_telemetry::auth::{
-    browser_key_origin_refusal, browser_key_surface_refusal_message, mobile_key_refusal_message,
-    resolve_telemetry_client_origin, DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE,
-    HEADER_ONEUPTIME_INGESTION_KEY, HEADER_ONEUPTIME_SERVICE_TOKEN, HEADER_ONEUPTIME_TOKEN,
-    INVALID_INGESTION_TOKEN_MESSAGE, MISSING_INGESTION_TOKEN_MESSAGE,
+    browser_key_origin_refusal, browser_key_surface_refusal_message,
+    effective_requests_per_minute_limit, mobile_key_refusal_message,
+    resolve_telemetry_client_origin, InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyType,
+    DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY,
+    HEADER_ONEUPTIME_SERVICE_TOKEN, HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE,
+    MISSING_INGESTION_TOKEN_MESSAGE, RATE_LIMITED_INGESTION_KEY_MESSAGE,
 };
 pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
 pub use ou_telemetry::ingestion_keys::IngestionKeyError;
@@ -27,6 +30,7 @@ use ou_telemetry::ingestion_keys::{
     secret_digest, secret_digests_match, PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
     PROJECT_BLOCKED_MESSAGE,
 };
+use ou_telemetry::key_rate_limit::check_key_rate;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -75,6 +79,9 @@ pub struct TelemetryKeyPolicy {
     pub allowed_origins: Vec<String>,
     /// Optional Vercel webhook signing secret associated with this key.
     pub vercel_webhook_secret: Option<String>,
+    /// The requests a minute the key may send, when its own ceiling is set
+    /// (`requestsPerMinuteLimit`).
+    pub requests_per_minute_limit: Option<u64>,
 }
 
 /// The key's secret and its Vercel webhook secret are credentials: never printed.
@@ -93,6 +100,7 @@ impl std::fmt::Debug for TelemetryKeyPolicy {
                 "vercel_webhook_secret",
                 &self.vercel_webhook_secret.as_ref().map(|_| REDACTED),
             )
+            .field("requests_per_minute_limit", &self.requests_per_minute_limit)
             .finish()
     }
 }
@@ -114,6 +122,7 @@ impl TelemetryKeyPolicy {
             pinned_service_name: None,
             allowed_origins: Vec::new(),
             vercel_webhook_secret: None,
+            requests_per_minute_limit: None,
         }
     }
 
@@ -127,6 +136,17 @@ impl TelemetryKeyPolicy {
             key_type: KeyType::Browser,
             ..Self::server(id, project_id, secret_key)
         }
+    }
+
+    /// The requests a minute the key may send to `surface`, `None` for no
+    /// ceiling (`getEffectiveRequestsPerMinuteLimit`).
+    pub fn effective_rpm_limit(&self, surface: TelemetryIngestSurface) -> Option<u64> {
+        let key_type = match self.key_type {
+            KeyType::Server => TelemetryIngestionKeyType::Server,
+            KeyType::Browser => TelemetryIngestionKeyType::Browser,
+            KeyType::Mobile => TelemetryIngestionKeyType::Mobile,
+        };
+        effective_requests_per_minute_limit(self.requests_per_minute_limit, key_type, Some(surface))
     }
 }
 
@@ -278,6 +298,8 @@ pub struct AuthRefusal {
     pub message: String,
     /// The field the message is answered in.
     pub field: RefusalField,
+    /// The seconds the client is told to wait (`Retry-After`), when told.
+    pub retry_after_seconds: Option<u64>,
 }
 
 impl AuthRefusal {
@@ -287,6 +309,19 @@ impl AuthRefusal {
             status,
             message: message.into(),
             field: RefusalField::Message,
+            retry_after_seconds: None,
+        }
+    }
+
+    /// A key over its requests-per-minute ceiling, told to wait
+    /// `retry_after_seconds` (`TooManyRequestsException`).
+    fn rate_limited(retry_after_seconds: u64) -> Self {
+        Self {
+            retry_after_seconds: Some(retry_after_seconds),
+            ..Self::guard(
+                StatusCode::TOO_MANY_REQUESTS,
+                RATE_LIMITED_INGESTION_KEY_MESSAGE,
+            )
         }
     }
 
@@ -306,15 +341,20 @@ impl AuthRefusal {
             status,
             message: message.to_string(),
             field: RefusalField::Error,
+            retry_after_seconds: None,
         }
     }
 
     /// The answer Node gives: `{ message }` for the guard's own refusals,
-    /// `{ error }` for what the key lookup threw (Node's error handler).
+    /// with the `Retry-After` it tells; `{ error }` for what the key lookup
+    /// threw (Node's error handler).
     pub fn into_response(self) -> Response {
-        match self.field {
-            RefusalField::Message => json_error(self.status, self.message),
-            RefusalField::Error => json_refusal(self.status, self.message),
+        match (self.field, self.retry_after_seconds) {
+            (RefusalField::Message, Some(seconds)) => {
+                json_error_with_retry_after(self.status, self.message, seconds)
+            }
+            (RefusalField::Message, None) => json_error(self.status, self.message),
+            (RefusalField::Error, _) => json_refusal(self.status, self.message),
         }
     }
 }
@@ -368,6 +408,19 @@ pub trait TelemetryKeyStore: Send + Sync + std::fmt::Debug {
     async fn mark_device_connected(&self, credential_id: &str);
     /// Verifies the internal cluster key header value.
     fn verify_cluster_key(&self, presented: &str) -> bool;
+    /// What counts each key's requests against its per-minute ceiling
+    /// (`TelemetryIngestionKeyRateLimiter`).
+    fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter>;
+}
+
+/// The limiter a store counts its keys' requests with: one in memory,
+/// counting this process's requests, until another is set.
+struct StoreRateLimiter(RwLock<Arc<dyn RpmRateLimiter>>);
+
+impl Default for StoreRateLimiter {
+    fn default() -> Self {
+        Self(RwLock::new(Arc::new(InMemoryRpmLimiter::new())))
+    }
 }
 
 /// Thread-safe in-memory implementation of `TelemetryKeyStore`.
@@ -381,6 +434,7 @@ pub struct InMemoryTelemetryKeyStore {
     unpaid_projects: RwLock<HashSet<String>>,
     used_keys: Mutex<Vec<String>>,
     connected_devices: Mutex<Vec<String>>,
+    rate_limiter: StoreRateLimiter,
 }
 
 /// The store holds every key's secret and the cluster key: only how many it holds is printed.
@@ -461,6 +515,11 @@ impl InMemoryTelemetryKeyStore {
     /// The credentials devices connected with, in order.
     pub fn connected_devices(&self) -> Vec<String> {
         self.connected_devices.lock().clone()
+    }
+
+    /// Counts the keys' requests with `limiter` from now on.
+    pub fn set_rate_limiter(&self, limiter: Arc<dyn RpmRateLimiter>) {
+        *self.rate_limiter.0.write() = limiter;
     }
 
     fn admit(&self, project_id: &str) -> Result<(), IngestionKeyError> {
@@ -580,14 +639,19 @@ impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
         let decoded = percent_encoding::percent_decode_str(presented.trim()).decode_utf8_lossy();
         ct_eq_bytes(expected.as_bytes(), decoded.as_bytes())
     }
+
+    fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter> {
+        Arc::clone(&self.rate_limiter.0.read())
+    }
 }
 
 /// Node's `TelemetryIngest.forSurface` key check: whether `token` may write
 /// to `surface`, refused in Node's order and words. A missing or unknown key
 /// is 401; a disabled one 422, checked first, so switching a leaked key off
-/// stops it whatever else is true of it; an expired one 401; and a browser
-/// or mobile key where it may not write, or from where it may not send, 422.
-/// The key is looked up as `token` holds it, as Node looks it up: a header's
+/// stops it whatever else is true of it; an expired one 401; a browser or
+/// mobile key where it may not write, or from where it may not send, 422;
+/// and a key over its requests-per-minute ceiling 429, with how long to
+/// wait. The key is looked up as `token` holds it, as Node looks it up: a header's
 /// value comes trimmed (HTTP's own spacing), a key a route hands on as the
 /// route read it.
 pub async fn authenticate_telemetry_token(
@@ -647,6 +711,16 @@ pub async fn authenticate_telemetry_token(
             {
                 return Err(not_authorized(message));
             }
+        }
+    }
+
+    // A key held to a ceiling, by its own or by its type, counts the request
+    // against it; one over it is told how long to wait.
+    if let Some(limit) = policy.effective_rpm_limit(surface) {
+        let limiter = store.rate_limiter();
+        if let Some(retry_after_seconds) = check_key_rate(limiter.as_ref(), &policy.id, limit).await
+        {
+            return Err(AuthRefusal::rate_limited(retry_after_seconds));
         }
     }
 

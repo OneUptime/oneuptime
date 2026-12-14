@@ -4,7 +4,7 @@
 //! failed otherwise; succeeded else.
 
 use ou_config::EnvSource;
-use ou_workers::cron::{CronOptions, FnJobHandler, HandlerError};
+use ou_workers::cron::{CronOptions, FnJobHandler, HandlerError, WorkerJobContext};
 use ou_workers::execution::{
     execute_scheduled_job, CronLeaseStore, CronLockConfig, InMemoryCronLeaseStore,
     InMemoryRunRecorder, NoopBootMigrationHooks, ScheduledExecutionParams, ScheduledJobOutcome,
@@ -24,6 +24,7 @@ fn params(job_name: &str, timeout: Duration, grace: Duration) -> ScheduledExecut
         queue: QueueName::Worker,
         payload: json!({}),
         attempt: 1,
+        max_attempts: 1,
         timeout,
         allow_overlap: false,
         owner_id: format!("{job_name}:run-1"),
@@ -174,4 +175,29 @@ async fn the_worker_reports_the_outcome_the_record_has() -> TestResult {
         other => return Err(format!("expected a scheduled run, got {other:?}").into()),
     }
     Ok(())
+}
+
+/// A context made for a test is a first and only attempt, with an empty
+/// report, until told otherwise.
+#[test]
+fn a_context_made_for_a_test_is_a_first_and_only_attempt() {
+    let first = WorkerJobContext::new(
+        "Job:Made",
+        QueueName::Worker,
+        json!({"data": {}}),
+        ou_workers::execution::JobDeadline::none(),
+    );
+    assert_eq!(first.job_name, "Job:Made");
+    assert_eq!((first.attempt, first.max_attempts), (1, 1));
+    assert!(first.is_last_attempt());
+    assert!(first.report.into_failure().is_none());
+    let second = WorkerJobContext::new(
+        "Job:Made",
+        QueueName::Worker,
+        json!({}),
+        ou_workers::execution::JobDeadline::none(),
+    )
+    .with_attempt(2, 3);
+    assert!(!second.is_last_attempt());
+    assert!(second.with_attempt(3, 3).is_last_attempt());
 }
