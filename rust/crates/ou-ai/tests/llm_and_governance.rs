@@ -587,6 +587,16 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
     assert!(!scrubbed.to_string().contains("10.42.0.15"));
     assert!(!scrubbed.to_string().contains("svc.cluster.local"));
     assert!(scrubbed.to_string().contains("[redacted-address]"));
+    let provider_message = |error: &LlmError| match error {
+        LlmError::ProviderHttp {
+            provider_message, ..
+        } => Some(provider_message.clone()),
+        _ => None,
+    };
+    assert_eq!(
+        provider_message(&scrubbed).as_deref(),
+        Some("upstream failed connecting to [redacted-address] at [redacted-address] with secret prompt")
+    );
 
     err_req.include_provider_error_details = false;
     let withheld = client
@@ -598,6 +608,7 @@ async fn all_seven_llm_providers_streaming_adaptation_and_ssrf_guards(
     assert!(withheld.to_string().ends_with(
         ": OpenAICompatible API request failed. Review the provider configuration and try again."
     ));
+    assert_eq!(provider_message(&withheld).as_deref(), Some(""));
 
     // SSRF Policy: isGlobalProvider=true allows RFC1918 ClusterIP while STILL blocking loopback/link-local/IMDS
     let global_policy = build_llm_ssrf_policy(true, Vec::new());

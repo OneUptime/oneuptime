@@ -127,6 +127,7 @@ fn an_llm_error_becomes_the_api_error_node_throws() {
             LlmError::ProviderHttp {
                 status: 401,
                 message: "OpenAI API error: {}".into(),
+                provider_message: String::new(),
             },
             "OpenAI API error: {}",
         ),

@@ -462,10 +462,35 @@ async fn a_provider_error_comes_back_as_bad_data_in_node_words() -> TestResult {
         .complete(&request(provider.clone(), vec![LLMMessage::user("hi")]))
         .await;
     match failed {
-        Err(LlmError::ProviderHttp { status, message }) => {
+        Err(LlmError::ProviderHttp {
+            status,
+            message,
+            provider_message,
+        }) => {
             assert_eq!(status, 503);
             assert_eq!(message, r#"Ollama API error: {"data":"model is loading"}"#);
+            // What the provider said, in its own words, beside it.
+            assert_eq!(provider_message, "model is loading");
         }
+        other => return Err(format!("expected a provider error, got {other:?}").into()),
+    }
+
+    // Its words keep their lines, an internal address in them scrubbed.
+    fake.reply_json(
+        StatusCode::BAD_GATEWAY,
+        &json!({"error": {"message": "upstream failed\nretry 10.42.0.15:11434 later"}}),
+    );
+    let failed = fake
+        .client
+        .complete(&request(provider.clone(), vec![LLMMessage::user("hi")]))
+        .await;
+    match failed {
+        Err(LlmError::ProviderHttp {
+            provider_message, ..
+        }) => assert_eq!(
+            provider_message,
+            "upstream failed\nretry [redacted-address] later"
+        ),
         other => return Err(format!("expected a provider error, got {other:?}").into()),
     }
 

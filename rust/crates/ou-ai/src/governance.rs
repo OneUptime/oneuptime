@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 
+use crate::daily_limits::to_en_us;
 use crate::prompt_text;
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 
@@ -1135,15 +1136,7 @@ struct PagerState {
 
 /// A count as JavaScript's `toLocaleString("en-US")` writes it: 12,345.
 fn en_us_count(count: usize) -> String {
-    let digits = count.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    to_en_us(u64::try_from(count).unwrap_or(u64::MAX))
 }
 
 /// A tool argument read as Node's pager reads it: a number floored, text

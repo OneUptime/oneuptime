@@ -398,6 +398,10 @@ pub enum LlmError {
         status: u16,
         /// Scrubbed error summary.
         message: String,
+        /// What the provider said, in its own words (`providerMessage`): read from its error
+        /// body whatever its shape, its internal addresses scrubbed; empty when the body said
+        /// nothing readable, or the request left the provider's error details out.
+        provider_message: String,
     },
     /// Network or DNS error.
     #[error("LLM provider transport error: {0}")]
@@ -1415,12 +1419,7 @@ fn provider_error_object(body: &[u8]) -> Option<Map<String, Value>> {
 pub fn provider_error_text(body: &[u8]) -> String {
     let text = String::from_utf8_lossy(body);
     let answer = serde_json::from_str::<Value>(&text);
-    let stated = match &answer {
-        Ok(Value::Object(_)) => stated_message(&text),
-        Ok(Value::String(words)) => words.clone(),
-        Ok(_) => String::new(),
-        Err(_) => text.to_string(),
-    };
+    let stated = stated_by(&text, &answer);
     if !stated.is_empty() {
         return stated;
     }
@@ -1428,6 +1427,35 @@ pub fn provider_error_text(body: &[u8]) -> String {
         Ok(Value::String(_)) | Err(_) => json!({ "data": "" }).to_string(),
         Ok(_) => compact_json(&text),
     }
+}
+
+/// What a provider's refusal says (`HTTPErrorResponse.message`), its answer `text` read as
+/// `answer`: the first of a JSON object's `data`, `message` and `error` that says something, and
+/// JSON text, or an answer that is no JSON at all, as it is (Node's client keeps either as
+/// `{"data": ...}`). Empty when the answer says nothing.
+fn stated_by(text: &str, answer: &Result<Value, serde_json::Error>) -> String {
+    match answer {
+        Ok(Value::Object(_)) => stated_message(text),
+        Ok(Value::String(words)) => words.clone(),
+        Ok(_) => String::new(),
+        Err(_) => text.to_string(),
+    }
+}
+
+/// What the provider said in its refusal, in its own words
+/// (`LLMProviderHTTPException.providerMessage`), its internal addresses scrubbed line by line so
+/// that its first line stays its first line; empty where the request leaves the provider's error
+/// details out.
+fn provider_message_of(body: &[u8], include_provider_error_details: bool) -> String {
+    if !include_provider_error_details {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(body);
+    stated_by(&text, &serde_json::from_str::<Value>(&text))
+        .split('\n')
+        .map(scrub_internal_addresses)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `HTTPErrorResponse.message` of an answer that is a JSON object: the first of its `data`,
@@ -2250,6 +2278,10 @@ impl LLMClient {
                     status,
                     message: describe_provider_http_error(
                         cfg.llm_type,
+                        &response.body,
+                        request.include_provider_error_details,
+                    ),
+                    provider_message: provider_message_of(
                         &response.body,
                         request.include_provider_error_details,
                     ),
@@ -3684,7 +3716,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 
 /// `text.substring(0, length)`: the first `length` UTF-16 code units, half a pair at the cut
 /// being U+FFFD, as it is once sent.
-fn js_substring(text: &str, length: usize) -> String {
+pub(crate) fn js_substring(text: &str, length: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().take(length).collect();
     String::from_utf16_lossy(&units)
 }
