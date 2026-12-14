@@ -31,7 +31,14 @@ use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::records::MonitorRecords;
+use ou_monitor::telemetry_monitor::{
+    register_telemetry_monitor_evaluation, register_telemetry_monitor_executor,
+    IncomingEmailIngestJob, ServerMonitorIngestJob, TelemetryMonitorEvaluator,
+    TelemetryMonitorSweepExecutor,
+};
+use ou_runbook::{PgRunbookServerState, RunbookJobExecutor};
 use ou_runtime::{GateState, StartupGate};
+use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::cron::{JobDictionary, WorkerJobContext};
 use ou_workers::execution::{JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore};
@@ -44,6 +51,7 @@ use ou_workers::{
     OneUptimeBranding, PgProcessRegistry, PgQueueBackend, ValkeyRunRecorder, WorkerConfig,
     WorkerError, WorkerRunReport, WorkerRuntime,
 };
+use ou_workflow::WorkflowJobExecutor;
 use serde_json::json;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
@@ -188,7 +196,7 @@ pub async fn start_with_auth(
         &composition.datastores,
         &composition.database,
         &composition.edition,
-        auth_resolver,
+        Arc::clone(&auth_resolver),
         Arc::clone(&valkey),
     );
     let evaluator = PgMonitorEvaluator::new(
@@ -197,21 +205,33 @@ pub async fn start_with_auth(
         MonitorRecords::new(pool.clone(), composition.database.service(), env),
         Arc::clone(&lock),
     );
+    let telemetry_evaluator = Arc::new(TelemetryMonitorEvaluator::new(
+        pool.clone(),
+        composition.datastores.clickhouse.clone(),
+        evaluator.clone(),
+    ));
     let db_config = composition.database.config();
     let key_secrets = KeySecrets::new(
         db_config.encryption_secret,
         db_config.previous_encryption_secret,
     );
     let known_keys = KnownKeys::new(Arc::clone(&cache));
+    let monitor_keys = MonitorKeys::new(pool.clone(), key_secrets.clone());
     let probe_check_job: Arc<dyn IngestJob> = Arc::new(ProbeCheckJob::new(evaluator.clone()));
     let incoming_request_job: Arc<dyn IngestJob> = Arc::new(
         IncomingRequestJob::new(
             evaluator.clone(),
-            MonitorKeys::new(pool.clone(), key_secrets.clone()),
+            monitor_keys.clone(),
             SecretGate::new(pool.clone(), key_secrets.clone(), Some(Arc::clone(&lock))),
         )
         .with_known_keys(known_keys.clone()),
     );
+    let server_monitor_job: Arc<dyn IngestJob> = Arc::new(ServerMonitorIngestJob::new(
+        evaluator.clone(),
+        monitor_keys.clone(),
+    ));
+    let incoming_email_job: Arc<dyn IngestJob> =
+        Arc::new(IncomingEmailIngestJob::new(evaluator.clone(), monitor_keys));
     let check_heartbeat = CheckHeartbeat::new(
         pool.clone(),
         evaluator,
@@ -220,6 +240,19 @@ pub async fn start_with_auth(
     )
     .with_known_keys(known_keys, key_secrets);
 
+    let workflow_engine =
+        crate::workflow::engine(&composition.datastores, &composition.database, &valkey);
+    let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
+
+    let runbook_limits: Arc<dyn RateLimitStore> =
+        Arc::new(CacheRateLimitStore::new(Arc::clone(&valkey)));
+    let pg_runbook =
+        PgRunbookServerState::new(pool.clone(), Some(auth_resolver), Some(runbook_limits));
+    let runbook_executor = Arc::new(RunbookJobExecutor::with_pg_store(
+        pg_runbook.engine(),
+        pg_runbook.store(),
+    ));
+
     let deps = executor_deps(composition, valkey, announces);
     let mut executors = DomainExecutorRegistry::ported_only();
     register_executors(&mut executors, &deps);
@@ -227,6 +260,13 @@ pub async fn start_with_auth(
     ou_domain_core::register_executors(&mut executors, &deps);
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
+    register_telemetry_monitor_executor(&mut executors, Arc::clone(&telemetry_evaluator));
+    executors.register_job(
+        "TelemetryMonitor:MonitorTelemetryMonitor",
+        Arc::new(TelemetryMonitorSweepExecutor::new(Arc::clone(
+            &telemetry_evaluator,
+        ))),
+    );
     crate::enterprise::register_worker_jobs(
         composition.edition.module(),
         &mut executors,
@@ -235,7 +275,18 @@ pub async fn start_with_auth(
         &composition.datastores,
     );
     runtime.init_catalog(executors).await.map_err(not_started)?;
-    ou_monitor::ingest_jobs::register(&runtime, &[probe_check_job, incoming_request_job]);
+    ou_monitor::ingest_jobs::register(
+        &runtime,
+        &[
+            probe_check_job,
+            incoming_request_job,
+            server_monitor_job,
+            incoming_email_job,
+        ],
+    );
+    register_telemetry_monitor_evaluation(&runtime, telemetry_evaluator);
+    workflow_executor.register_on(&runtime);
+    runbook_executor.register_on(&runtime);
 
     // Start the local 1-minute `ServerAlerts:Standby` failover timer outside
     // the queue subsystem (Node's `startServerAlertsStandby`). Hold only the

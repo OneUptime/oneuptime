@@ -34,10 +34,13 @@ ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host" }
 # The roots PostgreSQL's TLS trusts without DATABASE_SSL_CA: this process's.
 ou-http-kit.workspace = true
 ou-ingest = { version = "18.7.0", path = "../ou-ingest" }
+ou-jobs.workspace = true
+ou-mcp.workspace = true
 ou-model-hooks = { version = "18.7.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
 ou-notifications = { version = "18.7.0", path = "../ou-notifications" }
 ou-realtime.workspace = true
+ou-runbook.workspace = true
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true
@@ -46,6 +49,7 @@ ou-telemetry-jobs = { version = "18.7.0", path = "../ou-telemetry-jobs" }
 ou-wire.workspace = true
 ou-workers = { version = "18.7.0", path = "../ou-workers" }
 ou-workflow = { version = "18.7.0", path = "../ou-workflow" }
+parking_lot.workspace = true
 percent-encoding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -62,7 +66,6 @@ http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }
 ou-frontend-host = { version = "18.7.0", path = "../ou-frontend-host", features = ["testing"] }
 ou-http-kit = { workspace = true, features = ["testing"] }
-ou-jobs.workspace = true
 ou-testkit.workspace = true
 tempfile.workspace = true
 tokio-rustls.workspace = true

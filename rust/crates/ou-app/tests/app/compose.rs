@@ -116,6 +116,18 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
         .any(|name| name.starts_with("ou_admin::build_admin_router")));
     assert!(mounted_names
         .iter()
+        .any(|name| name.starts_with("ou_notifications::router::notification_router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_mcp::build_router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_workflow::api::build_router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_runbook::server_api::build_router")));
+    assert!(mounted_names
+        .iter()
         .any(|name| name.starts_with("ou_workers::WorkerRuntime")));
     assert!(mounted_names
         .iter()
@@ -129,6 +141,34 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_ingest::monitor_ingest::router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_telemetry::build_production_otlp_router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ingest::secondary::router")));
+    assert!(mounted_names
+        .iter()
+        .any(|name| name.starts_with("ou_ingest::source_maps::router")));
+    assert!(server.routes.otlp_service().is_some());
+    let not_mounted_names = names(&info, "notMounted");
+    for absent in [
+        "markdown-files",
+        "/metrics/probe-scheduling",
+        "OneUptime Health's findings",
+        "ou_notifications::router::notification_router",
+        "ou_mcp::build_router",
+        "ou_workflow::api::build_router",
+        "ou_runbook::server_api::build_router",
+        "ou_telemetry::otlp_http::build_otlp_http_router",
+        "ou_ingest::secondary::router",
+        "ou_ingest::source_maps::router",
+    ] {
+        assert!(
+            !not_mounted_names.iter().any(|name| name.contains(absent)),
+            "expected '{absent}' to be absent from notMounted: {not_mounted_names:?}"
+        );
+    }
     // The background jobs say which queues they work, and which of the
     // catalog's jobs they cannot run yet.
     assert!(
@@ -159,9 +199,6 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     assert!(mounted_names
         .iter()
         .any(|name| name.starts_with("ou_domain_core::build_router")));
-    assert!(!names(&info, "notMounted")
-        .iter()
-        .any(|name| name.contains("markdown-files")));
 
     let own = [("host", "oneuptime.example.com")];
     let accounts = get(router, "/accounts/register", &own).await?;
@@ -499,8 +536,150 @@ async fn the_all_role_mounts_what_has_real_stores() -> TestResult {
     // The jobs that run as the server starts may be queued already.
     let queue = get(router, "/worker/metrics/queue-size", &[]).await?;
     assert!(queue.json()?["queueSize"].is_u64(), "{}", queue.body);
+    // /status/health runs live PgInstallationHealthFindings rather than returning unknown.
     let health = get(router, "/status/health", &[]).await?;
-    assert_eq!(health.json()?, json!({"status": "unknown"}));
+    assert_eq!(health.status, 200, "{}", health.body);
+    assert_eq!(health.json()?, json!({"status": "ok"}));
+
+    // App-level admin & fleet routes (ou-admin) behind PgAuthResolver.
+    let probe_sched = get(router, "/metrics/probe-scheduling", &own).await?;
+    assert_eq!(probe_sched.status, 200, "{}", probe_sched.body);
+    assert!(
+        probe_sched.json()?["probesTotal"].is_u64(),
+        "{}",
+        probe_sched.body
+    );
+    let admin_headers = [own[0], ("cookie", admin_cookie.as_str())];
+    assert_eq!(get(router, "/api/admin/health", &own).await?.status, 401);
+    assert_eq!(
+        get(router, "/api/admin/health", &signed_in).await?.status,
+        422
+    );
+    let admin_health = get(router, "/api/admin/health", &admin_headers).await?;
+    assert_eq!(admin_health.status, 200, "{}", admin_health.body);
+    let admin_health_json = admin_health.json()?;
+    assert_eq!(admin_health_json["postgres"]["reachable"], json!(true));
+    assert_eq!(admin_health_json["clickhouse"]["reachable"], json!(true));
+    assert_eq!(admin_health_json["valkey"]["reachable"], json!(true));
+    assert_eq!(
+        get(router, "/api/admin/health/doctor", &admin_headers)
+            .await?
+            .status,
+        200
+    );
+    let admin_cfg = get(router, "/api/admin/configuration", &admin_headers).await?;
+    assert_eq!(admin_cfg.status, 200, "{}", admin_cfg.body);
+    assert!(!admin_cfg.body.contains(CLUSTER), "secret must be redacted");
+    assert_eq!(
+        get(router, "/api/admin/log-level", &admin_headers)
+            .await?
+            .status,
+        200
+    );
+    assert_eq!(
+        get(router, "/api/admin/self-monitoring", &admin_headers)
+            .await?
+            .status,
+        200
+    );
+
+    // Notification routes (ou-notifications) on PgWhatsAppStatusStore, Valkey & AuthResolverSessions.
+    assert_eq!(
+        post_json(router, "/api/admin/email/send-test", &json!({}), &own)
+            .await?
+            .status,
+        401
+    );
+    assert_eq!(
+        post_json(router, "/api/admin/email/send-test", &json!({}), &signed_in)
+            .await?
+            .status,
+        422
+    );
+    let wa_hook = post_json(
+        router,
+        "/api/notification/whatsapp/webhook",
+        &json!({}),
+        &own,
+    )
+    .await?;
+    assert_eq!(wa_hook.status, 400, "{}", wa_hook.body);
+    let email_ev = post_json(
+        router,
+        "/api/notification/email/events/unknown-provider",
+        &json!({}),
+        &own,
+    )
+    .await?;
+    assert_eq!(email_ev.status, 404, "{}", email_ev.body);
+    assert_eq!(
+        email_ev.json()?,
+        json!({"error": "unknown email event provider"})
+    );
+
+    // MCP routes (ou-mcp) on PostgreSQL stores & OAuth 2.1 discovery metadata.
+    let mcp_health = get(router, "/mcp/health", &own).await?;
+    assert_eq!(mcp_health.status, 200, "{}", mcp_health.body);
+    let prm = get(router, "/.well-known/oauth-protected-resource", &own).await?;
+    assert_eq!(prm.status, 200, "{}", prm.body);
+    assert_eq!(
+        prm.json()?["resource"],
+        json!("http://oneuptime.example.com/mcp")
+    );
+    let asm = get(router, "/.well-known/oauth-authorization-server", &own).await?;
+    assert_eq!(asm.status, 200, "{}", asm.body);
+    let mcp_unauth = post_json(
+        router,
+        "/mcp",
+        &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "count_labels", "arguments": {}}}),
+        &[own[0], ("accept", "application/json")],
+    )
+    .await?;
+    assert_eq!(mcp_unauth.status, 401, "{}", mcp_unauth.body);
+
+    // Workflow routes (ou-workflow) on PgWorkflowStore, Valkey & PgAuthResolver.
+    let wf_schema = get(router, "/workflow/model-schema/Incident", &own).await?;
+    assert_eq!(wf_schema.status, 200, "{}", wf_schema.body);
+    let wf_run = post_json(
+        router,
+        "/workflow/manual/run/00000000-0000-0000-0000-000000000001",
+        &json!({}),
+        &own,
+    )
+    .await?;
+    assert_eq!(wf_run.status, 401, "{}", wf_run.body);
+
+    // Runbook routes (ou-runbook) on PgRunbookServerState, PgAuthResolver & Valkey.
+    let rb_run = post_json(
+        router,
+        "/runbook/run/00000000-0000-0000-0000-000000000001",
+        &json!({}),
+        &own,
+    )
+    .await?;
+    assert_eq!(rb_run.status, 401, "{}", rb_run.body);
+    let rb_webhook_get = get(
+        router,
+        "/runbook/webhook/00000000-0000-0000-0000-000000000001/secret",
+        &own,
+    )
+    .await?;
+    assert_eq!(rb_webhook_get.status, 405, "{}", rb_webhook_get.body);
+    let runner_hb = post_json(router, "/runner-ingest/heartbeat", &json!({}), &own).await?;
+    assert_eq!(runner_hb.status, 400, "{}", runner_hb.body);
+
+    // OTLP, secondary telemetry & source maps routes (ou-telemetry & ou-ingest).
+    let unknown_token = [("x-oneuptime-token", "no-such-key")];
+    let otlp_validate = get(router, "/otlp/v1/validate", &unknown_token).await?;
+    assert_eq!(otlp_validate.status, 401, "{}", otlp_validate.body);
+    let telemetry_otlp = get(router, "/telemetry/otlp/v1/validate", &unknown_token).await?;
+    assert_eq!(telemetry_otlp.status, 401, "{}", telemetry_otlp.body);
+    let fluent = post_json(router, "/fluentd/v1/logs", &json!({}), &unknown_token).await?;
+    assert_eq!(fluent.status, 401, "{}", fluent.body);
+    let telemetry_queue = get(router, "/telemetry/metrics/queue-size", &own).await?;
+    assert_eq!(telemetry_queue.status, 200, "{}", telemetry_queue.body);
+    let sm_upload = post_json(router, "/source-maps/v1/upload", &json!({}), &unknown_token).await?;
+    assert_eq!(sm_upload.status, 401, "{}", sm_upload.body);
     // The live updates' socket opens a session, as engine.io's polling does.
     let socket = get(router, "/realtime/socket/?EIO=4&transport=polling", &[]).await?;
     assert_eq!(socket.status, 200, "{}", socket.body);
@@ -609,6 +788,21 @@ async fn what_lacks_a_store_or_a_file_is_not_mounted() -> TestResult {
         .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the live updates")));
     assert!(lacking.contains(&ou_app::ingest::COMPATIBLE_LACKS));
     assert!(lacking.contains(&ou_app::ingest::SESSION_REPLAY_LACKS));
+    assert!(lacking.contains(&ou_app::ingest::OTLP_LACKS));
+    assert!(lacking.contains(&ou_app::ingest::SECONDARY_LACKS));
+    assert!(lacking.contains(&ou_app::ingest::SOURCE_MAPS_LACKS));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): wrong-cluster-key")));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): the MCP request")));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): workflow approvals")));
+    assert!(lacking
+        .iter()
+        .any(|lacks| lacks.starts_with("a Valkey (VALKEY_HOST): runbook webhook")));
     // Monitor ingest mounts on PostgreSQL alone, even without Valkey.
     assert!(mounts.mounted.iter().any(|mount| mount
         .router
@@ -757,5 +951,161 @@ async fn a_datastore_the_role_cannot_use_stops_it() -> TestResult {
     assert!(format!("{inputs:?}").contains("ServerInputs"));
     let refused = ou_app::compose(inputs).await;
     assert!(matches!(refused, Err(AppError::Datastore(message)) if message.starts_with("Valkey")));
+    Ok(())
+}
+
+#[tokio::test]
+async fn billing_enabled_mounts_all_telemetry_ingest_routers_and_enforces_payg_admission(
+) -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let pool = services.db.connect().await?;
+    let files = image()?;
+    let enc_secret = "billing-ingest-test-encryption-secret";
+    let env = services.env(&[
+        ("APP_ROLE", "ingest"),
+        ("HOST", "ingest.example.com"),
+        ("ENCRYPTION_SECRET", enc_secret),
+        ("BILLING_ENABLED", "true"),
+        ("ALLOW_BILLING_WITHOUT_ENTERPRISE", "true"),
+        (
+            "SUBSCRIPTION_PLAN_FREE",
+            "Free,price_free_m,price_free_y,0,0,1,0",
+        ),
+        (
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "Growth,price_growth_m,price_growth_y,22,220,2,14",
+        ),
+    ]);
+    let cfg = config(&env)?;
+    let runtime = RuntimeState::new("app", "OneUptime", "1.0.0", "abc");
+    runtime.gate().open();
+    let server = ou_app::compose(ServerInputs {
+        config: &cfg,
+        env: &env,
+        env_names: vec![
+            "SUBSCRIPTION_PLAN_FREE".to_string(),
+            "SUBSCRIPTION_PLAN_GROWTH".to_string(),
+        ],
+        runtime,
+        files: AppFiles {
+            root: files.path().to_path_buf(),
+        },
+        boot_steps: Vec::new(),
+        boot_policy: BootPolicy {
+            first_retry: Duration::from_millis(10),
+            longest_retry: Duration::from_millis(20),
+        },
+        datastore_wait: Duration::from_secs(5),
+        health_interval: Duration::from_millis(50),
+        enterprise: None,
+    })
+    .await?;
+    let mounts = mounted(&server).await?;
+    let mounted_names: Vec<&str> = mounts.mounted.iter().map(|m| m.router).collect();
+    for expected in [
+        "ou_ingest::compatible::router",
+        "ou_ingest::session_replay::router",
+        "ou_telemetry::build_production_otlp_router",
+        "ou_ingest::secondary::router",
+        "ou_ingest::source_maps::router",
+    ] {
+        assert!(
+            mounted_names.iter().any(|name| name.starts_with(expected)),
+            "expected '{expected}' to mount with BILLING_ENABLED=true: {mounted_names:?}"
+        );
+    }
+    assert!(
+        mounts
+            .not_mounted
+            .iter()
+            .all(|n| n.feature_set != Some(ou_config::FeatureSet::Telemetry)),
+        "expected zero unmounted telemetry routers with BILLING_ENABLED=true: {:?}",
+        mounts.not_mounted
+    );
+
+    // 1. Free-plan project without a payment method: PgBillingProjectAdmission refuses both
+    // compatible ingest and OTLP with HTTP 402.
+    let free_project = uuid::Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId")
+           VALUES ($1, 1, 'Free Project', $2, 'price_free_m')"#,
+    )
+    .bind(free_project)
+    .bind(format!("free-{}", free_project.simple()))
+    .execute(&pool)
+    .await?;
+    let free_key = uuid::Uuid::new_v4().to_string();
+    let free_hash = ou_crypto::legacy_hash_bare(&free_key.to_lowercase(), enc_secret);
+    let free_sealed = ou_crypto::encrypt(&free_key, enc_secret);
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey"
+           ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
+           VALUES ($1, 1, $2, 'Payg Free Key', $3, $4, 'Server', true)"#,
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(free_project)
+    .bind(free_sealed)
+    .bind(free_hash)
+    .execute(&pool)
+    .await?;
+
+    let free_hdr = [("x-oneuptime-token", free_key.as_str())];
+    let loki = post_json(
+        &server.router,
+        "/telemetry/loki/api/v1/push",
+        &json!({"streams": []}),
+        &free_hdr,
+    )
+    .await?;
+    assert_eq!(loki.status, 402, "{}", loki.body);
+
+    let otlp_logs = post_json(
+        &server.router,
+        "/otlp/v1/logs",
+        &json!({"resourceLogs": []}),
+        &free_hdr,
+    )
+    .await?;
+    assert_eq!(otlp_logs.status, 402, "{}", otlp_logs.body);
+
+    // 2. Paid Growth-plan project: PgBillingProjectAdmission admits both compatible ingest & OTLP.
+    let paid_project = uuid::Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "paymentProviderPlanId")
+           VALUES ($1, 1, 'Growth Project', $2, 'price_growth_m')"#,
+    )
+    .bind(paid_project)
+    .bind(format!("growth-{}", paid_project.simple()))
+    .execute(&pool)
+    .await?;
+    let paid_key = uuid::Uuid::new_v4().to_string();
+    let paid_hash = ou_crypto::legacy_hash_bare(&paid_key.to_lowercase(), enc_secret);
+    let paid_sealed = ou_crypto::encrypt(&paid_key, enc_secret);
+    sqlx::query(
+        r#"INSERT INTO "TelemetryIngestionKey"
+           ("_id", "version", "projectId", "name", "secretKey", "secretKeyHash", "keyType", "isEnabled")
+           VALUES ($1, 1, $2, 'Payg Paid Key', $3, $4, 'Server', true)"#,
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(paid_project)
+    .bind(paid_sealed)
+    .bind(paid_hash)
+    .execute(&pool)
+    .await?;
+
+    let paid_hdr = [("x-oneuptime-token", paid_key.as_str())];
+    let paid_validate = get(&server.router, "/otlp/v1/validate", &paid_hdr).await?;
+    assert_eq!(paid_validate.status, 200, "{}", paid_validate.body);
+    let paid_loki = post_json(
+        &server.router,
+        "/telemetry/loki/api/v1/push",
+        &json!({"streams": []}),
+        &paid_hdr,
+    )
+    .await?;
+    assert_eq!(paid_loki.status, 204, "{}", paid_loki.body);
+
     Ok(())
 }

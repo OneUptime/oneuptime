@@ -309,6 +309,7 @@ impl Parts {
             auth: &self.auth,
             workers: None,
             realtime: None,
+            otlp: None,
         }
     }
 

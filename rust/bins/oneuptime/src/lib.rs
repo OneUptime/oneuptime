@@ -6,8 +6,9 @@ mod ops;
 use axum::Router;
 use clap::{Parser, Subcommand};
 use ou_app::EnterpriseModule;
-use ou_config::{AppConfig, AppRole, EnvSource};
+use ou_config::{AppConfig, AppRole, EnvSource, FeatureSet};
 use ou_runtime::{init_tracing_on, LogStream, RuntimeState, ShutdownController};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -63,16 +64,59 @@ pub enum Command {
     Ops(ou_ops::OpsCommand),
 }
 
-/// Builds the Axum router for the configured `oneuptime` server role: the
-/// home role's site, or the routers `ou_app` composes for the role's
-/// feature sets on the datastores `env` names, applying the schema
-/// migrations first when `RUN_DATABASE_MIGRATIONS_ON_BOOT` asks for it.
-pub async fn build_app_router(
+/// Resolves the optional bind address for the native OTLP/gRPC listener (`:4317`)
+/// when `FeatureSet::Telemetry` is enabled.
+///
+/// Honors `RECEIVES_INGRESS_TRAFFIC=false` (disabling the listener, matching
+/// Node's `TelemetryListeners`) and reads `OTLP_GRPC_PORT` (falling back to
+/// `ONEUPTIME_OTLP_GRPC_PORT`). Unset, blank, `"off"`, or `"false"` disables
+/// the listener so processes without an explicit gRPC port never collide.
+pub fn otlp_grpc_bind_addr(
+    config: &AppConfig,
+    env: &EnvSource,
+) -> Result<Option<SocketAddr>, String> {
+    if !config.enabled_features.contains(&FeatureSet::Telemetry) {
+        return Ok(None);
+    }
+    if env
+        .get("RECEIVES_INGRESS_TRAFFIC")
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"))
+    {
+        tracing::info!(
+            "RECEIVES_INGRESS_TRAFFIC=false: skipping OTLP gRPC listener because this process receives no external ingress traffic"
+        );
+        return Ok(None);
+    }
+    let Some(raw) = env
+        .get_non_empty("OTLP_GRPC_PORT")
+        .or_else(|| env.get_non_empty("ONEUPTIME_OTLP_GRPC_PORT"))
+    else {
+        return Ok(None);
+    };
+    if raw.eq_ignore_ascii_case("off") || raw.eq_ignore_ascii_case("false") {
+        return Ok(None);
+    }
+    if let Ok(addr) = raw.parse::<SocketAddr>() {
+        return Ok(Some(addr));
+    }
+    if let Ok(port) = raw.parse::<u16>() {
+        let ip = config.bind_host.parse::<IpAddr>().map_err(|e| {
+            format!(
+                "invalid BIND_HOST '{}' for OTLP gRPC listener: {e}",
+                config.bind_host
+            )
+        })?;
+        return Ok(Some(SocketAddr::new(ip, port)));
+    }
+    Err(format!("invalid OTLP gRPC port '{raw}'"))
+}
+
+async fn build_app_server(
     config: &AppConfig,
     env: &EnvSource,
     state: RuntimeState,
     enterprise: Enterprise,
-) -> Result<Router, String> {
+) -> Result<(Router, Option<ou_app::Routes>), String> {
     if config.role == AppRole::Home {
         let home_cfg = ou_home::HomeServerConfig {
             host: config.host.clone(),
@@ -80,7 +124,7 @@ pub async fn build_app_router(
             ..ou_home::HomeServerConfig::default()
         };
         let home_state = ou_home::HomeState::new(home_cfg)?;
-        return Ok(ou_home::build_home_router(home_state, state));
+        return Ok((ou_home::build_home_router(home_state, state), None));
     }
     let mut boot_steps = Vec::new();
     if config.run_database_migrations_on_boot {
@@ -118,10 +162,27 @@ pub async fn build_app_router(
     })
     .await
     .map_err(|e| e.to_string())?;
-    Ok(server.router)
+    Ok((server.router, Some(server.routes)))
 }
 
-/// Binds and serves the `oneuptime` HTTP server until `shutdown_signal` fires.
+/// Builds the Axum router for the configured `oneuptime` server role: the
+/// home role's site, or the routers `ou_app` composes for the role's
+/// feature sets on the datastores `env` names, applying the schema
+/// migrations first when `RUN_DATABASE_MIGRATIONS_ON_BOOT` asks for it.
+pub async fn build_app_router(
+    config: &AppConfig,
+    env: &EnvSource,
+    state: RuntimeState,
+    enterprise: Enterprise,
+) -> Result<Router, String> {
+    build_app_server(config, env, state, enterprise)
+        .await
+        .map(|(router, _)| router)
+}
+
+/// Binds and serves the `oneuptime` HTTP server (and the native OTLP/gRPC
+/// server when `FeatureSet::Telemetry` and an OTLP gRPC port are configured)
+/// until `shutdown_signal` fires.
 pub async fn serve_with_shutdown(
     config: &AppConfig,
     env: &EnvSource,
@@ -129,12 +190,47 @@ pub async fn serve_with_shutdown(
     shutdown_signal: ou_runtime::ShutdownSignal,
     enterprise: Enterprise,
 ) -> Result<String, String> {
-    let router = build_app_router(config, env, state.clone(), enterprise).await?;
+    let grpc_addr = otlp_grpc_bind_addr(config, env)?;
+    let (router, routes) = build_app_server(config, env, state.clone(), enterprise).await?;
     let addr = format!("{}:{}", config.bind_host, config.port);
     let listener = TcpListener::bind(&addr)
         .await
         .map_err(|e| format!("failed to bind {addr}: {e}"))?;
     let local_addr = listener.local_addr().map_or(addr, |a| a.to_string());
+
+    let grpc_task = match (grpc_addr, routes) {
+        (Some(grpc_addr), Some(routes)) => {
+            let mut otlp_rx = routes.subscribe_otlp_service();
+            let wait_shutdown = shutdown_signal.clone();
+            let run_shutdown = shutdown_signal.clone();
+            Some(tokio::spawn(async move {
+                let service = tokio::select! {
+                    res = otlp_rx.wait_for(Option::is_some) => match res {
+                        Ok(guard) => guard.clone(),
+                        Err(_) => None,
+                    },
+                    () = wait_shutdown.wait() => None,
+                };
+                let Some(service) = service else {
+                    return Ok::<(), String>(());
+                };
+                let handle = ou_telemetry::spawn_production_otlp_grpc_server(grpc_addr, service)
+                    .await
+                    .map_err(|e| {
+                        let msg = format!("failed to bind OTLP gRPC listener {grpc_addr}: {e}");
+                        tracing::error!("{msg}");
+                        msg
+                    })?;
+                let bound = handle.local_addr;
+                tracing::info!(%bound, "OTLP gRPC server listening");
+                run_shutdown.wait().await;
+                handle.shutdown().await;
+                tracing::info!(%bound, "OTLP gRPC server stopped");
+                Ok(())
+            }))
+        }
+        _ => None,
+    };
 
     state.gate().open();
     tracing::info!(role = %config.role, %local_addr, "oneuptime server listening");
@@ -142,6 +238,14 @@ pub async fn serve_with_shutdown(
     let _ = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal.wait())
         .await;
+
+    if let Some(task) = grpc_task {
+        match task.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return Err(err),
+            Err(err) => return Err(format!("OTLP gRPC server task failed: {err}")),
+        }
+    }
 
     Ok(format!("stopped {local_addr}"))
 }
@@ -603,6 +707,171 @@ mod tests {
             served.as_ref().is_err_and(|e| e.starts_with(&bind)),
             "{served:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn otlp_grpc_bind_addr_honors_role_ingress_flag_and_port_settings(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Non-telemetry role never binds OTLP gRPC even if port is configured.
+        let api_env = EnvSource::from_pairs([("OTLP_GRPC_PORT", "4317")]);
+        let api_cfg = AppConfig::from_env(&api_env, Some(AppRole::Api), None)?;
+        assert_eq!(otlp_grpc_bind_addr(&api_cfg, &api_env)?, None);
+
+        // Unset / empty / off / false leaves OTLP gRPC closed.
+        for val in ["", "off", "false", "FALSE"] {
+            let env = EnvSource::from_pairs([("ONEUPTIME_OTLP_GRPC_PORT", val)]);
+            let cfg = AppConfig::from_env(&env, Some(AppRole::Ingest), None)?;
+            assert_eq!(otlp_grpc_bind_addr(&cfg, &env)?, None);
+        }
+
+        // RECEIVES_INGRESS_TRAFFIC=false disables OTLP gRPC listener.
+        let no_ingress = EnvSource::from_pairs([
+            ("RECEIVES_INGRESS_TRAFFIC", "false"),
+            ("ONEUPTIME_OTLP_GRPC_PORT", "4317"),
+        ]);
+        let no_ingress_cfg = AppConfig::from_env(&no_ingress, Some(AppRole::Ingest), None)?;
+        assert_eq!(otlp_grpc_bind_addr(&no_ingress_cfg, &no_ingress)?, None);
+
+        // Numeric port combines with BIND_HOST.
+        let port_env = EnvSource::from_pairs([
+            ("BIND_HOST", "127.0.0.1"),
+            ("ONEUPTIME_OTLP_GRPC_PORT", "4317"),
+        ]);
+        let port_cfg = AppConfig::from_env(&port_env, Some(AppRole::Ingest), None)?;
+        assert_eq!(
+            otlp_grpc_bind_addr(&port_cfg, &port_env)?,
+            Some("127.0.0.1:4317".parse()?)
+        );
+
+        // Explicit SocketAddr in OTLP_GRPC_PORT overrides ONEUPTIME_OTLP_GRPC_PORT.
+        let override_env = EnvSource::from_pairs([
+            ("ONEUPTIME_OTLP_GRPC_PORT", "4317"),
+            ("OTLP_GRPC_PORT", "127.0.0.1:0"),
+        ]);
+        let override_cfg = AppConfig::from_env(&override_env, Some(AppRole::Ingest), None)?;
+        assert_eq!(
+            otlp_grpc_bind_addr(&override_cfg, &override_env)?,
+            Some("127.0.0.1:0".parse()?)
+        );
+
+        // Invalid value fails cleanly.
+        let bad_env = EnvSource::from_pairs([("OTLP_GRPC_PORT", "not-a-port")]);
+        let bad_cfg = AppConfig::from_env(&bad_env, Some(AppRole::Ingest), None)?;
+        assert!(otlp_grpc_bind_addr(&bad_cfg, &bad_env).is_err());
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn serve_with_shutdown_starts_and_drains_otlp_grpc_listener_when_configured(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, _pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let Some(valkey_url) = ou_testkit::service_url("OU_TEST_VALKEY_URL")? else {
+            return Ok(());
+        };
+        let Some(ch_url) = ou_testkit::service_url("OU_TEST_CLICKHOUSE_URL")? else {
+            return Ok(());
+        };
+        let pg_parsed = url::Url::parse(_db.url())?;
+        let vk_parsed = url::Url::parse(&valkey_url)?;
+        let ch_parsed = url::Url::parse(&ch_url)?;
+        let wal_dir = tempdir()?;
+        let free_grpc = TcpListener::bind("127.0.0.1:0").await?;
+        let grpc_addr = free_grpc.local_addr()?;
+        drop(free_grpc);
+
+        let mut pairs = vec![
+            ("BIND_HOST".to_string(), "127.0.0.1".to_string()),
+            (
+                "RUN_DATABASE_MIGRATIONS_ON_BOOT".to_string(),
+                "false".to_string(),
+            ),
+            ("BLOB_STORE_BACKEND".to_string(), "memory".to_string()),
+            (
+                "TELEMETRY_WAL_DIR".to_string(),
+                wal_dir.path().display().to_string(),
+            ),
+            ("OTLP_GRPC_PORT".to_string(), grpc_addr.to_string()),
+            (
+                "DATABASE_HOST".to_string(),
+                pg_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+            ),
+            (
+                "DATABASE_PORT".to_string(),
+                pg_parsed.port().unwrap_or(5432).to_string(),
+            ),
+            (
+                "DATABASE_USERNAME".to_string(),
+                pg_parsed.username().to_string(),
+            ),
+            (
+                "DATABASE_PASSWORD".to_string(),
+                pg_parsed.password().unwrap_or("").to_string(),
+            ),
+            (
+                "DATABASE_NAME".to_string(),
+                pg_parsed.path().trim_start_matches('/').to_string(),
+            ),
+            (
+                "VALKEY_HOST".to_string(),
+                vk_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+            ),
+            (
+                "VALKEY_PORT".to_string(),
+                vk_parsed.port().unwrap_or(6379).to_string(),
+            ),
+            (
+                "CLICKHOUSE_HOST".to_string(),
+                ch_parsed.host_str().unwrap_or("127.0.0.1").to_string(),
+            ),
+            (
+                "CLICKHOUSE_PORT".to_string(),
+                ch_parsed
+                    .port_or_known_default()
+                    .unwrap_or(8123)
+                    .to_string(),
+            ),
+            ("CLICKHOUSE_DATABASE".to_string(), "default".to_string()),
+            (
+                "CLICKHOUSE_USER".to_string(),
+                ch_parsed.username().to_string(),
+            ),
+            (
+                "CLICKHOUSE_PASSWORD".to_string(),
+                ch_parsed.password().unwrap_or("").to_string(),
+            ),
+        ];
+        let vk_db = vk_parsed.path().trim_start_matches('/');
+        if !vk_db.is_empty() {
+            pairs.push(("VALKEY_DB".to_string(), vk_db.to_string()));
+        }
+        let env = EnvSource::from_pairs(pairs);
+        let mut cfg = AppConfig::from_env(&env, Some(AppRole::Ingest), None)?;
+        cfg.port = 0;
+        let state = RuntimeState::new("api", "OneUptime", "18.7.0", "dev");
+        let shutdown = ShutdownController::new();
+        let gate = state.gate().clone();
+        let signal = shutdown.subscribe();
+        let task =
+            tokio::spawn(async move { serve_with_shutdown(&cfg, &env, state, signal, None).await });
+
+        // Wait until the native OTLP/gRPC listener binds and accepts a TCP connection.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            if tokio::net::TcpStream::connect(grpc_addr).await.is_ok() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for OTLP gRPC listener on {grpc_addr}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+
+        shutdown.trigger(&gate);
+        let res = task.await??;
+        assert!(res.starts_with("stopped 127.0.0.1:"), "{res}");
         Ok(())
     }
 }

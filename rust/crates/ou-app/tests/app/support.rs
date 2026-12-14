@@ -36,6 +36,7 @@ pub const LIMIT: Duration = Duration::from_secs(30);
 #[derive(Debug)]
 pub struct Services {
     pub db: TestPgDatabase,
+    pub _wal_dir: TempDir,
     pub pairs: Vec<(String, String)>,
 }
 
@@ -132,7 +133,16 @@ impl Services {
         pairs.extend(valkey_pairs(&valkey)?);
         pairs.extend(clickhouse_pairs(&clickhouse)?);
         pairs.push(("BLOB_STORE_BACKEND".into(), "memory".into()));
-        Ok(Some(Self { db, pairs }))
+        let _wal_dir = tempfile::tempdir()?;
+        pairs.push((
+            "TELEMETRY_WAL_DIR".into(),
+            _wal_dir.path().display().to_string(),
+        ));
+        Ok(Some(Self {
+            db,
+            _wal_dir,
+            pairs,
+        }))
     }
 
     /// The services' environment, with `extra` over it.
