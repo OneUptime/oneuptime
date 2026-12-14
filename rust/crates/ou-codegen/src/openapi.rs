@@ -1201,9 +1201,6 @@ pub fn generate_openapi_spec(
         let can_read = !should_exclude_api_for_permissions(table.read_permissions());
         let can_update = !should_exclude_api_for_permissions(table.update_permissions());
         let can_delete = !should_exclude_api_for_permissions(table.delete_permissions());
-        if !(can_create || can_read || can_update || can_delete) {
-            continue;
-        }
 
         pg_model_count += 1;
         let base = normalize_crud_path(raw_base);
@@ -1332,76 +1329,79 @@ pub fn generate_openapi_spec(
             );
         }
 
-        if can_read {
-            // POST {base}/get-list
-            let mut resp_list = standard_error_responses(false);
-            resp_list.insert(
-                "200".to_string(),
-                serde_json::json!({
-                    "description": "List response",
-                    "content": {
-                        "application/json": {
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{schema_name}") } },
-                                    "count": { "type": "integer" },
-                                    "isCountCapped": { "$ref": "#/components/schemas/ListIsCountCapped" }
-                                }
+        // POST {base}/get-list and POST {base}/count are emitted for every documented
+        // model (matching legacy OpenAPIUtil.generateListApiSpec / generateCountApiSpec),
+        // including CurrentUser-scoped models such as `User` so downstream generators
+        // (e.g. Terraform's hand-written `oneuptime_user` data source) see the resource.
+        let mut resp_list = standard_error_responses(false);
+        resp_list.insert(
+            "200".to_string(),
+            serde_json::json!({
+                "description": "List response",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "properties": {
+                                "data": { "type": "array", "items": { "$ref": format!("#/components/schemas/{schema_name}") } },
+                                "count": { "type": "integer" },
+                                "isCountCapped": { "$ref": "#/components/schemas/ListIsCountCapped" }
                             }
                         }
                     }
-                }),
-            );
-            paths
-                .entry(format!("{base}/get-list"))
-                .or_default()
-                .insert(
-                    "post".to_string(),
-                    serde_json::json!({
-                        "operationId": format!("list{schema_name}"),
-                        "tags": [tag_name],
-                        "requestBody": {
-                            "content": {
-                                "application/json": {
-                                    "schema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "query": { "type": "object" },
-                                            "select": { "type": "object" },
-                                            "sort": { "type": "object" },
-                                            "limit": { "$ref": "#/components/schemas/ListLimit" },
-                                            "skip": { "$ref": "#/components/schemas/ListSkip" },
-                                            "countUpTo": { "$ref": "#/components/schemas/ListCountUpTo" },
-                                            "readableColumnsOnly": { "$ref": "#/components/schemas/ReadableColumnsOnly" }
-                                        }
+                }
+            }),
+        );
+        paths
+            .entry(format!("{base}/get-list"))
+            .or_default()
+            .insert(
+                "post".to_string(),
+                serde_json::json!({
+                    "operationId": format!("list{schema_name}"),
+                    "tags": [tag_name],
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "query": { "type": "object" },
+                                        "select": { "type": "object" },
+                                        "sort": { "type": "object" },
+                                        "limit": { "$ref": "#/components/schemas/ListLimit" },
+                                        "skip": { "$ref": "#/components/schemas/ListSkip" },
+                                        "countUpTo": { "$ref": "#/components/schemas/ListCountUpTo" },
+                                        "readableColumnsOnly": { "$ref": "#/components/schemas/ReadableColumnsOnly" }
                                     }
                                 }
                             }
-                        },
-                        "responses": resp_list
-                    }),
-                );
-
-            // POST {base}/count
-            let mut resp_count = standard_error_responses(false);
-            resp_count.insert(
-                "200".to_string(),
-                serde_json::json!({
-                    "description": "Count response",
-                    "content": { "application/json": { "schema": { "type": "object", "properties": { "count": { "type": "integer" } } } } }
-                }),
-            );
-            paths.entry(format!("{base}/count")).or_default().insert(
-                "post".to_string(),
-                serde_json::json!({
-                    "operationId": format!("count{schema_name}"),
-                    "tags": [tag_name],
-                    "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "query": { "type": "object" } } } } } },
-                    "responses": resp_count
+                        }
+                    },
+                    "responses": resp_list
                 }),
             );
 
+        // POST {base}/count
+        let mut resp_count = standard_error_responses(false);
+        resp_count.insert(
+            "200".to_string(),
+            serde_json::json!({
+                "description": "Count response",
+                "content": { "application/json": { "schema": { "type": "object", "properties": { "count": { "type": "integer" } } } } }
+            }),
+        );
+        paths.entry(format!("{base}/count")).or_default().insert(
+            "post".to_string(),
+            serde_json::json!({
+                "operationId": format!("count{schema_name}"),
+                "tags": [tag_name],
+                "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "query": { "type": "object" } } } } } },
+                "responses": resp_count
+            }),
+        );
+
+        if can_read {
             // POST {base}/{id}/get-item
             let mut resp_item = standard_error_responses(true);
             resp_item.insert(
@@ -2661,6 +2661,22 @@ mod tests {
                 .as_str()
                 .is_some_and(|d| d.contains("Leave it out and"))
         );
+
+        // 8. CurrentUser-scoped documented PG models (such as `User`) still emit
+        //    tag, base schema, POST /get-list, and POST /count while omitting
+        //    permission-excluded get-item/create/update/delete endpoints — required
+        //    for Terraform's hand-written `oneuptime_user` data source.
+        let user_tag = find_tag("User").ok_or("missing User tag")?;
+        assert_eq!(user_tag["name"], "User");
+        assert_eq!(paths["/user/get-list"]["post"]["operationId"], "listUser");
+        assert_eq!(paths["/user/get-list"]["post"]["tags"], json!(["User"]));
+        assert_eq!(paths["/user/count"]["post"]["operationId"], "countUser");
+        assert!(paths.get("/user/{id}/get-item").is_none());
+        assert!(paths.get("/user").is_none());
+        assert!(paths.get("/user/{id}").is_none());
+        assert!(schemas.get("User").is_some());
+        assert!(schemas.get("UserCreateSchema").is_none());
+        assert!(schemas.get("UserUpdateSchema").is_none());
 
         Ok(())
     }
