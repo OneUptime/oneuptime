@@ -79,23 +79,17 @@ const BUILD_NUMBER = "generate-build-number";
  * "never publish earlier" means for a job graph.
  */
 const IMAGES_BEHIND_THE_E2E_JOBS = [
+  "agent",
   "app",
   "e2e",
   "home",
-  "kubernetes-ai-agent",
   "nginx",
   "probe",
-  "resource-ai-agent",
   "runner",
   "test",
   "test-server",
 ];
-const AGENTS_WITH_THEIR_OWN_RELEASE_TAGS = [
-  "docker-agent",
-  "kubernetes-cost-agent",
-  "kubernetes-log-tailer",
-  "podman-agent",
-];
+const AGENTS_WITH_THEIR_OWN_RELEASE_TAGS = ["docker-agent", "podman-agent"];
 
 function mergeJobFor(image) {
   if (image === "home") {
@@ -479,15 +473,17 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
   });
 
   /*
-   * The Dockerfile templates of every image the release e2e stacks' compose
-   * files name: those they run, and the SIP Voice Gateway, which
-   * docker-compose.yml runs only under its profile (#13432).
+   * The Dockerfiles of every image the release e2e stacks' compose files
+   * name, each as a template where one renders it: those they run, and the
+   * optional profile images (SIP Voice Gateway, BrowserRunner). The App,
+   * Probe, and Runner images are built from their checked-in Rust Dockerfiles.
    */
   const STACK_DOCKERFILES = [
-    "packages/App/Dockerfile.tpl",
+    "rust/Dockerfile.app",
     "packages/Home/Dockerfile.tpl",
-    "packages/Probe/Dockerfile.tpl",
-    "packages/Runner/Dockerfile.tpl",
+    "rust/Dockerfile.probe",
+    "packages/BrowserRunner/Dockerfile.tpl",
+    "rust/Dockerfile.runner",
     "packages/Nginx/Dockerfile.tpl",
     "packages/E2E/Dockerfile.tpl",
     "packages/SipVoiceGateway/Dockerfile.tpl",
@@ -591,7 +587,11 @@ describe(`${RELEASE}: the e2e jobs do not wait for the npm publish, and the rele
       const built = call ? flagValue(call.command, "--dockerfile") : undefined;
       const dockerfile = built
         ? STACK_DOCKERFILES.find((candidate) => {
-            return candidate === `${path.posix.normalize(built)}.tpl`;
+            const normalized = path.posix.normalize(built);
+
+            return (
+              candidate === normalized || candidate === `${normalized}.tpl`
+            );
           })
         : undefined;
 
@@ -729,8 +729,7 @@ describe(`${RELEASE}: push-release-tags moves every image's tags in one job`, ()
       "browser-runner",
       "runner",
       "sip-voice-gateway",
-      "kubernetes-ai-agent",
-      "resource-ai-agent",
+      "agent",
       "app",
     ]);
     expect(step).toBeDefined();
@@ -1174,22 +1173,17 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
         "test-server",
         "test",
         "probe",
+        "browser-runner",
         "runner",
         "sip-voice-gateway",
-        "kubernetes-ai-agent",
-        "resource-ai-agent",
+        "agent",
         "app",
       ],
       "probe",
     ],
     [
       "merge-agent-docker-images",
-      [
-        "docker-agent",
-        "podman-agent",
-        "kubernetes-log-tailer",
-        "kubernetes-cost-agent",
-      ],
+      ["docker-agent", "podman-agent"],
       "podman-agent",
     ],
   ])(

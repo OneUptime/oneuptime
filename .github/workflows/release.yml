@@ -787,7 +787,7 @@ jobs:
           bash ./Scripts/GHA/build_docker_images.sh \
             --image probe \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./packages/Probe/Dockerfile \
+            --dockerfile ./rust/Dockerfile.probe \
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
@@ -889,7 +889,7 @@ jobs:
           bash ./Scripts/GHA/build_docker_images.sh \
             --image runner \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./packages/Runner/Dockerfile \
+            --dockerfile ./rust/Dockerfile.runner \
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
@@ -1008,11 +1008,13 @@ jobs:
             --extra-tags release \
             --extra-enterprise-tags enterprise-release
 
-  kubernetes-log-tailer-docker-image-build:
-    needs: [generate-build-number, read-version, test-docker-image-build]
-    # It moves the agent's own `release` tags, so it runs only for `release`,
-    # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
-    if: github.ref == 'refs/heads/release'
+  # The unified Rust OneUptime Agent (rust/Dockerfile.oneuptime-agent),
+  # replacing the legacy Node kubernetes-log-tailer, kubernetes-cost-agent,
+  # kubernetes-ai-agent, and resource-ai-agent images. Tagged like the Runner:
+  # build and merge publish <version> and enterprise-<version>, and `release` /
+  # `enterprise-release` move in push-release-tags after the e2e jobs pass.
+  agent-docker-image-build:
+    needs: [read-version]
     strategy:
       matrix:
         include:
@@ -1021,27 +1023,13 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
-    # `git pull` (every branch and tag of the repository, ~45s a job).
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Generate Dockerfile from Dockerfile.tpl
-        run: npm run prerun
 
       - name: Login to Docker Hub
         run: |
@@ -1054,69 +1042,12 @@ jobs:
       - name: Build and push
         run: |
           bash ./Scripts/GHA/build_docker_images.sh \
-            --image kubernetes-log-tailer \
+            --image agent \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./agents/KubernetesLogTailer/Dockerfile \
+            --dockerfile ./rust/Dockerfile.oneuptime-agent \
             --context . \
             --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}" \
-            --extra-tags release \
-            --extra-enterprise-tags enterprise-release
-
-  kubernetes-cost-agent-docker-image-build:
-    needs: [generate-build-number, read-version, test-docker-image-build]
-    # It moves the agent's own `release` tags, so it runs only for `release`,
-    # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
-    if: github.ref == 'refs/heads/release'
-    strategy:
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
-    # `git pull` (every branch and tag of the repository, ~45s a job).
-    env:
-      CI_PIPELINE_ID: ${{ github.run_number }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Generate Dockerfile from Dockerfile.tpl
-        run: npm run prerun
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Build and push
-        run: |
-          bash ./Scripts/GHA/build_docker_images.sh \
-            --image kubernetes-cost-agent \
-            --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./agents/KubernetesCostAgent/Dockerfile \
-            --context . \
-            --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}" \
-            --extra-tags release \
-            --extra-enterprise-tags enterprise-release
+            --git-sha "${{ github.sha }}"
 
   # The SIP Voice Gateway (packages/SipVoiceGateway), which docker-compose.yml
   # runs at APP_TAG under the sip-voice-gateway profile, and the Helm chart
@@ -1127,7 +1058,7 @@ jobs:
   #
   # No e2e job boots it (it is off unless COMPOSE_PROFILES names it), so
   # nothing on the release's critical path waits for its build, and it waits
-  # for test-docker-image-build, as the four agents above do, instead of
+  # for test-docker-image-build, as the standalone agents above do, instead of
   # taking two of the 20 runners at minute 0 from the app and home builds. It
   # neither reads the build number nor moves a `release` tag, so, unlike
   # them, it needs no generate-build-number and runs for any branch, as the
@@ -1182,122 +1113,6 @@ jobs:
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
 
-  # The Kubernetes AI agent is tagged like the Runner, not like the two
-  # Kubernetes agents above: build and merge publish only <version> and
-  # enterprise-<version>, and `release` / `enterprise-release` move in
-  # push-release-tags, after the e2e jobs pass. The kubernetes-agent chart
-  # runs it by default at `release`, and it re-checks every kubectl command
-  # against its copy of the server's policy, so its `release` must not get
-  # ahead of the App's.
-  kubernetes-ai-agent-docker-image-build:
-    needs: [read-version]
-    strategy:
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
-    # `git pull` (every branch and tag of the repository, ~45s a job).
-    env:
-      CI_PIPELINE_ID: ${{ github.run_number }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Generate Dockerfile from Dockerfile.tpl
-        run: npm run prerun
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Build and push
-        run: |
-          bash ./Scripts/GHA/build_docker_images.sh \
-            --image kubernetes-ai-agent \
-            --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./agents/KubernetesAIAgent/Dockerfile \
-            --context . \
-            --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}"
-
-  # The resource AI agent is tagged like the Kubernetes AI agent above (the
-  # Runner's pattern): build and merge publish only <version> and
-  # enterprise-<version>, and `release` / `enterprise-release` move in
-  # push-release-tags, after the e2e jobs pass. The Docker, Podman, Swarm,
-  # Proxmox, VMware, Ceph, database and host agents run it at `release` next
-  # to their collector, it registers with this release's server API
-  # (/resource-ai-agent-ingest), and it re-checks every command against its
-  # copy of the server's resource command policy, so its `release` must not
-  # get ahead of the App's.
-  resource-ai-agent-docker-image-build:
-    needs: [read-version]
-    strategy:
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    # Tells prerun's Scripts/Install/configure.sh it is in CI, so it does not
-    # `git pull` (every branch and tag of the repository, ~45s a job).
-    env:
-      CI_PIPELINE_ID: ${{ github.run_number }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
-      # it from GitHub's release CDN (see .github/actions/setup-gomplate).
-      - name: Set up gomplate
-        uses: ./.github/actions/setup-gomplate
-
-      - name: Generate Dockerfile from Dockerfile.tpl
-        run: npm run prerun
-
-      - name: Login to Docker Hub
-        run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
-
-      - name: Login to GitHub Container Registry
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
-
-      - name: Build and push
-        run: |
-          bash ./Scripts/GHA/build_docker_images.sh \
-            --image resource-ai-agent \
-            --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./agents/ResourceAIAgent/Dockerfile \
-            --context . \
-            --platforms ${{ matrix.platform }} \
-            --git-sha "${{ github.sha }}"
-
   app-docker-image-build:
     needs: [read-version]
     strategy:
@@ -1343,7 +1158,7 @@ jobs:
           bash ./Scripts/GHA/build_docker_images.sh \
             --image app \
             --version "${{needs.read-version.outputs.major_minor}}" \
-            --dockerfile ./packages/App/Dockerfile \
+            --dockerfile ./rust/Dockerfile.app \
             --context . \
             --platforms ${{ matrix.platform }} \
             --git-sha "${{ github.sha }}"
@@ -1364,8 +1179,7 @@ jobs:
       - browser-runner-docker-image-build
       - runner-docker-image-build
       - sip-voice-gateway-docker-image-build
-      - kubernetes-ai-agent-docker-image-build
-      - resource-ai-agent-docker-image-build
+      - agent-docker-image-build
       - app-docker-image-build
     runs-on: ubuntu-latest
     steps:
@@ -1417,8 +1231,7 @@ jobs:
           run_merge browser-runner bash ./Scripts/GHA/merge_docker_manifests.sh --image browser-runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge runner bash ./Scripts/GHA/merge_docker_manifests.sh --image runner --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge sip-voice-gateway bash ./Scripts/GHA/merge_docker_manifests.sh --image sip-voice-gateway --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-          run_merge kubernetes-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
-          run_merge resource-ai-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image resource-ai-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
+          run_merge agent bash ./Scripts/GHA/merge_docker_manifests.sh --image agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           run_merge app bash ./Scripts/GHA/merge_docker_manifests.sh --image app --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
           wait
           failed=()
@@ -1444,8 +1257,6 @@ jobs:
       - read-version
       - docker-agent-docker-image-build
       - podman-agent-docker-image-build
-      - kubernetes-log-tailer-docker-image-build
-      - kubernetes-cost-agent-docker-image-build
     if: github.ref == 'refs/heads/release'
     runs-on: ubuntu-latest
     steps:
@@ -1486,8 +1297,6 @@ jobs:
           }
           run_merge docker-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image docker-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
           run_merge podman-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image podman-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
-          run_merge kubernetes-log-tailer bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-log-tailer --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
-          run_merge kubernetes-cost-agent bash ./Scripts/GHA/merge_docker_manifests.sh --image kubernetes-cost-agent --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION},release,enterprise-release"
           wait
           failed=()
           for image in "${IMAGES[@]}"; do
@@ -2088,8 +1897,7 @@ jobs:
         browser-runner
         runner
         sip-voice-gateway
-        kubernetes-ai-agent
-        resource-ai-agent
+        agent
         app
     steps:
       # Needed for ./Scripts/GHA/docker_login.sh below — without a checkout the

@@ -55,7 +55,6 @@ const path = require("path");
 const yaml = require("js-yaml");
 const { spawnSync } = require("child_process");
 const { REPO_ROOT } = require("./Utils/ComposePorts");
-const LoadedModules = require("./Utils/LoadedModules");
 const ReplacePlaceholderSecrets = require("../../Scripts/Install/ReplacePlaceholderSecrets");
 
 const RUN = process.env.RUN_APP_IMAGE_RUNTIME_TESTS === "1";
@@ -74,33 +73,6 @@ const TEMPLATE = fs.readFileSync(
 const BOOT_TIMEOUT_MS = 10 * 60 * 1000;
 
 jest.setTimeout(BOOT_TIMEOUT_MS + 5 * 60 * 1000);
-
-/*
- * Expands a one-event calendar through ExternalCalendarExpansion, which runs
- * ExternalCalendarExpansionWorker.cjs in a worker thread, and prints what it
- * found. Run in the App's container as the App runs: node with the
- * stack-trace support its start script requires first, on the JavaScript the
- * build compiled.
- */
-const CALENDAR_CHECK = [
-  'const Expansion = require("/usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion").default;',
-  "const now = new Date();",
-  "const stamp = (date) => date.toISOString().split('-').join('').split(':').join('').split('.')[0] + 'Z';",
-  "const start = new Date(now.getTime() + 86400000);",
-  "const end = new Date(start.getTime() + 3600000);",
-  "const text = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//OneUptime//runtime//EN', 'BEGIN:VEVENT', 'UID:runtime@example.com', 'DTSTAMP:' + stamp(now), 'DTSTART:' + stamp(start), 'DTEND:' + stamp(end), 'SUMMARY:Database upgrade', 'END:VEVENT', 'END:VCALENDAR', ''].join('\\r\\n');",
-  "Expansion.expand(text, { now }).then((result) => { console.log(JSON.stringify(result)); process.exit(result.ok ? 0 : 1); }, (error) => { console.error(error); process.exit(2); });",
-].join("\n");
-
-/*
- * Prints the ETag of the OpenAPI spec the image built (#12497), read as the
- * App reads it with the server URL given as its argument, or fails where
- * the image has none.
- */
-const PREBUILT_OPENAPI_SPEC_ETAG = [
-  'const prebuilt = require("/usr/src/Common/Server/Utils/OpenAPISpecPrebuilt");',
-  "prebuilt.readPrebuiltOpenAPISpec({ filePath: prebuilt.PREBUILT_OPENAPI_SPEC_PATH, serverUrl: process.argv[1] }).then((response) => { if (!response) { console.error('The image has no prebuilt OpenAPI spec at ' + prebuilt.PREBUILT_OPENAPI_SPEC_PATH); process.exit(1); } console.log(response.etag); }, (error) => { console.error(error); process.exit(2); });",
-].join("\n");
 
 describe("the Build workflow runs these checks", () => {
   test("its App job tags the Community image it built, then runs the suite with RUN_APP_IMAGE_RUNTIME_TESTS=1", () => {
@@ -190,6 +162,8 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     .toString("hex")}`;
   let directory;
   let configFile;
+  let portOverrideFile;
+  let appPort = 0;
   let ready = false;
   let logs = "";
   // The first account's session, and the project it makes.
@@ -217,6 +191,8 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
         REPO_ROOT,
         "-f",
         path.join(REPO_ROOT, "docker-compose.yml"),
+        "-f",
+        portOverrideFile,
         ...args,
       ],
       { cwd: REPO_ROOT, env: env() },
@@ -224,49 +200,52 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
   }
 
   /*
-   * One request from inside the App's container, where it listens on 3002:
-   * its final status, its body, and the headers of every answer on the way
-   * (redirects followed when `follow` is set).
+   * One request from the host to the App's published loopback port (distroless
+   * Rust images have no curl or shell inside): its final status, its body, and
+   * the headers of every answer on the way (redirects followed when `follow`
+   * is set).
    */
   function request(method, route, options = {}) {
-    const result = compose([
-      "exec",
-      "-T",
-      "app",
+    const result = spawnSync(
       "curl",
-      "-sS",
-      "--max-time",
-      "60",
-      "-D",
-      "/dev/stderr",
-      ...(options.follow ? ["-L"] : []),
-      "-X",
-      method,
-      ...Object.entries(options.headers || {}).flatMap(([name, value]) => {
-        return ["-H", `${name}: ${value}`];
-      }),
-      ...(options.body === undefined
-        ? []
-        : [
-            "-H",
-            "Content-Type: application/json",
-            "--data",
-            JSON.stringify(options.body),
-          ]),
-      "-w",
-      `${STATUS_MARKER}%{http_code}`,
-      `http://localhost:3002${route}`,
-    ]);
-    const marker = result.stdout.lastIndexOf(STATUS_MARKER);
+      [
+        "-sS",
+        "--max-time",
+        "60",
+        "-D",
+        "/dev/stderr",
+        ...(options.follow ? ["-L"] : []),
+        "-X",
+        method,
+        ...Object.entries(options.headers || {}).flatMap(([name, value]) => {
+          return ["-H", `${name}: ${value}`];
+        }),
+        ...(options.body === undefined
+          ? []
+          : [
+              "-H",
+              "Content-Type: application/json",
+              "--data",
+              JSON.stringify(options.body),
+            ]),
+        "-w",
+        `${STATUS_MARKER}%{http_code}`,
+        `http://127.0.0.1:${appPort}${route}`,
+      ],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+    );
+    const stdout = result.stdout || "";
+    const stderr = result.stderr || "";
+    const marker = stdout.lastIndexOf(STATUS_MARKER);
 
     return {
       status:
         marker === -1
           ? 0
-          : Number(result.stdout.slice(marker + STATUS_MARKER.length).trim()),
-      body: marker === -1 ? result.stdout : result.stdout.slice(0, marker),
+          : Number(stdout.slice(marker + STATUS_MARKER.length).trim()),
+      body: marker === -1 ? stdout : stdout.slice(0, marker),
       // As sent: a cookie's value is case-sensitive.
-      headers: result.stderr,
+      headers: stderr,
     };
   }
 
@@ -296,6 +275,18 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
 
     directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-ops-app-"));
     configFile = path.join(directory, "config.env");
+    portOverrideFile = path.join(directory, "app-port.yml");
+    appPort = await freePort();
+    fs.writeFileSync(
+      portOverrideFile,
+      [
+        "services:",
+        "  app:",
+        "    ports:",
+        `      - "127.0.0.1:${appPort}:3002"`,
+        "",
+      ].join("\n"),
+    );
 
     // config.example.env as `npm start` leaves it: every secret its own.
     const secrets = TEMPLATE.split("\n")
@@ -531,23 +522,6 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     expect(spec.servers).toEqual([
       { url: serverUrl, description: "API Server" },
     ]);
-    // What the image's spec gives with that URL is what the App served.
-    const prebuilt = compose([
-      "exec",
-      "-T",
-      "app",
-      "node",
-      "-e",
-      PREBUILT_OPENAPI_SPEC_ETAG,
-      serverUrl,
-    ]);
-    expect({
-      status: prebuilt.status,
-      output: prebuilt.status === 0 ? "" : prebuilt.output.slice(-3000),
-    }).toEqual({ status: 0, output: "" });
-    expect(prebuilt.stdout.trim()).toBe(
-      /^etag: (W\/"[^"]+")/im.exec(whole.headers)[1],
-    );
 
     const scoped = request("GET", "/api/openapi/spec?group=monitors");
     expect({
@@ -559,16 +533,12 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     expect(paths).not.toContain("/incident/get-list");
   });
 
-  test("the external calendar's worker thread expands a calendar: it alone loads ical.js", () => {
+  test("the bundled Rust healthcheck binary passes inside the running container", () => {
     const run = compose([
       "exec",
       "-T",
       "app",
-      "node",
-      "--require",
-      "Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
-      "-e",
-      CALENDAR_CHECK,
+      "/usr/local/bin/oneuptime-healthcheck",
     ]);
 
     expect({
@@ -578,35 +548,24 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
       status: 0,
       output: "",
     });
-    const result = json(run.stdout.trim().split("\n").pop());
-    expect(result.ok).toBe(true);
-    expect(
-      (result.events || []).map((event) => {
-        return event.title;
-      }),
-    ).toEqual(["Database upgrade"]);
   });
 
-  test("the running App loaded only JavaScript: no TypeScript, ts-node or TypeScript's compiler", () => {
-    const run = compose([
-      "exec",
-      "-T",
-      "app",
-      "node",
-      "-e",
-      LoadedModules.CHECK_SCRIPT,
+  test("the image runs the Rust oneuptime binary as nonroot 65532", () => {
+    const inspect = docker([
+      "image",
+      "inspect",
+      "--format",
+      "{{json .Config}}",
+      `oneuptime/app:${TAG}`,
     ]);
-    const { report, problem } = LoadedModules.parseReport(run.output);
-
-    expect({ problem }).toEqual({ problem: null });
-    // Every module of its import graph, so the check is not vacuous.
-    expect(report.modules).toBeGreaterThan(3000);
-    expect(report.typeScript).toEqual([]);
-    expect(report.tooling).toEqual([]);
+    expect(inspect.status).toBe(0);
+    const config = json(inspect.stdout);
+    expect(config.Entrypoint).toEqual(["/usr/local/bin/oneuptime"]);
+    expect(config.User).toMatch(/^65532(?::65532)?$/);
   });
 
-  test("its log names no missing module", () => {
+  test("its log names no missing module or panic", () => {
     const all = compose(["logs", "--no-color", "app"]).output;
-    expect(all).not.toMatch(/Cannot find module|MODULE_NOT_FOUND/);
+    expect(all).not.toMatch(/Cannot find module|MODULE_NOT_FOUND|panicked at/);
   });
 });

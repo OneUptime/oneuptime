@@ -1532,10 +1532,10 @@ describe("the Build workflow builds and checks both App editions", () => {
 
   test("builds the community target from scratch, then the enterprise target on its cache", () => {
     const community = indexOf(
-      /docker build --no-cache --target community .*-f \.\/packages\/App\/Dockerfile \./,
+      /docker build --no-cache --target community .*-f \.\/rust\/Dockerfile\.app \./,
     );
     const enterprise = indexOf(
-      /docker build --target enterprise .*-f \.\/packages\/App\/Dockerfile \./,
+      /docker build --target enterprise .*-f \.\/rust\/Dockerfile\.app \./,
     );
 
     expect(community).toBeGreaterThan(-1);

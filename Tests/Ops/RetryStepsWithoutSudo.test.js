@@ -98,10 +98,7 @@ describe("nick-fields/retry steps", () => {
       "docker-build-browser-runner",
       "docker-build-runner",
       "docker-build-sip-voice-gateway",
-      "docker-build-kubernetes-ai-agent",
-      "docker-build-resource-ai-agent",
-      "docker-build-kubernetes-cost-agent",
-      "docker-build-kubernetes-log-tailer",
+      "docker-build-agent",
       "docker-build-test-server",
       // Built for the Vulnerability gate, on pull requests into `release`.
       "docker-build-nginx",

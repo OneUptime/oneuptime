@@ -117,19 +117,16 @@ const MARKER = "oneuptime-vulnerability-group";
  * job of build.yml that writes its SBOM for the gate.
  */
 const PRODUCT_IMAGES = Object.freeze({
-  app: "packages/App/Dockerfile.tpl",
-  "app-enterprise": "packages/App/Dockerfile.tpl",
+  app: "rust/Dockerfile.app",
+  "app-enterprise": "rust/Dockerfile.app",
   nginx: "packages/Nginx/Dockerfile.tpl",
-  probe: "packages/Probe/Dockerfile.tpl",
+  probe: "rust/Dockerfile.probe",
   "browser-runner": "packages/BrowserRunner/Dockerfile.tpl",
-  runner: "packages/Runner/Dockerfile.tpl",
+  runner: "rust/Dockerfile.runner",
   "sip-voice-gateway": "packages/SipVoiceGateway/Dockerfile.tpl",
   "docker-agent": "agents/DockerAgent/Dockerfile.tpl",
   "podman-agent": "agents/PodmanAgent/Dockerfile.tpl",
-  "kubernetes-ai-agent": "agents/KubernetesAIAgent/Dockerfile.tpl",
-  "kubernetes-cost-agent": "agents/KubernetesCostAgent/Dockerfile.tpl",
-  "kubernetes-log-tailer": "agents/KubernetesLogTailer/Dockerfile.tpl",
-  "resource-ai-agent": "agents/ResourceAIAgent/Dockerfile.tpl",
+  agent: "rust/Dockerfile.oneuptime-agent",
 });
 
 // Shipped as binaries rather than an image: each release attaches an SBOM of

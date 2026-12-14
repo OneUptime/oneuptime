@@ -85,18 +85,15 @@ fi
 # Every image release.yml builds: the drift check below fails the run if a
 # build job is added without it, so no published image goes unsigned.
 IMAGES=(
+	agent
 	app
 	browser-runner
 	docker-agent
 	e2e
 	home
-	kubernetes-ai-agent
-	kubernetes-cost-agent
-	kubernetes-log-tailer
 	nginx
 	podman-agent
 	probe
-	resource-ai-agent
 	runner
 	sip-voice-gateway
 	test

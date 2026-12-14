@@ -388,8 +388,9 @@ the Stable Channel") moves it to the newest release that has been out for 7 days
 with no fix release of its major and minor version. `Scripts/Release/StableChannel.js`
 picks the release and says why in the run's log. The run then moves the `stable`
 branch to the release's tag, moves the `stable` and `enterprise-stable` tags of
-the app, probe, runner and nginx images, and of the sip-voice-gateway image when
-the release published it, and puts "Stable channel" at the top of the release's
+the app, probe, runner and nginx images, and of the sip-voice-gateway and
+browser-runner images when the release published them, and puts "Stable channel"
+at the top of the release's
 notes on GitHub, which the update check of an install on the stable channel
 looks for. It never touches `release`, and the release loop does not wait for
 it. `PrioritizeReleaseRuns.sh` never cancels it.
@@ -402,11 +403,13 @@ it. `PrioritizeReleaseRuns.sh` never cancels it.
   `gh workflow run stable-channel.yml -f dry_run=true`.
 - A run that failed can be run again: each step moves what it moves to the same
   release.
-- The SIP Voice Gateway is published from 18.5.0 on, so the run first asks GHCR
-  for the release's tag of it (`STABLE_IMAGES_IF_PUBLISHED`). When GHCR answers
-  that tag is not found, the release is older than the image: the run skips the
-  gateway with a notice, and moves the other images. Any other answer fails the
-  run once the other images have moved; run it again once GHCR answers.
+- The SIP Voice Gateway (published from 18.5.0 on) and Browser Runner are
+  optional images that older releases did not publish, so the run first asks
+  GHCR for the release's tag of each (`STABLE_IMAGES_IF_PUBLISHED`). When GHCR
+  answers that tag is not found, the release is older than the image: the run
+  skips that image with a notice, and moves the other images. Any other answer
+  fails the run once the other images have moved; run it again once GHCR
+  answers.
 - A new image that `docker-compose.yml` runs by `APP_TAG` goes in
   `STABLE_IMAGES`, or in `STABLE_IMAGES_IF_PUBLISHED` while a release the
   channel may still promote is older than it, in `stable-channel.yml` and in

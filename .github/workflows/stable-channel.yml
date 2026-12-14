@@ -83,7 +83,7 @@ jobs:
       # image never published, so their tags move only when the release did
       # publish them (#13488): the SIP Voice Gateway, which docker-compose.yml
       # runs under its sip-voice-gateway profile, from 18.5.0 on (#13432).
-      STABLE_IMAGES_IF_PUBLISHED: sip-voice-gateway
+      STABLE_IMAGES_IF_PUBLISHED: sip-voice-gateway browser-runner
     steps:
       - uses: actions/checkout@v4
         with:
