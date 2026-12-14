@@ -1,0 +1,78 @@
+{
+ "generator": "ab85-gen-workspace-kinds.js: Node's NotificationRuleEventType, WorkspaceType, NotificationRuleUpdateKind and WorkspaceRecordChannels.getEventType, run with ts-node",
+ "eventTypes": [
+  {
+   "value": "Incident",
+   "hasRecordChannels": true
+  },
+  {
+   "value": "Monitor",
+   "hasRecordChannels": true
+  },
+  {
+   "value": "Alert",
+   "hasRecordChannels": true
+  },
+  {
+   "value": "Alert Episode",
+   "hasRecordChannels": true
+  },
+  {
+   "value": "Incident Episode",
+   "hasRecordChannels": true
+  },
+  {
+   "value": "Scheduled Maintenance",
+   "hasRecordChannels": true
+  },
+  {
+   "value": "On-Call Duty Policy",
+   "hasRecordChannels": true
+  },
+  {
+   "value": "Security Case",
+   "hasRecordChannels": false
+  },
+  {
+   "value": "Security Hunt",
+   "hasRecordChannels": false
+  },
+  {
+   "value": "Service Level Objective",
+   "hasRecordChannels": false
+  }
+ ],
+ "workspaceTypes": [
+  "Slack",
+  "MicrosoftTeams",
+  "Mattermost",
+  "Matrix"
+ ],
+ "updateKinds": [
+  "Created",
+  "VideoCallStarted",
+  "ResolvedAndReopened",
+  "StateChanges",
+  "SeverityChanges",
+  "PublicNotes",
+  "PrivateNotes",
+  "Owners",
+  "Paging",
+  "EpisodeMembers",
+  "Postmortem",
+  "AI",
+  "Edits",
+  "CustomFields",
+  "Reminders",
+  "Other",
+  "OnCallNow",
+  "OnCallNext",
+  "NobodyOnCall",
+  "Overrides",
+  "PolicyChanges",
+  "PriorityReached",
+  "Assigned",
+  "ApprovalRequested",
+  "ResponseTargets"
+ ]
+}

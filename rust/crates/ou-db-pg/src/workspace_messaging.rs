@@ -1,0 +1,871 @@
+//! What OneUptime posts to Slack, Microsoft Teams, Mattermost and Matrix about its records,
+//! as every record's services ask for it in Node: `WorkspaceNotificationRuleService`, and the
+//! workspace utilities those services call (`WorkspaceChannelTopic`,
+//! `WorkspaceRecordAnnouncementCard`, `ChannelMembersNotAddedNotice`,
+//! `OnCallPolicyRunMessage`).
+//!
+//! A record's hooks call a [`WorkspaceMessaging`] where Node's services call those. The engine
+//! behind it is `ou-notifications`'; the app hands the hooks a [`WorkspaceMessagingRelay`] and
+//! fills it with the engine once the database service the engine reads is built. Until the
+//! engine is ported, [`NotPortedWorkspaceMessaging`] answers every call: it posts nothing, and
+//! says so once per process for each operation, at warn, so that nothing silently pretends to
+//! post.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::{Arc, OnceLock};
+
+use async_trait::async_trait;
+use parking_lot::Mutex;
+
+/// The kind of record a workspace rule is about, and so the kind a message is about
+/// (`NotificationRuleEventType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WorkspaceEventType {
+    /// `Incident`.
+    Incident,
+    /// `Monitor`.
+    Monitor,
+    /// `Alert`.
+    Alert,
+    /// `Alert Episode`.
+    AlertEpisode,
+    /// `Incident Episode`.
+    IncidentEpisode,
+    /// `Scheduled Maintenance`.
+    ScheduledMaintenance,
+    /// `On-Call Duty Policy`.
+    OnCallDutyPolicy,
+    /// `Security Case`.
+    SecurityCase,
+    /// `Security Hunt`.
+    SecurityHunt,
+    /// `Service Level Objective`.
+    ServiceLevelObjective,
+}
+
+impl WorkspaceEventType {
+    /// Every kind, in Node's order.
+    pub const ALL: [Self; 10] = [
+        Self::Incident,
+        Self::Monitor,
+        Self::Alert,
+        Self::AlertEpisode,
+        Self::IncidentEpisode,
+        Self::ScheduledMaintenance,
+        Self::OnCallDutyPolicy,
+        Self::SecurityCase,
+        Self::SecurityHunt,
+        Self::ServiceLevelObjective,
+    ];
+
+    /// The kind as Node writes it (`WorkspaceNotificationRule.eventType`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident",
+            Self::Monitor => "Monitor",
+            Self::Alert => "Alert",
+            Self::AlertEpisode => "Alert Episode",
+            Self::IncidentEpisode => "Incident Episode",
+            Self::ScheduledMaintenance => "Scheduled Maintenance",
+            Self::OnCallDutyPolicy => "On-Call Duty Policy",
+            Self::SecurityCase => "Security Case",
+            Self::SecurityHunt => "Security Hunt",
+            Self::ServiceLevelObjective => "Service Level Objective",
+        }
+    }
+
+    /// The kind `value` names, as Node writes it.
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+
+    /// Whether OneUptime opens channels of its own for a record of this kind
+    /// (`WorkspaceRecordChannels.getEventType`). A security case, a hunt and an SLO have
+    /// none: their messages go only to the channels and chats their rules name.
+    pub fn has_record_channels(self) -> bool {
+        !matches!(
+            self,
+            Self::SecurityCase | Self::SecurityHunt | Self::ServiceLevelObjective
+        )
+    }
+}
+
+/// A workspace OneUptime posts in (`WorkspaceType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WorkspaceType {
+    /// `Slack`.
+    Slack,
+    /// `MicrosoftTeams`.
+    MicrosoftTeams,
+    /// `Mattermost`.
+    Mattermost,
+    /// `Matrix`.
+    Matrix,
+}
+
+impl WorkspaceType {
+    /// Every workspace, in Node's order.
+    pub const ALL: [Self; 4] = [
+        Self::Slack,
+        Self::MicrosoftTeams,
+        Self::Mattermost,
+        Self::Matrix,
+    ];
+
+    /// The workspace as Node writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Slack => "Slack",
+            Self::MicrosoftTeams => "MicrosoftTeams",
+            Self::Mattermost => "Mattermost",
+            Self::Matrix => "Matrix",
+        }
+    }
+
+    /// The workspace `value` names, as Node writes it.
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+}
+
+/// A kind of update a message is, which a rule's Updates step may want or not
+/// (`NotificationRuleUpdateKind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WorkspaceUpdateKind {
+    /// The record's first message: declared, created or scheduled. Always posted. (`Created`)
+    Created,
+    /// A video call started for the record, with its Join button. Always posted. (`VideoCallStarted`)
+    VideoCallStarted,
+    /// Resolved, or reopened after it was resolved. (`ResolvedAndReopened`)
+    ResolvedAndReopened,
+    /// Any other move between states; a scheduled maintenance event's every state change. (`StateChanges`)
+    StateChanges,
+    /// Its severity changed. (`SeverityChanges`)
+    SeverityChanges,
+    /// Notes shown on status pages. (`PublicNotes`)
+    PublicNotes,
+    /// Notes kept to the team. (`PrivateNotes`)
+    PrivateNotes,
+    /// Owners added and removed; an incident's roles too. (`Owners`)
+    Owners,
+    /// An on-call policy's run: who was paged, who acknowledged, who was not reached. (`Paging`)
+    Paging,
+    /// An episode's incidents (or alerts) added and removed. (`EpisodeMembers`)
+    EpisodeMembers,
+    /// The postmortem's note, its draft and its status. (`Postmortem`)
+    Postmortem,
+    /// AI root cause analyses, call summaries and automatic fixes. (`AI`)
+    Ai,
+    /// The title, description, labels, monitors and other fields. (`Edits`)
+    Edits,
+    /// Custom field values set, changed or cleared. (`CustomFields`)
+    CustomFields,
+    /// The reminders that the record is still open. (`Reminders`)
+    Reminders,
+    /// Everything else: linked records, delivery problems. (`Other`)
+    Other,
+    /// A handoff: who is on call now in one of an on-call policy's schedules, until when. (`OnCallNow`)
+    OnCallNow,
+    /// Who takes over at the next handoff. (`OnCallNext`)
+    OnCallNext,
+    /// A schedule with nobody on call: alerts that reach it page no one. (`NobodyOnCall`)
+    NobodyOnCall,
+    /// Somebody covering for somebody else, and covers taken back. (`Overrides`)
+    Overrides,
+    /// Schedules, people and teams added to or removed from a policy's escalation rules. (`PolicyChanges`)
+    PolicyChanges,
+    /// A security case opens at a priority, or rises to a higher one. (`PriorityReached`)
+    PriorityReached,
+    /// A security case is assigned to a person or a team. (`Assigned`)
+    Assigned,
+    /// A playbook step waits for someone to approve it. (`ApprovalRequested`)
+    ApprovalRequested,
+    /// A security case is about to miss a response target, or misses it. (`ResponseTargets`)
+    ResponseTargets,
+}
+
+impl WorkspaceUpdateKind {
+    /// Every kind, in Node's order.
+    pub const ALL: [Self; 25] = [
+        Self::Created,
+        Self::VideoCallStarted,
+        Self::ResolvedAndReopened,
+        Self::StateChanges,
+        Self::SeverityChanges,
+        Self::PublicNotes,
+        Self::PrivateNotes,
+        Self::Owners,
+        Self::Paging,
+        Self::EpisodeMembers,
+        Self::Postmortem,
+        Self::Ai,
+        Self::Edits,
+        Self::CustomFields,
+        Self::Reminders,
+        Self::Other,
+        Self::OnCallNow,
+        Self::OnCallNext,
+        Self::NobodyOnCall,
+        Self::Overrides,
+        Self::PolicyChanges,
+        Self::PriorityReached,
+        Self::Assigned,
+        Self::ApprovalRequested,
+        Self::ResponseTargets,
+    ];
+
+    /// The kind as Node writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "Created",
+            Self::VideoCallStarted => "VideoCallStarted",
+            Self::ResolvedAndReopened => "ResolvedAndReopened",
+            Self::StateChanges => "StateChanges",
+            Self::SeverityChanges => "SeverityChanges",
+            Self::PublicNotes => "PublicNotes",
+            Self::PrivateNotes => "PrivateNotes",
+            Self::Owners => "Owners",
+            Self::Paging => "Paging",
+            Self::EpisodeMembers => "EpisodeMembers",
+            Self::Postmortem => "Postmortem",
+            Self::Ai => "AI",
+            Self::Edits => "Edits",
+            Self::CustomFields => "CustomFields",
+            Self::Reminders => "Reminders",
+            Self::Other => "Other",
+            Self::OnCallNow => "OnCallNow",
+            Self::OnCallNext => "OnCallNext",
+            Self::NobodyOnCall => "NobodyOnCall",
+            Self::Overrides => "Overrides",
+            Self::PolicyChanges => "PolicyChanges",
+            Self::PriorityReached => "PriorityReached",
+            Self::Assigned => "Assigned",
+            Self::ApprovalRequested => "ApprovalRequested",
+            Self::ResponseTargets => "ResponseTargets",
+        }
+    }
+
+    /// The kind `value` names, as Node writes it.
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+}
+
+/// What moved for an SLO a message is about, which its rules' SLO conditions read
+/// (`NotificationFor.serviceLevelObjectivePolicyChanges` and
+/// `serviceLevelObjectiveStatusChange`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SloChanges {
+    /// What its error budget policy change moved, in Node's words
+    /// (`SloErrorBudgetPolicyChange`).
+    pub policy_changes: Vec<String>,
+    /// How its status changed, in Node's words (`SloStatusChange`).
+    pub status_change: Option<String>,
+}
+
+/// The record a message is about (`NotificationFor`): its project, its kind and its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WorkspaceRecord {
+    /// The project it is in.
+    pub project_id: String,
+    /// Its kind.
+    pub event_type: WorkspaceEventType,
+    /// Its id.
+    pub id: String,
+    /// For an SLO, what moved; empty for every other record.
+    pub slo_changes: SloChanges,
+}
+
+impl WorkspaceRecord {
+    /// The record of kind `event_type` with `id`, in `project_id`.
+    pub fn new(
+        project_id: impl Into<String>,
+        event_type: WorkspaceEventType,
+        id: impl Into<String>,
+    ) -> Self {
+        Self {
+            project_id: project_id.into(),
+            event_type,
+            id: id.into(),
+            slo_changes: SloChanges::default(),
+        }
+    }
+
+    /// The record, an SLO, with what moved for it.
+    pub fn with_slo_changes(mut self, slo_changes: SloChanges) -> Self {
+        self.slo_changes = slo_changes;
+        self
+    }
+}
+
+/// What a new record's channels are named from (`WorkspaceChannelName.forNumberedRecord` and
+/// `forNamedRecord`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceChannelNameSource {
+    /// A numbered record: an incident, an alert, an episode, a maintenance event.
+    Numbered {
+        /// Its number.
+        number: i64,
+        /// Its number with its project's prefix, when it has one (`numberWithPrefix`).
+        number_with_prefix: Option<String>,
+    },
+    /// A named record: a monitor, an on-call policy.
+    Named {
+        /// Its name.
+        name: String,
+    },
+}
+
+/// A channel OneUptime opened for a record, as the record keeps it
+/// (`postUpdatesToWorkspaceChannels`, `NotificationRuleWorkspaceChannel`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WorkspaceRecordChannel {
+    /// The workspace it is in.
+    pub workspace_type: WorkspaceType,
+    /// Its id there.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// A Microsoft Teams channel's team.
+    pub team_id: Option<String>,
+    /// The rules that asked for it, the first first.
+    pub notification_rule_ids: Vec<String>,
+}
+
+impl WorkspaceRecordChannel {
+    /// The channel `id`, named `name`, in `workspace_type`, asked for by no rule yet.
+    pub fn new(
+        workspace_type: WorkspaceType,
+        id: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        Self {
+            workspace_type,
+            id: id.into(),
+            name: name.into(),
+            team_id: None,
+            notification_rule_ids: Vec::new(),
+        }
+    }
+}
+
+/// The people a record's new channels in one workspace could not be given
+/// (`ChannelMembersNotAdded`): the engine says so in them once their first message is out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ChannelMembersNotAdded {
+    /// The workspace.
+    pub workspace_type: WorkspaceType,
+    /// The channels they were not added to.
+    pub channels: Vec<WorkspaceRecordChannel>,
+    /// Who, as OneUptime user ids.
+    pub user_ids: Vec<String>,
+}
+
+impl ChannelMembersNotAdded {
+    /// `user_ids`, not added to `channels` in `workspace_type`.
+    pub fn new(
+        workspace_type: WorkspaceType,
+        channels: Vec<WorkspaceRecordChannel>,
+        user_ids: Vec<String>,
+    ) -> Self {
+        Self {
+            workspace_type,
+            channels,
+            user_ids,
+        }
+    }
+}
+
+/// What opening a new record's channels did (`WorkspaceChannelsCreated`). The channels are on
+/// the record already: the engine keeps them there before it invites anybody.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WorkspaceChannelsCreated {
+    /// The channels opened.
+    pub channels: Vec<WorkspaceRecordChannel>,
+    /// The people they could not be given, for [`WorkspaceMessaging::note_members_not_added`].
+    pub members_not_added: Vec<ChannelMembersNotAdded>,
+}
+
+impl WorkspaceChannelsCreated {
+    /// `channels` opened, and `members_not_added` not given them.
+    pub fn new(
+        channels: Vec<WorkspaceRecordChannel>,
+        members_not_added: Vec<ChannelMembersNotAdded>,
+    ) -> Self {
+        Self {
+            channels,
+            members_not_added,
+        }
+    }
+}
+
+/// Why people are invited to a record's channels, which says the rules that invite them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkspaceInviteReason {
+    /// They were made its owners (`getNotificationRulesWhereInviteOwnersIsTrue`).
+    Owners,
+    /// They were given a role on it (`getNotificationRulesWhereInviteRolesIsTrue`).
+    Roles,
+    /// They were paged for it (`getNotificationRulesWhereOnCallIsTrue`).
+    OnCall,
+}
+
+/// What a message carries under its Markdown, which the engine draws for each workspace
+/// (`appendMessageBlocks`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WorkspaceMessageBlocks {
+    /// The record's created card - what it is, its state, its actions - as each record's
+    /// `*WorkspaceMessages.get*CreateMessageBlocks` draws it.
+    CreatedCard,
+}
+
+/// Someone a message mentions on purpose, as one workspace writes them
+/// (`WorkspacePayloadMention`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceMention {
+    /// How the message's text writes the mention: `<@U0123ABC>` in Slack.
+    pub text: String,
+    /// Their account in the workspace.
+    pub workspace_user_id: String,
+    /// Their name.
+    pub name: String,
+}
+
+/// A channel a message is not posted in (`WorkspaceChannelToSkip`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceChannelToSkip {
+    /// Its workspace.
+    pub workspace_type: WorkspaceType,
+    /// Its id there.
+    pub channel_id: String,
+}
+
+/// A message about a record (`WorkspaceMarkdownNotification`). Node's
+/// `sendWorkspaceNotification: false` is a message a caller does not post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WorkspaceMessage {
+    /// What it is about.
+    pub record: WorkspaceRecord,
+    /// What it says, in Markdown (`feedInfoInMarkdown`).
+    pub markdown: String,
+    /// What its notification shows, as plain text (`notificationText`).
+    pub notification_text: Option<String>,
+    /// What a workspace is sent in place of `markdown` (`markdownByWorkspaceType`).
+    pub markdown_by_workspace_type: Vec<(WorkspaceType, String)>,
+    /// Who each workspace's text mentions on purpose (`mentionsByWorkspaceType`).
+    pub mentions_by_workspace_type: Vec<(WorkspaceType, Vec<WorkspaceMention>)>,
+    /// Who did what it says, as a OneUptime user id (`authorUserId`).
+    pub author_user_id: Option<String>,
+    /// The project API key that did it, when no person did (`authorApiKeyName`).
+    pub author_api_key_name: Option<String>,
+    /// What it carries under its Markdown (`appendMessageBlocks`).
+    pub blocks: Vec<WorkspaceMessageBlocks>,
+    /// The key its posts are kept under, to be edited in place later (`keepPostsAs`).
+    pub keep_posts_as: Option<String>,
+    /// A channel it is not posted in: the one a note was saved from (`exceptChannel`).
+    pub except_channel: Option<WorkspaceChannelToSkip>,
+    /// Posted only in the channels OneUptime opened for the record (`onlyRecordChannels`).
+    pub only_record_channels: bool,
+    /// Which updates it is: posted only where a rule wants one of them (`updateKinds`).
+    pub update_kinds: Option<Vec<WorkspaceUpdateKind>>,
+    /// Posted only where a rule also wants one of these (`alsoWantedUpdateKinds`).
+    pub also_wanted_update_kinds: Option<Vec<WorkspaceUpdateKind>>,
+    /// Posted only where no rule wants any of these (`notWantedUpdateKinds`).
+    pub not_wanted_update_kinds: Option<Vec<WorkspaceUpdateKind>>,
+    /// Posted only where a rule mentions who is on call (`true`), or only where none does
+    /// (`false`) (`mentioning`).
+    pub mentioning: Option<bool>,
+    /// It announces the record, and is posted at once, ahead of the messages its create holds
+    /// back (`announcesRecord`).
+    pub announces_record: bool,
+    /// Mirrored from a thread to its channel where a rule broadcasts key updates
+    /// (`broadcastInThread`).
+    pub broadcast_in_thread: bool,
+    /// What of the record's created card it is about (`createdCardFacts`).
+    pub created_card_facts: Option<Vec<String>>,
+}
+
+impl WorkspaceMessage {
+    /// A message about `record` that says `markdown`, posted wherever its messages go.
+    pub fn new(record: WorkspaceRecord, markdown: impl Into<String>) -> Self {
+        Self {
+            record,
+            markdown: markdown.into(),
+            notification_text: None,
+            markdown_by_workspace_type: Vec::new(),
+            mentions_by_workspace_type: Vec::new(),
+            author_user_id: None,
+            author_api_key_name: None,
+            blocks: Vec::new(),
+            keep_posts_as: None,
+            except_channel: None,
+            only_record_channels: false,
+            update_kinds: None,
+            also_wanted_update_kinds: None,
+            not_wanted_update_kinds: None,
+            mentioning: None,
+            announces_record: false,
+            broadcast_in_thread: false,
+            created_card_facts: None,
+        }
+    }
+}
+
+/// One of the messages about the many records one change moved
+/// (`WorkspaceMarkdownNotificationOfMany`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceMessageOfMany {
+    /// The record's own message.
+    pub message: WorkspaceMessage,
+    /// What kind of thing it says: a channel hears of the records whose messages say the same,
+    /// by one author, in one message (`sayTogetherAs`).
+    pub say_together_as: String,
+}
+
+/// Where a message was posted (`WorkspacePostedMessage`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WorkspacePostedMessage {
+    /// The workspace.
+    pub workspace_type: WorkspaceType,
+    /// The channel, or the Microsoft Teams chat, it was posted in.
+    pub channel_id: String,
+    /// What the channel is called.
+    pub channel_name: Option<String>,
+    /// A Microsoft Teams channel's team.
+    pub team_id: Option<String>,
+    /// Whether it went to a Microsoft Teams chat rather than a channel.
+    pub is_chat: bool,
+    /// The id the workspace gave the post; empty when it did not say.
+    pub message_id: String,
+}
+
+impl WorkspacePostedMessage {
+    /// The post `message_id`, in `channel_id` of `workspace_type`.
+    pub fn new(
+        workspace_type: WorkspaceType,
+        channel_id: impl Into<String>,
+        message_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            workspace_type,
+            channel_id: channel_id.into(),
+            channel_name: None,
+            team_id: None,
+            is_chat: false,
+            message_id: message_id.into(),
+        }
+    }
+}
+
+/// A security playbook step that waits for someone to approve it
+/// (`SecurityPlaybookApprovalRound`): the engine reads the run, its case and what the step
+/// proposes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybookApproval {
+    /// The project the run is in.
+    pub project_id: String,
+    /// The run (`SecurityPlaybookRun`).
+    pub run_id: String,
+    /// The step's place in the run.
+    pub step_index: u32,
+}
+
+/// What a record's hooks ask of the workspaces, where Node's services ask
+/// `WorkspaceNotificationRuleService` and the workspace utilities around it. No call fails the
+/// write that makes it: what cannot be posted is logged, as in Node.
+#[async_trait]
+pub trait WorkspaceMessaging: Send + Sync + fmt::Debug {
+    /// Opens the channels a new record's rules ask for, keeps them on the record, and invites
+    /// the people the rules name (`createChannelsAndInviteUsersToChannelsBasedOnRules`, by way
+    /// of each record's `*WorkspaceMessages.createChannelsAndInviteUsersToChannels`).
+    async fn open_record_channels(
+        &self,
+        record: &WorkspaceRecord,
+        name: &WorkspaceChannelNameSource,
+        is_private: bool,
+    ) -> WorkspaceChannelsCreated;
+
+    /// Opens the channels of the rules that match a record only now - a team made its owner
+    /// (`createChannelsForRulesThatNowMatch`).
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel>;
+
+    /// Says in a new record's channels who could not be added to them
+    /// (`ChannelMembersNotAddedNotice.noteAll`).
+    async fn note_members_not_added(
+        &self,
+        record: &WorkspaceRecord,
+        members: &[ChannelMembersNotAdded],
+    );
+
+    /// Posts a message about a record to its channels and to the channels and chats its rules
+    /// name (`sendWorkspaceMarkdownNotification`), and says where it went.
+    async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage>;
+
+    /// Posts the messages about the many records one change moved, together where they say
+    /// the same (`sendWorkspaceMarkdownNotificationsTogether`).
+    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]);
+
+    /// Invites people to a record's channels, for `reason`
+    /// (`inviteUsersBasedOnRulesAndWorkspaceChannels`).
+    async fn invite_users(
+        &self,
+        record: &WorkspaceRecord,
+        user_ids: &[String],
+        reason: WorkspaceInviteReason,
+    );
+
+    /// Invites the members of teams made a record's owners to its channels
+    /// (`inviteTeamsBasedOnRulesAndWorkspaceChannels`).
+    async fn invite_teams(&self, record: &WorkspaceRecord, team_ids: &[String]);
+
+    /// Posts `markdown` in a record's channels, then archives them
+    /// (`archiveWorkspaceChannels`).
+    async fn archive_record_channels(&self, record: &WorkspaceRecord, markdown: &str);
+
+    /// Sets a record's channels' topic again from the record as it is now
+    /// (`WorkspaceChannelTopic.refreshAfterUpdate`, `refreshInBackground`).
+    async fn refresh_channel_topic(&self, record: &WorkspaceRecord);
+
+    /// Draws a record's created card again where it was posted
+    /// (`WorkspaceRecordAnnouncementCard.refreshInBackground`, `redrawInBackground`).
+    async fn refresh_announcement_card(&self, record: &WorkspaceRecord);
+
+    /// Draws the live message of the on-call policy run `execution_log_id` again
+    /// (`OnCallPolicyRunMessage.refresh`). It returns at once and never waits on a workspace:
+    /// the engine draws it in the background, joining the refreshes asked for one run while
+    /// one is running into one more, as Node does.
+    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str);
+
+    /// Posts a playbook step's approval request, with its buttons, in the channels and chats
+    /// of the project's Security Case rules that want approval requests, in each workspace the
+    /// project is connected to, and keeps each post
+    /// (`WorkspaceSecurityPlaybookApprovalMessages.postToChannels`): how many were kept.
+    async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize;
+
+    /// Draws every kept copy of a playbook run's approval requests again, as each stands now
+    /// (`WorkspaceSecurityPlaybookApprovalMessages.refreshRun`, `refreshInBackground`).
+    async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str);
+}
+
+/// The operations this process has said are not ported yet.
+fn said_not_ported() -> &'static Mutex<BTreeSet<&'static str>> {
+    static SAID: OnceLock<Mutex<BTreeSet<&'static str>>> = OnceLock::new();
+    SAID.get_or_init(Mutex::default)
+}
+
+/// Says, the first time this process asks for `operation`, that it is not ported yet.
+fn not_ported(operation: &'static str) {
+    if said_not_ported().lock().insert(operation) {
+        tracing::warn!("workspace messaging is not ported yet: {operation}");
+    }
+}
+
+/// The workspace messaging of a server whose engine is not ported yet: it posts nothing, opens
+/// and archives no channel, and says so once per process for each operation, at warn.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NotPortedWorkspaceMessaging;
+
+#[async_trait]
+impl WorkspaceMessaging for NotPortedWorkspaceMessaging {
+    async fn open_record_channels(
+        &self,
+        _record: &WorkspaceRecord,
+        _name: &WorkspaceChannelNameSource,
+        _is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        not_ported("open_record_channels");
+        WorkspaceChannelsCreated::default()
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        _record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        not_ported("open_channels_for_rules_that_now_match");
+        Vec::new()
+    }
+
+    async fn note_members_not_added(
+        &self,
+        _record: &WorkspaceRecord,
+        _members: &[ChannelMembersNotAdded],
+    ) {
+        not_ported("note_members_not_added");
+    }
+
+    async fn post_message(&self, _message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        not_ported("post_message");
+        Vec::new()
+    }
+
+    async fn post_messages_together(&self, _messages: &[WorkspaceMessageOfMany]) {
+        not_ported("post_messages_together");
+    }
+
+    async fn invite_users(
+        &self,
+        _record: &WorkspaceRecord,
+        _user_ids: &[String],
+        _reason: WorkspaceInviteReason,
+    ) {
+        not_ported("invite_users");
+    }
+
+    async fn invite_teams(&self, _record: &WorkspaceRecord, _team_ids: &[String]) {
+        not_ported("invite_teams");
+    }
+
+    async fn archive_record_channels(&self, _record: &WorkspaceRecord, _markdown: &str) {
+        not_ported("archive_record_channels");
+    }
+
+    async fn refresh_channel_topic(&self, _record: &WorkspaceRecord) {
+        not_ported("refresh_channel_topic");
+    }
+
+    async fn refresh_announcement_card(&self, _record: &WorkspaceRecord) {
+        not_ported("refresh_announcement_card");
+    }
+
+    fn refresh_on_call_policy_run_message(&self, _execution_log_id: &str) {
+        not_ported("refresh_on_call_policy_run_message");
+    }
+
+    async fn post_playbook_approval(&self, _approval: &PlaybookApproval) -> usize {
+        not_ported("post_playbook_approval");
+        0
+    }
+
+    async fn refresh_playbook_approvals(&self, _project_id: &str, _run_id: &str) {
+        not_ported("refresh_playbook_approvals");
+    }
+}
+
+/// What answers a relay's calls before it is filled.
+static NOT_PORTED: NotPortedWorkspaceMessaging = NotPortedWorkspaceMessaging;
+
+/// The workspace messaging the hooks are handed before the engine exists: the app fills it
+/// once it has built the database service the engine reads. Until then, every call goes to
+/// [`NotPortedWorkspaceMessaging`], which says so; a clone shares what fills it.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceMessagingRelay {
+    engine: Arc<OnceLock<Arc<dyn WorkspaceMessaging>>>,
+}
+
+impl WorkspaceMessagingRelay {
+    /// A relay not filled yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Fills the relay with `engine`, for every clone of it: `false`, and nothing changes, when
+    /// it was filled already.
+    pub fn fill(&self, engine: Arc<dyn WorkspaceMessaging>) -> bool {
+        self.engine.set(engine).is_ok()
+    }
+
+    /// Whether it was filled.
+    pub fn is_filled(&self) -> bool {
+        self.engine.get().is_some()
+    }
+
+    /// What answers its calls now.
+    fn target(&self) -> &dyn WorkspaceMessaging {
+        match self.engine.get() {
+            Some(engine) => engine.as_ref(),
+            None => &NOT_PORTED,
+        }
+    }
+}
+
+#[async_trait]
+impl WorkspaceMessaging for WorkspaceMessagingRelay {
+    async fn open_record_channels(
+        &self,
+        record: &WorkspaceRecord,
+        name: &WorkspaceChannelNameSource,
+        is_private: bool,
+    ) -> WorkspaceChannelsCreated {
+        self.target()
+            .open_record_channels(record, name, is_private)
+            .await
+    }
+
+    async fn open_channels_for_rules_that_now_match(
+        &self,
+        record: &WorkspaceRecord,
+    ) -> Vec<WorkspaceRecordChannel> {
+        self.target()
+            .open_channels_for_rules_that_now_match(record)
+            .await
+    }
+
+    async fn note_members_not_added(
+        &self,
+        record: &WorkspaceRecord,
+        members: &[ChannelMembersNotAdded],
+    ) {
+        self.target().note_members_not_added(record, members).await;
+    }
+
+    async fn post_message(&self, message: &WorkspaceMessage) -> Vec<WorkspacePostedMessage> {
+        self.target().post_message(message).await
+    }
+
+    async fn post_messages_together(&self, messages: &[WorkspaceMessageOfMany]) {
+        self.target().post_messages_together(messages).await;
+    }
+
+    async fn invite_users(
+        &self,
+        record: &WorkspaceRecord,
+        user_ids: &[String],
+        reason: WorkspaceInviteReason,
+    ) {
+        self.target().invite_users(record, user_ids, reason).await;
+    }
+
+    async fn invite_teams(&self, record: &WorkspaceRecord, team_ids: &[String]) {
+        self.target().invite_teams(record, team_ids).await;
+    }
+
+    async fn archive_record_channels(&self, record: &WorkspaceRecord, markdown: &str) {
+        self.target()
+            .archive_record_channels(record, markdown)
+            .await;
+    }
+
+    async fn refresh_channel_topic(&self, record: &WorkspaceRecord) {
+        self.target().refresh_channel_topic(record).await;
+    }
+
+    async fn refresh_announcement_card(&self, record: &WorkspaceRecord) {
+        self.target().refresh_announcement_card(record).await;
+    }
+
+    fn refresh_on_call_policy_run_message(&self, execution_log_id: &str) {
+        self.target()
+            .refresh_on_call_policy_run_message(execution_log_id);
+    }
+
+    async fn post_playbook_approval(&self, approval: &PlaybookApproval) -> usize {
+        self.target().post_playbook_approval(approval).await
+    }
+
+    async fn refresh_playbook_approvals(&self, project_id: &str, run_id: &str) {
+        self.target()
+            .refresh_playbook_approvals(project_id, run_id)
+            .await;
+    }
+}

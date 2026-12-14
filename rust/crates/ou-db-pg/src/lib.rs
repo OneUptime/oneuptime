@@ -30,6 +30,7 @@ pub mod sql_script;
 pub mod table_permission;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod workspace_messaging;
 
 pub use access_changes::{AccessChange, AccessChangeAnnouncer, AccessChangeRelay};
 pub use baseline::{
@@ -106,6 +107,9 @@ pub use service::{
     ReadReplicaRouter, RealtimeDeleteDecision, RealtimeEvent, RealtimeEventEmitter,
     RecordingAuditEmitter, RecordingWorkflowEmitter, Slug, SqlxPgExecutor, UpdateExecRequest,
     WorkflowTriggerEmitter, WorkflowTriggerEvent, LISTS_FROM_REPLICA_TABLES, SLUG_SUFFIX_LENGTH,
+};
+pub use workspace_messaging::{
+    NotPortedWorkspaceMessaging, WorkspaceMessaging, WorkspaceMessagingRelay,
 };
 
 use async_trait::async_trait;

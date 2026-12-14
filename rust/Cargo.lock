@@ -2436,6 +2436,7 @@ dependencies = [
  "chrono",
  "flate2",
  "hex",
+ "log",
  "ou-cache",
  "ou-config",
  "ou-crypto",
