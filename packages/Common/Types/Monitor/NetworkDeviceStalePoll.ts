@@ -1,10 +1,6 @@
 import { ProbeConnectionStatus } from "../../Models/DatabaseModels/Probe";
 import OneUptimeDate from "../Date";
-import {
-  CheckOn,
-  CriteriaFilter,
-  FilterType,
-} from "./CriteriaFilter";
+import { CheckOn, CriteriaFilter, FilterType } from "./CriteriaFilter";
 import MonitorCriteriaInstance from "./MonitorCriteriaInstance";
 import MonitorStep from "./MonitorStep";
 import ObjectID from "../ObjectID";
