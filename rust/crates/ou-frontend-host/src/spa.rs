@@ -1131,7 +1131,7 @@ impl SpaHostState {
         let kind = self.resolver.resolve_custom_domain(raw_host).await;
         let form_host = match kind {
             Some(CustomDomainKind::FormDomain) => {
-                crate::public_pages::normalize_request_host(raw_host)
+                ou_http_kit::request_host::normalize_request_host(raw_host)
             }
             _ => None,
         };
