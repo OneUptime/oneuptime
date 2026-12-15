@@ -90,7 +90,11 @@ pub async fn run(args: &RollbackArgs, context: &Context<'_>, console: &mut Conso
         return 1;
     }
 
-    let current_raw = install.installed_version(context.runner);
+    let current_raw = install
+        .running_version(context.runner)
+        .await
+        .version
+        .unwrap_or_default();
     let Some(current_ver) = parse_version(&current_raw) else {
         console.say(&format!(
             "  {STOP} Could not tell which release of OneUptime runs here, so there is nothing to go back from, and nothing was changed. Start OneUptime and run oneuptime rollback again, or go to a release with oneuptime update --to <version>."

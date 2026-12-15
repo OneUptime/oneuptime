@@ -1004,8 +1004,12 @@ describeWithBash("diagnose.sh reads them", () => {
     ]);
     expect(result.stdout).toContain("CRIT  Valkey: Valkey does not answer.");
     expect(result.stdout).toContain("info  OneUptime 14.0.100");
-    // Inside the app pod, with node.
-    expect(result.args.startsWith("oneuptime-app-abc node -e ")).toBe(true);
+    // Inside the app pod, with the Rust binary first (#14270).
+    expect(
+      result.args.startsWith(
+        "oneuptime-app-abc oneuptime in-container server-findings ",
+      ),
+    ).toBe(true);
   });
 
   // #12885: worth knowing, nothing to fix.

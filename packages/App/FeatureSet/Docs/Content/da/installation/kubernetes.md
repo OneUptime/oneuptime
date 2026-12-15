@@ -138,7 +138,7 @@ Med denne tidsplan tages der backup af PostgreSQL hver dag kl. 03:00. CloudNativ
 OneUptime kan ikke se dine snapshots, medmindre de fortæller det. Lad dit backupværktøj køre denne kommando, hver gang en backup bliver færdig, med `failed` i stedet for `succeeded` for en, der fejlede:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 Kommandoen kører i OneUptimes app-pod, som har klyngenøglen, og fortæller OneUptime, at en backup blev færdig lige da. Kør den, hvor end `kubectl` når din klynge.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Med ethvert andet værktøj afslutter du det script, der kører dine backups, me
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Kan dine backups ikke køre kommandoen, så klik i stedet på **Denne server bliver taget backup af** på punktet Sikkerhedskopier, og OneUptime tager dit ord for det.

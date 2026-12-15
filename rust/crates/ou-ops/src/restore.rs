@@ -7,8 +7,12 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use clap::Args;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use crate::clickhouse::{
     databases_there, drop_database, export_holds_tables, is_name, is_native_destination,
@@ -20,6 +24,9 @@ use crate::console::Console;
 use crate::dumps::{
     clickhouse_folder, describe, dump_name, have_room, newest_first, stamp_of, version_is_newer,
     version_of,
+};
+use crate::encryption_key_check::{
+    check_dump_script, key_file_answer, EXIT_DOES_NOT_MATCH, EXIT_MATCHES, EXIT_NEEDS_BOTH_KEYS,
 };
 use crate::install::{Context, Install};
 use crate::postgres::{PgTarget, PgTools};
@@ -375,8 +382,199 @@ fn list_backups(folder: &Path, context: &Context<'_>, console: &mut Console<'_>)
     console.say("To restore another one, run npm run restore -- <its file name>.");
 }
 
+/// Tracks `SIGINT`/`SIGTERM` interruption and critical-section signal masking for [`run`].
+#[derive(Debug, Clone, Default)]
+pub struct RestoreInterrupt {
+    inner: Arc<RestoreInterruptInner>,
+}
+
+#[derive(Debug, Default)]
+struct RestoreInterruptInner {
+    armed: AtomicBool,
+    masked: AtomicBool,
+    interrupted: AtomicBool,
+    notify: Notify,
+}
+
+struct SignalMaskGuard<'a> {
+    interrupt: &'a RestoreInterrupt,
+    previous: bool,
+}
+
+impl Drop for SignalMaskGuard<'_> {
+    fn drop(&mut self) {
+        self.interrupt
+            .inner
+            .masked
+            .store(self.previous, Ordering::SeqCst);
+    }
+}
+
+struct OsSignalGuard {
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for OsSignalGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl RestoreInterrupt {
+    /// Creates an unarmed interrupt controller.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Arms interrupt handling (matching `trap 'restore_fail ... 130' INT TERM`).
+    pub fn arm(&self) {
+        self.inner.masked.store(false, Ordering::SeqCst);
+        self.inner.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Disarms interrupt handling (matching `trap - INT TERM`).
+    pub fn disarm(&self) {
+        self.inner.armed.store(false, Ordering::SeqCst);
+        self.inner.masked.store(false, Ordering::SeqCst);
+    }
+
+    /// Masks interrupts while a database rename switch is in flight (matching `trap '' INT TERM`).
+    fn mask(&self) -> SignalMaskGuard<'_> {
+        let previous = self.inner.masked.swap(true, Ordering::SeqCst);
+        SignalMaskGuard {
+            interrupt: self,
+            previous,
+        }
+    }
+
+    /// Delivers an interrupt signal (`SIGINT` or `SIGTERM`). Ignored when unarmed or masked.
+    pub fn trigger(&self) {
+        if self.inner.armed.load(Ordering::SeqCst) && !self.inner.masked.load(Ordering::SeqCst) {
+            self.inner.interrupted.store(true, Ordering::SeqCst);
+            self.inner.notify.notify_waiters();
+        }
+    }
+
+    /// Returns whether signals are currently masked inside a critical section.
+    pub fn is_masked(&self) -> bool {
+        self.inner.masked.load(Ordering::SeqCst)
+    }
+
+    /// Returns whether interrupt undo handling is currently armed.
+    pub fn is_armed(&self) -> bool {
+        self.inner.armed.load(Ordering::SeqCst)
+    }
+
+    /// Yields once to let pending OS signal tasks run, then consumes any pending interruption.
+    async fn take_interrupted(&self) -> bool {
+        tokio::task::yield_now().await;
+        self.inner.interrupted.swap(false, Ordering::SeqCst)
+    }
+
+    /// Resolves as soon as an unmasked interruption is recorded.
+    async fn wait_interrupted(&self) {
+        loop {
+            let notified = self.inner.notify.notified();
+            if self.inner.interrupted.load(Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+#[cfg(unix)]
+fn spawn_os_signal_forwarder(interrupt: &RestoreInterrupt) -> OsSignalGuard {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let sigint = signal(SignalKind::interrupt()).ok();
+    let sigterm = signal(SignalKind::terminate()).ok();
+    if sigint.is_none() && sigterm.is_none() {
+        return OsSignalGuard { handle: None };
+    }
+    let interrupt = interrupt.clone();
+    let handle = tokio::spawn(async move {
+        let mut sigint = sigint;
+        let mut sigterm = sigterm;
+        loop {
+            match (&mut sigint, &mut sigterm) {
+                (Some(int), Some(term)) => {
+                    tokio::select! {
+                        recv = int.recv() => {
+                            if recv.is_none() {
+                                sigint = None;
+                            } else {
+                                interrupt.trigger();
+                            }
+                        }
+                        recv = term.recv() => {
+                            if recv.is_none() {
+                                sigterm = None;
+                            } else {
+                                interrupt.trigger();
+                            }
+                        }
+                    }
+                }
+                (Some(int), None) => {
+                    if int.recv().await.is_none() {
+                        break;
+                    }
+                    interrupt.trigger();
+                }
+                (None, Some(term)) => {
+                    if term.recv().await.is_none() {
+                        break;
+                    }
+                    interrupt.trigger();
+                }
+                (None, None) => break,
+            }
+        }
+    });
+    OsSignalGuard {
+        handle: Some(handle),
+    }
+}
+
+#[cfg(not(unix))]
+fn spawn_os_signal_forwarder(interrupt: &RestoreInterrupt) -> OsSignalGuard {
+    let interrupt = interrupt.clone();
+    let handle = tokio::spawn(async move {
+        while tokio::signal::ctrl_c().await.is_ok() {
+            interrupt.trigger();
+        }
+    });
+    OsSignalGuard {
+        handle: Some(handle),
+    }
+}
+
 /// The restore.
 pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Console<'_>) -> i32 {
+    let interrupt = RestoreInterrupt::new();
+    run_inner(args, context, console, interrupt, true).await
+}
+
+/// Runs a restore with a caller-controlled [`RestoreInterrupt`] handle (for deterministic signal tests).
+pub async fn run_with_interrupt(
+    args: &RestoreArgs,
+    context: &Context<'_>,
+    console: &mut Console<'_>,
+    interrupt: RestoreInterrupt,
+) -> i32 {
+    run_inner(args, context, console, interrupt, false).await
+}
+
+async fn run_inner(
+    args: &RestoreArgs,
+    context: &Context<'_>,
+    console: &mut Console<'_>,
+    interrupt: RestoreInterrupt,
+    hook_os_signals: bool,
+) -> i32 {
     let install = Install::load(&args.folder, context.process.clone());
     let env = &install.env;
     let with_clickhouse = args.with_clickhouse
@@ -493,7 +691,38 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         }
         _ => {}
     }
-    console.say("oneuptime restore does not check this backup's ENCRYPTION_SECRET yet (npm run restore does), so it was not checked.");
+    let key_check = if let Some(file_answer) = key_file_answer(env) {
+        file_answer
+    } else {
+        let extracted = context
+            .runner
+            .run(&r.tools.extract_key_check(&folder, &dump));
+        check_dump_script(&extracted.stdout, env, args.rollback)
+    };
+    for line in key_check.line.lines() {
+        console.say(line);
+    }
+    let key_check_status = key_check.exit_code;
+    let allow_mismatch = env.get("ALLOW_ENCRYPTION_SECRET_MISMATCH") == Some("true");
+    if key_check_status == EXIT_DOES_NOT_MATCH {
+        if allow_mismatch {
+            console.say("ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway. Its stored credentials will read as empty, password sign-ins will fail, and API, probe and ingestion keys will not match until ENCRYPTION_SECRET is the backup's.");
+        } else {
+            console.warn("Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with. Restored, its stored credentials would read as empty, password sign-ins will fail, and API, probe and ingestion keys would not match.");
+            console.warn("Set ENCRYPTION_SECRET in config.env to the value it had on the installation that made this backup (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env.");
+            return 3;
+        }
+    } else if key_check_status == EXIT_NEEDS_BOTH_KEYS {
+        if allow_mismatch {
+            console.say("This backup was made during a rotation of ENCRYPTION_SECRET, config.env does not hold both of its keys, and ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway. What the missing key encrypted will read as empty, and the passwords and API keys it hashed will not match, until config.env holds both.");
+        } else {
+            console.warn("Restore stopped, and nothing was changed: this backup was made during a rotation of ENCRYPTION_SECRET, and config.env does not hold both of its keys. Restored, what the missing key encrypted would read as empty, and the passwords and API keys it hashed would not match.");
+            console.warn("Set ENCRYPTION_SECRET in config.env to the key that rotation went to, and ENCRYPTION_SECRET_PREVIOUS to the key it replaced, as the installation that made this backup had them (your config.env backup, or your secret store), then run npm run restore again. To restore anyway, set ALLOW_ENCRYPTION_SECRET_MISMATCH=true in config.env.");
+            return 3;
+        }
+    } else if key_check_status != EXIT_MATCHES {
+        console.say("Could not tell whether ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: make sure it is, or the restored credentials cannot be read.");
+    }
     r.step("Checking PostgreSQL", console);
     let mut error = String::new();
     for candidate in ["postgres", "template1"]
@@ -726,7 +955,9 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
     } else {
         console.say(&format!("If a step fails, {live} stays as it is."));
     }
-    console.say("Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup.");
+    if key_check_status != EXIT_MATCHES {
+        console.say("Check that ENCRYPTION_SECRET in config.env is the one of the installation that made the backup.");
+    }
     console.say("");
     if env.get("DATABASE_RESTORE_ASSUME_YES") == Some("1") {
         console.say("DATABASE_RESTORE_ASSUME_YES=1 is set, skipping confirmation.");
@@ -741,7 +972,21 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         console.say("OK!");
     }
     console.say("Starting restore....");
+    interrupt.arm();
+    let mut os_signals = hook_os_signals.then(|| spawn_os_signal_forwarder(&interrupt));
+    macro_rules! abort_if_interrupted {
+        () => {
+            if interrupt.take_interrupted().await {
+                let _mask = interrupt.mask();
+                interrupt.disarm();
+                return r
+                    .fail("It was stopped before it finished.", 130, console)
+                    .await;
+            }
+        };
+    }
     if oneuptime {
+        abort_if_interrupted!();
         r.step("Stopping OneUptime", console);
         r.stopped = r.running_services();
         if r.stopped.is_empty() {
@@ -750,11 +995,11 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             let mut stop = vec!["stop".to_string()];
             stop.extend(r.stopped.iter().cloned());
             let stopped = r.stopped.join(" ");
-            if !context
+            let stop_ran = context
                 .runner
-                .run(&compose(&install.folder, env, &stop).stdout(Output::Inherit))
-                .succeeded()
-            {
+                .run(&compose(&install.folder, env, &stop).stdout(Output::Inherit));
+            abort_if_interrupted!();
+            if !stop_ran.succeeded() {
                 return r
                     .fail(
                         &format!("docker compose stop did not stop {stopped}."),
@@ -768,19 +1013,23 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
     }
     r.safety_partial = Some(backups.join(format!("{safety_name}.partial")));
     if safety {
+        abort_if_interrupted!();
         r.step(
             &format!("Saving the current database to {safety_name}"),
             console,
         );
         let _ = fs::create_dir_all(&backups);
         if let Err(room) = have_room(context.runner, &backups, 0, None) {
+            abort_if_interrupted!();
             return r.fail(&format!("{room} Free some space there, or run npm run restore -- --no-safety-backup to restore without saving it: the current database is kept beside the restored one either way."), 1, console).await;
         }
+        abort_if_interrupted!();
         let saved = context.runner.run(&r.tools.safety_dump(
             &r.target,
             &backups,
             &format!("{safety_name}.partial"),
         ));
+        abort_if_interrupted!();
         console.relay(&saved.stderr);
         let partial = backups.join(format!("{safety_name}.partial"));
         let kept = saved.succeeded()
@@ -800,6 +1049,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         }
         console.say(&format!("Saved: {}", backups.join(&safety_name).display()));
     }
+    abort_if_interrupted!();
     r.step(
         &format!("Restoring the backup into a new database, {restored}"),
         console,
@@ -808,14 +1058,17 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         .as_ref()
         .map(|owner| format!(" OWNER \"{owner}\""))
         .unwrap_or_default();
-    if r.psql(
+    let created_db = r.psql(
         &r.maintenance.clone(),
         &[format!(
             "CREATE DATABASE \"{restored}\"{owner_clause} TEMPLATE template0 ENCODING '{encoding}'"
         )],
-    )
-    .is_err()
-    {
+    );
+    if created_db.is_ok() {
+        r.created = Some(restored.clone());
+    }
+    abort_if_interrupted!();
+    if created_db.is_err() {
         return r
             .fail(
                 &format!("PostgreSQL did not create the database {restored}."),
@@ -824,7 +1077,6 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             )
             .await;
     }
-    r.created = Some(restored.clone());
     let pg_restored = context.runner.run(&r.tools.restore(
         &r.target,
         &restored,
@@ -832,6 +1084,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         &dump,
         owner.as_deref(),
     ));
+    abort_if_interrupted!();
     console.relay(&pg_restored.stderr);
     if !pg_restored.succeeded() {
         let code = pg_restored.code();
@@ -845,6 +1098,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
     }
     console.say(&format!("Restored into {restored}."));
     if let Some(part) = r.clickhouse.take() {
+        abort_if_interrupted!();
         r.step(
             &format!(
                 "Restoring ClickHouse into a new database, {}",
@@ -865,7 +1119,19 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         });
         match &source {
             ClickHouseSource::Export(dir) => {
-                if !restore_export(&ch, context.runner, dir, &part_restored, console).await {
+                let restored_ch = tokio::select! {
+                    biased;
+                    () = interrupt.wait_interrupted() => {
+                        let _mask = interrupt.mask();
+                        interrupt.disarm();
+                        return r
+                            .fail("It was stopped before it finished.", 130, console)
+                            .await;
+                    }
+                    ok = restore_export(&ch, context.runner, dir, &part_restored, console) => ok,
+                };
+                abort_if_interrupted!();
+                if !restored_ch {
                     return r
                         .fail(
                             &format!(
@@ -882,17 +1148,27 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
                 destination,
                 source_database,
             } => {
-                if !native_restore(
-                    &ch,
-                    context.runner,
-                    context.pause,
-                    destination,
-                    source_database,
-                    &part_restored,
-                    console,
-                )
-                .await
-                {
+                let restored_ch = tokio::select! {
+                    biased;
+                    () = interrupt.wait_interrupted() => {
+                        let _mask = interrupt.mask();
+                        interrupt.disarm();
+                        return r
+                            .fail("It was stopped before it finished.", 130, console)
+                            .await;
+                    }
+                    ok = native_restore(
+                        &ch,
+                        context.runner,
+                        context.pause,
+                        destination,
+                        source_database,
+                        &part_restored,
+                        console,
+                    ) => ok,
+                };
+                abort_if_interrupted!();
+                if !restored_ch {
                     return r
                         .fail(
                             &format!(
@@ -906,19 +1182,24 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
                 }
             }
         }
+        abort_if_interrupted!();
         r.step(
             &format!("Switching ClickHouse's {ch_db} to the restored database"),
             console,
         );
-        let switched = switch(
-            &ch,
-            context.runner,
-            &ch_db,
-            &part_restored,
-            &part_aside,
-            &views,
-        )
-        .await;
+        // The ClickHouse rename switch is not stopped half way (`trap '' INT TERM`).
+        let switched = {
+            let _mask = interrupt.mask();
+            switch(
+                &ch,
+                context.runner,
+                &ch_db,
+                &part_restored,
+                &part_aside,
+                &views,
+            )
+            .await
+        };
         let state = match switched {
             Switched::Done => "switched",
             Switched::Undone => "restoring",
@@ -933,6 +1214,7 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
         }
     }
     if oneuptime && !args.rollback {
+        abort_if_interrupted!();
         r.step(
             &format!("Bringing {restored} up to OneUptime {as_installed}"),
             console,
@@ -947,53 +1229,63 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
                 "-e",
                 &format!("DATABASE_NAME={restored}"),
                 "app",
-                "npm",
-                "run",
                 "migrate",
             ]),
         )
         .stdout(Output::Inherit);
-        if !context.runner.run(&migrate).succeeded() {
-            return r.fail("npm run migrate did not bring the restored database up to this OneUptime: its output above says why.", 1, console).await;
+        let migrated = context.runner.run(&migrate);
+        abort_if_interrupted!();
+        if !migrated.succeeded() {
+            return r.fail("oneuptime migrate did not bring the restored database up to this OneUptime: its output above says why.", 1, console).await;
         }
     }
-    if live_exists {
-        r.step(
-            &format!("Switching {live} to the restored database"),
-            console,
-        );
-        if !r.switch(&live, &restored, &aside) {
-            return r
-                .fail(
-                    "PostgreSQL did not rename the databases: its error is above.",
-                    1,
-                    console,
-                )
-                .await;
+    abort_if_interrupted!();
+    // The PostgreSQL rename switch is not stopped half way (`trap '' INT TERM`).
+    {
+        let _mask = interrupt.mask();
+        if live_exists {
+            r.step(
+                &format!("Switching {live} to the restored database"),
+                console,
+            );
+            if !r.switch(&live, &restored, &aside) {
+                interrupt.disarm();
+                return r
+                    .fail(
+                        "PostgreSQL did not rename the databases: its error is above.",
+                        1,
+                        console,
+                    )
+                    .await;
+            }
+            console.say(&format!(
+                "{live} is the restored database. The one before is kept as {aside}."
+            ));
+        } else {
+            r.step(&format!("Naming the restored database {live}"), console);
+            if r.psql(
+                &r.maintenance.clone(),
+                &[format!(
+                    "ALTER DATABASE \"{restored}\" RENAME TO \"{live}\""
+                )],
+            )
+            .is_err()
+            {
+                interrupt.disarm();
+                return r
+                    .fail(
+                        &format!("PostgreSQL did not rename {restored} to {live}."),
+                        1,
+                        console,
+                    )
+                    .await;
+            }
         }
-        console.say(&format!(
-            "{live} is the restored database. The one before is kept as {aside}."
-        ));
-    } else {
-        r.step(&format!("Naming the restored database {live}"), console);
-        if r.psql(
-            &r.maintenance.clone(),
-            &[format!(
-                "ALTER DATABASE \"{restored}\" RENAME TO \"{live}\""
-            )],
-        )
-        .is_err()
-        {
-            return r
-                .fail(
-                    &format!("PostgreSQL did not rename {restored} to {live}."),
-                    1,
-                    console,
-                )
-                .await;
-        }
+        r.created = None;
     }
-    r.created = None;
+    // Past the switch (`trap - INT TERM`).
+    interrupt.disarm();
+    os_signals.take();
     if oneuptime {
         r.step(
             "Clearing the permissions OneUptime cached from the data before",
@@ -1012,7 +1304,17 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             .stdout(Output::Inherit),
         );
         if !started.succeeded() {
-            return not_started(r, started.code(), live_exists, &restored, &aside, console).await;
+            return not_started(
+                r,
+                started.code(),
+                live_exists,
+                &restored,
+                &aside,
+                &interrupt,
+                hook_os_signals,
+                console,
+            )
+            .await;
         }
     }
     console.say("");
@@ -1081,7 +1383,26 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
             console.say(&format!("ClickHouse's {ch_db} holds {from}."));
         }
     }
-    console.say("Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup.");
+    let effective_secret = env
+        .get("ENCRYPTION_SECRET")
+        .filter(|s| !s.is_empty())
+        .unwrap_or("secret");
+    let has_distinct_previous = env
+        .get("ENCRYPTION_SECRET_PREVIOUS")
+        .is_some_and(|p| !p.is_empty() && p != effective_secret);
+    if key_check_status == EXIT_MATCHES && has_distinct_previous {
+        if args.rollback {
+            console.say(
+                "The keys in config.env read this backup, as its key check said before the restore.",
+            );
+        } else {
+            console.say("ENCRYPTION_SECRET and ENCRYPTION_SECRET_PREVIOUS in config.env read this backup. Run npm run rotate-encryption-secret -- --apply to encrypt again with ENCRYPTION_SECRET what it holds under ENCRYPTION_SECRET_PREVIOUS, and keep ENCRYPTION_SECRET_PREVIOUS until it lists nothing left to hash again.");
+        }
+    } else if key_check_status == EXIT_MATCHES {
+        console.say("ENCRYPTION_SECRET in config.env is this backup's key.");
+    } else {
+        console.say("Reminder: verify ENCRYPTION_SECRET in config.env matches the installation that created this backup.");
+    }
     0
 }
 
@@ -1139,12 +1460,15 @@ fn clear_caches(r: &Restore<'_, '_>, console: &mut Console<'_>) {
 }
 
 /// OneUptime did not start on the restored data: the database before put back.
+#[allow(clippy::too_many_arguments)]
 async fn not_started(
     r: &mut Restore<'_, '_>,
     code: i32,
     live_exists: bool,
     restored: &str,
     aside: &str,
+    interrupt: &RestoreInterrupt,
+    hook_os_signals: bool,
     console: &mut Console<'_>,
 ) -> i32 {
     let live = r.target.name.clone();
@@ -1155,6 +1479,9 @@ async fn not_started(
         console.warn(&format!("{live} is the restored database: there was none before it. Run npm run doctor to see why OneUptime does not start."));
         return 1;
     }
+    // Keep signals ignored while putting the previous databases back (`trap '' INT TERM`).
+    let _mask = interrupt.mask();
+    let _os_signals = hook_os_signals.then(|| spawn_os_signal_forwarder(interrupt));
     let running = r.running_services();
     if !running.is_empty() {
         let mut stop = vec!["stop".to_string()];

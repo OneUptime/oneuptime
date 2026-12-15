@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 スナップショットは、知らせない限り OneUptime からは見えません。バックアップが終わるたびに、バックアップツールにこのコマンドを実行させてください。失敗したバックアップでは、`succeeded` の代わりに `failed` を使います:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 このコマンドはクラスターのキーを持つ OneUptime の app Pod で実行され、ちょうどバックアップが終わったことを OneUptime に知らせます。`kubectl` がクラスターに届く場所ならどこでも実行できます。
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 バックアップでこのコマンドを実行できない場合は、代わりにバックアップの項目で **このサーバーはバックアップされています** をクリックすると、OneUptime はその申告を受け入れます。

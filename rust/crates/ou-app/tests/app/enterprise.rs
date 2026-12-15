@@ -11,7 +11,7 @@ use axum::http::{Method, StatusCode};
 use axum::routing::get;
 use axum::Router;
 use ou_app::database::AppDatabase;
-use ou_app::datastores::{clickhouse_client, Datastores};
+use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::edition::{decide, Edition};
 use ou_app::enterprise::{
     audit_log_recorder, init, init_within, licensing, register_model_hooks, register_worker_jobs,
@@ -245,6 +245,7 @@ impl EnterpriseModule for Bare {
 fn datastores() -> TestResult<Datastores> {
     Ok(Datastores {
         postgres: unreachable_pool()?,
+        postgres_tls: PostgresTlsInfo::default(),
         clickhouse: clickhouse_client(&ClickHouseSettings {
             url: format!("http://127.0.0.1:{}", closed_port()?),
             username: "default".into(),

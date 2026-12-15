@@ -12,12 +12,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use chrono::TimeZone;
+use object_store::aws::AmazonS3Builder;
+use object_store::path::Path as ObjectPath;
+use object_store::ObjectStore;
 use ou_ops::clickhouse::{
     except_clause, file_backup_folder, is_native_destination, mask_destination_output,
     native_backup, native_backup_stays_message, native_hint, native_restore, parse_async_id,
@@ -29,21 +32,30 @@ use ou_ops::doctor::config_checks::{
     picked_port_findings, proxy_protocol_findings,
 };
 use ou_ops::doctor::kubernetes::{logs_since_of, run as run_k8s_doctor, KubernetesDoctorArgs};
+use ou_ops::doctor::{run as run_doctor, DoctorArgs, DoctorContext};
 use ou_ops::encryption_secret::{
-    adopt_database, generate_secret, rotate_database, rotation_state_of, run_adopt, run_rotate,
-    with_setting, AdoptEncryptionSecretArgs, RotateEncryptionSecretArgs, RotationState,
-    ENCRYPTION_KEY_CHECK_TEXT, EXIT_REFUSED, KEY_CHECK_ROW_ID,
+    adopt_database, generate_secret, keyed_lookup_hash_column, rotate_database, rotation_state_of,
+    run_adopt, run_rotate, with_setting, AdoptEncryptionSecretArgs, RotateEncryptionSecretArgs,
+    RotationState, ENCRYPTION_KEY_CHECK_TEXT, EXIT_REFUSED, KEYED_LOOKUP_HASH_COLUMNS,
+    KEY_CHECK_ROW_ID,
 };
-use ou_ops::install::Context;
+use ou_ops::install::{Context, Install, RunningVersionSource};
 use ou_ops::offsite::{
     copy_backup, decrypt_config_bytes, encrypt_config_bytes, encrypted_config_name,
-    parse_destination, redact_secrets, test_destination, OffsiteDestination,
+    parse_destination, redact_secrets, test_destination, upload_file_to_s3_with_chunk_size,
+    OffsiteDestination,
 };
 use ou_ops::rollback::{run as run_rollback, RollbackArgs};
 use ou_ops::runner::Finished;
 use ou_ops::settings::{Environment, Settings};
 use ou_ops::update::{
     check_major_version_jump, merge_env_template, parse_version, run as run_update, UpdateArgs,
+};
+use ou_ops::update_parity::{
+    apply_changed_defaults, describe_breaking_changes, facts_of_psql_output, is_covering_backup,
+    judge_pre_upgrade_run, migration_timestamps_of, parse_breaking_changes_ledger,
+    pending_migration_count, BackupRunRow, PreUpgradeVerdict, LICENSE_REQUIRED_MESSAGE,
+    STOPPED_AFTER_MS, UNCLAIMED_AFTER_MS,
 };
 use ou_ops::upgrade_postgres::{
     major_of, row_count_differences, row_counts_of, run as run_upgrade_pg, uses_bundled_postgres,
@@ -258,20 +270,85 @@ async fn clickhouse_native_helpers_and_secret_masking_work() -> TestResult {
 // 2. Offsite Backup Copy (Local, S3 object_store, SFTP rclone, Encrypted config.env)
 // ============================================================================
 
+type MultipartPartsMap = HashMap<String, Vec<(usize, Vec<u8>)>>;
+
 #[derive(Debug, Default)]
 struct MockS3State {
     objects: Mutex<HashMap<String, Vec<u8>>>,
+    multipart_parts: Mutex<MultipartPartsMap>,
+    multipart_completed: Mutex<usize>,
 }
 
 async fn mock_s3_put(
     State(state): State<Arc<MockS3State>>,
     AxumPath((bucket, key)): AxumPath<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> impl IntoResponse {
+    if let (Some(part_num), Some(_upload_id)) = (query.get("partNumber"), query.get("uploadId")) {
+        let part_idx: usize = part_num.parse().unwrap_or(1);
+        if let Ok(mut parts) = state.multipart_parts.lock() {
+            parts
+                .entry(format!("{bucket}/{key}"))
+                .or_default()
+                .push((part_idx, body.to_vec()));
+        }
+        return (
+            StatusCode::OK,
+            [("etag", format!("\"part-{part_idx}\""))],
+            String::new(),
+        );
+    }
     if let Ok(mut map) = state.objects.lock() {
         map.insert(format!("{bucket}/{key}"), body.to_vec());
     }
-    (StatusCode::OK, [("etag", "\"mock-etag\"")], "")
+    (
+        StatusCode::OK,
+        [("etag", "\"mock-etag\"".to_string())],
+        String::new(),
+    )
+}
+
+async fn mock_s3_post(
+    State(state): State<Arc<MockS3State>>,
+    AxumPath((bucket, key)): AxumPath<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    if query.contains_key("uploads") {
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><InitiateMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{key}</Key><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>"#
+        );
+        return (StatusCode::OK, [("content-type", "application/xml")], xml);
+    }
+    if query.contains_key("uploadId") {
+        let full_key = format!("{bucket}/{key}");
+        let assembled = if let Ok(mut parts_map) = state.multipart_parts.lock() {
+            let mut parts = parts_map.remove(&full_key).unwrap_or_default();
+            parts.sort_by_key(|(idx, _)| *idx);
+            let mut out = Vec::new();
+            for (_, bytes) in parts {
+                out.extend_from_slice(&bytes);
+            }
+            out
+        } else {
+            Vec::new()
+        };
+        if let Ok(mut map) = state.objects.lock() {
+            map.insert(full_key, assembled);
+        }
+        if let Ok(mut completed) = state.multipart_completed.lock() {
+            *completed += 1;
+        }
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><CompleteMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{key}</Key><ETag>"multipart-etag"</ETag></CompleteMultipartUploadResult>"#
+        );
+        return (StatusCode::OK, [("content-type", "application/xml")], xml);
+    }
+    (
+        StatusCode::BAD_REQUEST,
+        [("content-type", "text/plain")],
+        "unexpected POST".to_string(),
+    )
 }
 
 async fn mock_s3_get(
@@ -467,6 +544,7 @@ async fn offsite_local_encryption_pruning_s3_and_sftp_work() -> TestResult {
             get(mock_s3_get)
                 .head(mock_s3_head)
                 .put(mock_s3_put)
+                .post(mock_s3_post)
                 .delete(mock_s3_delete),
         )
         .with_state(Arc::clone(&s3_state));
@@ -516,7 +594,36 @@ async fn offsite_local_encryption_pruning_s3_and_sftp_work() -> TestResult {
         "err [hidden] [hidden] [hidden]"
     );
 
-    // 4. SFTP validation & rclone command via FakeRunner
+    // 3b. Streaming S3 multipart upload when file exceeds chunk size
+    let big_file = backup_dir.join("multipart-test.bin");
+    let big_payload: Vec<u8> = (0u8..=255).cycle().take(1024).collect();
+    fs::write(&big_file, &big_payload)?;
+    let mp_store: Arc<dyn ObjectStore> = Arc::new(
+        AmazonS3Builder::new()
+            .with_bucket_name("my-bucket")
+            .with_region("us-east-1")
+            .with_endpoint(format!("http://{addr}"))
+            .with_allow_http(true)
+            .with_virtual_hosted_style_request(false)
+            .with_access_key_id("AKIATESTKEY")
+            .with_secret_access_key("VERY_SECRET_S3_KEY")
+            .build()?,
+    );
+    let mp_path = ObjectPath::parse("oneuptime/multipart-test.bin")?;
+    let written = upload_file_to_s3_with_chunk_size(&mp_store, &mp_path, &big_file, 256).await?;
+    assert_eq!(written, 1024);
+    assert_eq!(*s3_state.multipart_completed.lock().map_err(|_| "lock")?, 1);
+    assert_eq!(
+        s3_state
+            .objects
+            .lock()
+            .map_err(|_| "lock")?
+            .get("my-bucket/oneuptime/multipart-test.bin")
+            .map(Vec::as_slice),
+        Some(big_payload.as_slice())
+    );
+
+    // 4. SFTP validation, ClickHouse verification/cleanup, and directory pruning via FakeRunner
     let fake_home = tempfile::tempdir()?;
     fs::create_dir_all(fake_home.path().join(".ssh"))?;
     fs::write(fake_home.path().join(".ssh/id_ed25519"), "key")?;
@@ -534,10 +641,21 @@ async fn offsite_local_encryption_pruning_s3_and_sftp_work() -> TestResult {
         parsed_sftp.shown(),
         "sftp://backup@nas.example.com:2222/oneuptime"
     );
-    let sftp_runner = FakeRunner::new(&[(
-        "docker run --rm --net=host",
-        Finished::exited(0, &format!("{dump_name};19\n")),
-    )]);
+    let sftp_runner = World::with(&[
+        (
+            "--dirs-only",
+            Finished::exited(0, &format!("{ch_name}/\n{old_ch}/\nother-dir/\n")),
+        ),
+        (
+            "lsf -R --files-only --format=ps",
+            Finished::exited(0, "Log.ddl;16\nLog.native;4\n"),
+        ),
+        (
+            "lsf --files-only --format=ps",
+            Finished::exited(0, &format!("{dump_name};19\n{old_dump};3\n")),
+        ),
+        ("docker run --rm --net=host", Finished::exited(0, "")),
+    ]);
     let mut sftp_term = Terminal::default();
     let mut sftp_console = sftp_term.console();
     assert!(
@@ -547,16 +665,198 @@ async fn offsite_local_encryption_pruning_s3_and_sftp_work() -> TestResult {
             install_dir.path(),
             &backup_dir,
             dump_name,
-            0,
-            None,
+            14,
+            Some(ch_name),
             &mut sftp_console,
+        )
+        .await,
+        "{}{}",
+        sftp_term.said(),
+        sftp_term.warned()
+    );
+    assert!(sftp_runner.ran("rclone/rclone:1.68.2") > 0 && sftp_runner.ran("copyto") == 1);
+    assert_eq!(sftp_runner.ran("lsf -R --files-only --format=ps"), 1);
+    assert_eq!(
+        sftp_runner.ran(&format!("purge offsite:/oneuptime/{old_ch}")),
+        1
+    );
+    assert_eq!(
+        sftp_runner.ran(&format!("deletefile offsite:/oneuptime/{old_dump}")),
+        1
+    );
+
+    // SFTP ClickHouse size mismatch triggers cleanup via `rclone purge` and returns false
+    let bad_ch_runner = World::with(&[
+        (
+            "lsf -R --files-only --format=ps",
+            Finished::exited(0, "Log.ddl;999\nLog.native;4\n"),
+        ),
+        ("lsf -R --files-only", Finished::exited(0, "Log.ddl\n")),
+        (
+            "lsf --files-only --format=ps",
+            Finished::exited(0, &format!("{dump_name};19\n")),
+        ),
+        ("docker run --rm --net=host", Finished::exited(0, "")),
+    ]);
+    let mut bad_ch_term = Terminal::default();
+    let mut bad_ch_console = bad_ch_term.console();
+    assert!(
+        !copy_backup(
+            &sftp_env,
+            &bad_ch_runner,
+            install_dir.path(),
+            &backup_dir,
+            dump_name,
+            14,
+            Some(ch_name),
+            &mut bad_ch_console,
         )
         .await
     );
-    assert!(sftp_runner
-        .shown()
+    assert!(bad_ch_term
+        .said()
+        .contains("is 999 bytes, and the file here 16"));
+    assert!(bad_ch_term
+        .said()
+        .contains("Deleted what was copied of it there"));
+    assert_eq!(
+        bad_ch_runner.ran(&format!("purge offsite:/oneuptime/{ch_name}")),
+        1
+    );
+
+    // 5. `oneuptime doctor` checks BACKUP_OFFSITE_DESTINATION (ok / failing / unchecked)
+    let doc_dir = tempfile::tempdir()?;
+    let doc_offsite = tempfile::tempdir()?;
+    fs::write(
+        doc_dir.path().join("config.env"),
+        format!(
+            "HOST=oneuptime.example.com\n\
+             HTTP_PROTOCOL=https\n\
+             ONEUPTIME_SECRET=secret-not-placeholder-value\n\
+             DATABASE_PASSWORD=db-secret-value\n\
+             ENCRYPTION_SECRET=enc-secret-value\n\
+             REDIS_PASSWORD=redis-secret-value\n\
+             CLICKHOUSE_PASSWORD=ch-secret-value\n\
+             ONEUPTIME_HTTP_PORT=127.0.0.1:1\n\
+             BACKUP_OFFSITE_DESTINATION={}\n",
+            doc_offsite.path().display()
+        ),
+    )?;
+    let doc_runner = World::with(&[
+        (
+            "docker info",
+            Finished::exited(0, &format!("27.0.0|{}\n", doc_dir.path().display())),
+        ),
+        ("docker compose version", Finished::exited(0, "v2.29.0\n")),
+    ]);
+    let mut make_secret = || "generated-secret".to_string();
+    let mut doc_ctx = DoctorContext {
+        runner: &doc_runner,
+        now: noon(),
+        uid: Some(1000),
+        make_secret: &mut make_secret,
+    };
+    let mut doc_term = Terminal::default();
+    let _ = run_doctor(
+        &DoctorArgs {
+            folder: doc_dir.path().to_path_buf(),
+            json: true,
+            ..DoctorArgs::default()
+        },
+        &mut doc_term.console(),
+        &mut doc_ctx,
+    )
+    .await;
+    let doc_report: Value = serde_json::from_str(&doc_term.said())?;
+    assert!(doc_report["findings"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|f| f["id"] == "backup-offsite-ok")));
+
+    // Failing offsite destination (missing passphrase when include_config=true) emits backup-offsite-failing
+    fs::write(
+        doc_dir.path().join("config.env"),
+        format!(
+            "HOST=oneuptime.example.com\n\
+             HTTP_PROTOCOL=https\n\
+             ONEUPTIME_SECRET=secret-not-placeholder-value\n\
+             DATABASE_PASSWORD=db-secret-value\n\
+             ENCRYPTION_SECRET=enc-secret-value\n\
+             REDIS_PASSWORD=redis-secret-value\n\
+             CLICKHOUSE_PASSWORD=ch-secret-value\n\
+             ONEUPTIME_HTTP_PORT=127.0.0.1:1\n\
+             BACKUP_OFFSITE_DESTINATION={}\n\
+             BACKUP_OFFSITE_INCLUDE_CONFIG=true\n",
+            doc_offsite.path().display()
+        ),
+    )?;
+    let mut fail_term = Terminal::default();
+    let _ = run_doctor(
+        &DoctorArgs {
+            folder: doc_dir.path().to_path_buf(),
+            json: true,
+            ..DoctorArgs::default()
+        },
+        &mut fail_term.console(),
+        &mut doc_ctx,
+    )
+    .await;
+    let fail_report: Value = serde_json::from_str(&fail_term.said())?;
+    assert!(fail_report["findings"].as_array().is_some_and(|arr| arr
         .iter()
-        .any(|c| c.contains("rclone/rclone:1.68.2") && c.contains("copyto")));
+        .any(|f| f["id"] == "backup-offsite-failing" && f["level"] == "warn")));
+
+    // SFTP test when Docker cannot spawn rclone emits backup-offsite-unchecked
+    fs::write(
+        doc_dir.path().join("config.env"),
+        format!(
+            "HOST=oneuptime.example.com\n\
+             HTTP_PROTOCOL=https\n\
+             ONEUPTIME_SECRET=secret-not-placeholder-value\n\
+             DATABASE_PASSWORD=db-secret-value\n\
+             ENCRYPTION_SECRET=enc-secret-value\n\
+             REDIS_PASSWORD=redis-secret-value\n\
+             CLICKHOUSE_PASSWORD=ch-secret-value\n\
+             ONEUPTIME_HTTP_PORT=127.0.0.1:1\n\
+             HOME={}\n\
+             BACKUP_OFFSITE_DESTINATION=sftp://backup@nas.example.com/oneuptime\n\
+             BACKUP_OFFSITE_SSH_KEY={}\n",
+            fake_home.path().display(),
+            fake_home.path().join(".ssh/id_ed25519").display(),
+        ),
+    )?;
+    let unchecked_runner = World::with(&[
+        (
+            "docker info",
+            Finished::exited(0, &format!("27.0.0|{}\n", doc_dir.path().display())),
+        ),
+        ("docker compose version", Finished::exited(0, "v2.29.0\n")),
+        ("rclone/rclone:1.68.2", Finished::not_run("not-found")),
+    ]);
+    let mut make_secret2 = || "generated-secret".to_string();
+    let mut unchecked_ctx = DoctorContext {
+        runner: &unchecked_runner,
+        now: noon(),
+        uid: Some(1000),
+        make_secret: &mut make_secret2,
+    };
+    let mut unchecked_term = Terminal::default();
+    let _ = run_doctor(
+        &DoctorArgs {
+            folder: doc_dir.path().to_path_buf(),
+            json: true,
+            ..DoctorArgs::default()
+        },
+        &mut unchecked_term.console(),
+        &mut unchecked_ctx,
+    )
+    .await;
+    let unchecked_report: Value = serde_json::from_str(&unchecked_term.said())?;
+    assert!(unchecked_report["findings"]
+        .as_array()
+        .is_some_and(|arr| arr
+            .iter()
+            .any(|f| f["id"] == "backup-offsite-unchecked" && f["level"] == "note")));
+
     // Password in sftp URL is refused
     let pw_sftp = env_of("BACKUP_OFFSITE_DESTINATION=sftp://user:pass@nas/p\n", &[]);
     assert!(parse_destination(&pw_sftp, install_dir.path(), None).is_err());
@@ -979,7 +1279,17 @@ FLUENT_LOGS_CONCURRENCY=4
     fs::write(bundle.path().join("oneuptime-images.tar"), b"tar")?;
 
     let runner = FakeRunner::new(&[
-        ("docker compose exec", Finished::exited(0, "18.6.0\n")),
+        (
+            "docker compose ps --all --quiet app",
+            Finished::exited(0, "abcdef012345\n"),
+        ),
+        (
+            "docker inspect",
+            Finished::exited(
+                0,
+                "[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.6.0\"]}}]\n",
+            ),
+        ),
         ("git rev-parse", Finished::exited(1, "")),
         ("docker load", Finished::exited(0, "Loaded image\n")),
         ("docker compose up", Finished::exited(0, "")),
@@ -1003,6 +1313,409 @@ FLUENT_LOGS_CONCURRENCY=4
         fs::read_to_string(folder.path().join(".oneuptime/previous-version"))?,
         "18.6.0\n"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_parity_running_version_breaking_changes_changed_defaults_and_pre_upgrade_backup(
+) -> TestResult {
+    // 1. RunningVersion.js parity: stopped container label -> GET /version -> .oneuptime/running-version (never package.json)
+    let rv_dir = tempfile::tempdir()?;
+    fs::write(
+        rv_dir.path().join("package.json"),
+        r#"{"version":"99.9.9"}"#,
+    )?;
+
+    // 1a. Stopped container with OCI label
+    let stopped_runner = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":false},\"Config\":{\"Env\":[],\"Labels\":{\"org.opencontainers.image.version\":\"18.5.0\"}}}]\n"),
+        ),
+    ]);
+    let install_stopped = Install::load(rv_dir.path(), HashMap::new());
+    let rv = install_stopped.running_version(&stopped_runner).await;
+    assert_eq!(rv.version.as_deref(), Some("18.5.0"));
+    assert_eq!(rv.source, Some(RunningVersionSource::Container));
+
+    // 1b. GET /version fallback when no containers exist
+    let version_router = Router::new().route(
+        "/version",
+        get(|| async { (StatusCode::OK, r#"{"version":"18.6.2","commit":"abc"}"#) }),
+    );
+    let version_addr = serve(version_router).await?;
+    fs::write(
+        rv_dir.path().join("config.env"),
+        format!("ONEUPTIME_HTTP_PORT={version_addr}\n"),
+    )?;
+    let no_containers = World::with(&[
+        ("ps --all --quiet app", ok("")),
+        ("docker ps --all", ok("")),
+    ]);
+    let install_srv = Install::load(rv_dir.path(), HashMap::new());
+    let rv_srv = install_srv.running_version(&no_containers).await;
+    assert_eq!(rv_srv.version.as_deref(), Some("18.6.2"));
+    assert_eq!(rv_srv.source, Some(RunningVersionSource::Server));
+
+    // 1c. .oneuptime/running-version fallback (never package.json)
+    fs::write(
+        rv_dir.path().join("config.env"),
+        "ONEUPTIME_HTTP_PORT=127.0.0.1:1\n",
+    )?;
+    let install_none = Install::load(rv_dir.path(), HashMap::new());
+    let rv_none = install_none.running_version(&no_containers).await;
+    assert_eq!(rv_none.version, None);
+    fs::create_dir_all(rv_dir.path().join(".oneuptime"))?;
+    fs::write(rv_dir.path().join(".oneuptime/running-version"), "18.4.1\n")?;
+    let rv_rec = install_none.running_version(&no_containers).await;
+    assert_eq!(rv_rec.version.as_deref(), Some("18.4.1"));
+    assert_eq!(rv_rec.source, Some(RunningVersionSource::Recorded));
+
+    // 2. BreakingChanges.js parity: parse, filter, stop on 'n', proceed on 'y'
+    let ledger_json = r#"{
+        "through": "18.7.0",
+        "releases": [
+            {"version": "18.5.0", "breakingChanges": ["Old change"]},
+            {"version": "18.7.0", "breakingChanges": ["Helm: new value required"]},
+            {"version": "18.6.0", "breakingChanges": ["Postgres: minimum 15"]}
+        ]
+    }"#;
+    let ledger = parse_breaking_changes_ledger(ledger_json).ok_or("ledger parse")?;
+    let (bc_count, bc_lines) = describe_breaking_changes(&ledger, "18.5.0", "18.8.0");
+    assert_eq!(bc_count, 2);
+    assert!(bc_lines
+        .iter()
+        .any(|l| l.contains("2 breaking changes between 18.5.0 and 18.8.0")));
+    assert!(bc_lines.iter().any(|l| l.contains("stops at 18.7.0")));
+
+    // Interactive 'n' aborts update before git checkout / docker compose up
+    let bc_dir = tempfile::tempdir()?;
+    fs::write(
+        bc_dir.path().join("config.env"),
+        "HOST=prod.example.com\nAPP_TAG=18.5.0\n",
+    )?;
+    fs::set_permissions(
+        bc_dir.path().join("config.env"),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    let bc_world = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.5.0\"]}}]\n"),
+        ),
+        ("git rev-parse --is-inside-work-tree", ok("true\n")),
+        ("git rev-parse --verify", ok("deadbeef\n")),
+        ("breaking-changes.json", ok(ledger_json)),
+    ]);
+    let mut abort_term = Terminal::answering("n\n");
+    let abort_code = run_update(
+        &UpdateArgs {
+            folder: bc_dir.path().to_path_buf(),
+            to: Some("18.7.0".to_string()),
+            ..UpdateArgs::default()
+        },
+        &make_ctx(&bc_world, &[]),
+        &mut abort_term.console(),
+    )
+    .await;
+    assert_eq!(abort_code, 1);
+    assert!(abort_term
+        .said()
+        .contains("Update stopped before anything was backed up"));
+    assert_eq!(bc_world.ran("git checkout"), 0);
+    assert_eq!(bc_world.ran("compose pull"), 0);
+
+    // 3. ChangedDefaults.js parity: auto migration, --keep-old-defaults, tellWhen predicates, idempotency
+    let template = Settings::parse(
+        "TELEMETRY_WAIT_FOR_ASYNC_INSERT=true\n\
+         LOG_LEVEL=INFO\n\
+         SESSION_REPLAY_ENABLED_BY_DEFAULT=false\n\
+         DATABASE_SSL_REJECT_UNAUTHORIZED=true\n\
+         VALKEY_HOST=\n",
+    );
+    let old_cfg = "\
+TELEMETRY_WAIT_FOR_ASYNC_INSERT=false
+LOG_LEVEL=ERROR
+SESSION_REPLAY_ENABLED_BY_DEFAULT=true
+DATABASE_SSL_ENABLED=true
+DATABASE_SSL_REJECT_UNAUTHORIZED=false
+COMPOSE_PROFILES=ha
+VALKEY_HOST=valkey
+";
+    let migrated = apply_changed_defaults(old_cfg, Some(&template), Some("18.8.0"), None);
+    assert!(migrated
+        .contents
+        .contains("TELEMETRY_WAIT_FOR_ASYNC_INSERT=true"));
+    assert!(migrated.contents.contains("LOG_LEVEL=INFO"));
+    assert!(migrated.contents.contains(
+        "# npm run update to 18.8.0 changed TELEMETRY_WAIT_FOR_ASYNC_INSERT from false:"
+    ));
+    // tellWhen kept DATABASE_SSL_REJECT_UNAUTHORIZED=false (TLS enabled) and VALKEY_HOST=valkey (ha profile)
+    assert!(migrated
+        .contents
+        .contains("DATABASE_SSL_REJECT_UNAUTHORIZED=false"));
+    assert!(migrated.contents.contains("VALKEY_HOST=valkey"));
+    // "tell" setting left unchanged
+    assert!(migrated
+        .contents
+        .contains("SESSION_REPLAY_ENABLED_BY_DEFAULT=true"));
+    assert!(migrated
+        .said
+        .iter()
+        .any(|(ok, msg)| !ok && msg.contains("config.env reaches PostgreSQL over TLS")));
+    assert!(migrated
+        .said
+        .iter()
+        .any(|(ok, msg)| !ok && msg.contains("Compose HA or scale profile")));
+
+    // --keep-old-defaults keeps all old defaults untouched
+    let kept = apply_changed_defaults(old_cfg, Some(&template), Some("18.8.0"), Some("true"));
+    assert!(kept
+        .contents
+        .contains("TELEMETRY_WAIT_FOR_ASYNC_INSERT=false"));
+    assert!(kept
+        .said
+        .iter()
+        .any(|(ok, msg)| !ok && msg.contains("Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT")));
+
+    // Running again after operator manually reverted under the update comment does not overwrite again
+    let reverted = migrated
+        .contents
+        .replace("LOG_LEVEL=INFO", "LOG_LEVEL=ERROR");
+    let second = apply_changed_defaults(&reverted, Some(&template), Some("18.9.0"), None);
+    assert!(second.contents.contains("LOG_LEVEL=ERROR"));
+
+    // Wire check: `UpdateArgs.keep_old_defaults` prevents rewriting in `run_update`
+    let kd_dir = tempfile::tempdir()?;
+    let kd_bundle = tempfile::tempdir()?;
+    fs::write(
+        kd_dir.path().join("config.env"),
+        "HOST=prod.example.com\nAPP_TAG=18.6.0\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
+    )?;
+    fs::set_permissions(
+        kd_dir.path().join("config.env"),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    fs::write(
+        kd_dir.path().join("config.example.env"),
+        "HOST=localhost\nAPP_TAG=release\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=true\n",
+    )?;
+    fs::write(kd_bundle.path().join("version.txt"), "18.7.0\n")?;
+    fs::write(kd_bundle.path().join("images.tar"), b"tar")?;
+    let kd_world = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.6.0\"]}}]\n"),
+        ),
+        ("git rev-parse", failed(1, "")),
+        ("docker load", ok("Loaded\n")),
+        ("compose up", ok("")),
+    ]);
+    let mut kd_term = Terminal::default();
+    let kd_code = run_update(
+        &UpdateArgs {
+            folder: kd_dir.path().to_path_buf(),
+            bundle: Some(kd_bundle.path().to_path_buf()),
+            keep_old_defaults: true,
+            ..UpdateArgs::default()
+        },
+        &make_ctx(&kd_world, &[]),
+        &mut kd_term.console(),
+    )
+    .await;
+    assert_eq!(kd_code, 0, "{}{}", kd_term.said(), kd_term.warned());
+    assert!(fs::read_to_string(kd_dir.path().join("config.env"))?
+        .contains("TELEMETRY_WAIT_FOR_ASYNC_INSERT=false"));
+    assert!(kd_term
+        .said()
+        .contains("Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT"));
+
+    // 4. PreUpgradeBackup.js parity: migration parsing, verdicts, and end-to-end EE BackupRun queueing
+    let tsv_ts = migration_timestamps_of("1700000000001\tFirstMig\n1700000000002\tSecondMig\n")
+        .ok_or("tsv")?;
+    assert_eq!(tsv_ts, vec![1700000000001, 1700000000002]);
+    let idx_ts = migration_timestamps_of("export default [MigA1700000000001, MigB1700000000002];")
+        .ok_or("index")?;
+    assert_eq!(idx_ts, vec![1700000000001, 1700000000002]);
+    assert_eq!(
+        pending_migration_count(Some(&tsv_ts), Some(&[1700000000001])),
+        Some(1)
+    );
+
+    let run_base = BackupRunRow {
+        id: "11111111-1111-1111-1111-111111111111".to_string(),
+        status: "queued".to_string(),
+        created_at_ms: 1_000,
+        ..BackupRunRow::default()
+    };
+    assert_eq!(
+        judge_pre_upgrade_run(
+            &run_base,
+            1_000 + UNCLAIMED_AFTER_MS,
+            10_000,
+            3_600_000,
+            None
+        ),
+        PreUpgradeVerdict::NoWorker
+    );
+    assert_eq!(
+        judge_pre_upgrade_run(
+            &BackupRunRow {
+                status: "running".to_string(),
+                started_at_ms: Some(1_000),
+                heartbeat_at_ms: Some(2_000),
+                ..run_base.clone()
+            },
+            2_000 + STOPPED_AFTER_MS + 1,
+            10_000,
+            3_600_000,
+            None
+        ),
+        PreUpgradeVerdict::Stopped
+    );
+    assert_eq!(
+        judge_pre_upgrade_run(
+            &BackupRunRow {
+                status: "failed".to_string(),
+                error: Some(LICENSE_REQUIRED_MESSAGE.to_string()),
+                ..run_base.clone()
+            },
+            2_000,
+            1_000,
+            3_600_000,
+            None
+        ),
+        PreUpgradeVerdict::NotLicensed
+    );
+    assert!(is_covering_backup(
+        &BackupRunRow {
+            status: "succeeded".to_string(),
+            finished_at_ms: Some(10_000),
+            last_migration: Some("Mig1".to_string()),
+            ..run_base.clone()
+        },
+        Some("Mig1"),
+        20_000
+    ));
+
+    // End-to-end EE pre-upgrade backup queued & completed before `docker compose up`
+    let ee_dir = tempfile::tempdir()?;
+    let ee_bundle = tempfile::tempdir()?;
+    fs::write(
+        ee_dir.path().join("config.env"),
+        "HOST=prod.example.com\nIS_ENTERPRISE_EDITION=true\nAPP_TAG=enterprise-18.6.0\nDATABASE_PASSWORD=pw\n",
+    )?;
+    fs::set_permissions(
+        ee_dir.path().join("config.env"),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    fs::create_dir_all(ee_dir.path().join("rust/crates/ou-db-pg/baseline"))?;
+    fs::write(
+        ee_dir
+            .path()
+            .join("rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv"),
+        "1700000000001\tFirstMig\n1700000000002\tSecondMig\n",
+    )?;
+    fs::write(ee_bundle.path().join("version.txt"), "18.7.0\n")?;
+    fs::write(ee_bundle.path().join("images.tar"), b"tar")?;
+
+    let backup_id = "22222222-2222-2222-2222-222222222222";
+    let facts_out = "oneuptime-pre-upgrade-backup:now:100000\n\
+                     oneuptime-pre-upgrade-backup:applied:1700000000001\n\
+                     oneuptime-pre-upgrade-backup:newest:FirstMig\n\
+                     oneuptime-pre-upgrade-backup:setting:{\"isEnabled\":true}\n";
+    let parsed_facts = facts_of_psql_output(facts_out);
+    assert_eq!(parsed_facts.setting_enabled, Some(true));
+
+    let running_row = format!(
+        "oneuptime-pre-upgrade-backup:run:{{\"id\":\"{backup_id}\",\"status\":\"running\",\"createdAtMs\":100000,\"startedAtMs\":101000,\"heartbeatAtMs\":105000,\"nowMs\":106000}}"
+    );
+    let done_row = format!(
+        "oneuptime-pre-upgrade-backup:run:{{\"id\":\"{backup_id}\",\"status\":\"succeeded\",\"createdAtMs\":100000,\"startedAtMs\":101000,\"finishedAtMs\":146000,\"nowMs\":146000}}"
+    );
+    let ee_world = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.6.0\"]}}]\n"),
+        ),
+        ("git rev-parse", failed(1, "")),
+        (
+            "in-container doctor",
+            ok("oneuptime-doctor-answer:{\"status\":200,\"body\":\"{\\\"areScheduledBackupsOn\\\":true}\"}\n"),
+        ),
+        ("has_backups", ok(facts_out)),
+        (
+            "INSERT INTO \"BackupRun\"",
+            ok(&format!("oneuptime-pre-upgrade-backup:queued:{backup_id}\n")),
+        ),
+        ("#2 otherActivityAtMs", ok(&done_row)),
+        ("otherActivityAtMs", ok(&running_row)),
+        ("docker load", ok("Loaded\n")),
+        ("compose up", ok("")),
+    ]);
+    let mut ee_term = Terminal::default();
+    let ee_code = run_update(
+        &UpdateArgs {
+            folder: ee_dir.path().to_path_buf(),
+            bundle: Some(ee_bundle.path().to_path_buf()),
+            ..UpdateArgs::default()
+        },
+        &make_ctx(&ee_world, &[]),
+        &mut ee_term.console(),
+    )
+    .await;
+    assert_eq!(ee_code, 0, "{}{}", ee_term.said(), ee_term.warned());
+    assert!(ee_term.said().contains(&format!(
+        "Backed up PostgreSQL before this update in 45 s: backup {backup_id}"
+    )));
+    assert_eq!(ee_world.ran("oneuptime-pre-upgrade-backup"), 4);
+
+    // Failed EE pre-upgrade backup stops update before loading images or compose up
+    let ee_fail_world = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.6.0\"]}}]\n"),
+        ),
+        ("git rev-parse", failed(1, "")),
+        (
+            "in-container doctor",
+            ok("oneuptime-doctor-answer:{\"status\":200,\"body\":\"{\\\"areScheduledBackupsOn\\\":true}\"}\n"),
+        ),
+        ("has_backups", ok(facts_out)),
+        (
+            "INSERT INTO \"BackupRun\"",
+            ok(&format!("oneuptime-pre-upgrade-backup:queued:{backup_id}\n")),
+        ),
+        (
+            "otherActivityAtMs",
+            ok(&format!(
+                "oneuptime-pre-upgrade-backup:run:{{\"id\":\"{backup_id}\",\"status\":\"failed\",\"error\":\"S3 bucket denied\",\"createdAtMs\":100000,\"nowMs\":105000}}"
+            )),
+        ),
+    ]);
+    let mut ee_fail_term = Terminal::default();
+    let ee_fail_code = run_update(
+        &UpdateArgs {
+            folder: ee_dir.path().to_path_buf(),
+            bundle: Some(ee_bundle.path().to_path_buf()),
+            ..UpdateArgs::default()
+        },
+        &make_ctx(&ee_fail_world, &[]),
+        &mut ee_fail_term.console(),
+    )
+    .await;
+    assert_eq!(ee_fail_code, 1);
+    assert!(ee_fail_term
+        .said()
+        .contains("Pre-update backup failed, so nothing new was pulled or started."));
+    assert!(ee_fail_term.said().contains("S3 bucket denied"));
+    assert_eq!(ee_fail_world.ran("docker load"), 0);
+    assert_eq!(ee_fail_world.ran("compose up"), 0);
     Ok(())
 }
 
@@ -1142,7 +1855,17 @@ async fn rollback_switches_version_and_pins_app_tag() -> TestResult {
     )?;
 
     let runner = FakeRunner::new(&[
-        ("docker compose exec", Finished::exited(0, "18.7.0\n")),
+        (
+            "docker compose ps --all --quiet app",
+            Finished::exited(0, "abcdef012345\n"),
+        ),
+        (
+            "docker inspect",
+            Finished::exited(
+                0,
+                "[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.7.0\"]}}]\n",
+            ),
+        ),
         ("git rev-parse", Finished::exited(0, "true\n")),
         ("git status", Finished::exited(0, "")),
         ("git checkout", Finished::exited(0, "")),
@@ -1273,10 +1996,54 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
         .said()
         .contains("ALLOW_ENCRYPTION_SECRET_MISMATCH"));
 
-    // 4. Direct live PostgreSQL rotation & adoption against OU_TEST_PG_URL (if available)
-    let Some(pg_url) = std::env::var("OU_TEST_PG_URL")
-        .ok()
-        .filter(|v| !v.is_empty())
+    // Verify Compose `run` invocations omit duplicate `"oneuptime"` (ENTRYPOINT already sets it, #14269)
+    let shown = runner.shown();
+    assert!(
+        shown.iter().any(
+            |cmd| cmd == "docker compose run --rm app rotate-encryption-secret --database-only"
+        ),
+        "expected dry-run without duplicate oneuptime arg: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|cmd| {
+            cmd == "docker compose run --rm app rotate-encryption-secret --database-only --apply"
+        }),
+        "expected apply without duplicate oneuptime arg: {shown:?}"
+    );
+    assert!(
+        shown.iter().any(|cmd| {
+            cmd == "docker compose run --rm app adopt-encryption-secret --database-only --apply"
+        }),
+        "expected adopt without duplicate oneuptime arg: {shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|cmd| cmd.contains("app oneuptime")),
+        "must not pass duplicate oneuptime arg to distroless ENTRYPOINT: {shown:?}"
+    );
+
+    // Explicit keyed lookup hash mapping: 6 PresentedKey columns only, never unkeyed calendar feeds
+    assert_eq!(KEYED_LOOKUP_HASH_COLUMNS.len(), 6);
+    assert_eq!(
+        keyed_lookup_hash_column("TelemetryIngestionKey", "secretKey"),
+        Some("secretKeyHash")
+    );
+    for calendar_table in [
+        "UserOnCallCalendarFeed",
+        "ProjectOnCallCalendarFeed",
+        "OnCallDutyPolicyScheduleCalendarFeed",
+        "ScheduledMaintenanceCalendarFeed",
+    ] {
+        assert_eq!(
+            keyed_lookup_hash_column(calendar_table, "token"),
+            None,
+            "{calendar_table}.tokenHash is unkeyed SHA-256 and must never be overwritten"
+        );
+    }
+
+    // 4. Direct live PostgreSQL rotation & adoption (using OU_TEST_PG_URL / OU_TEST_DATABASE_URL / DATABASE_URL)
+    let Some(pg_url) = ["OU_TEST_PG_URL", "OU_TEST_DATABASE_URL", "DATABASE_URL"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|v| !v.is_empty()))
     else {
         return Ok(());
     };
@@ -1304,6 +2071,17 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     .execute(&pool)
     .await?;
     sqlx::query(
+        r#"CREATE TABLE "EncryptionSecretPendingRehash" (
+            "_id" uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+            "credentialTable" text NOT NULL,
+            "credentialColumn" text NOT NULL,
+            "credentialId" uuid NOT NULL,
+            "version" integer NOT NULL DEFAULT 1
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
         r#"CREATE TABLE "TelemetryIngestionKey" (
             "_id" uuid PRIMARY KEY,
             "name" text,
@@ -1314,15 +2092,75 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     )
     .execute(&pool)
     .await?;
+    sqlx::query(
+        r#"CREATE TABLE "UserOnCallCalendarFeed" (
+            "_id" uuid PRIMARY KEY,
+            "token" text,
+            "tokenHash" text
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE "User" (
+            "_id" uuid PRIMARY KEY,
+            "name" text,
+            "password" text,
+            "deletedAt" timestamptz
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE "ApiKey" (
+            "_id" uuid PRIMARY KEY,
+            "name" text,
+            "projectId" uuid,
+            "apiKey" text,
+            "deletedAt" timestamptz
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"CREATE TABLE "ProjectSCIM" (
+            "_id" uuid PRIMARY KEY,
+            "name" text,
+            "projectId" uuid,
+            "bearerToken" text,
+            "deletedAt" timestamptz
+        )"#,
+    )
+    .execute(&pool)
+    .await?;
 
     let old_key = "test-old-encryption-secret-111";
     let new_key = "test-new-encryption-secret-222";
     let row_id = "11111111-2222-4333-8444-555555555555";
-    let secret_plaintext = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    let old_ct = ou_crypto::encrypt(secret_plaintext, old_key);
-    let old_hash = ou_crypto::legacy_hash_bare(secret_plaintext, old_key);
-    let old_check = ou_crypto::encrypt(ENCRYPTION_KEY_CHECK_TEXT, old_key);
+    let already_rotated_row_id = "22222222-2222-4333-8444-555555555555";
+    let calendar_row_id = "33333333-2222-4333-8444-555555555555";
+    let user_id = "44444444-2222-4333-8444-555555555555";
+    let api_key_id = "55555555-2222-4333-8444-555555555555";
+    let scim_id = "66666666-2222-4333-8444-555555555555";
+    let project_id = "77777777-2222-4333-8444-555555555555";
 
+    // Uppercase + whitespace ObjectID verifies `is_object_id` ("Object ID") normalization before hashing!
+    let secret_plaintext_raw = "  AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE  ";
+    let secret_plaintext_norm = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let old_ct = ou_crypto::encrypt(secret_plaintext_raw, old_key);
+    let old_hash = ou_crypto::legacy_hash_bare(secret_plaintext_norm, old_key);
+
+    // Already-rotated ciphertext with STALE old-key lookup hash (must still be repaired!)
+    let second_key_norm = "12345678-1234-4123-8123-1234567890ab";
+    let already_new_ct = ou_crypto::encrypt(second_key_norm, new_key);
+    let stale_old_hash = ou_crypto::legacy_hash_bare(second_key_norm, old_key);
+
+    // Calendar feed with unkeyed SHA-256 tokenHash (must NOT be touched!)
+    let calendar_token = "calendar-feed-secret-token";
+    let calendar_ct = ou_crypto::encrypt(calendar_token, old_key);
+    let unkeyed_calendar_hash = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+    let old_check = ou_crypto::encrypt(ENCRYPTION_KEY_CHECK_TEXT, old_key);
     sqlx::query(
         r#"INSERT INTO "InstanceEncryptionKeyCheck" ("_id", "keyCheck", "version") VALUES ($1::uuid, $2, 1)"#,
     )
@@ -1331,23 +2169,64 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     .execute(&pool)
     .await?;
     sqlx::query(
-        r#"INSERT INTO "TelemetryIngestionKey" ("_id", "name", "secretKey", "secretKeyHash") VALUES ($1::uuid, 'ingest-1', $2, $3)"#,
+        r#"INSERT INTO "TelemetryIngestionKey" ("_id", "name", "secretKey", "secretKeyHash") VALUES ($1::uuid, 'ingest-1', $2, $3), ($4::uuid, 'ingest-2', $5, $6)"#,
     )
     .bind(row_id)
     .bind(&old_ct)
     .bind(&old_hash)
+    .bind(already_rotated_row_id)
+    .bind(&already_new_ct)
+    .bind(&stale_old_hash)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "UserOnCallCalendarFeed" ("_id", "token", "tokenHash") VALUES ($1::uuid, $2, $3)"#,
+    )
+    .bind(calendar_row_id)
+    .bind(&calendar_ct)
+    .bind(unkeyed_calendar_hash)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "name", "password") VALUES ($1::uuid, 'Alice', 'hashed-pw')"#,
+    )
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ApiKey" ("_id", "name", "projectId", "apiKey") VALUES ($1::uuid, 'CI Key', $2::uuid, $3)"#,
+    )
+    .bind(api_key_id)
+    .bind(project_id)
+    .bind("a".repeat(64))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "ProjectSCIM" ("_id", "name", "projectId", "bearerToken") VALUES ($1::uuid, 'Okta SCIM', $2::uuid, $3)"#,
+    )
+    .bind(scim_id)
+    .bind(project_id)
+    .bind(format!("sha256${}", "b".repeat(64)))
     .execute(&pool)
     .await?;
 
-    // Dry run succeeds without changing data
+    // Dry run before rotation reports encrypted counts AND hashed-on-use credentials
     let mut dry_term = Terminal::default();
     let mut dry_console = dry_term.console();
     assert_eq!(
         rotate_database(&pool, new_key, Some(old_key), false, &mut dry_console).await,
         0
     );
+    let dry_out = dry_term.said();
+    assert!(dry_out.contains("1 password (User.password)"), "{dry_out}");
+    assert!(dry_out.contains("1 API key (ApiKey.apiKey)"), "{dry_out}");
+    assert!(
+        dry_out.contains("1 token (ProjectSCIM.bearerToken)"),
+        "{dry_out}"
+    );
 
-    // Apply rotates ciphertext, lookup hash, and keyCheck
+    // Apply rotates ciphertexts, normalizes Object ID lookup hash, repairs stale lookup hash,
+    // preserves unkeyed calendar tokenHash, and records EncryptionSecretPendingRehash!
     let mut apply_term = Terminal::default();
     let mut apply_console = apply_term.console();
     assert_eq!(
@@ -1365,12 +2244,40 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     .await?;
     assert_eq!(
         ou_crypto::decrypt_strict(&new_ct, new_key).as_deref(),
-        Some(secret_plaintext)
+        Some(secret_plaintext_raw)
     );
     assert_eq!(
         new_hash,
-        ou_crypto::legacy_hash_bare(secret_plaintext, new_key)
+        ou_crypto::legacy_hash_bare(secret_plaintext_norm, new_key),
+        "Object ID lookup hash must lowercase & trim before hashing"
     );
+
+    // Stale lookup hash on already-rotated ciphertext was repaired too!
+    let repaired_hash: String = sqlx::query_scalar(
+        r#"SELECT "secretKeyHash" FROM "TelemetryIngestionKey" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(already_rotated_row_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        repaired_hash,
+        ou_crypto::legacy_hash_bare(second_key_norm, new_key)
+    );
+
+    // Calendar feed ciphertext rotated, unkeyed SHA-256 tokenHash UNTOUCHED!
+    let (cal_ct, cal_hash): (String, String) = sqlx::query_as(
+        r#"SELECT "token", "tokenHash" FROM "UserOnCallCalendarFeed" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(calendar_row_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        ou_crypto::decrypt_strict(&cal_ct, new_key).as_deref(),
+        Some(calendar_token)
+    );
+    assert_eq!(cal_hash, unkeyed_calendar_hash);
+
+    // keyCheck and rotationKeyCheck both decrypt under new_key (rotationKeyCheck kept until RotationEnd)
     let (final_check, rot_check): (String, Option<String>) = sqlx::query_as(
         r#"SELECT "keyCheck", "rotationKeyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1::uuid"#,
     )
@@ -1381,7 +2288,38 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
         ou_crypto::decrypt_strict(&final_check, new_key).as_deref(),
         Some(ENCRYPTION_KEY_CHECK_TEXT)
     );
-    assert!(rot_check.is_none());
+    assert_eq!(
+        rot_check
+            .as_deref()
+            .and_then(|v| ou_crypto::decrypt_strict(v, new_key))
+            .as_deref(),
+        Some(ENCRYPTION_KEY_CHECK_TEXT)
+    );
+
+    // Post-rotation dry run lists each pending credential from EncryptionSecretPendingRehash!
+    let mut post_dry_term = Terminal::default();
+    let mut post_dry_console = post_dry_term.console();
+    assert_eq!(
+        rotate_database(&pool, new_key, Some(old_key), false, &mut post_dry_console).await,
+        0
+    );
+    let post_dry_out = post_dry_term.said();
+    assert!(
+        post_dry_out.contains("Kept only as a hash of ENCRYPTION_SECRET_PREVIOUS"),
+        "{post_dry_out}"
+    );
+    assert!(
+        post_dry_out.contains(&format!("Alice (id {user_id})")),
+        "{post_dry_out}"
+    );
+    assert!(
+        post_dry_out.contains(&format!("CI Key (id {api_key_id}, project {project_id})")),
+        "{post_dry_out}"
+    );
+    assert!(
+        post_dry_out.contains(&format!("Okta SCIM (id {scim_id}, project {project_id})")),
+        "{post_dry_out}"
+    );
 
     // Adopt refused while previous key is set (exit 3)
     let mut ref_term = Terminal::default();
@@ -1410,7 +2348,7 @@ async fn rotate_and_adopt_encryption_secret_compose_and_live_postgres() -> TestR
     );
     assert!(ad_term
         .said()
-        .contains("TelemetryIngestionKey.secretKey: 1 row"));
+        .contains("TelemetryIngestionKey.secretKey: 2 rows"));
     let adopted_check: String = sqlx::query_scalar(
         r#"SELECT "keyCheck" FROM "InstanceEncryptionKeyCheck" WHERE "_id" = $1::uuid"#,
     )

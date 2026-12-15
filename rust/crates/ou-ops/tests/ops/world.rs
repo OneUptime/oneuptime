@@ -108,12 +108,16 @@ fn fake(command: &Command) -> Finished {
         };
         let _ = fs::write(path, contents);
     }
-    let answers: [(&str, &str); 14] = [
+    let answers: [(&str, &str); 15] = [
         ("pg_roles", "true|UTF8|0|true|postgres"),
         ("pg_database_size", "123456\n"),
         ("SELECT NOT EXISTS", "true"),
         ("count(*) FROM \"Project\"", "2\n"),
-        ("printenv APP_VERSION", "18.7.0\n"),
+        ("ps --all --quiet app", "abcdef012345\n"),
+        (
+            "docker inspect",
+            "[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.7.0\"]}}]\n",
+        ),
         ("ps --services", "app\npostgres\ningress\n"),
         ("SELECT name, engine FROM system.tables", "Monitor\tMergeTree\nLog\tReplicatedMergeTree\nDist\tDistributed\n.inner\tMergeTree\nSecurityUserVaultV1\tMergeTree\n\n"),
         ("sum(data_uncompressed_bytes)", "1000\n"),

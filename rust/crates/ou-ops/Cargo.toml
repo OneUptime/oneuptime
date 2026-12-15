@@ -18,17 +18,27 @@ chrono.workspace = true
 clap.workspace = true
 futures.workspace = true
 hex.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 object_store.workspace = true
 ou-crypto.workspace = true
 ou-http-kit.workspace = true
 ou-schema-ir.workspace = true
 rand.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+tokio-rustls.workspace = true
 url.workspace = true
+webpki-roots.workspace = true
+x509-parser.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
@@ -37,6 +47,4 @@ ou-http-kit = { workspace = true, features = ["testing"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
 regex-automata.workspace = true
-rustls.workspace = true
 tempfile.workspace = true
-tokio-rustls.workspace = true

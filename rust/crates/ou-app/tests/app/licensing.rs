@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::Router;
 use chrono::{DateTime, Utc};
 use ou_app::database::AppDatabase;
-use ou_app::datastores::{clickhouse_client, Datastores};
+use ou_app::datastores::{clickhouse_client, Datastores, PostgresTlsInfo};
 use ou_app::licensing::{
     build_license_response, is_update_available, license_snapshot, read_license_response_config,
     router, seat_usage, CloudMarketplace, EnterpriseLicenseEnvironment, EnterpriseLicenseFeatures,
@@ -769,6 +769,7 @@ async fn installation() -> TestResult<Option<Installation>> {
     let env = services.env(&[("ENCRYPTION_SECRET", concat!("license-", "test-secret"))]);
     let datastores = Datastores {
         postgres: pool.clone(),
+        postgres_tls: PostgresTlsInfo::default(),
         clickhouse: clickhouse_client(&ClickHouseSettings {
             url: format!("http://127.0.0.1:{}", closed_port()?),
             username: "default".into(),
@@ -1082,6 +1083,7 @@ async fn the_license_is_answered_as_nodes_global_config_api_answers_it() -> Test
             &EnvSource::new(),
             &Datastores {
                 postgres: unreachable_pool()?,
+                postgres_tls: PostgresTlsInfo::default(),
                 clickhouse: clickhouse_client(&ClickHouseSettings {
                     url: format!("http://127.0.0.1:{}", closed_port()?),
                     username: "default".into(),

@@ -1,13 +1,16 @@
 //! oneuptime restore, against the fake server.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
 
+use ou_crypto::encrypt;
+use ou_ops::encryption_key_check::ENCRYPTION_KEY_CHECK_TEXT;
 use ou_ops::restore::{
-    end_connections_sql, is_database_name, is_yes, run, suffixed_name, RestoreArgs,
-    CLEAR_PERMISSION_CACHES,
+    end_connections_sql, is_database_name, is_yes, run, run_with_interrupt, suffixed_name,
+    RestoreArgs, RestoreInterrupt, CLEAR_PERMISSION_CACHES,
 };
-use ou_ops::runner::Finished;
+use ou_ops::runner::{Command, Finished, Runner};
 use tempfile::TempDir;
 
 use crate::common::{Terminal, TestResult};
@@ -146,7 +149,7 @@ async fn it_restores_beside_the_live_database_and_switches() -> TestResult {
         .cloned()
         .unwrap_or_default();
     assert_eq!(pg_restore, format!("docker run --net=host --rm -e PGPASSWORD --add-host=host.docker.internal:127.0.0.1 --volume={}:/var/lib/postgresql/data postgres:15 /usr/bin/pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error --dbname=postgresql://postgres@host.docker.internal:5400/oneuptimedb_restore_20261212120000 /var/lib/postgresql/data/{DUMP}", folder.path().join("Backups").display()));
-    assert!(seen.iter().any(|shown| shown == "docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_20261212120000 app npm run migrate"));
+    assert!(seen.iter().any(|shown| shown == "docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_20261212120000 app migrate"));
     assert!(folder
         .path()
         .join("Backups/before-restore-2026-12-12T1200Z-v18.7.0.backup")
@@ -183,7 +186,7 @@ async fn a_step_that_fails_leaves_the_database_as_it_was() -> TestResult {
         ("", vec![("--no-owner", failed(3, "pg_restore: error"))], &[], "pg_restore exited with 3: its error is above.\nThe new database oneuptimedb_restore_20261212120000 was dropped.\noneuptimedb was not changed.\n", 3),
         ("", vec![("--no-owner", failed(1, "")), ("compose start", failed(1, ""))], &[], "Could not start app ingress again: run npm start.\noneuptimedb was not changed.\n", 1),
         ("", vec![("--no-owner", failed(1, "")), ("DROP DATABASE IF EXISTS", failed(1, ""))], &[], "Could not drop the new database oneuptimedb_restore_20261212120000. Drop it yourself: DROP DATABASE \"oneuptimedb_restore_20261212120000\";", 1),
-        ("", vec![("npm run migrate", failed(1, ""))], &[], "npm run migrate did not bring the restored database up to this OneUptime: its output above says why.", 1),
+        ("", vec![("app migrate", failed(1, ""))], &[], "oneuptime migrate did not bring the restored database up to this OneUptime: its output above says why.", 1),
         ("", vec![("WITH ALLOW_CONNECTIONS false", failed(1, "")), ("SELECT NOT EXISTS", ok("false"))], &[], "PostgreSQL did not rename the databases: its error is above.", 1),
         ("", vec![("pg_roles", ok("true||0|true|")), ("RENAME TO", failed(1, ""))], &[], "PostgreSQL did not rename oneuptimedb_restore_20261212120000 to oneuptimedb.", 1),
         ("", vec![("up --remove-orphans", failed(4, ""))], &[], "OneUptime did not start on the restored data (exit status 4): the output above says why.\nThe database from before the restore is back as oneuptimedb, and OneUptime was started on it. The restored one is kept as oneuptimedb_restore_20261212120000.", 1),
@@ -231,12 +234,12 @@ async fn clickhouse_is_restored_or_left_as_it_was() -> TestResult {
         (vec![(views, failed(1, ""))], "ClickHouse did not rename", "was dropped."),
         (vec![("RENAME DATABASE `oneuptime_restore_20261212120000` TO", failed(1, ""))], "ClickHouse did not rename the databases: its error is above.", "was dropped."),
         (vec![("RENAME DATABASE `oneuptime_restore_20261212120000` TO", failed(1, "")), ("RENAME DATABASE `oneuptime_old_20261212120000` TO", failed(1, ""))], "and did not put its oneuptime back as it was.", "While oneuptime_old_20261212120000 is there"),
-        (vec![("npm run migrate", failed(1, ""))], "npm run migrate did not bring", switched_back),
-        (vec![("npm run migrate", failed(1, "")), ("DROP DATABASE IF EXISTS `oneuptime_restore", failed(1, ""))], "npm run migrate did not bring", "ClickHouse's oneuptime is back as it was, with its views. The restored one, oneuptime_restore_20261212120000, could not be dropped."),
-        (vec![("npm run migrate", failed(1, "")), ("RENAME DATABASE `oneuptime` TO `oneuptime_restore", failed(1, ""))], "npm run migrate did not bring", "ClickHouse did not switch back"),
-        (vec![("npm run migrate", failed(1, "")), ("('oneuptime_old_20261212120000')", ok("x"))], "npm run migrate did not bring", "ClickHouse did not switch back"),
-        (vec![("npm run migrate", failed(1, "")), ("('oneuptime_old_20261212120000')", ok("0"))], "npm run migrate did not bring", switched_back),
-        (vec![("npm run migrate", failed(1, "")), ("#2 DROP TABLE IF EXISTS `oneuptime`.`MonitorView`", failed(1, ""))], "npm run migrate did not bring", "ClickHouse did not switch back"),
+        (vec![("app migrate", failed(1, ""))], "oneuptime migrate did not bring", switched_back),
+        (vec![("app migrate", failed(1, "")), ("DROP DATABASE IF EXISTS `oneuptime_restore", failed(1, ""))], "oneuptime migrate did not bring", "ClickHouse's oneuptime is back as it was, with its views. The restored one, oneuptime_restore_20261212120000, could not be dropped."),
+        (vec![("app migrate", failed(1, "")), ("RENAME DATABASE `oneuptime` TO `oneuptime_restore", failed(1, ""))], "oneuptime migrate did not bring", "ClickHouse did not switch back"),
+        (vec![("app migrate", failed(1, "")), ("('oneuptime_old_20261212120000')", ok("x"))], "oneuptime migrate did not bring", "ClickHouse did not switch back"),
+        (vec![("app migrate", failed(1, "")), ("('oneuptime_old_20261212120000')", ok("0"))], "oneuptime migrate did not bring", switched_back),
+        (vec![("app migrate", failed(1, "")), ("#2 DROP TABLE IF EXISTS `oneuptime`.`MonitorView`", failed(1, ""))], "oneuptime migrate did not bring", "ClickHouse did not switch back"),
         (vec![("up --remove-orphans", failed(1, ""))], "OneUptime did not start on the restored data", "ClickHouse's oneuptime from before the restore is back too, with its views. The restored one is kept as oneuptime_restore_20261212120000."),
         (vec![("up --remove-orphans", failed(1, "")), ("RENAME DATABASE `oneuptime` TO `oneuptime_restore", failed(1, ""))], "OneUptime did not start on the restored data", "ClickHouse did not switch back"),
         (vec![("system.databases", failed(1, ""))], "ClickHouse does not answer. Check that it is running", "ClickHouse's oneuptime was not changed."),
@@ -399,7 +402,10 @@ async fn the_operator_chooses_what_is_restored_and_how() -> TestResult {
     };
     let restored = restore_with(
         &older,
-        &World::with(&[("printenv", ok("18.9.0"))]),
+        &World::with(&[(
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.9.0\"]}}]\n"),
+        )]),
         &[YES],
         "",
     )
@@ -424,7 +430,7 @@ async fn the_operator_chooses_what_is_restored_and_how() -> TestResult {
         assert!(restored.said.contains(line), "missing {line:?} in {}", restored.said);
     }
     assert_eq!(
-        world.ran("npm run migrate") + world.ran("up --remove-orphans"),
+        world.ran("app migrate") + world.ran("up --remove-orphans"),
         0
     );
     let unnamed = RestoreArgs {
@@ -435,7 +441,7 @@ async fn the_operator_chooses_what_is_restored_and_how() -> TestResult {
     fs::write(backups.join("db-07.backup"), "PGDMP")?;
     let restored = restore_with(
         &unnamed,
-        &World::with(&[("printenv", failed(1, ""))]),
+        &World::with(&[("docker inspect", failed(1, ""))]),
         &[YES],
         "",
     )
@@ -585,5 +591,276 @@ async fn what_is_left_is_said_whatever_fails() -> TestResult {
     assert!(restored
         .said
         .contains("OneUptime is not running: nothing to stop.\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn pre_restore_encryption_secret_check_enforces_matching_and_rotation_keys() -> TestResult {
+    let check_old = encrypt(ENCRYPTION_KEY_CHECK_TEXT, "old-secret");
+    let check_new = encrypt(ENCRYPTION_KEY_CHECK_TEXT, "new-secret");
+    let single_key_dump = format!(
+        "COPY public.\"InstanceEncryptionKeyCheck\" (\"_id\", \"keyCheck\", \"rotationKeyCheck\") FROM stdin;\n1\t{check_new}\t\\N\n\\.\n"
+    );
+
+    // 1. Matching key succeeds without reminder and prints matching closing line.
+    let folder = install("DATABASE_PASSWORD=pw\nENCRYPTION_SECRET=new-secret\n")?;
+    let world = World::with(&[("--data-only", ok(&single_key_dump))]);
+    let restored = restore_with(&args(folder.path()), &world, &[YES], "").await;
+    assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
+    assert!(restored
+        .said
+        .contains("ENCRYPTION_SECRET in config.env is the key this backup was encrypted with: its key check decrypts with it."));
+    assert!(restored
+        .said
+        .contains("ENCRYPTION_SECRET in config.env is this backup's key."));
+    assert!(!restored
+        .said
+        .contains("Check that ENCRYPTION_SECRET in config.env is the one"));
+
+    // 2. Wrong key aborts before touching PostgreSQL or stopping services, exiting 3.
+    let wrong_folder = install("DATABASE_PASSWORD=pw\nENCRYPTION_SECRET=wrong-secret\n")?;
+    let world = World::with(&[("--data-only", ok(&single_key_dump))]);
+    let restored = restore_with(&args(wrong_folder.path()), &world, &[YES], "").await;
+    assert_eq!(restored.code, 3, "{}{}", restored.said, restored.warned);
+    assert!(restored.said.contains(
+        "This backup's key check does not decrypt with ENCRYPTION_SECRET in config.env."
+    ));
+    assert!(restored
+        .warned
+        .contains("Restore stopped, and nothing was changed: ENCRYPTION_SECRET in config.env is not the key this backup was encrypted with."));
+    assert_eq!(world.ran("compose stop"), 0);
+    assert_eq!(world.ran("CREATE DATABASE"), 0);
+
+    // 3. ALLOW_ENCRYPTION_SECRET_MISMATCH=true overrides mismatch and restores anyway.
+    let world = World::with(&[("--data-only", ok(&single_key_dump))]);
+    let restored = restore_with(
+        &args(wrong_folder.path()),
+        &world,
+        &[YES, ("ALLOW_ENCRYPTION_SECRET_MISMATCH", "true")],
+        "",
+    )
+    .await;
+    assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
+    assert!(restored
+        .said
+        .contains("ALLOW_ENCRYPTION_SECRET_MISMATCH is true: restoring anyway."));
+
+    // 4. Mid-rotation backup with only one key stops with exit 3 (from check exit 4).
+    let rotation_dump = format!(
+        "COPY public.\"InstanceEncryptionKeyCheck\" (\"_id\", \"keyCheck\", \"rotationKeyCheck\") FROM stdin;\n1\t{check_old}\t{check_new}\n\\.\nCOPY public.\"EncryptionSecretPendingRehash\" (\"_id\") FROM stdin;\nrow1\n\\.\n"
+    );
+    let one_key_folder = install("DATABASE_PASSWORD=pw\nENCRYPTION_SECRET=new-secret\n")?;
+    let world = World::with(&[("--data-only", ok(&rotation_dump))]);
+    let restored = restore_with(&args(one_key_folder.path()), &world, &[YES], "").await;
+    assert_eq!(restored.code, 3, "{}{}", restored.said, restored.warned);
+    assert!(restored
+        .warned
+        .contains("this backup was made during a rotation of ENCRYPTION_SECRET, and config.env does not hold both of its keys."));
+    assert_eq!(world.ran("compose stop"), 0);
+
+    // 5. Mid-rotation backup with BOTH keys succeeds and prints pending rehash warning + closing line.
+    let both_keys_folder = install(
+        "DATABASE_PASSWORD=pw\nENCRYPTION_SECRET=new-secret\nENCRYPTION_SECRET_PREVIOUS=old-secret\n",
+    )?;
+    let world = World::with(&[("--data-only", ok(&rotation_dump))]);
+    let restored = restore_with(&args(both_keys_folder.path()), &world, &[YES], "").await;
+    assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
+    assert!(restored.said.contains(
+        "This backup lists 1 password, API key or token not presented since its rotation"
+    ));
+    assert!(restored.said.contains(
+        "ENCRYPTION_SECRET and ENCRYPTION_SECRET_PREVIOUS in config.env read this backup."
+    ));
+
+    // 6. --rollback on a pre-rotation dump ignores ENCRYPTION_SECRET_PREVIOUS and stops with exit 3.
+    let pre_rotation_dump = format!(
+        "COPY public.\"InstanceEncryptionKeyCheck\" (\"_id\", \"keyCheck\") FROM stdin;\n1\t{check_old}\n\\.\n"
+    );
+    let world = World::with(&[("--data-only", ok(&pre_rotation_dump))]);
+    let restored = restore_with(
+        &RestoreArgs {
+            rollback: true,
+            ..args(both_keys_folder.path())
+        },
+        &world,
+        &[YES],
+        "",
+    )
+    .await;
+    assert_eq!(restored.code, 3, "{}{}", restored.said, restored.warned);
+    assert!(restored
+        .said
+        .contains("ENCRYPTION_SECRET_PREVIOUS was not tried."));
+
+    // 7. ENCRYPTION_SECRET_FILE cannot be checked and continues with reminder.
+    let file_folder = install("DATABASE_PASSWORD=pw\nENCRYPTION_SECRET_FILE=/run/secrets/enc\n")?;
+    let world = World::with(&[("--data-only", ok(&single_key_dump))]);
+    let restored = restore_with(&args(file_folder.path()), &world, &[YES], "").await;
+    assert_eq!(restored.code, 0, "{}{}", restored.said, restored.warned);
+    assert!(restored
+        .said
+        .contains("ENCRYPTION_SECRET is read from /run/secrets/enc"));
+    assert_eq!(world.ran("--data-only"), 0);
+    Ok(())
+}
+
+/// Wraps [`World`] and invokes `interrupt.trigger()` when a matching command executes,
+/// recording whether the interrupt controller was masked at that point.
+struct InterruptingRunner<'a> {
+    world: &'a World,
+    interrupt: RestoreInterrupt,
+    trigger_on: &'static str,
+    fail_triggered: bool,
+    fired: RefCell<bool>,
+    masked_when_fired: RefCell<Option<bool>>,
+}
+
+impl Runner for InterruptingRunner<'_> {
+    fn run(&self, command: &Command) -> Finished {
+        let shown = command.shown();
+        let should_fire = !*self.fired.borrow() && shown.contains(self.trigger_on);
+        if should_fire {
+            *self.fired.borrow_mut() = true;
+            *self.masked_when_fired.borrow_mut() = Some(self.interrupt.is_masked());
+            self.interrupt.trigger();
+            if self.fail_triggered {
+                self.world.seen.borrow_mut().push(shown);
+                return Finished {
+                    status: None,
+                    ..Finished::default()
+                };
+            }
+        }
+        self.world.run(command)
+    }
+}
+
+#[tokio::test]
+async fn interrupted_restore_undoes_changes_and_exits_130() -> TestResult {
+    // 1. Interrupted during pg_restore: drops <db>_restore_<time>, restarts stopped services, exits 130.
+    let folder = install("DATABASE_PASSWORD=pw\n")?;
+    let world = World::with(&[]);
+    let interrupt = RestoreInterrupt::new();
+    let runner = InterruptingRunner {
+        world: &world,
+        interrupt: interrupt.clone(),
+        trigger_on: "--no-owner",
+        fail_triggered: true,
+        fired: RefCell::new(false),
+        masked_when_fired: RefCell::new(None),
+    };
+    let mut terminal = Terminal::answering("");
+    let ctx = context(&runner, &[YES]);
+    let code = run_with_interrupt(
+        &args(folder.path()),
+        &ctx,
+        &mut terminal.console(),
+        interrupt,
+    )
+    .await;
+    assert_eq!(code, 130, "{}{}", terminal.said(), terminal.warned());
+    assert_eq!(*runner.masked_when_fired.borrow(), Some(false));
+    assert!(terminal
+        .warned()
+        .contains("It was stopped before it finished."));
+    assert!(terminal
+        .warned()
+        .contains("The new database oneuptimedb_restore_20261212120000 was dropped."));
+    assert!(terminal.warned().contains("oneuptimedb was not changed."));
+    assert_eq!(
+        world.ran("DROP DATABASE IF EXISTS \"oneuptimedb_restore_20261212120000\""),
+        1
+    );
+    assert_eq!(world.ran("compose start app ingress"), 1);
+
+    // 2. Interrupted during app migrate after ClickHouse switched: switches ClickHouse back, drops PG restore DB, restarts services, exits 130.
+    let folder = install("DATABASE_PASSWORD=pw\n")?;
+    let world = World::with(&[]);
+    let interrupt = RestoreInterrupt::new();
+    let runner = InterruptingRunner {
+        world: &world,
+        interrupt: interrupt.clone(),
+        trigger_on: "app migrate",
+        fail_triggered: false,
+        fired: RefCell::new(false),
+        masked_when_fired: RefCell::new(None),
+    };
+    let mut terminal = Terminal::answering("");
+    let ctx = context(&runner, &[YES]);
+    let code = run_with_interrupt(
+        &RestoreArgs {
+            with_clickhouse: true,
+            ..args(folder.path())
+        },
+        &ctx,
+        &mut terminal.console(),
+        interrupt,
+    )
+    .await;
+    assert_eq!(code, 130, "{}{}", terminal.said(), terminal.warned());
+    assert_eq!(*runner.masked_when_fired.borrow(), Some(false));
+    assert!(terminal
+        .warned()
+        .contains("It was stopped before it finished."));
+    assert!(terminal
+        .warned()
+        .contains("ClickHouse's oneuptime is back as it was, with its views, and the restored one was dropped."));
+    assert!(terminal
+        .warned()
+        .contains("The new database oneuptimedb_restore_20261212120000 was dropped."));
+    assert_eq!(world.ran("compose start app ingress"), 1);
+    assert_eq!(world.ran("WITH ALLOW_CONNECTIONS false"), 0);
+
+    // 3. Interrupted during ClickHouse rename switch: masked (`trap '' INT TERM`), switch finishes and restore succeeds.
+    let folder = install("DATABASE_PASSWORD=pw\n")?;
+    let world = World::with(&[]);
+    let interrupt = RestoreInterrupt::new();
+    let runner = InterruptingRunner {
+        world: &world,
+        interrupt: interrupt.clone(),
+        trigger_on: "RENAME DATABASE `oneuptime` TO",
+        fail_triggered: false,
+        fired: RefCell::new(false),
+        masked_when_fired: RefCell::new(None),
+    };
+    let mut terminal = Terminal::answering("");
+    let ctx = context(&runner, &[YES]);
+    let code = run_with_interrupt(
+        &RestoreArgs {
+            with_clickhouse: true,
+            ..args(folder.path())
+        },
+        &ctx,
+        &mut terminal.console(),
+        interrupt,
+    )
+    .await;
+    assert_eq!(code, 0, "{}{}", terminal.said(), terminal.warned());
+    assert_eq!(*runner.masked_when_fired.borrow(), Some(true));
+
+    // 4. Interrupted during PostgreSQL rename switch: masked (`trap '' INT TERM`), switch finishes and restore succeeds.
+    let folder = install("DATABASE_PASSWORD=pw\n")?;
+    let world = World::with(&[]);
+    let interrupt = RestoreInterrupt::new();
+    let runner = InterruptingRunner {
+        world: &world,
+        interrupt: interrupt.clone(),
+        trigger_on: "WITH ALLOW_CONNECTIONS false",
+        fail_triggered: false,
+        fired: RefCell::new(false),
+        masked_when_fired: RefCell::new(None),
+    };
+    let mut terminal = Terminal::answering("");
+    let ctx = context(&runner, &[YES]);
+    let code = run_with_interrupt(
+        &args(folder.path()),
+        &ctx,
+        &mut terminal.console(),
+        interrupt,
+    )
+    .await;
+    assert_eq!(code, 0, "{}{}", terminal.said(), terminal.warned());
+    assert_eq!(*runner.masked_when_fired.borrow(), Some(true));
+    assert!(terminal.said().contains("Restore Completed:"));
     Ok(())
 }

@@ -138,7 +138,7 @@ Mit diesem Zeitplan wird PostgreSQL jeden Tag um 03:00 gesichert. CloudNativePG 
 OneUptime sieht Ihre Snapshots nicht, solange sie es ihm nicht mitteilen. Lassen Sie Ihr Backup-Tool diesen Befehl jedes Mal ausführen, wenn ein Backup fertig ist, mit `failed` anstelle von `succeeded` für eines, das fehlgeschlagen ist:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 Der Befehl läuft im App-Pod von OneUptime, der den Cluster-Schlüssel hat, und teilt OneUptime mit, dass gerade eben ein Backup fertig wurde. Führen Sie ihn überall aus, wo `kubectl` Ihren Cluster erreicht.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Beenden Sie bei jedem anderen Tool das Skript, das Ihre Backups ausführt, mit d
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Können Ihre Backups den Befehl nicht ausführen, klicken Sie stattdessen beim Punkt Backups auf **Dieser Server wird gesichert**, und OneUptime verlässt sich auf Ihr Wort.

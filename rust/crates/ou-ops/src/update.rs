@@ -19,7 +19,12 @@ use crate::files::{not_written_reason_of, rewrite_config, unreadable_finding_of}
 use crate::install::{Context, Install};
 use crate::runner::{Command, Output, Runner};
 use crate::settings::{
-    assigned_key_of, is_comment_line, set_setting, split_line_ending, unquoted_value_of,
+    assigned_key_of, is_comment_line, set_setting, split_line_ending, unquoted_value_of, Settings,
+};
+use crate::update_parity::{
+    apply_changed_defaults, ask_are_scheduled_backups_on, describe_breaking_changes,
+    format_duration_ms, read_breaking_changes_ledger, take_pre_upgrade_backup,
+    target_migrations_of, PreUpgradeOutcome, KEEP_OLD_DEFAULTS_SETTING, RELEASES_URL,
 };
 use crate::{CONFIG_FILE, CONFIG_TEMPLATE};
 
@@ -446,18 +451,25 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
             .map(PathBuf::from)
     });
 
-    let current_version = {
-        let v = install.installed_version(context.runner);
-        if !v.is_empty() {
-            v
-        } else {
-            install.env.or("APP_TAG", "")
-        }
-    };
+    let running = install.running_version(context.runner).await;
+    let current_version = running
+        .version
+        .clone()
+        .or_else(|| {
+            let tag = install.env.or("APP_TAG", "");
+            parse_version(&tag).map(|v| v.to_string())
+        })
+        .unwrap_or_default();
 
     console.say("Updating OneUptime:");
     if !current_version.is_empty() {
-        console.say(&format!("  {OK} Running version: {current_version}"));
+        let source_note = running
+            .source
+            .map(|src| format!(" (from {})", src.label()))
+            .unwrap_or_default();
+        console.say(&format!(
+            "  {OK} Running version: {current_version}{source_note}"
+        ));
     }
 
     let is_git = git(
@@ -467,8 +479,33 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
     )
     .succeeded();
 
-    // Resolve target version
+    // Resolve target version and git ref (before moving the checkout)
+    let mut target_git_ref: Option<String> = None;
     let target_version = if let Some(explicit) = target_override.clone() {
+        if is_git && bundle.is_none() {
+            let v_tag = if explicit.starts_with('v') {
+                explicit.clone()
+            } else {
+                format!("v{explicit}")
+            };
+            let resolved = if git(
+                context.runner,
+                &install.folder,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("refs/tags/{v_tag}^{{commit}}"),
+                ],
+            )
+            .succeeded()
+            {
+                v_tag
+            } else {
+                explicit.clone()
+            };
+            target_git_ref = Some(resolved);
+        }
         explicit
     } else if let Some(bundle_dir) = &bundle {
         fs::read_to_string(bundle_dir.join("version.txt"))
@@ -489,6 +526,7 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
             ));
             return 1;
         }
+        target_git_ref = Some("@{u}".to_string());
         let upstream_pkg = git(
             context.runner,
             &install.folder,
@@ -526,10 +564,122 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
         if let Some(warn) = jump.warning {
             console.say(&format!("  {WARN} {warn}"));
         }
+
+        // BreakingChanges.js: review breaking changes before backing up, pulling, or moving git
+        if let (Some(cur), Some(tgt)) = (
+            parse_version(&current_version),
+            parse_version(&target_version),
+        ) {
+            if tgt > cur {
+                let from_str = cur.to_string();
+                let to_str = tgt.to_string();
+                match read_breaking_changes_ledger(
+                    context.runner,
+                    &install.folder,
+                    target_git_ref.as_deref(),
+                    bundle.as_deref(),
+                ) {
+                    None => {
+                        console.say(&format!(
+                            "  {WARN} {to_str} ships no list of the breaking changes since {from_str}, so read each release's notes before you go on: {RELEASES_URL}"
+                        ));
+                    }
+                    Some(ledger) => {
+                        let (count, lines) = describe_breaking_changes(&ledger, &from_str, &to_str);
+                        for line in lines {
+                            console.say(&line);
+                        }
+                        if count > 0 {
+                            if let Some(answer) = console.ask("Go on with the update? [Y/n]: ") {
+                                let trimmed = answer.trim().to_ascii_lowercase();
+                                if !trimmed.is_empty() && trimmed != "y" && trimmed != "yes" {
+                                    console.say(&format!(
+                                        "  {STOP} Update stopped before anything was backed up, pulled or restarted, and the checkout is where it was. Once the breaking changes are taken care of, run oneuptime update again."
+                                    ));
+                                    return 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    // Optional pre-update backup
-    if run_backup {
+    // Pre-update backup: Enterprise scheduled backup while the running app is still alive,
+    // falling back to local backup.sh / `oneuptime backup` when --run-backup is set.
+    let skip_pre_upgrade = is_truthy(install.env.get("SKIP_PRE_UPGRADE_BACKUP"));
+    let is_enterprise = is_truthy(install.env.get("IS_ENTERPRISE_EDITION"))
+        || install
+            .env
+            .or("APP_TAG", "")
+            .starts_with(ENTERPRISE_TAG_PREFIX);
+    let mut ee_backup_handled = false;
+    if !skip_backup
+        && is_enterprise
+        && !skip_pre_upgrade
+        && ask_are_scheduled_backups_on(&install, context.runner) == Some(true)
+    {
+        let target_migrations =
+            target_migrations_of(context.runner, &install.folder, target_git_ref.as_deref());
+        let outcome = take_pre_upgrade_backup(
+            &install,
+            context.runner,
+            context.pause,
+            target_migrations.as_deref(),
+            run_backup,
+            &target_version,
+            "oneuptime update",
+            console,
+        );
+        match outcome {
+            PreUpgradeOutcome::NotNeeded => {
+                console.say(&format!(
+                    "  {OK} The release updated to has no schema migration to run, so no backup is needed before this update."
+                ));
+                ee_backup_handled = true;
+            }
+            PreUpgradeOutcome::AlreadyTaken { id, ms } => {
+                console.say(&format!(
+                    "  {OK} Backup {id}, taken {} ago before an upgrade, covers the database: no other is needed before this update.",
+                    format_duration_ms(ms)
+                ));
+                ee_backup_handled = true;
+            }
+            PreUpgradeOutcome::Taken { id, ms } => {
+                console.say(&format!(
+                    "  {OK} Backed up PostgreSQL before this update in {}: backup {id}, in Settings > Backups in the Admin Dashboard, which the upgrade guide's way back restores. The new release finds it as it starts.",
+                    format_duration_ms(ms)
+                ));
+                ee_backup_handled = true;
+            }
+            PreUpgradeOutcome::Failed { error, .. } => {
+                console.say(&format!(
+                    "  {STOP} Pre-update backup failed, so nothing new was pulled or started. {error}"
+                ));
+                return 1;
+            }
+            PreUpgradeOutcome::NotLicensed { .. } => {
+                console.say(&format!(
+                    "  {WARN} The Enterprise license does not include backups, so the Enterprise Edition's backup was not taken before this update."
+                ));
+            }
+            PreUpgradeOutcome::NoWorker { ms, .. } => {
+                console.say(&format!(
+                    "  {WARN} No worker of the app that runs took the backup queued before this update in {}, so it was withdrawn, and the Enterprise Edition's backup was not taken.",
+                    format_duration_ms(ms)
+                ));
+            }
+            PreUpgradeOutcome::Unreachable(err) => {
+                console.say(&format!(
+                    "  {WARN} PostgreSQL could not be asked for the Enterprise Edition's backup before this update: {err}."
+                ));
+            }
+            PreUpgradeOutcome::NotSetUp | PreUpgradeOutcome::Off => {}
+        }
+    }
+
+    if run_backup && !ee_backup_handled {
         console.say(&format!("  {OK} Running pre-update backup..."));
         let backup_args = BackupArgs {
             folder: install.folder.clone(),
@@ -601,9 +751,11 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
         }
     };
     let mut config_changed = false;
+    let mut template_settings: Option<Settings> = None;
+    let release_label = (!target_version.is_empty()).then_some(target_version.as_str());
     if template_path.is_file() {
         if let Ok(template) = fs::read_to_string(&template_path) {
-            let release_label = (!target_version.is_empty()).then_some(target_version.as_str());
+            template_settings = Some(Settings::parse(&template));
             let merged = merge_env_template(&template, &updated_config, release_label);
             if merged.contents != updated_config {
                 updated_config = merged.contents;
@@ -635,6 +787,30 @@ pub async fn run(args: &UpdateArgs, context: &Context<'_>, console: &mut Console
                 ));
             }
         }
+    }
+
+    // ChangedDefaults.js: migrate shipped old defaults unless kept on purpose
+    let keep_old_defaults = if args.keep_old_defaults {
+        Some("true")
+    } else {
+        context
+            .process
+            .get(KEEP_OLD_DEFAULTS_SETTING)
+            .map(String::as_str)
+    };
+    let defaults_result = apply_changed_defaults(
+        &updated_config,
+        template_settings.as_ref(),
+        release_label,
+        keep_old_defaults,
+    );
+    if defaults_result.contents != updated_config {
+        updated_config = defaults_result.contents;
+        config_changed = true;
+    }
+    for (is_ok, text) in defaults_result.said {
+        let mark = if is_ok { OK } else { WARN };
+        console.say(&format!("  {mark} {text}"));
     }
 
     // Pin APP_TAG when --to was passed
