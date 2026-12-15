@@ -908,9 +908,7 @@ impl EnterpriseModule for BillingModule {
 #[tokio::test]
 async fn ai_credit_charger_bridges_billing_provider_and_clears_lack() -> TestResult {
     use ou_ai::billing::{AiCreditCharger, ChargeError, CustomerCharge, AI_BALANCE_RECHARGE_ITEM};
-    use ou_app::ai_billing::{
-        map_billing_error, BillingProviderAiCreditCharger, MARKETPLACE_AI_RECHARGE_UNAVAILABLE,
-    };
+    use ou_app::ai_billing::{map_billing_error, BillingProviderAiCreditCharger};
 
     let provider = Arc::new(RecordingBillingProvider {
         has_methods: true,
@@ -955,8 +953,8 @@ async fn ai_credit_charger_bridges_billing_provider_and_clears_lack() -> TestRes
     ));
     assert!(matches!(
         charger.record_marketplace_recharge(project_id, 50.0, false).await,
-        Err(ChargeError::Failed(ou_db_pg::DbError::ServiceUnavailable(msg)))
-            if msg == MARKETPLACE_AI_RECHARGE_UNAVAILABLE
+        Err(ChargeError::Failed(ou_db_pg::DbError::BadData(msg)))
+            if msg == ou_billing::BILLING_NOT_ENABLED
     ));
     assert!(matches!(
         map_billing_error(ou_billing::BillingError::StripeApi {

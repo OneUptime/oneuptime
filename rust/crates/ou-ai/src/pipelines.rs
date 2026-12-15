@@ -3853,6 +3853,19 @@ async fn code_fix_update_status(
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let status = opt_str(&body, "status")
         .ok_or_else(|| AiError::BadData("status is required".to_string()))?;
+    let existing_run = state.pipeline_store.get_run(task_id).await?;
+    let existing_task = if existing_run.is_none() {
+        state.pipeline_store.get_code_fix_task(task_id).await?
+    } else {
+        None
+    };
+    if let Some(ref run) = existing_run {
+        authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report)?;
+    } else if let Some(ref existing) = existing_task {
+        authorize_agent_project(agent.as_ref(), Some(&existing.project_id))?;
+    } else {
+        return Err(AiError::NotFound(format!("task '{task_id}' not found")));
+    }
     let valid_status = matches!(
         status.trim().to_ascii_lowercase().as_str(),
         "inprogress"
@@ -3872,11 +3885,6 @@ async fn code_fix_update_status(
     );
     if !valid_status {
         return Err(AiError::BadData(format!("Invalid task status '{status}'.")));
-    }
-    if let Some(run) = state.pipeline_store.get_run(task_id).await? {
-        authorize_agent_run(agent.as_ref(), &run, CodeFixRunAccess::Report)?;
-    } else if let Some(existing) = state.pipeline_store.get_code_fix_task(task_id).await? {
-        authorize_agent_project(agent.as_ref(), Some(&existing.project_id))?;
     }
     let status_message = opt_str(&body, "statusMessage")
         .or_else(|| opt_str(&body, "errorMessage"))
