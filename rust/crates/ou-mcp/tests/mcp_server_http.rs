@@ -10,6 +10,7 @@ use ou_mcp::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -142,6 +143,11 @@ fn build_test_mcp_state(
             is_master_admin: false,
         },
     );
+    let dns = Arc::new(StaticWebhookDnsResolver::new().with_host(
+        "agent.example.com",
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+    ));
+    let broadcaster = Arc::new(McpEventBroadcaster::new().with_dns_resolver(dns));
     let state = Arc::new(
         McpState::with_components(
             Arc::new(McpCatalog::build_from_schema_ir()),
@@ -150,6 +156,7 @@ fn build_test_mcp_state(
             backend.clone(),
             api_keys.clone(),
         )
+        .with_event_broadcaster(broadcaster)
         .with_consent_auth(Arc::new(sessions)),
     );
     (state, backend, api_keys)
@@ -597,10 +604,47 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
         StatusCode::OK
     );
 
-    // 6. Live Closed-Loop SSE Events (/mcp/events with Last-Event-ID replay)
-    let ev1 = state.publish_event(PROJECT, "incident.created", json!({"id": "i-1"}));
-    let ev2 = state.publish_event(PROJECT, "investigation.completed", json!({"id": "inv-1"}));
-    assert_eq!(ev2.id, ev1.id + 1);
+    // 6. Live Closed-Loop SSE Events (/mcp/events with Last-Event-ID replay + live push)
+    let _ = state
+        .broadcaster
+        .publish_fix_verdict(FixVerdictInput {
+            project_id: PROJECT.to_string(),
+            status: FixProductionVerdict::Regressed,
+            pull_request_record_id: Some("pr-rec-1".to_string()),
+            pull_request_number: Some(42),
+            pull_request_url: None,
+            ai_run_id: None,
+            service_id: Some("svc-1".to_string()),
+            service_name: Some("checkout".to_string()),
+            code_repository_id: None,
+            repository_full_name: None,
+            summary: "Fix regressed".to_string(),
+            details: serde_json::Map::new(),
+            deep_link_url: Some("https://oneuptime.test/ai".to_string()),
+            is_private_record: false,
+            event_id: Some("ev-1".to_string()),
+        })
+        .await;
+    let _ = state
+        .broadcaster
+        .publish_fix_verdict(FixVerdictInput {
+            project_id: PROJECT.to_string(),
+            status: FixProductionVerdict::Verified,
+            pull_request_record_id: Some("pr-rec-2".to_string()),
+            pull_request_number: Some(43),
+            pull_request_url: None,
+            ai_run_id: None,
+            service_id: Some("svc-1".to_string()),
+            service_name: Some("checkout".to_string()),
+            code_repository_id: None,
+            repository_full_name: None,
+            summary: "Fix verified".to_string(),
+            details: serde_json::Map::new(),
+            deep_link_url: Some("https://oneuptime.test/ai".to_string()),
+            is_private_record: false,
+            event_id: Some("ev-2".to_string()),
+        })
+        .await;
     let sse_resp = app
         .clone()
         .oneshot(
@@ -610,14 +654,23 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                     header::AUTHORIZATION,
                     format!("Bearer {}", ro_tok.access_token),
                 )
-                .header("last-event-id", ev1.id.to_string())
+                .header("last-event-id", "ev-1")
                 .body(Body::empty())?,
         )
         .await?;
     assert_eq!(sse_resp.status(), StatusCode::OK);
-    let sse_text = String::from_utf8(sse_resp.into_body().collect().await?.to_bytes().to_vec())?;
-    assert!(sse_text.contains("investigation.completed") && !sse_text.contains("incident.created"));
+    let mut sse_body = sse_resp.into_body();
+    let first_frame = sse_body
+        .frame()
+        .await
+        .ok_or("missing initial SSE frame")??
+        .into_data()
+        .map_err(|_| "expected data frame")?;
+    let sse_text = String::from_utf8(first_frame.to_vec())?;
+    assert!(sse_text.contains("fix.verified") && !sse_text.contains("fix.regressed"));
     assert!(sse_text.contains("retry: 5000"));
+    assert!(sse_text.contains(": connected"));
+    drop(sse_body);
 
     // 7. Signed Outbound Webhooks (/mcp/webhooks): SSRF guard, mcp:write enforcement, create/list/delete
     let wh_ro = app
@@ -664,17 +717,22 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
                 )
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    r#"{"url":"https://agent.example.com/hook","events":["incident.created"]}"#,
+                    r#"{"url":"https://agent.example.com/hook","eventTypes":["fix.regressed"]}"#,
                 ))?,
         )
         .await?;
     assert_eq!(wh_create.status(), StatusCode::CREATED);
     let wh_val: Value = serde_json::from_slice(&wh_create.into_body().collect().await?.to_bytes())?;
-    let wh_id = wh_val["webhook"]["id"].as_str().ok_or("wh_id")?.to_string();
-    let wh_secret = wh_val["webhook"]["secret"]
+    let wh_id = wh_val["subscription"]["id"]
         .as_str()
-        .ok_or("secret")?
+        .ok_or("wh_id")?
         .to_string();
+    assert_eq!(wh_val["subscription"]["hasSecret"], json!(true));
+    assert!(wh_val["subscription"].get("secret").is_none());
+    let wh_secret = wh_val["secret"].as_str().ok_or("secret")?.to_string();
+    let sig = sign_agent_webhook_payload(&wh_secret, "{}");
+    assert!(sig.starts_with("sha256="));
+    assert!(verify_agent_webhook_signature(&wh_secret, "{}", &sig));
     assert!(McpState::sign_webhook_payload(&wh_secret, b"{}").starts_with("sha256="));
 
     let wh_list = app
@@ -692,7 +750,9 @@ async fn mcp_request_gate_crud_audit_toolsets_events_webhooks_and_oauth_routes(
     assert_eq!(wh_list.status(), StatusCode::OK);
     let wh_list_val: Value =
         serde_json::from_slice(&wh_list.into_body().collect().await?.to_bytes())?;
-    assert!(wh_list_val["webhooks"][0].get("secret").is_none()); // secret masked on list!
+    assert_eq!(wh_list_val["count"], json!(1));
+    assert_eq!(wh_list_val["subscriptions"][0]["hasSecret"], json!(true));
+    assert!(wh_list_val["subscriptions"][0].get("secret").is_none()); // secret masked on list!
 
     let wh_del = app
         .clone()

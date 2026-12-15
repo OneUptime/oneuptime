@@ -9,6 +9,7 @@ use http_body_util::BodyExt as _;
 use ou_mcp::*;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -75,14 +76,22 @@ fn app_with(oauth_disabled: bool, policy: WritePolicy) -> (Arc<McpState>, Router
             is_master_admin: false,
         },
     );
-    let base = McpState::new(cfg, policy);
-    let state = Arc::new(McpState::with_components(
-        Arc::clone(&base.catalog),
-        Arc::clone(&base.oauth),
-        policy,
-        Arc::new(InMemoryMcpBackend::new()),
-        api_keys,
+    let dns = Arc::new(StaticWebhookDnsResolver::new().with_host(
+        "hooks.example.com",
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
     ));
+    let broadcaster = Arc::new(McpEventBroadcaster::new().with_dns_resolver(dns));
+    let base = McpState::new(cfg, policy);
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::clone(&base.catalog),
+            Arc::clone(&base.oauth),
+            policy,
+            Arc::new(InMemoryMcpBackend::new()),
+            api_keys,
+        )
+        .with_event_broadcaster(broadcaster),
+    );
     (Arc::clone(&state), build_router(state))
 }
 
@@ -1413,38 +1422,97 @@ const UNKNOWN_TOKEN: &str = "Bearer oumcp_at_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
 #[tokio::test]
 async fn the_event_stream_replays_a_projects_own_events_to_its_own_credential() -> TestResult {
     let (state, app) = app();
-    let events = |headers: Vec<(&'static str, &'static str)>| {
+    let events_err = |headers: Vec<(&'static str, &'static str)>| {
         let app = app.clone();
         async move { call(&app, Method::GET, "/mcp/events", &headers, Body::empty()).await }
     };
     // No identity, or one that does not check out.
-    let reply = events(vec![]).await?;
+    let reply = events_err(vec![]).await?;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        reply.json()["error_description"],
-        "Authentication is required to stream MCP events."
-    );
-    let reply = events(vec![("authorization", UNKNOWN_TOKEN)]).await?;
+    assert!(reply.json()["error_description"]
+        .as_str()
+        .is_some_and(|s| s.contains("Authentication is required for MCP events and webhooks")));
+    let reply = events_err(vec![("authorization", UNKNOWN_TOKEN)]).await?;
     assert_eq!(
         reply.json()["error_description"],
         "The access token is invalid, expired or has been revoked."
     );
 
-    // The buffer keeps the newest 500 events, of every project.
-    for n in 0..500 {
-        state.publish_event("proj-1", "incident.created", json!({"n": n}));
-    }
-    state.publish_event("proj-2", "incident.created", json!({"n": "elsewhere"}));
-    let reply = events(vec![("x-api-key", "rw-key")]).await?;
-    assert_eq!(reply.header("content-type"), Some("text/event-stream"));
-    assert!(reply.text.starts_with(": connected\n"));
-    assert_eq!(reply.text.matches("event: incident.created").count(), 499);
-    assert!(reply.text.contains("id: 2\n") && !reply.text.contains("id: 1\n"));
-    assert!(!reply.text.contains("elsewhere"));
-    // Resumed after the last one it saw.
-    let reply = events(vec![("x-api-key", "rw-key"), ("last-event-id", "499")]).await?;
-    assert_eq!(reply.text.matches("event: incident.created").count(), 1);
-    assert!(reply.text.contains("data: {\"n\":499}"));
+    // Live SSE stream delivers only proj-1's matching events (and replays after Last-Event-ID).
+    let make_event = |id: &str, project_id: &str, summary: &str| McpClosedLoopEvent {
+        event_id: id.to_string(),
+        event_type: McpClosedLoopEventType::FixVerified,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        project_id: project_id.to_string(),
+        service_id: Some("svc-1".to_string()),
+        service_name: None,
+        code_repository_id: None,
+        repository_full_name: None,
+        pull_request_number: Some(12),
+        pull_request_url: None,
+        severity: Some(McpClosedLoopEventSeverity::Info),
+        summary: summary.to_string(),
+        details: serde_json::Map::new(),
+        deep_link_url: "https://oneuptime.test/ai".to_string(),
+        is_private_record: false,
+    };
+    state
+        .publish_closed_loop_event(make_event("ev-1", "proj-1", "first"))
+        .await;
+    state
+        .publish_closed_loop_event(make_event("ev-2", "proj-1", "second"))
+        .await;
+    state
+        .publish_closed_loop_event(make_event("ev-other", "proj-2", "elsewhere"))
+        .await;
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/mcp/events")
+                .header("x-api-key", "rw-key")
+                .header("last-event-id", "ev-1")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("text/event-stream; charset=utf-8")
+    );
+    let mut body = resp.into_body();
+    let chunk = body
+        .frame()
+        .await
+        .ok_or("missing SSE frame")??
+        .into_data()
+        .map_err(|_| "expected data")?;
+    let text = String::from_utf8(chunk.to_vec())?;
+    assert!(text.starts_with("retry: 5000\n\n: connected\n\n"));
+    assert!(text.contains("id: ev-2\n"));
+    assert!(text.contains("event: fix.verified\n"));
+    assert!(text.contains("second"));
+    assert!(!text.contains("first"));
+    assert!(!text.contains("elsewhere"));
+
+    // Live event pushed while connected arrives over the same open SSE stream.
+    state
+        .publish_closed_loop_event(make_event("ev-3", "proj-1", "live-push"))
+        .await;
+    let live_chunk = body
+        .frame()
+        .await
+        .ok_or("missing live SSE frame")??
+        .into_data()
+        .map_err(|_| "expected data")?;
+    let live_text = String::from_utf8(live_chunk.to_vec())?;
+    assert!(live_text.contains("id: ev-3\n"));
+    assert!(live_text.contains("live-push"));
+    drop(body);
     Ok(())
 }
 
@@ -1483,26 +1551,45 @@ async fn a_webhook_is_managed_only_by_a_writing_credential_of_its_project() -> T
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     }
 
-    // Where it may not send: not https, or not public.
+    // Where it may not send: non-http/https, embedded credentials, or private/loopback IP.
     let rw = Some(("x-api-key", "rw-key"));
-    for url in ["http://hooks.example.com/x", "https://127.0.0.1/x"] {
+    for url in [
+        "ftp://hooks.example.com/x",
+        "https://user:pass@hooks.example.com/x",
+        "https://127.0.0.1/x",
+        "https://169.254.169.254/latest/meta-data",
+    ] {
         let reply = hook(Method::POST, "/mcp/webhooks", rw, json!({"url": url})).await?;
         assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{url}");
     }
 
-    // Created for every event unless told which, listed without its secret, and deleted.
+    // Created for all 5 closed-loop types unless told which, listed without its secret, and deleted.
     let reply = hook(Method::POST, "/mcp/webhooks", rw, target.clone()).await?;
     assert_eq!(reply.status, StatusCode::CREATED);
-    let created = reply.json()["webhook"].clone();
-    assert_eq!(created["events"], json!(["*"]));
-    assert!(created["secret"]
-        .as_str()
-        .is_some_and(|s| s.starts_with("whsec_")));
+    let body_json = reply.json();
+    let created = body_json["subscription"].clone();
+    assert_eq!(
+        created["eventTypes"],
+        json!([
+            "fix.regressed",
+            "fix.verified",
+            "pr.ci_failed",
+            "deploy.regressed",
+            "insight.code_fault"
+        ])
+    );
+    assert_eq!(created["hasSecret"], json!(true));
+    assert!(created.get("secret").is_none());
+    assert!(body_json["secret"].as_str().is_some_and(|s| s.len() == 64));
+
     let reply = hook(Method::GET, "/mcp/webhooks", rw, Value::Null).await?;
-    assert_eq!(reply.json()["webhooks"][0]["id"], created["id"]);
-    assert!(reply.json()["webhooks"][0]
+    assert_eq!(reply.json()["count"], json!(1));
+    assert_eq!(reply.json()["subscriptions"][0]["id"], created["id"]);
+    assert_eq!(reply.json()["subscriptions"][0]["hasSecret"], json!(true));
+    assert!(reply.json()["subscriptions"][0]
         .get("secret")
         .is_none_or(Value::is_null));
+
     let id = created["id"].as_str().ok_or("id")?.to_string();
     let uri: &'static str = Box::leak(format!("/mcp/webhooks/{id}").into_boxed_str());
     let reply = hook(Method::DELETE, uri, rw, Value::Null).await?;
@@ -1527,14 +1614,44 @@ async fn a_webhook_is_managed_only_by_a_writing_credential_of_its_project() -> T
         } else {
             "/mcp/webhooks/w-1"
         };
-        let mut headers = vec![
+        let headers = vec![
             ("content-type", "application/json"),
             ("x-api-key", "rw-key"),
         ];
-        headers.truncate(2);
         let reply = call(&read_only, method, uri, &headers, target.to_string()).await?;
         assert_eq!(reply.status, StatusCode::FORBIDDEN);
     }
+
+    // MCP_ALLOW_DESTRUCTIVE=false permits POST /mcp/webhooks but refuses DELETE /mcp/webhooks/:id.
+    let (_, no_delete) = app_with(
+        false,
+        WritePolicy {
+            read_only: false,
+            allow_destructive: false,
+        },
+    );
+    let headers = vec![
+        ("content-type", "application/json"),
+        ("x-api-key", "rw-key"),
+    ];
+    let post_ok = call(
+        &no_delete,
+        Method::POST,
+        "/mcp/webhooks",
+        &headers,
+        target.to_string(),
+    )
+    .await?;
+    assert_eq!(post_ok.status, StatusCode::CREATED);
+    let del_refused = call(
+        &no_delete,
+        Method::DELETE,
+        "/mcp/webhooks/w-1",
+        &headers,
+        Body::empty(),
+    )
+    .await?;
+    assert_eq!(del_refused.status, StatusCode::FORBIDDEN);
     Ok(())
 }
 

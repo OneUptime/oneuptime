@@ -144,11 +144,11 @@ pub use notifications::{
 };
 pub use pipelines::{
     build_app_pipelines_router, AiState, AutoMergeDecision, AutoMergeEligibilityGate,
-    CodeFixTaskRecord, CommandPolicyVerdict, ConfidenceLevel, ConfidenceSignal,
-    ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry, InvestigationGrade,
-    InvestigationGrader, InvestigationRecord, InvestigationSubjectLock, InvestigationTldr,
-    LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor, RemediationHandoff,
-    RemediationHandoffState, SecurityCaseAiRecord,
+    ClosedLoopEventNotification, ClosedLoopEventPublisher, CodeFixTaskRecord, CommandPolicyVerdict,
+    ConfidenceLevel, ConfidenceSignal, ExternalMcpServerEntry, GitOpsInspector, GlobalLlmEntry,
+    InvestigationGrade, InvestigationGrader, InvestigationRecord, InvestigationSubjectLock,
+    InvestigationTldr, LiveAiBillingCharger, OpenPullRequestCap, PostmortemMemoryExtractor,
+    RemediationHandoff, RemediationHandoffState, SecurityCaseAiRecord,
 };
 pub use redaction::{RedactionOptions, RedactionResult, ToolResultSerializer};
 pub use service::{AiLogRequest, AiLogResponse, AiService, ProjectLlm};

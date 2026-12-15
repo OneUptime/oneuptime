@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::body::Body;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, Method, Request, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{TimeZone, Utc};
@@ -30,7 +31,10 @@ use ou_ai::notifications::{
     PROJECT_AI_CREDITS_USED_UP_OWNER_FREQUENCY_SENTENCE, PROJECT_AI_CREDITS_USED_UP_OWNER_SENTENCE,
     PROJECT_AI_DAILY_LIMIT_OWNER_FREQUENCY_SENTENCE,
 };
-use ou_ai::pipelines::AiState;
+use ou_ai::pipelines::{
+    build_pipelines_router, AiState, ClosedLoopEventNotification, ClosedLoopEventPublisher,
+    CodeFixTaskRecord,
+};
 use ou_ai::service::{AiLogRequest, AiService, ProjectLlm};
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::{
@@ -44,9 +48,10 @@ use ou_cache::{
 use ou_db_pg::{PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use tokio::net::TcpListener;
+use tower::ServiceExt as _;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -1106,6 +1111,150 @@ async fn pg_pipelines_record_usage_persists_llm_logs_and_deducts_balance_atomica
     assert_eq!(emails[0].subject, "AI credits used up for Pipeline Co");
 
     assert!(!store.global_providers().await?.is_empty());
+
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct RecordingClosedLoopPublisher {
+    events: Mutex<Vec<ClosedLoopEventNotification>>,
+}
+
+#[async_trait]
+impl ClosedLoopEventPublisher for RecordingClosedLoopPublisher {
+    async fn publish(&self, event: ClosedLoopEventNotification) {
+        self.events.lock().push(event);
+    }
+}
+
+#[tokio::test]
+async fn pipelines_emit_closed_loop_events_for_triage_deploy_regression_and_code_fix_status(
+) -> TestResult {
+    let publisher = Arc::new(RecordingClosedLoopPublisher::default());
+    let llm = Arc::new(StaticLlmBackend {
+        usage: LLMUsage {
+            prompt_tokens: 100,
+            completion_tokens: 50,
+            total_tokens: 150,
+            cached_input_tokens: None,
+            cache_creation_tokens: None,
+        },
+    });
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let billing = Arc::new(ou_ai::governance::AIBillingService::new(
+        cache,
+        Arc::new(ou_ai::governance::AlwaysSucceedCharger),
+    ));
+    let state = Arc::new(
+        AiState::with_backends(
+            LLMProviderConfig {
+                llm_type: LlmType::OpenAI,
+                api_key: None,
+                base_url: None,
+                model_name: Some("gpt-4o".to_string()),
+                is_global_provider: false,
+                azure_api_version: None,
+                request_timeout_in_seconds: None,
+            },
+            billing,
+            llm,
+        )
+        .with_closed_loop_publisher(publisher.clone()),
+    );
+    let project_id = Uuid::new_v4().to_string();
+    state.register_project(&project_id, 1_000);
+
+    let task = state
+        .pipeline_store
+        .create_code_fix_task(CodeFixTaskRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: project_id.clone(),
+            task_type: "FixException".to_string(),
+            status: "InProgress".to_string(),
+            source_id: Some("exc-1".to_string()),
+            pull_request_url: None,
+        })
+        .await?;
+    let app = build_pipelines_router(Arc::clone(&state));
+
+    // 1. Insight triage emits `insight.code_fault`.
+    let triage_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/ai-insight/triage-run")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "projectId": project_id,
+                        "insightId": "ins-1",
+                        "serviceId": "svc-1",
+                        "serviceName": "checkout"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(triage_resp.status(), StatusCode::OK);
+
+    // 2. Deploy regression revert emits `deploy.regressed`.
+    let deploy_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/ai-insight/deploy-regression-revert")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "projectId": project_id,
+                        "insightId": "ins-2",
+                        "serviceId": "svc-1",
+                        "serviceName": "checkout",
+                        "version": "v4.2.0"
+                    })
+                    .to_string(),
+                ))?,
+        )
+        .await?;
+    assert_eq!(deploy_resp.status(), StatusCode::OK);
+
+    // 3. Code-fix task status transitions emit `fix.verified`, `fix.regressed`, and `pr.ci_failed`.
+    for status in ["Verified", "Regressed", "CiFailed"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/ai-agent-task/update-task-status")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "projectId": project_id,
+                            "taskId": task.id,
+                            "status": status,
+                            "pullRequestNumber": 77
+                        })
+                        .to_string(),
+                    ))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let events = publisher.events.lock().clone();
+    let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
+    assert_eq!(
+        types,
+        vec![
+            "insight.code_fault",
+            "deploy.regressed",
+            "fix.verified",
+            "fix.regressed",
+            "pr.ci_failed"
+        ]
+    );
 
     Ok(())
 }

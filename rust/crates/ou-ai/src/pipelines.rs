@@ -577,6 +577,46 @@ impl AutoRechargeCharger for LiveAiBillingCharger {
     }
 }
 
+/// Closed-loop event payload emitted by AI pipelines (insight triage, deploy regression,
+/// code-fix production verification / CI failure) so an attached [`ClosedLoopEventPublisher`]
+/// (e.g. `ou_mcp::McpEventBroadcaster`) can fan it out over SSE and signed agent webhooks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosedLoopEventNotification {
+    /// Canonical closed-loop event type (`fix.regressed`, `fix.verified`, `pr.ci_failed`,
+    /// `deploy.regressed`, or `insight.code_fault`).
+    pub event_type: String,
+    /// Owning project ID.
+    pub project_id: String,
+    /// Optional service ID.
+    pub service_id: Option<String>,
+    /// Optional service name.
+    pub service_name: Option<String>,
+    /// Optional code repository ID.
+    pub code_repository_id: Option<String>,
+    /// Optional repository `owner/repo`.
+    pub repository_full_name: Option<String>,
+    /// Optional pull request number.
+    pub pull_request_number: Option<u64>,
+    /// Optional pull request URL.
+    pub pull_request_url: Option<String>,
+    /// Optional severity (`critical`, `high`, `medium`, `low`, `info`).
+    pub severity: Option<String>,
+    /// Human-readable summary.
+    pub summary: String,
+    /// Structured metadata.
+    pub details: Map<String, Value>,
+    /// True if originating record is private and must be redacted before delivery.
+    pub is_private_record: bool,
+}
+
+/// Best-effort publisher hook for closed-loop MCP events emitted by AI pipelines.
+#[async_trait]
+pub trait ClosedLoopEventPublisher: Send + Sync + std::fmt::Debug {
+    /// Publishes one closed-loop event notification. Errors are logged and never abort pipelines.
+    async fn publish(&self, event: ClosedLoopEventNotification);
+}
+
 /// Shared application state for `ou-ai` HTTP pipelines.
 #[derive(Clone)]
 pub struct AiState {
@@ -615,6 +655,8 @@ pub struct AiState {
     notifier: Arc<dyn AiNotificationSender>,
     /// Base dashboard URL for AI settings links in owner notifications.
     dashboard_url: Option<String>,
+    /// Optional closed-loop MCP event publisher (`McpEventBroadcaster` bridge).
+    closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -681,6 +723,7 @@ impl AiState {
             log_store: None,
             notifier: Arc::new(NoopAiNotificationSender),
             dashboard_url: None,
+            closed_loop_publisher: None,
         }
     }
 
@@ -732,6 +775,22 @@ impl AiState {
     pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
         self.dashboard_url = Some(dashboard_url.into());
         self
+    }
+
+    /// Attaches a [`ClosedLoopEventPublisher`] so insight triage, deploy regression, and
+    /// code-fix verdict/CI status updates publish closed-loop events for MCP SSE & webhooks.
+    pub fn with_closed_loop_publisher(
+        mut self,
+        publisher: Arc<dyn ClosedLoopEventPublisher>,
+    ) -> Self {
+        self.closed_loop_publisher = Some(publisher);
+        self
+    }
+
+    async fn emit_closed_loop_event(&self, event: ClosedLoopEventNotification) {
+        if let Some(publisher) = &self.closed_loop_publisher {
+            publisher.publish(event).await;
+        }
     }
 
     fn auth_required(&self) -> bool {
@@ -2883,6 +2942,7 @@ async fn ai_insight_deploy_regression_revert(
     let insight_id = opt_str(&body, "insightId")
         .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?
         .to_string();
+    let mut resolved_project_id = opt_str(&body, "projectId").map(ToString::to_string);
     if let Some(insight) = state.pipeline_store.get_insight(&insight_id).await? {
         authorize_resource_project(
             Some(&body),
@@ -2890,12 +2950,23 @@ async fn ai_insight_deploy_regression_revert(
             &insight.project_id,
             PipelineAccess::Write,
         )?;
+        resolved_project_id = Some(insight.project_id);
     } else if caller.is_some() {
         require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
         return Err(AiError::NotFound(format!(
             "insight '{insight_id}' not found"
         )));
     }
+    let service_id = opt_str(&body, "serviceId").map(ToString::to_string);
+    let service_name = opt_str(&body, "serviceName").map(ToString::to_string);
+    let code_repository_id = opt_str(&body, "codeRepositoryId").map(ToString::to_string);
+    let repository_full_name = opt_str(&body, "repositoryFullName").map(ToString::to_string);
+    let version = opt_str(&body, "version").map(ToString::to_string);
+    let commit_sha = opt_str(&body, "commitSha").map(ToString::to_string);
+    let is_private_record = body
+        .get("isPrivateRecord")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     state
         .pipeline_store
         .apply_insight_action(
@@ -2905,6 +2976,37 @@ async fn ai_insight_deploy_regression_revert(
             },
         )
         .await?;
+    if let Some(project_id) = resolved_project_id {
+        let mut details = Map::new();
+        details.insert("insightId".to_string(), Value::String(insight_id.clone()));
+        if let Some(ver) = &version {
+            details.insert("version".to_string(), Value::String(ver.clone()));
+        }
+        if let Some(sha) = &commit_sha {
+            details.insert("commitSha".to_string(), Value::String(sha.clone()));
+        }
+        let service_label = service_name.as_deref().unwrap_or("Service");
+        let summary = match version.as_deref() {
+            Some(ver) => format!("Deploy regression detected on {service_label} ({ver})"),
+            None => format!("Deploy regression detected on {service_label}"),
+        };
+        state
+            .emit_closed_loop_event(ClosedLoopEventNotification {
+                event_type: "deploy.regressed".to_string(),
+                project_id,
+                service_id,
+                service_name,
+                code_repository_id,
+                repository_full_name,
+                pull_request_number: None,
+                pull_request_url: None,
+                severity: Some("high".to_string()),
+                summary,
+                details,
+                is_private_record,
+            })
+            .await;
+    }
     Ok(Json(json!({ "insightId": insight_id, "updated": true })))
 }
 
@@ -2947,6 +3049,39 @@ async fn ai_insight_triage(
                 },
             )
             .await?;
+    }
+    let classification = opt_str(&body, "classification").unwrap_or("code-fault");
+    if classification.eq_ignore_ascii_case("code-fault") {
+        let mut details = Map::new();
+        details.insert(
+            "insightId".to_string(),
+            Value::String(insight_id.to_string()),
+        );
+        details.insert(
+            "classification".to_string(),
+            Value::String("code-fault".to_string()),
+        );
+        state
+            .emit_closed_loop_event(ClosedLoopEventNotification {
+                event_type: "insight.code_fault".to_string(),
+                project_id,
+                service_id: opt_str(&body, "serviceId").map(ToString::to_string),
+                service_name: opt_str(&body, "serviceName").map(ToString::to_string),
+                code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
+                repository_full_name: opt_str(&body, "repositoryFullName").map(ToString::to_string),
+                pull_request_number: None,
+                pull_request_url: None,
+                severity: opt_str(&body, "severity")
+                    .map(ToString::to_string)
+                    .or_else(|| Some("medium".to_string())),
+                summary: triage.clone(),
+                details,
+                is_private_record: body
+                    .get("isPrivateRecord")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .await;
     }
     Ok(Json(json!({ "insightId": insight_id, "triage": triage })))
 }
@@ -3456,6 +3591,42 @@ async fn code_fix_update_status(
         .update_code_fix_task_status(task_id, status)
         .await?
         .ok_or_else(|| AiError::NotFound(format!("task '{task_id}' not found")))?;
+    let event_spec = match status.trim().to_ascii_lowercase().as_str() {
+        "verified" | "fix.verified" => Some(("fix.verified", "info", "Verified")),
+        "regressed" | "fix.regressed" => Some(("fix.regressed", "high", "Regressed")),
+        "ci_failed" | "cifailed" | "pr.ci_failed" => Some(("pr.ci_failed", "medium", "CiFailed")),
+        _ => None,
+    };
+    if let Some((event_type, severity, status_label)) = event_spec {
+        let mut details = Map::new();
+        details.insert("aiRunId".to_string(), Value::String(task.id.clone()));
+        details.insert(
+            "productionStatus".to_string(),
+            Value::String(status_label.to_string()),
+        );
+        let summary = opt_str(&body, "summary")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("Code-fix task {} transitioned to {}", task.id, status));
+        state
+            .emit_closed_loop_event(ClosedLoopEventNotification {
+                event_type: event_type.to_string(),
+                project_id: task.project_id.clone(),
+                service_id: opt_str(&body, "serviceId").map(ToString::to_string),
+                service_name: opt_str(&body, "serviceName").map(ToString::to_string),
+                code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
+                repository_full_name: opt_str(&body, "repositoryFullName").map(ToString::to_string),
+                pull_request_number: body.get("pullRequestNumber").and_then(Value::as_u64),
+                pull_request_url: opt_str(&body, "pullRequestUrl").map(ToString::to_string),
+                severity: Some(severity.to_string()),
+                summary,
+                details,
+                is_private_record: body
+                    .get("isPrivateRecord")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .await;
+    }
     Ok(Json(json!({ "task": task })))
 }
 
