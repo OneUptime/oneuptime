@@ -81,7 +81,7 @@ export type PodmanResourceRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["PodmanAdmin", "PodmanMember", "PodmanViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadPodmanHost", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadPodmanHost", "PodmanAdmin", "PodmanMember", "PodmanViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

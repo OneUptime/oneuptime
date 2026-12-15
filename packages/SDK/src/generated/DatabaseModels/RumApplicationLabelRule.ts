@@ -72,10 +72,10 @@ export type RumApplicationLabelRuleRelation =
   | "matchLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateRumApplicationLabelRule", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRumApplicationLabelRule", "RumAdmin", "RumMember", "RumViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRumApplicationLabelRule", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteRumApplicationLabelRule", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateRumApplicationLabelRule", "RumAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadRumApplicationLabelRule", "RumAdmin", "RumMember", "RumViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditRumApplicationLabelRule", "RumAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteRumApplicationLabelRule", "RumAdmin"];
 
 /** How the `RumApplicationLabelRule` table is stored, read and written. */
 export const RumApplicationLabelRuleDescriptor: DatabaseModelDescriptor<

@@ -77,10 +77,10 @@ export type RumApplicationOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateRumApplicationOwnerRule", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRumApplicationOwnerRule", "RumAdmin", "RumMember", "RumViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRumApplicationOwnerRule", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteRumApplicationOwnerRule", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateRumApplicationOwnerRule", "RumAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadRumApplicationOwnerRule", "RumAdmin", "RumMember", "RumViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditRumApplicationOwnerRule", "RumAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteRumApplicationOwnerRule", "RumAdmin"];
 
 /** How the `RumApplicationOwnerRule` table is stored, read and written. */
 export const RumApplicationOwnerRuleDescriptor: DatabaseModelDescriptor<

@@ -63,10 +63,10 @@ export type IncidentOwnerUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentOwnerUser", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentOwnerUser", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentOwnerUser", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentOwnerUser", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "CreateIncidentOwnerUser"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentOwnerUser"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "EditIncidentOwnerUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "DeleteIncidentOwnerUser"];
 
 /** How the `IncidentOwnerUser` table is stored, read and written. */
 export const IncidentOwnerUserDescriptor: DatabaseModelDescriptor<

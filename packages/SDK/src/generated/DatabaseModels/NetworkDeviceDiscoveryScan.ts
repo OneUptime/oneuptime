@@ -116,10 +116,10 @@ export type NetworkDeviceDiscoveryScanRelation =
   | "project"
   | "runRequestedByUser";
 
-const TABLE_CREATE: PermissionList = ["CreateNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceDiscoveryScan", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember"];
 
 /** How the `NetworkDeviceDiscoveryScan` table is stored, read and written. */
 export const NetworkDeviceDiscoveryScanDescriptor: DatabaseModelDescriptor<
@@ -175,12 +175,12 @@ export const NetworkDeviceDiscoveryScanDescriptor: DatabaseModelDescriptor<
     runRequestedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     runRequestedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     scannedHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { read: TABLE_READ } },
-    snmpCommunityString: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceDiscoveryScan", "SettingsAdmin", "SettingsMember"], update: TABLE_UPDATE } },
-    snmpConfigs: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceDiscoveryScan", "SettingsAdmin", "SettingsMember"], update: TABLE_UPDATE } },
+    snmpCommunityString: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "ReadNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember"], update: TABLE_UPDATE } },
+    snmpConfigs: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "ReadNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember"], update: TABLE_UPDATE } },
     snmpPort: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    snmpV3AuthKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceDiscoveryScan", "SettingsAdmin", "SettingsMember"], update: TABLE_UPDATE } },
+    snmpV3AuthKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "ReadNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember"], update: TABLE_UPDATE } },
     snmpV3AuthProtocol: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    snmpV3PrivKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceDiscoveryScan", "SettingsAdmin", "SettingsMember"], update: TABLE_UPDATE } },
+    snmpV3PrivKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "ReadNetworkDeviceDiscoveryScan", "NetworkAdmin", "NetworkMember"], update: TABLE_UPDATE } },
     snmpV3PrivProtocol: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     snmpV3SecurityLevel: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     snmpV3Username: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

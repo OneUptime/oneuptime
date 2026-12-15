@@ -31,7 +31,7 @@ export type SloHistoryColumn =
   | "version";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLevelObjective", "SloAdmin", "SloMember", "SloViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLevelObjective", "SloAdmin", "SloMember", "SloViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

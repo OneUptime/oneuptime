@@ -74,10 +74,10 @@ export type DataPipelineOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDataPipelineOwnerRule", "DataObservabilityAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["DataObservabilityAdmin", "ProjectAdmin", "ProjectOwner", "ReadDataPipelineOwnerRule", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"];
-const TABLE_UPDATE: PermissionList = ["DataObservabilityAdmin", "EditDataPipelineOwnerRule", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_DELETE: PermissionList = ["DataObservabilityAdmin", "DeleteDataPipelineOwnerRule", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "CreateDataPipelineOwnerRule", "DataObservabilityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadDataPipelineOwnerRule", "DataObservabilityAdmin"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "EditDataPipelineOwnerRule", "DataObservabilityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "DeleteDataPipelineOwnerRule", "DataObservabilityAdmin"];
 
 /** How the `DataPipelineOwnerRule` table is stored, read and written. */
 export const DataPipelineOwnerRuleDescriptor: DatabaseModelDescriptor<

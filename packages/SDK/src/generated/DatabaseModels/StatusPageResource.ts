@@ -102,10 +102,10 @@ export type StatusPageResourceRelation =
   | "statusPageMonitorGroupRule"
   | "statusPageMonitorRule";
 
-const TABLE_CREATE: PermissionList = ["CreateStatusPageResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageResource", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStatusPageResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_DELETE: PermissionList = ["DeleteStatusPageResource", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageResource"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadStatusPageResource"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "EditStatusPageResource"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "DeleteStatusPageResource"];
 
 /** How the `StatusPageResource` table is stored, read and written. */
 export const StatusPageResourceDescriptor: DatabaseModelDescriptor<

@@ -71,8 +71,8 @@ export type DatabaseServerFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateDatabaseServerFeed", "DatabaseAdmin", "DatabaseMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["DatabaseAdmin", "DatabaseMember", "DatabaseViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDatabaseServerFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateDatabaseServerFeed", "DatabaseAdmin", "DatabaseMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDatabaseServerFeed", "DatabaseAdmin", "DatabaseMember", "DatabaseViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

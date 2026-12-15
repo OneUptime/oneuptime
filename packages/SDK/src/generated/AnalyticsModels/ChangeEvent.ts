@@ -39,10 +39,10 @@ export type ChangeEventColumn =
   | "time"
   | "title";
 
-const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin"];
 
 /** How the `ChangeEventV1` table is read. */
 export const ChangeEventDescriptor: AnalyticsModelDescriptor<

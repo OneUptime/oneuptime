@@ -63,10 +63,10 @@ export type RumApplicationOwnerUserRelation =
   | "rumApplication"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateRumApplicationOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RumAdmin", "RumMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRumApplicationOwnerUser", "RumAdmin", "RumMember", "RumViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRumApplicationOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RumAdmin", "RumMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteRumApplicationOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RumAdmin", "RumMember", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateRumApplicationOwnerUser", "RumAdmin", "RumMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadRumApplicationOwnerUser", "RumAdmin", "RumMember", "RumViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditRumApplicationOwnerUser", "RumAdmin", "RumMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteRumApplicationOwnerUser", "RumAdmin", "RumMember"];
 
 /** How the `RumApplicationOwnerUser` table is stored, read and written. */
 export const RumApplicationOwnerUserDescriptor: DatabaseModelDescriptor<

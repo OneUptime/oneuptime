@@ -75,7 +75,7 @@ export type AlertMeasurementValueRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertMeasurementValue", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertMeasurementValue"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

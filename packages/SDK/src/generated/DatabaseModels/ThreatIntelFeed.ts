@@ -117,10 +117,10 @@ export type ThreatIntelFeedRelation =
   | "project"
   | "securityEventConnection";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectThreatIntelFeed", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadProjectThreatIntelFeed", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectThreatIntelFeed", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectThreatIntelFeed", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateProjectThreatIntelFeed"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadProjectThreatIntelFeed"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditProjectThreatIntelFeed"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "DeleteProjectThreatIntelFeed"];
 
 /** How the `ThreatIntelFeed` table is stored, read and written. */
 export const ThreatIntelFeedDescriptor: DatabaseModelDescriptor<

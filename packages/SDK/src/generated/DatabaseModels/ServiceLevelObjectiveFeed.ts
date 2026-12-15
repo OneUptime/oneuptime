@@ -71,8 +71,8 @@ export type ServiceLevelObjectiveFeedRelation =
   | "serviceLevelObjective"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceLevelObjectiveFeed", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLevelObjectiveFeed", "SloAdmin", "SloMember", "SloViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServiceLevelObjectiveFeed", "SloAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLevelObjectiveFeed", "SloAdmin", "SloMember", "SloViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

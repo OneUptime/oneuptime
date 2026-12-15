@@ -95,9 +95,9 @@ export type DataSecurityScanRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadDataSecurityScan", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadDataSecurityScan"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteDataSecurityScan", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "DeleteDataSecurityScan"];
 
 /** How the `DataSecurityScan` table is stored, read and written. */
 export const DataSecurityScanDescriptor: DatabaseModelDescriptor<

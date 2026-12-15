@@ -81,10 +81,10 @@ export type TeamPermissionRelation =
   | "team"
   | "teamCustomRole";
 
-const TABLE_CREATE: PermissionList = ["EditProjectTeamPermissions", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectTeamPermissions", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectTeam", "EditProjectTeamPermissions", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectTeamPermissions"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectTeam"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectTeamPermissions"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectTeam", "EditProjectTeamPermissions"];
 
 /** How the `TeamPermission` table is stored, read and written. */
 export const TeamPermissionDescriptor: DatabaseModelDescriptor<

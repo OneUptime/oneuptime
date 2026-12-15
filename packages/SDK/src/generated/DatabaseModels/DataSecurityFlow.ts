@@ -84,9 +84,9 @@ export type DataSecurityFlowRelation =
   | "sourceDataStore";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadDataSecurityFlow", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadDataSecurityFlow"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteDataSecurityFlow", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "DeleteDataSecurityFlow"];
 
 /** How the `DataSecurityFlow` table is stored, read and written. */
 export const DataSecurityFlowDescriptor: DatabaseModelDescriptor<

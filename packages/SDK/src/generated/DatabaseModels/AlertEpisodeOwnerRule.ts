@@ -80,10 +80,10 @@ export type AlertEpisodeOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateAlertEpisodeOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertEpisodeOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAlertEpisodeOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAlertEpisodeOwnerRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAlertEpisodeOwnerRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertEpisodeOwnerRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAlertEpisodeOwnerRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAlertEpisodeOwnerRule"];
 
 /** How the `AlertEpisodeOwnerRule` table is stored, read and written. */
 export const AlertEpisodeOwnerRuleDescriptor: DatabaseModelDescriptor<

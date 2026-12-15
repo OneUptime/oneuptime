@@ -67,10 +67,10 @@ export type DashboardPrivateUserRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDashboardPrivateUser", "DashboardAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DashboardAdmin", "DashboardMember", "DashboardViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDashboardPrivateUser", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DashboardAdmin", "EditDashboardPrivateUser", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DashboardAdmin", "DeleteDashboardPrivateUser", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDashboardPrivateUser", "DashboardAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDashboardPrivateUser", "DashboardAdmin", "DashboardMember", "DashboardViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDashboardPrivateUser", "DashboardAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDashboardPrivateUser", "DashboardAdmin"];
 
 /** How the `DashboardPrivateUser` table is stored, read and written. */
 export const DashboardPrivateUserDescriptor: DatabaseModelDescriptor<

@@ -99,10 +99,10 @@ export type OpenStackCloudConnectionTestRelation =
   | "probe"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateOpenStackCloud", "EditOpenStackCloud", "OpenStackAdmin", "OpenStackMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["CreateOpenStackCloud", "EditOpenStackCloud", "OpenStackAdmin", "OpenStackMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateOpenStackCloud", "EditOpenStackCloud", "OpenStackAdmin", "OpenStackMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateOpenStackCloud", "EditOpenStackCloud", "OpenStackAdmin", "OpenStackMember"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["CreateOpenStackCloud", "EditOpenStackCloud", "OpenStackAdmin", "OpenStackMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateOpenStackCloud", "EditOpenStackCloud", "OpenStackAdmin", "OpenStackMember"];
 
 /** How the `OpenStackCloudConnectionTest` table is stored, read and written. */
 export const OpenStackCloudConnectionTestDescriptor: DatabaseModelDescriptor<

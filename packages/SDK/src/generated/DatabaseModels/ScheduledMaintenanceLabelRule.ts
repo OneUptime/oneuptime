@@ -93,10 +93,10 @@ export type ScheduledMaintenanceLabelRuleRelation =
   | "project"
   | "scheduledMaintenanceLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateScheduledMaintenanceLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadScheduledMaintenanceLabelRule", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditScheduledMaintenanceLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteScheduledMaintenanceLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateScheduledMaintenanceLabelRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadScheduledMaintenanceLabelRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditScheduledMaintenanceLabelRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteScheduledMaintenanceLabelRule"];
 
 /** How the `ScheduledMaintenanceLabelRule` table is stored, read and written. */
 export const ScheduledMaintenanceLabelRuleDescriptor: DatabaseModelDescriptor<

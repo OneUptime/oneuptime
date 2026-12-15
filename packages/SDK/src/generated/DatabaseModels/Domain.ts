@@ -60,10 +60,10 @@ export type DomainRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectDomain", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectDomain", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectDomain", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectDomain", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectDomain"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectDomain"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectDomain"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectDomain"];
 
 /** How the `Domain` table is stored, read and written. */
 export const DomainDescriptor: DatabaseModelDescriptor<
@@ -101,7 +101,7 @@ export const DomainDescriptor: DatabaseModelDescriptor<
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     domain: { type: "Domain", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     domainVerificationText: { type: "Text", sqlType: "varchar", tsType: "string", unique: true, length: 100, serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    isVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "after-create", access: { create: ["CreateProjectDomain", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"], read: TABLE_READ, update: TABLE_UPDATE } },
+    isVerified: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "after-create", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateProjectDomain"], read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },

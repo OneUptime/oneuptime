@@ -3731,6 +3731,10 @@ mod tests {
             description: None,
             server_owned: None,
             read_only: false,
+            has_declared_access_control: false,
+            create_perms: &[],
+            read_perms: &[],
+            update_perms: &[],
         };
         let filter = |rel: &PgRelationDescriptor, val: Value| {
             compile_relation_filter(incident, "t0", rel, &val, &props, &mut ParamBinder::new())

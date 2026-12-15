@@ -79,10 +79,10 @@ export type DataAssetOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDataAssetOwnerRule", "DataObservabilityAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["DataObservabilityAdmin", "ProjectAdmin", "ProjectOwner", "ReadDataAssetOwnerRule", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer"];
-const TABLE_UPDATE: PermissionList = ["DataObservabilityAdmin", "EditDataAssetOwnerRule", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_DELETE: PermissionList = ["DataObservabilityAdmin", "DeleteDataAssetOwnerRule", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "CreateDataAssetOwnerRule", "DataObservabilityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadDataAssetOwnerRule", "DataObservabilityAdmin"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "EditDataAssetOwnerRule", "DataObservabilityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "TelemetryMember", "DeleteDataAssetOwnerRule", "DataObservabilityAdmin"];
 
 /** How the `DataAssetOwnerRule` table is stored, read and written. */
 export const DataAssetOwnerRuleDescriptor: DatabaseModelDescriptor<

@@ -72,7 +72,7 @@ export type CloudAccountFeedRelation =
   | "user";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResourceFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCloudResourceFeed", "CloudAdmin", "CloudMember", "CloudViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

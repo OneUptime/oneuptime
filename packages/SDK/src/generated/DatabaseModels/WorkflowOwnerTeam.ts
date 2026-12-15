@@ -64,10 +64,10 @@ export type WorkflowOwnerTeamRelation =
   | "team"
   | "workflow";
 
-const TABLE_CREATE: PermissionList = ["CreateWorkflowOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "WorkflowAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadWorkflowOwnerTeam", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer"];
-const TABLE_UPDATE: PermissionList = ["EditWorkflowOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "WorkflowAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteWorkflowOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "WorkflowAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "WorkflowAdmin", "CreateWorkflowOwnerTeam"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer", "ReadWorkflowOwnerTeam"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "WorkflowAdmin", "EditWorkflowOwnerTeam"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "WorkflowAdmin", "DeleteWorkflowOwnerTeam"];
 
 /** How the `WorkflowOwnerTeam` table is stored, read and written. */
 export const WorkflowOwnerTeamDescriptor: DatabaseModelDescriptor<

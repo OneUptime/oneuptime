@@ -119,10 +119,10 @@ export type AIAgentTaskPullRequestRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CodeAdmin", "CodeMember", "CreateProjectAIAgentTask", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["CodeAdmin", "CodeMember", "CodeViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectAIAgentTask", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["CodeAdmin", "CodeMember", "EditProjectAIAgentTask", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["CodeAdmin", "CodeMember", "DeleteProjectAIAgentTask", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CreateProjectAIAgentTask", "CodeAdmin", "CodeMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadProjectAIAgentTask", "CodeAdmin", "CodeMember", "CodeViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "EditProjectAIAgentTask", "CodeAdmin", "CodeMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "DeleteProjectAIAgentTask", "CodeAdmin", "CodeMember"];
 
 /** How the `AIAgentTaskPullRequest` table is stored, read and written. */
 export const AIAgentTaskPullRequestDescriptor: DatabaseModelDescriptor<
@@ -162,19 +162,19 @@ export const AIAgentTaskPullRequestDescriptor: DatabaseModelDescriptor<
     ciStatusAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     codeRepositoryId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
+    createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
+    createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     deployedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     deployedCommitSha: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     deployedVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     headRefName: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner"] } },
-    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["CodeAdmin", "ProjectAdmin", "ProjectOwner"] } },
+    lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
+    lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
+    lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
+    lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "CodeAdmin"] } },
     mergeCommitSha: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { read: TABLE_READ } },
     mergedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     nextSyncAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },

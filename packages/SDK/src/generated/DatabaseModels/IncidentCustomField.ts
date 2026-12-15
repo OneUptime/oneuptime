@@ -74,10 +74,10 @@ export type IncidentCustomFieldRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentCustomField", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentCustomField", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentCustomField", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentCustomField", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentCustomField"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentCustomField"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentCustomField"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentCustomField"];
 
 /** How the `IncidentCustomField` table is stored, read and written. */
 export const IncidentCustomFieldDescriptor: DatabaseModelDescriptor<

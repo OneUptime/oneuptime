@@ -75,7 +75,7 @@ export type StatusPageSCIMLogRelation =
   | "statusPageScim";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageSCIMLog", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadStatusPageSCIMLog"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

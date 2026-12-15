@@ -73,10 +73,10 @@ export type IncidentEpisodePrivacyRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentEpisodePrivacyRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentEpisodePrivacyRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentEpisodePrivacyRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentEpisodePrivacyRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentEpisodePrivacyRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentEpisodePrivacyRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentEpisodePrivacyRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentEpisodePrivacyRule"];
 
 /** How the `IncidentEpisodePrivacyRule` table is stored, read and written. */
 export const IncidentEpisodePrivacyRuleDescriptor: DatabaseModelDescriptor<

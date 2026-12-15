@@ -64,10 +64,10 @@ export type ServerlessFunctionOwnerTeamRelation =
   | "serverlessFunction"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateServerlessFunctionOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ServerlessAdmin", "ServerlessMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServerlessFunctionOwnerTeam", "ServerlessAdmin", "ServerlessMember", "ServerlessViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServerlessFunctionOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ServerlessAdmin", "ServerlessMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteServerlessFunctionOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ServerlessAdmin", "ServerlessMember", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateServerlessFunctionOwnerTeam", "ServerlessAdmin", "ServerlessMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadServerlessFunctionOwnerTeam", "ServerlessAdmin", "ServerlessMember", "ServerlessViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditServerlessFunctionOwnerTeam", "ServerlessAdmin", "ServerlessMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteServerlessFunctionOwnerTeam", "ServerlessAdmin", "ServerlessMember"];
 
 /** How the `ServerlessFunctionOwnerTeam` table is stored, read and written. */
 export const ServerlessFunctionOwnerTeamDescriptor: DatabaseModelDescriptor<

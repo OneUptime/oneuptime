@@ -66,7 +66,7 @@ export type HostCollectorConfigVersionRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["HostAdmin", "HostMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadHostCollectorConfig"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ReadHostCollectorConfig", "HostAdmin", "HostMember"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

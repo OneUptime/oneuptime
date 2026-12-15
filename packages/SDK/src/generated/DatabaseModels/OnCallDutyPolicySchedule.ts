@@ -85,10 +85,10 @@ export type OnCallDutyPolicyScheduleRelation =
   | "nextUserOnRoster"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectOnCallDutyPolicySchedule", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectOnCallDutyPolicySchedule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectOnCallDutyPolicySchedule", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectOnCallDutyPolicySchedule", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "CreateProjectOnCallDutyPolicySchedule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadProjectOnCallDutyPolicySchedule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "EditProjectOnCallDutyPolicySchedule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "DeleteProjectOnCallDutyPolicySchedule"];
 
 /** How the `OnCallDutyPolicySchedule` table is stored, read and written. */
 export const OnCallDutyPolicyScheduleDescriptor: DatabaseModelDescriptor<

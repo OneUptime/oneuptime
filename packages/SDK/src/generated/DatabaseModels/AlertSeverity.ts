@@ -70,10 +70,10 @@ export type AlertSeverityRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AlertAdmin", "CreateAlertSeverity", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertSeverity", "SecurityAdmin", "SecurityMember", "SecurityViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AlertAdmin", "EditAlertSeverity", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AlertAdmin", "DeleteAlertSeverity", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "AlertAdmin", "CreateAlertSeverity"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadAlertSeverity"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "AlertAdmin", "EditAlertSeverity"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "AlertAdmin", "DeleteAlertSeverity"];
 
 /** How the `AlertSeverity` table is stored, read and written. */
 export const AlertSeverityDescriptor: DatabaseModelDescriptor<

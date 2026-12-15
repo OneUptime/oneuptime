@@ -82,10 +82,10 @@ export type NetworkDeviceNamingRuleRelation =
   | "project"
   | "sites";
 
-const TABLE_CREATE: PermissionList = ["CreateNetworkDeviceNamingRule", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkDeviceNamingRule", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditNetworkDeviceNamingRule", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteNetworkDeviceNamingRule", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateNetworkDeviceNamingRule", "NetworkAdmin", "NetworkMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadNetworkDeviceNamingRule", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditNetworkDeviceNamingRule", "NetworkAdmin", "NetworkMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteNetworkDeviceNamingRule", "NetworkAdmin", "NetworkMember"];
 
 /** How the `NetworkDeviceNamingRule` table is stored, read and written. */
 export const NetworkDeviceNamingRuleDescriptor: DatabaseModelDescriptor<

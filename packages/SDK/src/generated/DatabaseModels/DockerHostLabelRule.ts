@@ -72,10 +72,10 @@ export type DockerHostLabelRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerHostLabelRule", "DockerAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DockerAdmin", "DockerMember", "DockerViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerHostLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DockerAdmin", "EditDockerHostLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteDockerHostLabelRule", "DockerAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDockerHostLabelRule", "DockerAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDockerHostLabelRule", "DockerAdmin", "DockerMember", "DockerViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDockerHostLabelRule", "DockerAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDockerHostLabelRule", "DockerAdmin"];
 
 /** How the `DockerHostLabelRule` table is stored, read and written. */
 export const DockerHostLabelRuleDescriptor: DatabaseModelDescriptor<

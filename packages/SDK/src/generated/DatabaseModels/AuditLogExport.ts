@@ -85,10 +85,10 @@ export type AuditLogExportRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner"];
-const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
 
 /** How the `AuditLogExport` table is stored, read and written. */
 export const AuditLogExportDescriptor: DatabaseModelDescriptor<

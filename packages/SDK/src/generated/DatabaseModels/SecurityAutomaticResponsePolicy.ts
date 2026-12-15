@@ -91,10 +91,10 @@ export type SecurityAutomaticResponsePolicyRelation =
   | "trialSkippedByUser"
   | "turnedOnByUser";
 
-const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityPlaybook", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityPlaybook"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin"];
 
 /** How the `SecurityAutomaticResponsePolicy` table is stored, read and written. */
 export const SecurityAutomaticResponsePolicyDescriptor: DatabaseModelDescriptor<

@@ -62,7 +62,7 @@ export type RumApplicationClientRelation =
   | "rumApplication";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRumApplication", "RumAdmin", "RumMember", "RumViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadRumApplication", "RumAdmin", "RumMember", "RumViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

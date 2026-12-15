@@ -82,10 +82,10 @@ export type IncidentPostmortemCommentRelation =
   | "resolvedByUser"
   | "thread";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentPostmortemComment", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentPostmortemComment", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentPostmortemComment", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentPostmortemComment", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "CreateIncidentPostmortemComment"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentPostmortemComment"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "EditIncidentPostmortemComment"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "DeleteIncidentPostmortemComment"];
 
 /** How the `IncidentPostmortemComment` table is stored, read and written. */
 export const IncidentPostmortemCommentDescriptor: DatabaseModelDescriptor<

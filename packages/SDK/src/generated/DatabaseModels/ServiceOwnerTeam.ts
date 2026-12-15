@@ -64,10 +64,10 @@ export type ServiceOwnerTeamRelation =
   | "service"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ServiceAdmin", "ServiceMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceOwnerTeam", "ServiceAdmin", "ServiceMember", "ServiceViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceOwnerTeam", "ProjectAdmin", "ProjectOwner", "ServiceAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceOwnerTeam", "ProjectAdmin", "ProjectOwner", "ServiceAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateServiceOwnerTeam", "ServiceAdmin", "ServiceMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadServiceOwnerTeam", "ServiceAdmin", "ServiceMember", "ServiceViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServiceOwnerTeam", "ServiceAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServiceOwnerTeam", "ServiceAdmin"];
 
 /** How the `ServiceOwnerTeam` table is stored, read and written. */
 export const ServiceOwnerTeamDescriptor: DatabaseModelDescriptor<

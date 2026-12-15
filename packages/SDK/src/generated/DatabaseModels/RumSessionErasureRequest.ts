@@ -83,8 +83,8 @@ export type RumSessionErasureRequestRelation =
   | "requestedByUser"
   | "rumApplication";
 
-const TABLE_CREATE: PermissionList = ["CreateRumSessionErasureRequest", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionErasureRequest", "RumAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateRumSessionErasureRequest", "RumAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadRumSessionErasureRequest", "RumAdmin"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

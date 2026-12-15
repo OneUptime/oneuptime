@@ -93,10 +93,10 @@ export type TelemetryIngestionKeyRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetryIngestionKey", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadTelemetryIngestionKey"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetryIngestionKey", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetryIngestionKey", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateTelemetryIngestionKey"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadTelemetryIngestionKey"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditTelemetryIngestionKey"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteTelemetryIngestionKey"];
 
 /** How the `TelemetryIngestionKey` table is stored, read and written. */
 export const TelemetryIngestionKeyDescriptor: DatabaseModelDescriptor<

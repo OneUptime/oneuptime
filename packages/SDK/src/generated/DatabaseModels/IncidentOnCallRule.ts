@@ -100,10 +100,10 @@ export type IncidentOnCallRuleRelation =
   | "project"
   | "workingHoursHolidayCalendar";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentOnCallRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentOnCallRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentOnCallRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentOnCallRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentOnCallRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentOnCallRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentOnCallRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentOnCallRule"];
 
 /** How the `IncidentOnCallRule` table is stored, read and written. */
 export const IncidentOnCallRuleDescriptor: DatabaseModelDescriptor<

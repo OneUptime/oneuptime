@@ -76,10 +76,10 @@ export type IncidentStateRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentState", "IncidentAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentState", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentState", "IncidentAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentState", "IncidentAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "IncidentAdmin", "CreateIncidentState"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentState"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "IncidentAdmin", "EditIncidentState"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "IncidentAdmin", "DeleteIncidentState"];
 
 /** How the `IncidentState` table is stored, read and written. */
 export const IncidentStateDescriptor: DatabaseModelDescriptor<

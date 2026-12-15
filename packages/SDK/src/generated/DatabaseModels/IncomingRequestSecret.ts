@@ -66,10 +66,10 @@ export type IncomingRequestSecretRelation =
   | "monitors"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncomingRequestSecret", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadIncomingRequestSecret"];
-const TABLE_UPDATE: PermissionList = ["EditIncomingRequestSecret", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncomingRequestSecret", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncomingRequestSecret"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadIncomingRequestSecret"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncomingRequestSecret"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncomingRequestSecret"];
 
 /** How the `IncomingRequestSecret` table is stored, read and written. */
 export const IncomingRequestSecretDescriptor: DatabaseModelDescriptor<

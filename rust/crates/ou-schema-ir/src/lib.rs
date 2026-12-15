@@ -13,11 +13,38 @@ pub use document::{
     DEFAULT_SCHEMA_IR_REL_PATH, DEFAULT_UNPACKED_SCHEMA_IR_REL_DIR,
 };
 pub use validate::{
-    validate_compiled_schema, validate_document, validate_document_or_err, SchemaValidationIssue,
-    SchemaValidationReport,
+    expected_clickhouse_base_type, validate_compiled_schema, validate_document,
+    validate_document_or_err, SchemaValidationIssue, SchemaValidationReport,
 };
 
 use serde::Serialize;
+
+/// A permission identifier paired with its `PermissionHelper` human-readable title.
+pub type TitledPermission = (&'static str, &'static str);
+
+/// Static table-level permission metadata generated from a PostgreSQL model's `@TableAccessControl`
+/// in Node's declared order, paired with `PermissionHelper` display titles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TablePermissionsDescriptor {
+    /// PostgreSQL table name.
+    pub table_name: &'static str,
+    /// Human-readable singular display name.
+    pub singular_name: &'static str,
+    /// Plural record name formatted for the middle of an English sentence.
+    pub records_in_sentence: &'static str,
+    /// Whether operations accept the `*AllOperationalResources` wildcards.
+    pub is_operational_resource: bool,
+    /// Whether records carry labels (`@AccessControlColumn`).
+    pub has_labels: bool,
+    /// Permissions allowed to create records, in declared order.
+    pub create: &'static [TitledPermission],
+    /// Permissions allowed to read records, in declared order.
+    pub read: &'static [TitledPermission],
+    /// Permissions allowed to update records, in declared order.
+    pub update: &'static [TitledPermission],
+    /// Permissions allowed to delete records, in declared order.
+    pub delete: &'static [TitledPermission],
+}
 
 /// Static metadata descriptor for a PostgreSQL column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +94,9 @@ pub struct PgColumnDescriptor {
     pub volatile: bool,
     /// Companion column required when changing this column (`@TableColumn({ changesOnlyWith })`).
     pub changes_only_with: Option<&'static str>,
+    /// Whether this column explicitly declared `@ColumnAccessControl` (`true`), as opposed to
+    /// omitting the decorator (`false`) so base-model merges apply.
+    pub has_declared_access_control: bool,
     allowed_values_id: u32,
     create_perms_id: u32,
     read_perms_id: u32,
@@ -79,19 +109,42 @@ impl PgColumnDescriptor {
         STRING_LISTS[self.allowed_values_id as usize]
     }
 
-    /// Permissions allowed to set this column on create.
+    /// Whether the model explicitly declared `@ColumnAccessControl` on this column.
+    pub fn has_declared_access_control(&self) -> bool {
+        self.has_declared_access_control
+    }
+
+    /// Permissions allowed to set this column on create (empty when undeclared or declared empty).
     pub fn create_permissions(&self) -> &'static [&'static str] {
         STRING_LISTS[self.create_perms_id as usize]
     }
 
-    /// Permissions allowed to read this column.
+    /// Permissions allowed to read this column (empty when undeclared or declared empty).
     pub fn read_permissions(&self) -> &'static [&'static str] {
         STRING_LISTS[self.read_perms_id as usize]
     }
 
-    /// Permissions allowed to update this column.
+    /// Permissions allowed to update this column (empty when undeclared or declared empty).
     pub fn update_permissions(&self) -> &'static [&'static str] {
         STRING_LISTS[self.update_perms_id as usize]
+    }
+
+    /// Explicitly declared create permissions (`None` when `@ColumnAccessControl` was omitted).
+    pub fn declared_create_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control
+            .then(|| self.create_permissions())
+    }
+
+    /// Explicitly declared read permissions (`None` when `@ColumnAccessControl` was omitted).
+    pub fn declared_read_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control
+            .then(|| self.read_permissions())
+    }
+
+    /// Explicitly declared update permissions (`None` when `@ColumnAccessControl` was omitted).
+    pub fn declared_update_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control
+            .then(|| self.update_permissions())
     }
 }
 
@@ -118,6 +171,53 @@ pub struct PgRelationDescriptor {
     pub server_owned: Option<&'static str>,
     /// Whether a `many-to-many` relation is read-only (no create or update permissions).
     pub read_only: bool,
+    /// Whether this relation explicitly declared `@ColumnAccessControl`.
+    pub has_declared_access_control: bool,
+    /// Permissions allowed to set this relation on create (in declared order).
+    pub create_perms: &'static [&'static str],
+    /// Permissions allowed to read this relation (in declared order).
+    pub read_perms: &'static [&'static str],
+    /// Permissions allowed to update this relation (in declared order).
+    pub update_perms: &'static [&'static str],
+}
+
+impl PgRelationDescriptor {
+    /// Whether the model explicitly declared `@ColumnAccessControl` on this relation.
+    pub fn has_declared_access_control(&self) -> bool {
+        self.has_declared_access_control
+    }
+
+    /// Permissions allowed to set this relation on create.
+    pub fn create_permissions(&self) -> &'static [&'static str] {
+        self.create_perms
+    }
+
+    /// Permissions allowed to read this relation.
+    pub fn read_permissions(&self) -> &'static [&'static str] {
+        self.read_perms
+    }
+
+    /// Permissions allowed to update this relation.
+    pub fn update_permissions(&self) -> &'static [&'static str] {
+        self.update_perms
+    }
+
+    /// Explicitly declared create permissions (`None` when `@ColumnAccessControl` was omitted).
+    pub fn declared_create_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control
+            .then_some(self.create_perms)
+    }
+
+    /// Explicitly declared read permissions (`None` when `@ColumnAccessControl` was omitted).
+    pub fn declared_read_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control.then_some(self.read_perms)
+    }
+
+    /// Explicitly declared update permissions (`None` when `@ColumnAccessControl` was omitted).
+    pub fn declared_update_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control
+            .then_some(self.update_perms)
+    }
 }
 
 /// Static drag-ordered list metadata for a `@ListOrderColumn` table (`x-oneuptime-list-order`).
@@ -224,10 +324,17 @@ pub struct PgTableDescriptor {
     pub former_singular_name: Option<&'static str>,
     /// Drag-ordered list metadata (`@ListOrderColumn`), if any.
     pub list_order: Option<PgListOrderDescriptor>,
+    /// Plural record name formatted for the middle of an English sentence
+    /// (`PermissionRefusalUtil.getRecordsInSentence`).
+    pub records_in_sentence: &'static str,
     create_perms_id: u32,
     read_perms_id: u32,
     update_perms_id: u32,
     delete_perms_id: u32,
+    create_titled_perms_id: u32,
+    read_titled_perms_id: u32,
+    update_titled_perms_id: u32,
+    delete_titled_perms_id: u32,
     columns_start: usize,
     columns_len: usize,
     relations_start: usize,
@@ -279,6 +386,41 @@ impl PgTableDescriptor {
     pub fn delete_permissions(&self) -> &'static [&'static str] {
         STRING_LISTS[self.delete_perms_id as usize]
     }
+
+    /// Table-level create permissions paired with `PermissionHelper` titles, in declared order.
+    pub fn titled_create_permissions(&self) -> &'static [TitledPermission] {
+        TITLED_PERMISSION_LISTS[self.create_titled_perms_id as usize]
+    }
+
+    /// Table-level read permissions paired with `PermissionHelper` titles, in declared order.
+    pub fn titled_read_permissions(&self) -> &'static [TitledPermission] {
+        TITLED_PERMISSION_LISTS[self.read_titled_perms_id as usize]
+    }
+
+    /// Table-level update permissions paired with `PermissionHelper` titles, in declared order.
+    pub fn titled_update_permissions(&self) -> &'static [TitledPermission] {
+        TITLED_PERMISSION_LISTS[self.update_titled_perms_id as usize]
+    }
+
+    /// Table-level delete permissions paired with `PermissionHelper` titles, in declared order.
+    pub fn titled_delete_permissions(&self) -> &'static [TitledPermission] {
+        TITLED_PERMISSION_LISTS[self.delete_titled_perms_id as usize]
+    }
+
+    /// Full table-level permission descriptor generated from the Schema IR.
+    pub fn table_permissions(&self) -> TablePermissionsDescriptor {
+        TablePermissionsDescriptor {
+            table_name: self.table_name,
+            singular_name: self.singular_name,
+            records_in_sentence: self.records_in_sentence,
+            is_operational_resource: self.is_operational_resource,
+            has_labels: self.access_control_column.is_some(),
+            create: self.titled_create_permissions(),
+            read: self.titled_read_permissions(),
+            update: self.titled_update_permissions(),
+            delete: self.titled_delete_permissions(),
+        }
+    }
 }
 
 /// Static metadata descriptor for a ClickHouse analytics column.
@@ -300,6 +442,51 @@ pub struct ChColumnDescriptor {
     pub codec: Option<&'static str>,
     /// Optional ClickHouse `DEFAULT` expression.
     pub default_expression: Option<&'static str>,
+    /// Whether this ClickHouse column explicitly declared `accessControl`.
+    pub has_declared_access_control: bool,
+    create_perms_id: u32,
+    read_perms_id: u32,
+    update_perms_id: u32,
+}
+
+impl ChColumnDescriptor {
+    /// Whether the analytics model explicitly declared `accessControl` on this column.
+    pub fn has_declared_access_control(&self) -> bool {
+        self.has_declared_access_control
+    }
+
+    /// Permissions allowed to set this ClickHouse column on create (in declared order).
+    pub fn create_permissions(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.create_perms_id as usize]
+    }
+
+    /// Permissions allowed to read this ClickHouse column (in declared order).
+    pub fn read_permissions(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.read_perms_id as usize]
+    }
+
+    /// Permissions allowed to update this ClickHouse column (in declared order).
+    pub fn update_permissions(&self) -> &'static [&'static str] {
+        STRING_LISTS[self.update_perms_id as usize]
+    }
+
+    /// Explicitly declared create permissions (`None` when `accessControl` was omitted).
+    pub fn declared_create_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control
+            .then(|| self.create_permissions())
+    }
+
+    /// Explicitly declared read permissions (`None` when `accessControl` was omitted).
+    pub fn declared_read_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control
+            .then(|| self.read_permissions())
+    }
+
+    /// Explicitly declared update permissions (`None` when `accessControl` was omitted).
+    pub fn declared_update_permissions(&self) -> Option<&'static [&'static str]> {
+        self.has_declared_access_control
+            .then(|| self.update_permissions())
+    }
 }
 
 /// Static metadata descriptor for a ClickHouse analytics table/model.
@@ -464,6 +651,25 @@ pub fn find_ch_table_by_crud_path(crud_path: &str) -> Option<&'static ChTableDes
         .map(|idx| &CH_TABLES[CH_CRUD_INDEX[idx].1])
 }
 
+/// Returns all `PermissionHelper` `(permission_key, title)` entries sorted by key.
+pub fn permission_titles() -> &'static [(&'static str, &'static str)] {
+    PERMISSION_TITLES
+}
+
+/// Looks up the `PermissionHelper` display title for `permission` in O(log N) time.
+pub fn permission_title(permission: &str) -> Option<&'static str> {
+    PERMISSION_TITLES
+        .binary_search_by_key(&permission, |&(key, _)| key)
+        .ok()
+        .map(|idx| PERMISSION_TITLES[idx].1)
+}
+
+/// Returns the human-readable display title for `permission`, falling back to `permission` itself
+/// when `PermissionHelper` defines no title (`PermissionRefusalUtil.getPermissionDisplayTitle`).
+pub fn permission_display_title(permission: &str) -> &str {
+    permission_title(permission).unwrap_or(permission)
+}
+
 /// Returns summary counts and fingerprint of the compiled schema metadata.
 pub fn schema_summary() -> SchemaSummary {
     SchemaSummary {
@@ -481,6 +687,7 @@ pub fn schema_summary() -> SchemaSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, HashMap};
 
     #[test]
     fn summary_counts_every_postgres_and_clickhouse_model() {
@@ -760,6 +967,7 @@ mod tests {
             postgres_count: 0,
             clickhouse_count: 0,
             clickhouse_exported_count: 0,
+            permission_titles: BTreeMap::new(),
             postgres_models: vec![SchemaIrPgModel {
                 class_name: "Widget".to_string(),
                 source_file: "packages/Common/Models/DatabaseModels/Widget.ts".to_string(),
@@ -1013,6 +1221,244 @@ mod tests {
             Err(SchemaIrError::InvalidLayout { .. })
         ));
 
+        Ok(())
+    }
+
+    #[test]
+    fn every_clickhouse_column_type_matches_baseline_schema_sql(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Parse every table's columns from rust/crates/ou-db-ch/baseline/schema.sql (#13844).
+        let sql_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ou-db-ch/baseline/schema.sql");
+        let sql = std::fs::read_to_string(&sql_path)?;
+        let mut baseline: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut current_table: Option<String> = None;
+        for raw_line in sql.lines() {
+            let line = raw_line.trim();
+            if let Some(rest) = line.strip_prefix("CREATE TABLE __OU_DATABASE__.") {
+                let table_name = rest
+                    .split(|c: char| c.is_whitespace() || c == '(')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                current_table = Some(table_name);
+                continue;
+            }
+            if line.starts_with("ENGINE") || line == ")" {
+                current_table = None;
+                continue;
+            }
+            if let Some(ref table_name) = current_table {
+                let cleaned = line.trim_end_matches(',');
+                if let Some(after_backtick) = cleaned.strip_prefix('`') {
+                    if let Some((col_name, rest)) = after_backtick.split_once("` ") {
+                        let ty = rest
+                            .split(" DEFAULT ")
+                            .next()
+                            .unwrap_or(rest)
+                            .split(" CODEC(")
+                            .next()
+                            .unwrap_or(rest)
+                            .split(" MATERIALIZED ")
+                            .next()
+                            .unwrap_or(rest)
+                            .split(" ALIAS ")
+                            .next()
+                            .unwrap_or(rest)
+                            .trim()
+                            .to_string();
+                        baseline
+                            .entry(table_name.clone())
+                            .or_default()
+                            .insert(col_name.to_string(), ty);
+                    }
+                }
+            }
+        }
+
+        // Verify every ClickHouse table and column in the compiled Schema IR matches baseline SQL.
+        for table in ch_tables() {
+            let local_name = format!("{}Local", table.table_name);
+            let sql_cols = baseline
+                .get(&local_name)
+                .or_else(|| baseline.get(table.table_name))
+                .ok_or_else(|| {
+                    format!("missing table {} in baseline/schema.sql", table.table_name)
+                })?;
+            for col in table.columns() {
+                let expected_sql_type = sql_cols.get(col.key).ok_or_else(|| {
+                    format!(
+                        "missing column {}.{} in baseline/schema.sql",
+                        table.table_name, col.key
+                    )
+                })?;
+                assert_eq!(
+                    col.clickhouse_type, expected_sql_type,
+                    "ClickHouse type mismatch for {}.{} (columnType={:?})",
+                    table.table_name, col.key, col.column_type
+                );
+            }
+        }
+
+        // Spot-check every previously broken TableColumnType mapping (#13844).
+        let log = find_ch_table("LogItemV3").ok_or("LogItemV3")?;
+        assert_eq!(
+            log.find_column("attributes")
+                .ok_or("attributes")?
+                .clickhouse_type,
+            "Map(String, String)"
+        );
+        assert_eq!(
+            log.find_column("attributeKeys")
+                .ok_or("attributeKeys")?
+                .clickhouse_type,
+            "Array(String)"
+        );
+        let span = find_ch_table("SpanItemV3").ok_or("SpanItemV3")?;
+        assert_eq!(
+            span.find_column("durationUnixNano")
+                .ok_or("durationUnixNano")?
+                .clickhouse_type,
+            "Int128"
+        );
+        let metric = find_ch_table("MetricItemV3").ok_or("MetricItemV3")?;
+        assert_eq!(
+            metric.find_column("count").ok_or("count")?.clickhouse_type,
+            "Nullable(Int64)"
+        );
+        assert_eq!(
+            metric
+                .find_column("bucketCounts")
+                .ok_or("bucketCounts")?
+                .clickhouse_type,
+            "Array(Int64)"
+        );
+        assert_eq!(
+            metric
+                .find_column("explicitBounds")
+                .ok_or("explicitBounds")?
+                .clickhouse_type,
+            "Array(Float64)"
+        );
+
+        // Verify validator rejects mis-typed ClickHouse columns.
+        let mut bad = minimal_valid_document()?;
+        bad.clickhouse_models[0].columns.push(SchemaIrChColumn {
+            key: "attributes".to_string(),
+            column_type: "Map(String, String)".to_string(),
+            clickhouse_type: "String".to_string(),
+            required: true,
+            ..SchemaIrChColumn::default()
+        });
+        bad.recompute_metadata()?;
+        let issues = validate_document(&bad)
+            .err()
+            .ok_or("expected bad ch type")?;
+        assert!(issues
+            .iter()
+            .any(|i| i.message.contains("Map(String, String)")));
+        Ok(())
+    }
+
+    #[test]
+    fn schema_ir_tracks_ch_column_and_pg_relation_permissions_and_undeclared_vs_empty(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // ClickHouse column permissions (#13918).
+        let logs = find_ch_table("LogItemV3").ok_or("LogItemV3")?;
+        let retention = logs.find_column("retentionDate").ok_or("retentionDate")?;
+        assert!(!retention.has_declared_access_control());
+        assert_eq!(retention.declared_read_permissions(), None);
+        assert!(retention.read_permissions().is_empty());
+
+        let body = logs.find_column("body").ok_or("body")?;
+        assert!(body.has_declared_access_control());
+        assert!(body.read_permissions().contains(&"ReadTelemetryServiceLog"));
+        assert_eq!(
+            body.declared_read_permissions(),
+            Some(body.read_permissions())
+        );
+
+        // PG relation permissions (#13918).
+        let on_call_log = find_pg_table("UserOnCallLog").ok_or("UserOnCallLog")?;
+        let ack_rel = on_call_log
+            .relations()
+            .iter()
+            .find(|r| r.property_name == "acknowledgedByUser")
+            .ok_or("acknowledgedByUser")?;
+        assert!(ack_rel.has_declared_access_control());
+        assert_eq!(ack_rel.declared_read_permissions(), Some(&[][..]));
+        assert!(ack_rel.read_permissions().is_empty());
+
+        let incident = find_pg_table("Incident").ok_or("Incident")?;
+        let project_rel = incident
+            .relations()
+            .iter()
+            .find(|r| r.property_name == "project")
+            .ok_or("Incident.project")?;
+        assert!(project_rel.has_declared_access_control());
+        assert!(project_rel
+            .read_permissions()
+            .contains(&"ReadProjectIncident"));
+
+        // PG column undeclared vs declared empty (#13918).
+        let rule = find_pg_table("AIPostmortemRule").ok_or("AIPostmortemRule")?;
+        let criteria = rule.find_column("criteria").ok_or("criteria")?;
+        assert!(!criteria.has_declared_access_control());
+        assert_eq!(criteria.declared_read_permissions(), None);
+
+        let probe = find_pg_table("Probe").ok_or("Probe")?;
+        let is_global = probe.find_column("isGlobalProbe").ok_or("isGlobalProbe")?;
+        assert!(is_global.has_declared_access_control());
+        assert_eq!(is_global.declared_read_permissions(), Some(&[][..]));
+        Ok(())
+    }
+
+    #[test]
+    fn schema_ir_preserves_permission_order_titles_and_generated_table_permissions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Declared order preserved (#13941): NetworkDevice create lists CreateNetworkDevice before NetworkAdmin.
+        let device = find_pg_table("NetworkDevice").ok_or("NetworkDevice")?;
+        assert_eq!(
+            device.create_permissions(),
+            &[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "SettingsAdmin",
+                "SettingsMember",
+                "CreateNetworkDevice",
+                "NetworkAdmin",
+                "NetworkMember",
+            ]
+        );
+        assert_eq!(device.records_in_sentence, "network devices");
+
+        // PermissionHelper titles carried through IR (#13941).
+        assert_eq!(permission_title("ProjectOwner"), Some("Project Owner"));
+        assert_eq!(
+            permission_title("CreateProjectMonitor"),
+            Some("Create Monitor")
+        );
+        assert_eq!(permission_display_title("ProjectApiKey"), "ProjectApiKey");
+        assert!(permission_titles().len() >= 1800);
+
+        // Generated const TablePermissionsDescriptor matches table descriptor.
+        assert_eq!(table_permissions::MONITOR.table_name, "Monitor");
+        assert_eq!(table_permissions::MONITOR.records_in_sentence, "monitors");
+        assert_eq!(
+            table_permissions::MONITOR.read[0],
+            ("ProjectOwner", "Project Owner")
+        );
+        assert_eq!(
+            table_permissions::MONITOR.read.last().copied(),
+            Some(("ReadProjectMonitor", "Read Monitor"))
+        );
+        assert_eq!(
+            table_permissions::MONITOR,
+            find_pg_table("Monitor")
+                .ok_or("Monitor")?
+                .table_permissions()
+        );
         Ok(())
     }
 }

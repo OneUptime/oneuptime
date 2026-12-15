@@ -77,10 +77,10 @@ export type MonitorStatusTimelineRelation =
   | "monitorStatus"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateMonitorStatusTimeline", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["MonitorAdmin", "MonitorMember", "MonitorViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadMonitorStatusTimeline", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditMonitorStatusTimeline", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteMonitorStatusTimeline", "MonitorAdmin", "MonitorMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "CreateMonitorStatusTimeline"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "ReadMonitorStatusTimeline"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "EditMonitorStatusTimeline"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "DeleteMonitorStatusTimeline"];
 
 /** How the `MonitorStatusTimeline` table is stored, read and written. */
 export const MonitorStatusTimelineDescriptor: DatabaseModelDescriptor<

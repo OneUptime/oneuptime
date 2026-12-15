@@ -72,10 +72,10 @@ export type DockerSwarmClusterLabelRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerSwarmClusterLabelRule", "DockerSwarmAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerSwarmClusterLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DockerSwarmAdmin", "EditDockerSwarmClusterLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteDockerSwarmClusterLabelRule", "DockerSwarmAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDockerSwarmClusterLabelRule", "DockerSwarmAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDockerSwarmClusterLabelRule", "DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmClusterLabelRule", "DockerSwarmAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDockerSwarmClusterLabelRule", "DockerSwarmAdmin"];
 
 /** How the `DockerSwarmClusterLabelRule` table is stored, read and written. */
 export const DockerSwarmClusterLabelRuleDescriptor: DatabaseModelDescriptor<

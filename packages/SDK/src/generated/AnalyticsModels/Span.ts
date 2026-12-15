@@ -119,10 +119,10 @@ export type SpanColumn =
   | "traceId"
   | "traceState";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetryServiceTraces", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryServiceTraces", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetryServiceTraces", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetryServiceTraces", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "CreateTelemetryServiceTraces"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryServiceTraces"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "EditTelemetryServiceTraces"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "DeleteTelemetryServiceTraces"];
 
 /** How the `SpanItemV3` table is read. */
 export const SpanDescriptor: AnalyticsModelDescriptor<

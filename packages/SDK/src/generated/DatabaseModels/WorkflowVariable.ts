@@ -92,10 +92,10 @@ export type WorkflowVariableRelation =
   | "project"
   | "workflow";
 
-const TABLE_CREATE: PermissionList = ["CreateWorkflowVariable", "ProjectAdmin", "ProjectMember", "ProjectOwner", "WorkflowAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadWorkflowVariable", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer"];
-const TABLE_UPDATE: PermissionList = ["EditWorkflowVariable", "ProjectAdmin", "ProjectOwner", "WorkflowAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteWorkflowVariable", "ProjectAdmin", "ProjectOwner", "WorkflowAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateWorkflowVariable", "ProjectMember", "WorkflowAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer", "ReadWorkflowVariable"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditWorkflowVariable", "WorkflowAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteWorkflowVariable", "WorkflowAdmin"];
 
 /** How the `WorkflowVariable` table is stored, read and written. */
 export const WorkflowVariableDescriptor: DatabaseModelDescriptor<

@@ -62,10 +62,10 @@ export type WorkspaceNotificationRuleOwningTeamRelation =
   | "team"
   | "workspaceNotificationRule";
 
-const TABLE_CREATE: PermissionList = ["CreateWorkspaceNotificationRuleOwningTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadWorkspaceNotificationRuleOwningTeam", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditWorkspaceNotificationRuleOwningTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteWorkspaceNotificationRuleOwningTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateWorkspaceNotificationRuleOwningTeam"];
+const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadWorkspaceNotificationRuleOwningTeam"];
+const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditWorkspaceNotificationRuleOwningTeam"];
+const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteWorkspaceNotificationRuleOwningTeam"];
 
 /** How the `WorkspaceNotificationRuleOwningTeam` table is stored, read and written. */
 export const WorkspaceNotificationRuleOwningTeamDescriptor: DatabaseModelDescriptor<

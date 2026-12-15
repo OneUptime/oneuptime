@@ -114,10 +114,10 @@ export type DockerSwarmClusterRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerSwarmCluster", "DockerSwarmAdmin", "DockerSwarmMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerSwarmCluster", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DockerSwarmAdmin", "DockerSwarmMember", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteDockerSwarmCluster", "DockerSwarmAdmin", "DockerSwarmMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateDockerSwarmCluster", "DockerSwarmAdmin", "DockerSwarmMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDockerSwarmCluster", "DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditDockerSwarmCluster", "DockerSwarmAdmin", "DockerSwarmMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteDockerSwarmCluster", "DockerSwarmAdmin", "DockerSwarmMember"];
 
 /** How the `DockerSwarmCluster` table is stored, read and written. */
 export const DockerSwarmClusterDescriptor: DatabaseModelDescriptor<
@@ -148,7 +148,7 @@ export const DockerSwarmClusterDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
+    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
     aiAccessConfiguredAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastError: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastVerifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
@@ -163,28 +163,28 @@ export const DockerSwarmClusterDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    dockerVersion: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
+    dockerVersion: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
     isAiInvestigationEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
-    managerNodeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
+    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
+    managerNodeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    networkCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
-    nodeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
-    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
+    networkCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
+    nodeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
+    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    readyNodeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
+    readyNodeCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
     retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    runningTaskCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
-    serviceCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
+    runningTaskCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
+    serviceCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
-    stackCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
+    stackCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
     swarmId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    taskCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["DockerSwarmAdmin", "EditDockerSwarmCluster", "ProjectAdmin", "ProjectOwner"] } },
+    taskCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmCluster", "DockerSwarmAdmin"] } },
     telemetryRetentionConfig: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },

@@ -86,10 +86,10 @@ export type StatusPageMonitorGroupRuleRelation =
   | "statusPage"
   | "statusPageGroup";
 
-const TABLE_CREATE: PermissionList = ["CreateStatusPageMonitorGroupRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageMonitorGroupRule", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStatusPageMonitorGroupRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_DELETE: PermissionList = ["DeleteStatusPageMonitorGroupRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageMonitorGroupRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadStatusPageMonitorGroupRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "EditStatusPageMonitorGroupRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "DeleteStatusPageMonitorGroupRule"];
 
 /** How the `StatusPageMonitorGroupRule` table is stored, read and written. */
 export const StatusPageMonitorGroupRuleDescriptor: DatabaseModelDescriptor<

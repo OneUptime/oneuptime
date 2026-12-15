@@ -100,7 +100,7 @@ export type CephResourceRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["CephAdmin", "CephMember", "CephViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCephCluster", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCephCluster", "CephAdmin", "CephMember", "CephViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

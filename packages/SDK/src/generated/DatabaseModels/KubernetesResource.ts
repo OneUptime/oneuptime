@@ -125,7 +125,7 @@ export type KubernetesResourceRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["KubernetesAdmin", "KubernetesMember", "KubernetesViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadKubernetesCluster", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadKubernetesCluster", "KubernetesAdmin", "KubernetesMember", "KubernetesViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

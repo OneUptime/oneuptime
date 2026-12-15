@@ -69,10 +69,10 @@ export type OnCallDutyPolicyUserOverrideRelation =
   | "project"
   | "routeAlertsToUser";
 
-const TABLE_CREATE: PermissionList = ["CreateOnCallDutyPolicyUserOverride", "ManageTeamOnCallDutyPolicyUserOverride", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOnCallDutyPolicyUserOverride", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditOnCallDutyPolicyUserOverride", "ManageTeamOnCallDutyPolicyUserOverride", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteOnCallDutyPolicyUserOverride", "ManageTeamOnCallDutyPolicyUserOverride", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "CreateOnCallDutyPolicyUserOverride", "ManageTeamOnCallDutyPolicyUserOverride"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadOnCallDutyPolicyUserOverride"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "EditOnCallDutyPolicyUserOverride", "ManageTeamOnCallDutyPolicyUserOverride"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "DeleteOnCallDutyPolicyUserOverride", "ManageTeamOnCallDutyPolicyUserOverride"];
 
 /** How the `OnCallDutyPolicyUserOverride` table is stored, read and written. */
 export const OnCallDutyPolicyUserOverrideDescriptor: DatabaseModelDescriptor<

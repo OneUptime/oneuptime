@@ -82,10 +82,10 @@ export type FormDomainRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateFormDomain", "EditForm", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["FormAdmin", "FormViewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadForm", "ReadFormDomain", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditForm", "EditFormDomain", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteFormDomain", "EditForm", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditForm", "CreateFormDomain", "FormAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadForm", "ReadFormDomain", "FormAdmin", "FormViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditForm", "EditFormDomain", "FormAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditForm", "DeleteFormDomain", "FormAdmin"];
 
 /** How the `FormDomain` table is stored, read and written. */
 export const FormDomainDescriptor: DatabaseModelDescriptor<

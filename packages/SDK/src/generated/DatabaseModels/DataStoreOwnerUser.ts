@@ -63,10 +63,10 @@ export type DataStoreOwnerUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateDataStoreOwnerUser", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadDataStoreOwnerUser", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditDataStoreOwnerUser", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_DELETE: PermissionList = ["DeleteDataStoreOwnerUser", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateDataStoreOwnerUser"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadDataStoreOwnerUser"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditDataStoreOwnerUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "DeleteDataStoreOwnerUser"];
 
 /** How the `DataStoreOwnerUser` table is stored, read and written. */
 export const DataStoreOwnerUserDescriptor: DatabaseModelDescriptor<

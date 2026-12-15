@@ -86,10 +86,10 @@ export type WorkflowLogRelation =
   | "startedByUser"
   | "workflow";
 
-const TABLE_CREATE: PermissionList = ["CreateWorkflowLog", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadWorkflowLog", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer"];
-const TABLE_UPDATE: PermissionList = ["EditWorkflowLog", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteWorkflowLog", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateWorkflowLog"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer", "ReadWorkflowLog"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditWorkflowLog"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteWorkflowLog"];
 
 /** How the `WorkflowLog` table is stored, read and written. */
 export const WorkflowLogDescriptor: DatabaseModelDescriptor<

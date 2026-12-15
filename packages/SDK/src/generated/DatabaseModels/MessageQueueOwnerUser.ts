@@ -63,10 +63,10 @@ export type MessageQueueOwnerUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateMessageQueueOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "QueueAdmin", "QueueMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "QueueAdmin", "QueueMember", "QueueViewer", "ReadMessageQueueOwnerUser", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditMessageQueueOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "QueueAdmin", "QueueMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteMessageQueueOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "QueueAdmin", "QueueMember", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateMessageQueueOwnerUser", "QueueAdmin", "QueueMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadMessageQueueOwnerUser", "QueueAdmin", "QueueMember", "QueueViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditMessageQueueOwnerUser", "QueueAdmin", "QueueMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteMessageQueueOwnerUser", "QueueAdmin", "QueueMember"];
 
 /** How the `MessageQueueOwnerUser` table is stored, read and written. */
 export const MessageQueueOwnerUserDescriptor: DatabaseModelDescriptor<

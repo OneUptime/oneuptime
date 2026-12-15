@@ -72,10 +72,10 @@ export type DatabaseServerLabelRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDatabaseServerLabelRule", "DatabaseAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DatabaseAdmin", "DatabaseMember", "DatabaseViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDatabaseServerLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DatabaseAdmin", "EditDatabaseServerLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DatabaseAdmin", "DeleteDatabaseServerLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDatabaseServerLabelRule", "DatabaseAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDatabaseServerLabelRule", "DatabaseAdmin", "DatabaseMember", "DatabaseViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDatabaseServerLabelRule", "DatabaseAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDatabaseServerLabelRule", "DatabaseAdmin"];
 
 /** How the `DatabaseServerLabelRule` table is stored, read and written. */
 export const DatabaseServerLabelRuleDescriptor: DatabaseModelDescriptor<

@@ -74,10 +74,10 @@ export type DataStoreLabelRuleRelation =
   | "matchLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDataStoreLabelRule", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadDataStoreLabelRule", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditDataStoreLabelRule", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_DELETE: PermissionList = ["DeleteDataStoreLabelRule", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateDataStoreLabelRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadDataStoreLabelRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditDataStoreLabelRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "DeleteDataStoreLabelRule"];
 
 /** How the `DataStoreLabelRule` table is stored, read and written. */
 export const DataStoreLabelRuleDescriptor: DatabaseModelDescriptor<

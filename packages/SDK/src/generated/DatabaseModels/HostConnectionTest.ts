@@ -116,10 +116,10 @@ export type HostConnectionTestRelation =
   | "probe"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateHost", "EditHost", "HostAdmin", "HostMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["CreateHost", "EditHost", "HostAdmin", "HostMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateHost", "EditHost", "HostAdmin", "HostMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateHost", "EditHost", "HostAdmin", "HostMember"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["CreateHost", "EditHost", "HostAdmin", "HostMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateHost", "EditHost", "HostAdmin", "HostMember"];
 
 /** How the `HostConnectionTest` table is stored, read and written. */
 export const HostConnectionTestDescriptor: DatabaseModelDescriptor<

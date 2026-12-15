@@ -151,7 +151,7 @@ export type VMwareResourceRelation =
   | "vmwareVCenter";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadVMwareVCenter", "SettingsAdmin", "SettingsMember", "SettingsViewer", "VMwareAdmin", "VMwareMember", "VMwareViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadVMwareVCenter", "VMwareAdmin", "VMwareMember", "VMwareViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

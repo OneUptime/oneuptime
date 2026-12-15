@@ -62,10 +62,10 @@ export type TracePipelineRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectTracePipeline", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectTracePipeline", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectTracePipeline", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectTracePipeline", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectTracePipeline"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadProjectTracePipeline"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectTracePipeline"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectTracePipeline"];
 
 /** How the `TracePipeline` table is stored, read and written. */
 export const TracePipelineDescriptor: DatabaseModelDescriptor<

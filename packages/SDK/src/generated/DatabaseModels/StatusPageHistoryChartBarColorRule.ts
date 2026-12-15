@@ -63,10 +63,10 @@ export type StatusPageHistoryChartBarColorRuleRelation =
   | "project"
   | "statusPage";
 
-const TABLE_CREATE: PermissionList = ["CreateStatusPageHistoryChartBarColorRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageHistoryChartBarColorRule", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStatusPageHistoryChartBarColorRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_DELETE: PermissionList = ["DeleteStatusPageHistoryChartBarColorRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageHistoryChartBarColorRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadStatusPageHistoryChartBarColorRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "EditStatusPageHistoryChartBarColorRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "DeleteStatusPageHistoryChartBarColorRule"];
 
 /** How the `StatusPageHistoryChartBarColorRule` table is stored, read and written. */
 export const StatusPageHistoryChartBarColorRuleDescriptor: DatabaseModelDescriptor<

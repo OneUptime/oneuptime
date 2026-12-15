@@ -69,10 +69,10 @@ export type HostCollectorConfigRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateHostCollectorConfig", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["HostAdmin", "HostMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadHostCollectorConfig"];
-const TABLE_UPDATE: PermissionList = ["EditHostCollectorConfig", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteHostCollectorConfig", "HostAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateHostCollectorConfig", "HostAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ReadHostCollectorConfig", "HostAdmin", "HostMember"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditHostCollectorConfig", "HostAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteHostCollectorConfig", "HostAdmin"];
 
 /** How the `HostCollectorConfig` table is stored, read and written. */
 export const HostCollectorConfigDescriptor: DatabaseModelDescriptor<

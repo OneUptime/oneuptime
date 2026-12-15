@@ -81,7 +81,7 @@ export type RumSessionReplayViewRelation =
   | "viewedByUser";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionReplayAudit", "RumAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadRumSessionReplayAudit", "RumAdmin"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

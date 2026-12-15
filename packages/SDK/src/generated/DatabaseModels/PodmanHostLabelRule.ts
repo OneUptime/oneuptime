@@ -72,10 +72,10 @@ export type PodmanHostLabelRuleRelation =
   | "podmanHostLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreatePodmanHostLabelRule", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["PodmanAdmin", "PodmanMember", "PodmanViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadPodmanHostLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditPodmanHostLabelRule", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeletePodmanHostLabelRule", "PodmanAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreatePodmanHostLabelRule", "PodmanAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadPodmanHostLabelRule", "PodmanAdmin", "PodmanMember", "PodmanViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditPodmanHostLabelRule", "PodmanAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeletePodmanHostLabelRule", "PodmanAdmin"];
 
 /** How the `PodmanHostLabelRule` table is stored, read and written. */
 export const PodmanHostLabelRuleDescriptor: DatabaseModelDescriptor<

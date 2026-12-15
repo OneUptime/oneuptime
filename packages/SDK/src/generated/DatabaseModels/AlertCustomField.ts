@@ -64,10 +64,10 @@ export type AlertCustomFieldRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateAlertCustomField", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertCustomField", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAlertCustomField", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAlertCustomField", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAlertCustomField"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertCustomField"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAlertCustomField"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAlertCustomField"];
 
 /** How the `AlertCustomField` table is stored, read and written. */
 export const AlertCustomFieldDescriptor: DatabaseModelDescriptor<

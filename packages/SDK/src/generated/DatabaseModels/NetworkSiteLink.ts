@@ -68,10 +68,10 @@ export type NetworkSiteLinkRelation =
   | "project"
   | "toSite";
 
-const TABLE_CREATE: PermissionList = ["CreateNetworkSiteLink", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkSiteLink", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditNetworkSiteLink", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteNetworkSiteLink", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateNetworkSiteLink", "NetworkAdmin", "NetworkMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadNetworkSiteLink", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditNetworkSiteLink", "NetworkAdmin", "NetworkMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteNetworkSiteLink", "NetworkAdmin", "NetworkMember"];
 
 /** How the `NetworkSiteLink` table is stored, read and written. */
 export const NetworkSiteLinkDescriptor: DatabaseModelDescriptor<

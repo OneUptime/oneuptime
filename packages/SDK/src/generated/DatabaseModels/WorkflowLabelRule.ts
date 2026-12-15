@@ -72,10 +72,10 @@ export type WorkflowLabelRuleRelation =
   | "project"
   | "workflowLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateWorkflowLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadWorkflowLabelRule", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer"];
-const TABLE_UPDATE: PermissionList = ["EditWorkflowLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteWorkflowLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateWorkflowLabelRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "WorkflowAdmin", "WorkflowMember", "WorkflowViewer", "ReadWorkflowLabelRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditWorkflowLabelRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteWorkflowLabelRule"];
 
 /** How the `WorkflowLabelRule` table is stored, read and written. */
 export const WorkflowLabelRuleDescriptor: DatabaseModelDescriptor<

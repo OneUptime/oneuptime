@@ -74,10 +74,10 @@ export type NetworkSnmpCredentialProfileRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkSnmpCredentialProfile", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember"];
 
 /** How the `NetworkSnmpCredentialProfile` table is stored, read and written. */
 export const NetworkSnmpCredentialProfileDescriptor: DatabaseModelDescriptor<
@@ -120,11 +120,11 @@ export const NetworkSnmpCredentialProfileDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    snmpCommunityString: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkSnmpCredentialProfile", "SettingsAdmin", "SettingsMember"], update: TABLE_UPDATE } },
+    snmpCommunityString: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "ReadNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember"], update: TABLE_UPDATE } },
     snmpPort: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    snmpV3AuthKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkSnmpCredentialProfile", "SettingsAdmin", "SettingsMember"], update: TABLE_UPDATE } },
+    snmpV3AuthKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "ReadNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember"], update: TABLE_UPDATE } },
     snmpV3AuthProtocol: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    snmpV3PrivKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["NetworkAdmin", "NetworkMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadNetworkSnmpCredentialProfile", "SettingsAdmin", "SettingsMember"], update: TABLE_UPDATE } },
+    snmpV3PrivKey: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, encrypted: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "ReadNetworkSnmpCredentialProfile", "NetworkAdmin", "NetworkMember"], update: TABLE_UPDATE } },
     snmpV3PrivProtocol: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     snmpV3SecurityLevel: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     snmpV3Username: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

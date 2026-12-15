@@ -84,10 +84,10 @@ export type SecurityCasePullRequestRelation =
   | "project"
   | "securityCase";
 
-const TABLE_CREATE: PermissionList = ["CreateSecurityCasePullRequest", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityCasePullRequest", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateSecurityCasePullRequest"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityCasePullRequest"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteSecurityCasePullRequest", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "DeleteSecurityCasePullRequest"];
 
 /** How the `SecurityCasePullRequest` table is stored, read and written. */
 export const SecurityCasePullRequestDescriptor: DatabaseModelDescriptor<

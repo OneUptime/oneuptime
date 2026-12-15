@@ -71,10 +71,10 @@ export type AlertInternalNoteRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AlertAdmin", "AlertMember", "CreateAlertInternalNote", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertInternalNote", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AlertAdmin", "AlertMember", "EditAlertInternalNote", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AlertAdmin", "AlertMember", "DeleteAlertInternalNote", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "CreateAlertInternalNote"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertInternalNote"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "EditAlertInternalNote"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "DeleteAlertInternalNote"];
 
 /** How the `AlertInternalNote` table is stored, read and written. */
 export const AlertInternalNoteDescriptor: DatabaseModelDescriptor<

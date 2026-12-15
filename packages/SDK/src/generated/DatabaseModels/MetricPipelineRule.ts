@@ -84,10 +84,10 @@ export type MetricPipelineRuleRelation =
   | "project"
   | "service";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectMetricPipelineRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectMetricPipelineRule", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectMetricPipelineRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectMetricPipelineRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectMetricPipelineRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadProjectMetricPipelineRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectMetricPipelineRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectMetricPipelineRule"];
 
 /** How the `MetricPipelineRule` table is stored, read and written. */
 export const MetricPipelineRuleDescriptor: DatabaseModelDescriptor<

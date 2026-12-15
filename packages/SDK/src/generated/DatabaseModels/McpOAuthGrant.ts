@@ -65,9 +65,9 @@ export type McpOAuthGrantRelation =
   | "user";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["CurrentUser", "ProjectAdmin", "ProjectOwner", "ReadMcpClientAuthorization"];
+const TABLE_READ: PermissionList = ["CurrentUser", "ProjectOwner", "ProjectAdmin", "ReadMcpClientAuthorization"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["CurrentUser", "DeleteMcpClientAuthorization", "ProjectAdmin", "ProjectOwner"];
+const TABLE_DELETE: PermissionList = ["CurrentUser", "ProjectOwner", "ProjectAdmin", "DeleteMcpClientAuthorization"];
 
 /** How the `McpOAuthGrant` table is stored, read and written. */
 export const McpOAuthGrantDescriptor: DatabaseModelDescriptor<

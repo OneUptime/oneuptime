@@ -145,10 +145,10 @@ export type ServiceLevelObjectiveRelation =
   | "project"
   | "services";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceLevelObjective", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLevelObjective", "SloAdmin", "SloMember", "SloViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceLevelObjective", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceLevelObjective", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServiceLevelObjective", "SloAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLevelObjective", "SloAdmin", "SloMember", "SloViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServiceLevelObjective", "SloAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServiceLevelObjective", "SloAdmin"];
 
 /** How the `ServiceLevelObjective` table is stored, read and written. */
 export const ServiceLevelObjectiveDescriptor: DatabaseModelDescriptor<

@@ -77,10 +77,10 @@ export type DockerSwarmClusterOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDockerSwarmClusterOwnerRule", "DockerSwarmAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDockerSwarmClusterOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DockerSwarmAdmin", "EditDockerSwarmClusterOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteDockerSwarmClusterOwnerRule", "DockerSwarmAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDockerSwarmClusterOwnerRule", "DockerSwarmAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDockerSwarmClusterOwnerRule", "DockerSwarmAdmin", "DockerSwarmMember", "DockerSwarmViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDockerSwarmClusterOwnerRule", "DockerSwarmAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDockerSwarmClusterOwnerRule", "DockerSwarmAdmin"];
 
 /** How the `DockerSwarmClusterOwnerRule` table is stored, read and written. */
 export const DockerSwarmClusterOwnerRuleDescriptor: DatabaseModelDescriptor<

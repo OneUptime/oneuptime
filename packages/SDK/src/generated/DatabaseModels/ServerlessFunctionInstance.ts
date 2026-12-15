@@ -60,7 +60,7 @@ export type ServerlessFunctionInstanceRelation =
   | "serverlessFunction";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServerlessFunction", "ServerlessAdmin", "ServerlessMember", "ServerlessViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadServerlessFunction", "ServerlessAdmin", "ServerlessMember", "ServerlessViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

@@ -64,10 +64,10 @@ export type DashboardOwnerTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateDashboardOwnerTeam", "DashboardAdmin", "DashboardMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DashboardAdmin", "DashboardMember", "DashboardViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDashboardOwnerTeam", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DashboardAdmin", "DashboardMember", "EditDashboardOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DashboardAdmin", "DashboardMember", "DeleteDashboardOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CreateDashboardOwnerTeam", "DashboardAdmin", "DashboardMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDashboardOwnerTeam", "DashboardAdmin", "DashboardMember", "DashboardViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "EditDashboardOwnerTeam", "DashboardAdmin", "DashboardMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "DeleteDashboardOwnerTeam", "DashboardAdmin", "DashboardMember"];
 
 /** How the `DashboardOwnerTeam` table is stored, read and written. */
 export const DashboardOwnerTeamDescriptor: DatabaseModelDescriptor<

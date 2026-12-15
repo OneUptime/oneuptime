@@ -173,10 +173,10 @@ export type AutoRemediationRuleRelation =
   | "serviceLabels"
   | "services";
 
-const TABLE_CREATE: PermissionList = ["CreateAutoRemediationRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAutoRemediationRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAutoRemediationRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAutoRemediationRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAutoRemediationRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadAutoRemediationRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAutoRemediationRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAutoRemediationRule"];
 
 /** How the `AutoRemediationRule` table is stored, read and written. */
 export const AutoRemediationRuleDescriptor: DatabaseModelDescriptor<

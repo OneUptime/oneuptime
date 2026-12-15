@@ -80,9 +80,9 @@ export type DataStoreAccessRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadDataStoreAccess", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadDataStoreAccess"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteDataStoreAccess", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "DeleteDataStoreAccess"];
 
 /** How the `DataStoreAccess` table is stored, read and written. */
 export const DataStoreAccessDescriptor: DatabaseModelDescriptor<

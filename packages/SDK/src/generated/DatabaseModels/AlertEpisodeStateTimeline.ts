@@ -73,10 +73,10 @@ export type AlertEpisodeStateTimelineRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AlertAdmin", "AlertMember", "CreateAlertEpisodeStateTimeline", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertEpisodeStateTimeline", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AlertAdmin", "AlertMember", "EditAlertEpisodeStateTimeline", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AlertAdmin", "AlertMember", "DeleteAlertEpisodeStateTimeline", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "CreateAlertEpisodeStateTimeline"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertEpisodeStateTimeline"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "EditAlertEpisodeStateTimeline"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "AlertAdmin", "AlertMember", "DeleteAlertEpisodeStateTimeline"];
 
 /** How the `AlertEpisodeStateTimeline` table is stored, read and written. */
 export const AlertEpisodeStateTimelineDescriptor: DatabaseModelDescriptor<

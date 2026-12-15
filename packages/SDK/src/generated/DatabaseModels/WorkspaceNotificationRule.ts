@@ -67,10 +67,10 @@ export type WorkspaceNotificationRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateWorkspaceNotificationRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadWorkspaceNotificationRule", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditWorkspaceNotificationRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteWorkspaceNotificationRule", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateWorkspaceNotificationRule"];
+const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadWorkspaceNotificationRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditWorkspaceNotificationRule"];
+const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteWorkspaceNotificationRule"];
 
 /** How the `WorkspaceNotificationRule` table is stored, read and written. */
 export const WorkspaceNotificationRuleDescriptor: DatabaseModelDescriptor<

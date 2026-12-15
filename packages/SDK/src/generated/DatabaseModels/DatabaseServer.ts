@@ -151,10 +151,10 @@ export type DatabaseServerRelation =
   | "podmanHost"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDatabaseServer", "DatabaseAdmin", "DatabaseMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["DatabaseAdmin", "DatabaseMember", "DatabaseViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDatabaseServer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DatabaseAdmin", "DatabaseMember", "EditDatabaseServer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DatabaseAdmin", "DatabaseMember", "DeleteDatabaseServer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateDatabaseServer", "DatabaseAdmin", "DatabaseMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDatabaseServer", "DatabaseAdmin", "DatabaseMember", "DatabaseViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditDatabaseServer", "DatabaseAdmin", "DatabaseMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteDatabaseServer", "DatabaseAdmin", "DatabaseMember"];
 
 /** How the `DatabaseServer` table is stored, read and written. */
 export const DatabaseServerDescriptor: DatabaseModelDescriptor<

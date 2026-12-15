@@ -85,10 +85,10 @@ export type WorkspaceNotificationSummaryRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateWorkspaceNotificationSummary", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadWorkspaceNotificationSummary", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditWorkspaceNotificationSummary", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_DELETE: PermissionList = ["DeleteWorkspaceNotificationSummary", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_CREATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateWorkspaceNotificationSummary"];
+const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadWorkspaceNotificationSummary"];
+const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditWorkspaceNotificationSummary"];
+const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteWorkspaceNotificationSummary"];
 
 /** How the `WorkspaceNotificationSummary` table is stored, read and written. */
 export const WorkspaceNotificationSummaryDescriptor: DatabaseModelDescriptor<

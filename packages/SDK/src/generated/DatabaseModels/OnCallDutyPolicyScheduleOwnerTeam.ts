@@ -64,10 +64,10 @@ export type OnCallDutyPolicyScheduleOwnerTeamRelation =
   | "project"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateOnCallDutyPolicyScheduleOwnerTeam", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOnCallDutyPolicyScheduleOwnerTeam", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditOnCallDutyPolicyScheduleOwnerTeam", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteOnCallDutyPolicyScheduleOwnerTeam", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "CreateOnCallDutyPolicyScheduleOwnerTeam"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadOnCallDutyPolicyScheduleOwnerTeam"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "EditOnCallDutyPolicyScheduleOwnerTeam"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "DeleteOnCallDutyPolicyScheduleOwnerTeam"];
 
 /** How the `OnCallDutyPolicyScheduleOwnerTeam` table is stored, read and written. */
 export const OnCallDutyPolicyScheduleOwnerTeamDescriptor: DatabaseModelDescriptor<

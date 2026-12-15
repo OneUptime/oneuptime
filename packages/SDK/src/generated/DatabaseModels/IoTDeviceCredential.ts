@@ -67,10 +67,10 @@ export type IoTDeviceCredentialRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIoTDeviceCredential", "IoTAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IoTAdmin", "ProjectAdmin", "ProjectOwner", "ReadIoTDeviceCredential", "ReadIoTFleet"];
-const TABLE_UPDATE: PermissionList = ["EditIoTDeviceCredential", "IoTAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIoTDeviceCredential", "IoTAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIoTDeviceCredential", "IoTAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadIoTDeviceCredential", "ReadIoTFleet", "IoTAdmin"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIoTDeviceCredential", "IoTAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIoTDeviceCredential", "IoTAdmin"];
 
 /** How the `IoTDeviceCredential` table is stored, read and written. */
 export const IoTDeviceCredentialDescriptor: DatabaseModelDescriptor<
@@ -116,7 +116,7 @@ export const IoTDeviceCredentialDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    secretKey: { type: "Object ID", sqlType: "text", tsType: "string", computed: true, encrypted: true, secret: true, access: { read: ["IoTAdmin", "ProjectAdmin", "ProjectOwner", "ReadIoTDeviceCredential"] } },
+    secretKey: { type: "Object ID", sqlType: "text", tsType: "string", computed: true, encrypted: true, secret: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ReadIoTDeviceCredential", "IoTAdmin"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

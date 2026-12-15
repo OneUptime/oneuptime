@@ -77,10 +77,10 @@ export type OnCallDutyPolicyScheduleOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateOnCallDutyPolicyScheduleOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOnCallDutyPolicyScheduleOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditOnCallDutyPolicyScheduleOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteOnCallDutyPolicyScheduleOwnerRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateOnCallDutyPolicyScheduleOwnerRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadOnCallDutyPolicyScheduleOwnerRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditOnCallDutyPolicyScheduleOwnerRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteOnCallDutyPolicyScheduleOwnerRule"];
 
 /** How the `OnCallDutyPolicyScheduleOwnerRule` table is stored, read and written. */
 export const OnCallDutyPolicyScheduleOwnerRuleDescriptor: DatabaseModelDescriptor<

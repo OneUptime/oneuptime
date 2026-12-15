@@ -62,10 +62,10 @@ export type StatusPageSubscriberNotificationTemplateStatusPageRelation =
   | "statusPage"
   | "statusPageSubscriberNotificationTemplate";
 
-const TABLE_CREATE: PermissionList = ["CreateStatusPageSubscriberNotificationTemplateStatusPage", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStatusPageSubscriberNotificationTemplateStatusPage", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStatusPageSubscriberNotificationTemplateStatusPage", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
-const TABLE_DELETE: PermissionList = ["DeleteStatusPageSubscriberNotificationTemplateStatusPage", "ProjectAdmin", "ProjectMember", "ProjectOwner", "StatusPageAdmin", "StatusPageMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriberNotificationTemplateStatusPage"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadStatusPageSubscriberNotificationTemplateStatusPage"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "EditStatusPageSubscriberNotificationTemplateStatusPage"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "DeleteStatusPageSubscriberNotificationTemplateStatusPage"];
 
 /** How the `StatusPageSubscriberNotificationTemplateStatusPage` table is stored, read and written. */
 export const StatusPageSubscriberNotificationTemplateStatusPageDescriptor: DatabaseModelDescriptor<

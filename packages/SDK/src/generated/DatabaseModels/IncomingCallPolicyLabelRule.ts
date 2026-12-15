@@ -72,10 +72,10 @@ export type IncomingCallPolicyLabelRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncomingCallPolicyLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncomingCallPolicyLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncomingCallPolicyLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncomingCallPolicyLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncomingCallPolicyLabelRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadIncomingCallPolicyLabelRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncomingCallPolicyLabelRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncomingCallPolicyLabelRule"];
 
 /** How the `IncomingCallPolicyLabelRule` table is stored, read and written. */
 export const IncomingCallPolicyLabelRuleDescriptor: DatabaseModelDescriptor<

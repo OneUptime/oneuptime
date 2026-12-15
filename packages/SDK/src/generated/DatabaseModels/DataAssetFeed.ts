@@ -71,8 +71,8 @@ export type DataAssetFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateDataAssetFeed", "DataObservabilityAdmin", "DataObservabilityMember", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDataAssetFeed", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "CreateDataAssetFeed", "DataObservabilityAdmin", "DataObservabilityMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadDataAssetFeed", "DataObservabilityAdmin", "DataObservabilityMember", "DataObservabilityViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

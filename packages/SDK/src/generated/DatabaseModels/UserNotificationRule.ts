@@ -131,10 +131,10 @@ export type UserNotificationRuleRelation =
   | "userWebhook"
   | "userWhatsApp";
 
-const TABLE_CREATE: PermissionList = ["CurrentUser", "EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["CurrentUser", "ProjectAdmin", "ProjectOwner", "ReadProjectUserNotificationRule"];
-const TABLE_UPDATE: PermissionList = ["CurrentUser", "EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["CurrentUser", "EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["CurrentUser", "ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"];
+const TABLE_READ: PermissionList = ["CurrentUser", "ProjectOwner", "ProjectAdmin", "ReadProjectUserNotificationRule"];
+const TABLE_UPDATE: PermissionList = ["CurrentUser", "ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"];
+const TABLE_DELETE: PermissionList = ["CurrentUser", "ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"];
 
 /** How the `UserNotificationRule` table is stored, read and written. */
 export const UserNotificationRuleDescriptor: DatabaseModelDescriptor<
@@ -170,7 +170,7 @@ export const UserNotificationRuleDescriptor: DatabaseModelDescriptor<
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    customNotificationChannelId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
+    customNotificationChannelId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     incidentSeverityId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     isOptOut: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -184,17 +184,17 @@ export const UserNotificationRuleDescriptor: DatabaseModelDescriptor<
     repeatEveryMinutes: { type: "Number", sqlType: "integer", tsType: "number", readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     ruleType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    userCallId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
-    userEmailId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
+    userCallId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
+    userEmailId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
     userId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
-    userMattermostId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
-    userMicrosoftTeamsId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
-    userPushId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
-    userSlackId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
-    userSmsId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
-    userTelegramId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
-    userWebhookId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
-    userWhatsAppId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["EditProjectUserNotificationRule", "ProjectAdmin", "ProjectOwner"] } },
+    userMattermostId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
+    userMicrosoftTeamsId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
+    userPushId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
+    userSlackId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
+    userSmsId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
+    userTelegramId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
+    userWebhookId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
+    userWhatsAppId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditProjectUserNotificationRule"] } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {

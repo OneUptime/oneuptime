@@ -77,10 +77,10 @@ export type ServerlessFunctionOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateServerlessFunctionOwnerRule", "ProjectAdmin", "ProjectOwner", "ServerlessAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServerlessFunctionOwnerRule", "ServerlessAdmin", "ServerlessMember", "ServerlessViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServerlessFunctionOwnerRule", "ProjectAdmin", "ProjectOwner", "ServerlessAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServerlessFunctionOwnerRule", "ProjectAdmin", "ProjectOwner", "ServerlessAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServerlessFunctionOwnerRule", "ServerlessAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServerlessFunctionOwnerRule", "ServerlessAdmin", "ServerlessMember", "ServerlessViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServerlessFunctionOwnerRule", "ServerlessAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServerlessFunctionOwnerRule", "ServerlessAdmin"];
 
 /** How the `ServerlessFunctionOwnerRule` table is stored, read and written. */
 export const ServerlessFunctionOwnerRuleDescriptor: DatabaseModelDescriptor<

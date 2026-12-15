@@ -58,10 +58,10 @@ export type SecurityProtectedEntityRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateSecurityPlaybook", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityPlaybook", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditSecurityPlaybook", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteSecurityPlaybook", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "CreateSecurityPlaybook"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityPlaybook"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "EditSecurityPlaybook"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "DeleteSecurityPlaybook"];
 
 /** How the `SecurityProtectedEntity` table is stored, read and written. */
 export const SecurityProtectedEntityDescriptor: DatabaseModelDescriptor<

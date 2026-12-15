@@ -66,10 +66,10 @@ export type OnCallDutyPolicyEscalationRuleUserRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectOnCallDutyPolicyEscalationRuleUser", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OnCallAdmin", "OnCallMember", "OnCallViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectOnCallDutyPolicyEscalationRuleUser", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectOnCallDutyPolicyEscalationRuleUser", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectOnCallDutyPolicyEscalationRuleUser", "OnCallAdmin", "OnCallMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "CreateProjectOnCallDutyPolicyEscalationRuleUser"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "OnCallAdmin", "OnCallMember", "OnCallViewer", "ReadProjectOnCallDutyPolicyEscalationRuleUser"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "EditProjectOnCallDutyPolicyEscalationRuleUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "OnCallAdmin", "OnCallMember", "DeleteProjectOnCallDutyPolicyEscalationRuleUser"];
 
 /** How the `OnCallDutyPolicyEscalationRuleUser` table is stored, read and written. */
 export const OnCallDutyPolicyEscalationRuleUserDescriptor: DatabaseModelDescriptor<

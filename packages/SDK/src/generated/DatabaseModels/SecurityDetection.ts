@@ -102,9 +102,9 @@ export type SecurityDetectionRelation =
   | "threatIntelFeed";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityDetection", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityDetection"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteSecurityDetection", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "DeleteSecurityDetection"];
 
 /** How the `SecurityDetection` table is stored, read and written. */
 export const SecurityDetectionDescriptor: DatabaseModelDescriptor<

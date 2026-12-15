@@ -82,10 +82,10 @@ export type AlertPrivacyRuleRelation =
   | "monitors"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateAlertPrivacyRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertPrivacyRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAlertPrivacyRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAlertPrivacyRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAlertPrivacyRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertPrivacyRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAlertPrivacyRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAlertPrivacyRule"];
 
 /** How the `AlertPrivacyRule` table is stored, read and written. */
 export const AlertPrivacyRuleDescriptor: DatabaseModelDescriptor<

@@ -93,9 +93,9 @@ export type SecurityBlockRelation =
   | "securityCase"
   | "securityPlaybookRun";
 
-const TABLE_CREATE: PermissionList = ["CreateSecurityBlock", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityBlock", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditSecurityBlock", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateSecurityBlock"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityBlock"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditSecurityBlock"];
 const TABLE_DELETE: PermissionList = [];
 
 /** How the `SecurityBlock` table is stored, read and written. */

@@ -73,10 +73,10 @@ export type ProfileColumn =
   | "traceId"
   | "unit";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetryServiceProfiles", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryServiceProfiles", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetryServiceProfiles", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetryServiceProfiles", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "CreateTelemetryServiceProfiles"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryServiceProfiles"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "EditTelemetryServiceProfiles"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "DeleteTelemetryServiceProfiles"];
 
 /** How the `ProfileItemV3` table is read. */
 export const ProfileDescriptor: AnalyticsModelDescriptor<

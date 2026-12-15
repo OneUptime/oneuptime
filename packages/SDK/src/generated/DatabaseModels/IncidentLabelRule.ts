@@ -96,10 +96,10 @@ export type IncidentLabelRuleRelation =
   | "monitors"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentLabelRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentLabelRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentLabelRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentLabelRule"];
 
 /** How the `IncidentLabelRule` table is stored, read and written. */
 export const IncidentLabelRuleDescriptor: DatabaseModelDescriptor<

@@ -118,7 +118,7 @@ export type ManagedDeviceRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["InventoryAdmin", "InventoryViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryService", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryService", "InventoryAdmin", "InventoryViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

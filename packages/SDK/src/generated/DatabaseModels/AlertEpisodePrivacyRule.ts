@@ -73,10 +73,10 @@ export type AlertEpisodePrivacyRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateAlertEpisodePrivacyRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AlertAdmin", "AlertMember", "AlertViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadAlertEpisodePrivacyRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditAlertEpisodePrivacyRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteAlertEpisodePrivacyRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateAlertEpisodePrivacyRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "AlertAdmin", "AlertMember", "AlertViewer", "ReadAlertEpisodePrivacyRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditAlertEpisodePrivacyRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteAlertEpisodePrivacyRule"];
 
 /** How the `AlertEpisodePrivacyRule` table is stored, read and written. */
 export const AlertEpisodePrivacyRuleDescriptor: DatabaseModelDescriptor<

@@ -153,10 +153,10 @@ export type RumSessionColumn =
   | "visitorId"
   | "wireVersion";
 
-const TABLE_CREATE: PermissionList = ["CreateRumSessionReplay", "ProjectAdmin", "ProjectOwner", "RumAdmin", "TelemetryAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin", "TelemetryAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateRumSessionReplay", "RumAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "ReadRumSessionReplay", "ReadRumSessionReplayPayload", "RumAdmin"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeleteRumSessionReplay", "ProjectAdmin", "ProjectOwner", "RumAdmin", "TelemetryAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "DeleteRumSessionReplay", "RumAdmin"];
 
 /** How the `RumSessionV1` table is read. */
 export const RumSessionDescriptor: AnalyticsModelDescriptor<

@@ -147,10 +147,10 @@ export type XcpNgPoolRelation =
   | "project"
   | "xcpNgConnection";
 
-const TABLE_CREATE: PermissionList = ["CreateXcpNgPool", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadXcpNgPool", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
-const TABLE_UPDATE: PermissionList = ["EditXcpNgPool", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
-const TABLE_DELETE: PermissionList = ["DeleteXcpNgPool", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateXcpNgPool", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadXcpNgPool", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditXcpNgPool", "XcpNgAdmin", "XcpNgMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteXcpNgPool", "XcpNgAdmin", "XcpNgMember"];
 
 /** How the `XcpNgPool` table is stored, read and written. */
 export const XcpNgPoolDescriptor: DatabaseModelDescriptor<
@@ -182,7 +182,7 @@ export const XcpNgPoolDescriptor: DatabaseModelDescriptor<
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     agentLastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ } },
-    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    agentVersion: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     aiAccessConfiguredAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastError: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, access: { read: TABLE_READ } },
     aiAccessLastVerifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
@@ -200,12 +200,12 @@ export const XcpNgPoolDescriptor: DatabaseModelDescriptor<
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     description: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    disabledHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    disabledHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     eventReadStatus: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     eventsReadAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     haHostFailuresToTolerate: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     haPlanExistsFor: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
-    hostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    hostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     isAiInvestigationEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, serverOwned: "shared", access: { read: TABLE_READ, update: TABLE_UPDATE } },
     isArchived: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isHaEnabled: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
@@ -214,26 +214,26 @@ export const XcpNgPoolDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     masterHostExternalId: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, serverOwned: "always", access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    otelCollectorStatus: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     patchesCheckedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { read: TABLE_READ } },
     poolIdentifier: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     reportedName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ } },
     retainTelemetryDataForDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    runningHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
-    runningVmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    runningHostCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
+    runningVmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     slug: { type: "Slug", sqlType: "varchar", tsType: "string", required: true, unique: true, computed: true, length: 100, access: { read: TABLE_READ } },
-    storageCapacityBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
-    storageRepositoryCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
-    storageUsedBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    storageCapacityBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
+    storageRepositoryCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
+    storageUsedBytes: { type: "Big Positive Number", sqlType: "bigint", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     telemetryRetentionConfig: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    vdiCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    vdiCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    vmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["EditXcpNgPool", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"] } },
+    vmCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditXcpNgPool", "XcpNgAdmin"] } },
     xcpNgConnectionId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     xenOrchestraName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { read: TABLE_READ } },
   },

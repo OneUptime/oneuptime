@@ -65,10 +65,10 @@ export type DatabaseServerEndpointRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["DatabaseAdmin", "DatabaseMember", "EditDatabaseServer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["DatabaseAdmin", "DatabaseMember", "DatabaseViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDatabaseServer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditDatabaseServer", "DatabaseAdmin", "DatabaseMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadDatabaseServer", "DatabaseAdmin", "DatabaseMember", "DatabaseViewer"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DatabaseAdmin", "DatabaseMember", "EditDatabaseServer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditDatabaseServer", "DatabaseAdmin", "DatabaseMember"];
 
 /** How the `DatabaseServerEndpoint` table is stored, read and written. */
 export const DatabaseServerEndpointDescriptor: DatabaseModelDescriptor<

@@ -92,10 +92,10 @@ export type DataSecurityIssuePullRequestRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["EditDataSecurityIssue", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadDataSecurityIssue", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditDataSecurityIssue"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadDataSecurityIssue"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["EditDataSecurityIssue", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditDataSecurityIssue"];
 
 /** How the `DataSecurityIssuePullRequest` table is stored, read and written. */
 export const DataSecurityIssuePullRequestDescriptor: DatabaseModelDescriptor<

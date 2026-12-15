@@ -81,10 +81,10 @@ export type OpenStackCloudOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateOpenStackCloudOwnerRule", "OpenStackAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["OpenStackAdmin", "OpenStackMember", "OpenStackViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadOpenStackCloudOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditOpenStackCloudOwnerRule", "OpenStackAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteOpenStackCloudOwnerRule", "OpenStackAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateOpenStackCloudOwnerRule", "OpenStackAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadOpenStackCloudOwnerRule", "OpenStackAdmin", "OpenStackMember", "OpenStackViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditOpenStackCloudOwnerRule", "OpenStackAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteOpenStackCloudOwnerRule", "OpenStackAdmin"];
 
 /** How the `OpenStackCloudOwnerRule` table is stored, read and written. */
 export const OpenStackCloudOwnerRuleDescriptor: DatabaseModelDescriptor<

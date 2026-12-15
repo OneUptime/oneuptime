@@ -77,10 +77,10 @@ export type DashboardOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDashboardOwnerRule", "DashboardAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DashboardAdmin", "DashboardMember", "DashboardViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDashboardOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DashboardAdmin", "EditDashboardOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DashboardAdmin", "DeleteDashboardOwnerRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDashboardOwnerRule", "DashboardAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDashboardOwnerRule", "DashboardAdmin", "DashboardMember", "DashboardViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDashboardOwnerRule", "DashboardAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDashboardOwnerRule", "DashboardAdmin"];
 
 /** How the `DashboardOwnerRule` table is stored, read and written. */
 export const DashboardOwnerRuleDescriptor: DatabaseModelDescriptor<

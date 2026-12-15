@@ -86,10 +86,10 @@ export type CloudConnectionRelation =
   | "project"
   | "service";
 
-const TABLE_CREATE: PermissionList = ["CloudAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResource", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["CloudAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["CloudAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CloudAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCloudResource", "CloudAdmin", "CloudMember", "CloudViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CloudAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CloudAdmin"];
 
 /** How the `CloudConnection` table is stored, read and written. */
 export const CloudConnectionDescriptor: DatabaseModelDescriptor<

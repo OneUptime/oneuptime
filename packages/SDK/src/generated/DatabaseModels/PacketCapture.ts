@@ -90,10 +90,10 @@ export type PacketCaptureRelation =
   | "probe"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreatePacketCapture", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["NetworkAdmin", "NetworkMember", "NetworkViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadPacketCapture", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreatePacketCapture", "NetworkAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadPacketCapture", "NetworkAdmin", "NetworkMember", "NetworkViewer"];
 const TABLE_UPDATE: PermissionList = [];
-const TABLE_DELETE: PermissionList = ["DeletePacketCapture", "NetworkAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeletePacketCapture", "NetworkAdmin"];
 
 /** How the `PacketCapture` table is stored, read and written. */
 export const PacketCaptureDescriptor: DatabaseModelDescriptor<

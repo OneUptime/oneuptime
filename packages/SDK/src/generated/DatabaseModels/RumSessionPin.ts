@@ -77,10 +77,10 @@ export type RumSessionPinRelation =
   | "project"
   | "rumApplication";
 
-const TABLE_CREATE: PermissionList = ["CreateRumSessionReplay", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RumAdmin", "RumMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRumSessionReplay", "RumAdmin", "RumMember"];
-const TABLE_UPDATE: PermissionList = ["CreateRumSessionReplay", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RumAdmin", "RumMember"];
-const TABLE_DELETE: PermissionList = ["DeleteRumSessionReplay", "ProjectAdmin", "ProjectOwner", "RumAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CreateRumSessionReplay", "RumAdmin", "RumMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "ReadRumSessionReplay", "RumAdmin", "RumMember"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CreateRumSessionReplay", "RumAdmin", "RumMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteRumSessionReplay", "RumAdmin"];
 
 /** How the `RumSessionPin` table is stored, read and written. */
 export const RumSessionPinDescriptor: DatabaseModelDescriptor<

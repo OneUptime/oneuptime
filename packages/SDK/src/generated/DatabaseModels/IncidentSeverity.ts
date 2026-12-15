@@ -70,10 +70,10 @@ export type IncidentSeverityRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentSeverity", "IncidentAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentSeverity", "SecurityAdmin", "SecurityMember", "SecurityViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentSeverity", "IncidentAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentSeverity", "IncidentAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "IncidentAdmin", "CreateIncidentSeverity"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadIncidentSeverity"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "IncidentAdmin", "EditIncidentSeverity"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "IncidentAdmin", "DeleteIncidentSeverity"];
 
 /** How the `IncidentSeverity` table is stored, read and written. */
 export const IncidentSeverityDescriptor: DatabaseModelDescriptor<

@@ -79,8 +79,8 @@ export type SecurityUserErasureRequestRelation =
   | "project"
   | "requestedByUser";
 
-const TABLE_CREATE: PermissionList = ["CreateSecurityUserErasureRequest", "ProjectAdmin", "ProjectOwner", "SecurityAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityUserErasureRequest", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "CreateSecurityUserErasureRequest"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityUserErasureRequest"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

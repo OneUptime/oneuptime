@@ -17,6 +17,8 @@ struct SchemaIr {
     sha256: String,
     postgres_models: Vec<PgModel>,
     clickhouse_models: Vec<ChModel>,
+    #[serde(default)]
+    permission_titles: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +104,8 @@ struct PgRelation {
     server_owned: Option<String>,
     #[serde(default)]
     read_only: bool,
+    #[serde(default)]
+    access_control: Option<AccessControl>,
 }
 
 #[derive(Deserialize)]
@@ -147,6 +151,8 @@ struct PgModel {
     former_singular_name: Option<String>,
     #[serde(default)]
     list_order: Option<ListOrder>,
+    #[serde(default)]
+    records_in_sentence: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -160,6 +166,8 @@ struct ChColumn {
     is_low_cardinality: bool,
     codec: Option<String>,
     default_expression: Option<String>,
+    #[serde(default)]
+    access_control: Option<AccessControl>,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +224,68 @@ impl StrListInterner {
     }
 }
 
+struct TitledListInterner {
+    map: BTreeMap<Vec<(String, String)>, u32>,
+    entries: Vec<Vec<(String, String)>>,
+}
+
+impl TitledListInterner {
+    fn new() -> Self {
+        let mut s = Self {
+            map: BTreeMap::new(),
+            entries: Vec::new(),
+        };
+        s.intern(&[]);
+        s
+    }
+
+    fn intern(&mut self, items: &[(String, String)]) -> u32 {
+        if let Some(&idx) = self.map.get(items) {
+            return idx;
+        }
+        let idx = self.entries.len() as u32;
+        let owned = items.to_vec();
+        self.map.insert(owned.clone(), idx);
+        self.entries.push(owned);
+        idx
+    }
+}
+
+fn to_titled_pairs(perms: &[String], titles: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    perms
+        .iter()
+        .map(|perm| {
+            let title = titles.get(perm).cloned().unwrap_or_else(|| perm.clone());
+            (perm.clone(), title)
+        })
+        .collect()
+}
+
+fn to_screaming_snake(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::with_capacity(name.len() + 8);
+    for (i, &ch) in chars.iter().enumerate() {
+        if !ch.is_ascii_alphanumeric() {
+            if !out.is_empty() && !out.ends_with('_') {
+                out.push('_');
+            }
+            continue;
+        }
+        if i > 0 && ch.is_ascii_uppercase() && !out.ends_with('_') {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(char::is_ascii_lowercase);
+            if prev.is_ascii_lowercase()
+                || prev.is_ascii_digit()
+                || (prev.is_ascii_uppercase() && next_lower)
+            {
+                out.push('_');
+            }
+        }
+        out.push(ch.to_ascii_uppercase());
+    }
+    out
+}
+
 fn opt_str_lit(val: &Option<String>) -> String {
     match val {
         Some(s) => format!("Some({s:?})"),
@@ -245,10 +315,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut str_lists = StrListInterner::new();
+    let mut titled_lists = TitledListInterner::new();
     let mut pg_columns_out = String::with_capacity(2_000_000);
-    let mut pg_relations_out = String::with_capacity(400_000);
+    let mut pg_relations_out = String::with_capacity(500_000);
     let mut pg_indexes_out = String::with_capacity(300_000);
-    let mut pg_tables_out = String::with_capacity(300_000);
+    let mut pg_tables_out = String::with_capacity(400_000);
+    let mut table_perms_consts_out = String::with_capacity(300_000);
     let mut pg_crud_index: Vec<(String, usize)> = Vec::new();
 
     let mut col_offset: usize = 0;
@@ -258,18 +330,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (table_idx, model) in ir.postgres_models.iter().enumerate() {
         let col_start = col_offset;
         for col in &model.columns {
-            let (create_id, read_id, update_id) = match &col.access_control {
+            let (has_declared_ac, create_id, read_id, update_id) = match &col.access_control {
                 Some(ac) => (
+                    true,
                     str_lists.intern(&ac.create),
                     str_lists.intern(&ac.read),
                     str_lists.intern(&ac.update),
                 ),
-                None => (0, 0, 0),
+                None => (false, 0, 0, 0),
             };
             let allowed_values_id = str_lists.intern(&col.allowed_values);
             writeln!(
                 pg_columns_out,
-                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, default_value: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, relation_readers: {}, server_owned: {}, many_to_one_relation_column: {}, description: {}, volatile: {}, changes_only_with: {}, allowed_values_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
+                "    PgColumnDescriptor {{ name: {:?}, sql_type: {:?}, column_type: {}, nullable: {}, primary: {}, unique: {}, length: {}, default_value: {}, required: {}, computed: {}, encrypted: {}, hashed: {}, secret: {}, shown_once: {}, can_read_on_relation_query: {}, relation_readers: {}, server_owned: {}, many_to_one_relation_column: {}, description: {}, volatile: {}, changes_only_with: {}, has_declared_access_control: {}, allowed_values_id: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
                 col.name,
                 col.sql_type,
                 opt_str_lit(&col.column_type),
@@ -291,6 +364,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 opt_str_lit(&col.description),
                 col.volatile,
                 opt_str_lit(&col.changes_only_with),
+                has_declared_ac,
                 allowed_values_id,
                 create_id,
                 read_id,
@@ -302,9 +376,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let rel_start = rel_offset;
         for rel in &model.relations {
+            let (has_declared_ac, create_id, read_id, update_id) = match &rel.access_control {
+                Some(ac) => (
+                    true,
+                    str_lists.intern(&ac.create),
+                    str_lists.intern(&ac.read),
+                    str_lists.intern(&ac.update),
+                ),
+                None => (false, 0, 0, 0),
+            };
             writeln!(
                 pg_relations_out,
-                "    PgRelationDescriptor {{ property_name: {:?}, relation_type: {:?}, target_table: {:?}, join_column: {}, join_table: {}, nullable: {}, on_delete: {}, description: {}, server_owned: {}, read_only: {} }},",
+                "    PgRelationDescriptor {{ property_name: {:?}, relation_type: {:?}, target_table: {:?}, join_column: {}, join_table: {}, nullable: {}, on_delete: {}, description: {}, server_owned: {}, read_only: {}, has_declared_access_control: {}, create_perms: STRING_LISTS[{}], read_perms: STRING_LISTS[{}], update_perms: STRING_LISTS[{}] }},",
                 rel.property_name,
                 rel.relation_type,
                 rel.target_table,
@@ -315,6 +398,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 opt_str_lit(&rel.description),
                 opt_str_lit(&rel.server_owned),
                 rel.read_only,
+                has_declared_ac,
+                create_id,
+                read_id,
+                update_id,
             )?;
             rel_offset += 1;
         }
@@ -341,6 +428,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ac_update = str_lists.intern(&model.table_access_control.update);
         let ac_delete = str_lists.intern(&model.table_access_control.delete);
 
+        let titled_create = titled_lists.intern(&to_titled_pairs(
+            &model.table_access_control.create,
+            &ir.permission_titles,
+        ));
+        let titled_read = titled_lists.intern(&to_titled_pairs(
+            &model.table_access_control.read,
+            &ir.permission_titles,
+        ));
+        let titled_update = titled_lists.intern(&to_titled_pairs(
+            &model.table_access_control.update,
+            &ir.permission_titles,
+        ));
+        let titled_delete = titled_lists.intern(&to_titled_pairs(
+            &model.table_access_control.delete,
+            &ir.permission_titles,
+        ));
+
+        let records_in_sentence = model
+            .records_in_sentence
+            .as_deref()
+            .unwrap_or(&model.plural_name);
+
+        let const_name = to_screaming_snake(&model.table_name);
+        writeln!(
+            table_perms_consts_out,
+            "    /// `{}` table permissions generated from the canonical Schema IR.\n    pub const {}: TablePermissionsDescriptor = TablePermissionsDescriptor {{ table_name: {:?}, singular_name: {:?}, records_in_sentence: {:?}, is_operational_resource: {}, has_labels: {}, create: TITLED_PERMISSION_LISTS[{}], read: TITLED_PERMISSION_LISTS[{}], update: TITLED_PERMISSION_LISTS[{}], delete: TITLED_PERMISSION_LISTS[{}] }};",
+            model.table_name,
+            const_name,
+            model.table_name,
+            model.singular_name,
+            records_in_sentence,
+            model.is_operational_resource,
+            model.access_control_column.is_some(),
+            titled_create,
+            titled_read,
+            titled_update,
+            titled_delete,
+        )?;
+
         if let Some(ref crud) = model.crud_api_path {
             pg_crud_index.push((crud.clone(), table_idx));
         }
@@ -365,7 +491,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         writeln!(
             pg_tables_out,
-            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, table_description: {}, former_singular_name: {}, list_order: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
+            "    PgTableDescriptor {{ class_name: {:?}, table_name: {:?}, singular_name: {:?}, plural_name: {:?}, crud_api_path: {}, tenant_column: {}, access_control_column: {}, is_multi_tenant_query_allowed: {}, allow_user_query_without_tenant: {}, allow_access_if_subscription_is_unpaid: {}, has_time_ordered_ids: {}, is_operational_resource: {}, requires_enterprise: {}, enable_documentation: {}, enable_mcp: {}, enable_audit_log: {}, workflow_create: {}, workflow_read: {}, workflow_update: {}, workflow_delete: {}, slugify_column: {}, save_slug_to_column: {}, display_name_column: {}, table_description: {}, former_singular_name: {}, list_order: {}, records_in_sentence: {:?}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {}, delete_perms_id: {}, create_titled_perms_id: {}, read_titled_perms_id: {}, update_titled_perms_id: {}, delete_titled_perms_id: {}, columns_start: {}, columns_len: {}, relations_start: {}, relations_len: {}, indexes_start: {}, indexes_len: {} }},",
             model.class_name,
             model.table_name,
             model.singular_name,
@@ -392,10 +518,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             opt_str_lit(&model.table_description),
             opt_str_lit(&model.former_singular_name),
             list_order_lit,
+            records_in_sentence,
             ac_create,
             ac_read,
             ac_update,
             ac_delete,
+            titled_create,
+            titled_read,
+            titled_update,
+            titled_delete,
             col_start,
             col_len,
             rel_start,
@@ -415,9 +546,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (ch_idx, model) in ir.clickhouse_models.iter().enumerate() {
         let start = ch_col_offset;
         for col in &model.columns {
+            let (has_declared_ac, create_id, read_id, update_id) = match &col.access_control {
+                Some(ac) => (
+                    true,
+                    str_lists.intern(&ac.create),
+                    str_lists.intern(&ac.read),
+                    str_lists.intern(&ac.update),
+                ),
+                None => (false, 0, 0, 0),
+            };
             writeln!(
                 ch_columns_out,
-                "    ChColumnDescriptor {{ key: {:?}, column_type: {:?}, clickhouse_type: {:?}, required: {}, is_tenant_id: {}, is_low_cardinality: {}, codec: {}, default_expression: {} }},",
+                "    ChColumnDescriptor {{ key: {:?}, column_type: {:?}, clickhouse_type: {:?}, required: {}, is_tenant_id: {}, is_low_cardinality: {}, codec: {}, default_expression: {}, has_declared_access_control: {}, create_perms_id: {}, read_perms_id: {}, update_perms_id: {} }},",
                 col.key,
                 col.column_type,
                 col.clickhouse_type,
@@ -426,6 +566,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 col.is_low_cardinality,
                 opt_str_lit(&col.codec),
                 opt_str_lit(&col.default_expression),
+                has_declared_ac,
+                create_id,
+                read_id,
+                update_id,
             )?;
             ch_col_offset += 1;
         }
@@ -489,7 +633,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     writeln!(out, "pub const SCHEMA_IR_SHA256: &str = {:?};", ir.sha256)?;
 
-    writeln!(out, "pub static STRING_LISTS: &[&[&str]] = &[")?;
+    writeln!(out, "pub const STRING_LISTS: &[&[&str]] = &[")?;
     for list in &str_lists.entries {
         write!(out, "    &[")?;
         for item in list {
@@ -498,6 +642,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         writeln!(out, "],")?;
     }
     writeln!(out, "];")?;
+
+    writeln!(
+        out,
+        "pub const TITLED_PERMISSION_LISTS: &[&[TitledPermission]] = &["
+    )?;
+    for list in &titled_lists.entries {
+        write!(out, "    &[")?;
+        for (perm, title) in list {
+            write!(out, "({perm:?}, {title:?}), ")?;
+        }
+        writeln!(out, "],")?;
+    }
+    writeln!(out, "];")?;
+
+    writeln!(out, "pub static PERMISSION_TITLES: &[(&str, &str)] = &[")?;
+    for (perm, title) in &ir.permission_titles {
+        writeln!(out, "    ({perm:?}, {title:?}),")?;
+    }
+    writeln!(out, "];")?;
+
+    writeln!(
+        out,
+        "/// Compile-time table permission constants generated for every PostgreSQL table."
+    )?;
+    writeln!(out, "pub mod table_permissions {{")?;
+    writeln!(
+        out,
+        "    use super::{{TablePermissionsDescriptor, TITLED_PERMISSION_LISTS}};"
+    )?;
+    out.push_str(&table_perms_consts_out);
+    writeln!(out, "}}")?;
 
     writeln!(out, "pub static PG_COLUMNS: &[PgColumnDescriptor] = &[")?;
     out.push_str(&pg_columns_out);

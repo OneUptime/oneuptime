@@ -62,10 +62,10 @@ export type ApiKeyCustomRoleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["EditProjectApiKeyPermissions", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadProjectApiKey"];
-const TABLE_UPDATE: PermissionList = ["EditProjectApiKeyPermissions", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectApiKey", "EditProjectApiKeyPermissions", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectApiKeyPermissions"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ReadProjectApiKey"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectApiKeyPermissions"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectApiKey", "EditProjectApiKeyPermissions"];
 
 /** How the `ApiKeyCustomRole` table is stored, read and written. */
 export const ApiKeyCustomRoleDescriptor: DatabaseModelDescriptor<

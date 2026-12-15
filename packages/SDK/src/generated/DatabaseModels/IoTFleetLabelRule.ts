@@ -72,10 +72,10 @@ export type IoTFleetLabelRuleRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIoTFleetLabelRule", "IoTAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IoTAdmin", "IoTMember", "IoTViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIoTFleetLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIoTFleetLabelRule", "IoTAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIoTFleetLabelRule", "IoTAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIoTFleetLabelRule", "IoTAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadIoTFleetLabelRule", "IoTAdmin", "IoTMember", "IoTViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIoTFleetLabelRule", "IoTAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIoTFleetLabelRule", "IoTAdmin"];
 
 /** How the `IoTFleetLabelRule` table is stored, read and written. */
 export const IoTFleetLabelRuleDescriptor: DatabaseModelDescriptor<

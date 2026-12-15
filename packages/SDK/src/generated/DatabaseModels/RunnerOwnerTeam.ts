@@ -64,10 +64,10 @@ export type RunnerOwnerTeamRelation =
   | "runner"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateRunnerOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RunbookAdmin"];
-const TABLE_READ: PermissionList = ["CodeAdmin", "CodeMember", "CodeViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunnerOwnerTeam", "RunbookAdmin", "RunbookMember", "RunbookViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRunnerOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RunbookAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteRunnerOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RunbookAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "CreateRunnerOwnerTeam"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunnerOwnerTeam", "CodeAdmin", "CodeMember", "CodeViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "EditRunnerOwnerTeam"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "DeleteRunnerOwnerTeam"];
 
 /** How the `RunnerOwnerTeam` table is stored, read and written. */
 export const RunnerOwnerTeamDescriptor: DatabaseModelDescriptor<

@@ -68,10 +68,10 @@ export type IncidentEpisodeRoleMemberRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentEpisodeRoleMember", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentEpisodeRoleMember", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentEpisodeRoleMember", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentEpisodeRoleMember", "IncidentAdmin", "IncidentMember", "ProjectAdmin", "ProjectMember", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "CreateIncidentEpisodeRoleMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentEpisodeRoleMember"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "EditIncidentEpisodeRoleMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "IncidentAdmin", "IncidentMember", "DeleteIncidentEpisodeRoleMember"];
 
 /** How the `IncidentEpisodeRoleMember` table is stored, read and written. */
 export const IncidentEpisodeRoleMemberDescriptor: DatabaseModelDescriptor<

@@ -64,10 +64,10 @@ export type ServiceLevelObjectiveOwnerTeamRelation =
   | "serviceLevelObjective"
   | "team";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceLevelObjectiveOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SloAdmin", "SloMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLevelObjectiveOwnerTeam", "SloAdmin", "SloMember", "SloViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceLevelObjectiveOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SloAdmin", "SloMember"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceLevelObjectiveOwnerTeam", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SloAdmin", "SloMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CreateServiceLevelObjectiveOwnerTeam", "SloAdmin", "SloMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLevelObjectiveOwnerTeam", "SloAdmin", "SloMember", "SloViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "EditServiceLevelObjectiveOwnerTeam", "SloAdmin", "SloMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "DeleteServiceLevelObjectiveOwnerTeam", "SloAdmin", "SloMember"];
 
 /** How the `ServiceLevelObjectiveOwnerTeam` table is stored, read and written. */
 export const ServiceLevelObjectiveOwnerTeamDescriptor: DatabaseModelDescriptor<

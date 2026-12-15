@@ -67,10 +67,10 @@ export type FormPrivateUserRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateFormPrivateUser", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["FormAdmin", "FormViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadFormPrivateUser", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditFormPrivateUser", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteFormPrivateUser", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateFormPrivateUser", "FormAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadFormPrivateUser", "FormAdmin", "FormViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditFormPrivateUser", "FormAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteFormPrivateUser", "FormAdmin"];
 
 /** How the `FormPrivateUser` table is stored, read and written. */
 export const FormPrivateUserDescriptor: DatabaseModelDescriptor<

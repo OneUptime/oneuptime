@@ -134,10 +134,10 @@ export type ServiceLevelObjectiveBurnRateRuleRelation =
   | "project"
   | "serviceLevelObjective";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceLevelObjectiveBurnRateRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLevelObjectiveBurnRateRule", "SloAdmin", "SloMember", "SloViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceLevelObjectiveBurnRateRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceLevelObjectiveBurnRateRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServiceLevelObjectiveBurnRateRule", "SloAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLevelObjectiveBurnRateRule", "SloAdmin", "SloMember", "SloViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServiceLevelObjectiveBurnRateRule", "SloAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServiceLevelObjectiveBurnRateRule", "SloAdmin"];
 
 /** How the `ServiceLevelObjectiveBurnRateRule` table is stored, read and written. */
 export const ServiceLevelObjectiveBurnRateRuleDescriptor: DatabaseModelDescriptor<

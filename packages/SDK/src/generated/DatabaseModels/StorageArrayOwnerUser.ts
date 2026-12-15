@@ -63,10 +63,10 @@ export type StorageArrayOwnerUserRelation =
   | "storageArray"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateStorageArrayOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadStorageArrayOwnerUser", "SettingsAdmin", "SettingsMember", "SettingsViewer", "StorageArrayAdmin", "StorageArrayMember", "StorageArrayViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditStorageArrayOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
-const TABLE_DELETE: PermissionList = ["DeleteStorageArrayOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateStorageArrayOwnerUser", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadStorageArrayOwnerUser", "StorageArrayAdmin", "StorageArrayMember", "StorageArrayViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "EditStorageArrayOwnerUser", "StorageArrayAdmin", "StorageArrayMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "DeleteStorageArrayOwnerUser", "StorageArrayAdmin", "StorageArrayMember"];
 
 /** How the `StorageArrayOwnerUser` table is stored, read and written. */
 export const StorageArrayOwnerUserDescriptor: DatabaseModelDescriptor<

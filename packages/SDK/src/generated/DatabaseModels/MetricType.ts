@@ -65,10 +65,10 @@ export type MetricTypeRelation =
   | "project"
   | "services";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetryServiceMetrics", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryServiceMetrics", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetryServiceMetrics", "ProjectAdmin", "ProjectMember", "ProjectOwner", "TelemetryAdmin", "TelemetryMember"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "CreateTelemetryServiceMetrics"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryServiceMetrics"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "TelemetryAdmin", "TelemetryMember", "EditTelemetryServiceMetrics"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteTelemetryServiceMetrics"];
 
 /** How the `MetricType` table is stored, read and written. */
 export const MetricTypeDescriptor: DatabaseModelDescriptor<
@@ -99,21 +99,21 @@ export const MetricTypeDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    aggregationTemporality: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { create: ["CreateTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"], read: TABLE_READ, update: ["EditTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"] } },
+    aggregationTemporality: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "always", access: { create: ["ProjectOwner", "ProjectAdmin", "CreateTelemetryServiceMetrics"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditTelemetryServiceMetrics"] } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    description: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "shared", access: { create: ["CreateTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"], read: TABLE_READ, update: ["EditTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"] } },
-    isMonotonic: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { create: ["CreateTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"], read: TABLE_READ, update: ["EditTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"] } },
+    description: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "shared", access: { create: ["ProjectOwner", "ProjectAdmin", "CreateTelemetryServiceMetrics"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditTelemetryServiceMetrics"] } },
+    isMonotonic: { type: "Boolean", sqlType: "boolean", tsType: "boolean", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { create: ["ProjectOwner", "ProjectAdmin", "CreateTelemetryServiceMetrics"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditTelemetryServiceMetrics"] } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["CreateTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"], read: TABLE_READ, update: ["EditTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"] } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["CreateTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"], read: TABLE_READ } },
-    unit: { type: "Very Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "shared", access: { create: ["CreateTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"], read: TABLE_READ, update: ["EditTelemetryServiceMetrics", "ProjectAdmin", "ProjectOwner"] } },
+    name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["ProjectOwner", "ProjectAdmin", "CreateTelemetryServiceMetrics"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditTelemetryServiceMetrics"] } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectOwner", "ProjectAdmin", "CreateTelemetryServiceMetrics"], read: TABLE_READ } },
+    unit: { type: "Very Long Text", sqlType: "varchar", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", length: 100, serverOwned: "shared", access: { create: ["ProjectOwner", "ProjectAdmin", "CreateTelemetryServiceMetrics"], read: TABLE_READ, update: ["ProjectOwner", "ProjectAdmin", "EditTelemetryServiceMetrics"] } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

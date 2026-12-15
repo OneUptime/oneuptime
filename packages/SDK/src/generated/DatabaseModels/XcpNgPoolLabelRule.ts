@@ -72,10 +72,10 @@ export type XcpNgPoolLabelRuleRelation =
   | "project"
   | "xcpNgPoolLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateXcpNgPoolLabelRule", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadXcpNgPoolLabelRule", "Viewer", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
-const TABLE_UPDATE: PermissionList = ["EditXcpNgPoolLabelRule", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteXcpNgPoolLabelRule", "ProjectAdmin", "ProjectOwner", "XcpNgAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateXcpNgPoolLabelRule", "XcpNgAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadXcpNgPoolLabelRule", "XcpNgAdmin", "XcpNgMember", "XcpNgViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditXcpNgPoolLabelRule", "XcpNgAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteXcpNgPoolLabelRule", "XcpNgAdmin"];
 
 /** How the `XcpNgPoolLabelRule` table is stored, read and written. */
 export const XcpNgPoolLabelRuleDescriptor: DatabaseModelDescriptor<

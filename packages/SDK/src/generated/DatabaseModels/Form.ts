@@ -92,10 +92,10 @@ export type FormRelation =
   | "logoFile"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateForm", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["FormAdmin", "FormViewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadForm", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditForm", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteForm", "FormAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateForm", "FormAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ScheduledMaintenanceAdmin", "ScheduledMaintenanceMember", "ScheduledMaintenanceViewer", "ReadForm", "FormAdmin", "FormViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditForm", "FormAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteForm", "FormAdmin"];
 
 /** How the `Form` table is stored, read and written. */
 export const FormDescriptor: DatabaseModelDescriptor<

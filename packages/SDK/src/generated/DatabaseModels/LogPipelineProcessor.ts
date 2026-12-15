@@ -68,10 +68,10 @@ export type LogPipelineProcessorRelation =
   | "logPipeline"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateProjectLogPipelineProcessor", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadProjectLogPipelineProcessor", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditProjectLogPipelineProcessor", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteProjectLogPipelineProcessor", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateProjectLogPipelineProcessor"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadProjectLogPipelineProcessor"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditProjectLogPipelineProcessor"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteProjectLogPipelineProcessor"];
 
 /** How the `LogPipelineProcessor` table is stored, read and written. */
 export const LogPipelineProcessorDescriptor: DatabaseModelDescriptor<

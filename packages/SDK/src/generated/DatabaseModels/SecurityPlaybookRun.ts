@@ -92,9 +92,9 @@ export type SecurityPlaybookRunRelation =
   | "securityPlaybook"
   | "triggeredByUser";
 
-const TABLE_CREATE: PermissionList = ["CreateSecurityPlaybookRun", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectOwner", "ReadSecurityPlaybookRun", "SecurityAdmin", "SecurityMember", "SecurityViewer"];
-const TABLE_UPDATE: PermissionList = ["EditSecurityPlaybookRun", "ProjectAdmin", "ProjectOwner", "SecurityAdmin", "SecurityMember"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "CreateSecurityPlaybookRun"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "SecurityViewer", "ReadSecurityPlaybookRun"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SecurityAdmin", "SecurityMember", "EditSecurityPlaybookRun"];
 const TABLE_DELETE: PermissionList = [];
 
 /** How the `SecurityPlaybookRun` table is stored, read and written. */

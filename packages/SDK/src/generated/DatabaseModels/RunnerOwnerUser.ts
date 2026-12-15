@@ -63,10 +63,10 @@ export type RunnerOwnerUserRelation =
   | "runner"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateRunnerOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RunbookAdmin"];
-const TABLE_READ: PermissionList = ["CodeAdmin", "CodeMember", "CodeViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadRunnerOwnerUser", "RunbookAdmin", "RunbookMember", "RunbookViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditRunnerOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RunbookAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteRunnerOwnerUser", "ProjectAdmin", "ProjectMember", "ProjectOwner", "RunbookAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "CreateRunnerOwnerUser"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "RunbookAdmin", "RunbookMember", "RunbookViewer", "ReadRunnerOwnerUser", "CodeAdmin", "CodeMember", "CodeViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "EditRunnerOwnerUser"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "RunbookAdmin", "DeleteRunnerOwnerUser"];
 
 /** How the `RunnerOwnerUser` table is stored, read and written. */
 export const RunnerOwnerUserDescriptor: DatabaseModelDescriptor<

@@ -70,10 +70,10 @@ export type InventoryItemRelationshipRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["InventoryAdmin", "InventoryViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadTelemetryService", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateTelemetryService", "InventoryAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "TelemetryAdmin", "TelemetryMember", "TelemetryViewer", "ReadTelemetryService", "InventoryAdmin", "InventoryViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "EditTelemetryService", "InventoryAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteTelemetryService", "InventoryAdmin"];
 
 /** How the `InventoryItemRelationship` table is stored, read and written. */
 export const InventoryItemRelationshipDescriptor: DatabaseModelDescriptor<
@@ -104,25 +104,25 @@ export const InventoryItemRelationshipDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    avgDurationMs: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
-    callCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
+    avgDurationMs: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
+    callCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    errorCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
-    firstSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
-    fromEntityKey: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ } },
+    errorCount: { type: "Number", sqlType: "integer", tsType: "number", nullable: true, serverOwned: "always", access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
+    firstSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
+    fromEntityKey: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ } },
-    relationshipType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ } },
-    source: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ } },
-    toEntityKey: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["CreateTelemetryService", "InventoryAdmin", "ProjectAdmin", "ProjectOwner", "TelemetryAdmin"], read: TABLE_READ } },
+    lastSeenAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ, update: TABLE_UPDATE } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ } },
+    relationshipType: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ } },
+    source: { type: "Text", sqlType: "varchar", tsType: "string", required: true, length: 100, access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ } },
+    toEntityKey: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: ["ProjectOwner", "ProjectAdmin", "TelemetryAdmin", "CreateTelemetryService", "InventoryAdmin"], read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },

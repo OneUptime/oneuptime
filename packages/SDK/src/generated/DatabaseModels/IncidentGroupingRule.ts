@@ -151,10 +151,10 @@ export type IncidentGroupingRuleRelation =
   | "onCallDutyPolicies"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateIncidentGroupingRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["IncidentAdmin", "IncidentMember", "IncidentViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadIncidentGroupingRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditIncidentGroupingRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DeleteIncidentGroupingRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateIncidentGroupingRule"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "IncidentAdmin", "IncidentMember", "IncidentViewer", "ReadIncidentGroupingRule"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditIncidentGroupingRule"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteIncidentGroupingRule"];
 
 /** How the `IncidentGroupingRule` table is stored, read and written. */
 export const IncidentGroupingRuleDescriptor: DatabaseModelDescriptor<

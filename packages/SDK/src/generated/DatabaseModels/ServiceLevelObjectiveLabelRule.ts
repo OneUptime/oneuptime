@@ -72,10 +72,10 @@ export type ServiceLevelObjectiveLabelRuleRelation =
   | "project"
   | "serviceLevelObjectiveLabels";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceLevelObjectiveLabelRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceLevelObjectiveLabelRule", "SloAdmin", "SloMember", "SloViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditServiceLevelObjectiveLabelRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteServiceLevelObjectiveLabelRule", "ProjectAdmin", "ProjectOwner", "SloAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateServiceLevelObjectiveLabelRule", "SloAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadServiceLevelObjectiveLabelRule", "SloAdmin", "SloMember", "SloViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditServiceLevelObjectiveLabelRule", "SloAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteServiceLevelObjectiveLabelRule", "SloAdmin"];
 
 /** How the `ServiceLevelObjectiveLabelRule` table is stored, read and written. */
 export const ServiceLevelObjectiveLabelRuleDescriptor: DatabaseModelDescriptor<

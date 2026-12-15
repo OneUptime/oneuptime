@@ -77,10 +77,10 @@ export type DatabaseServerOwnerRuleRelation =
   | "ownerUsers"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateDatabaseServerOwnerRule", "DatabaseAdmin", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["DatabaseAdmin", "DatabaseMember", "DatabaseViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadDatabaseServerOwnerRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["DatabaseAdmin", "EditDatabaseServerOwnerRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["DatabaseAdmin", "DeleteDatabaseServerOwnerRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateDatabaseServerOwnerRule", "DatabaseAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadDatabaseServerOwnerRule", "DatabaseAdmin", "DatabaseMember", "DatabaseViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditDatabaseServerOwnerRule", "DatabaseAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteDatabaseServerOwnerRule", "DatabaseAdmin"];
 
 /** How the `DatabaseServerOwnerRule` table is stored, read and written. */
 export const DatabaseServerOwnerRuleDescriptor: DatabaseModelDescriptor<

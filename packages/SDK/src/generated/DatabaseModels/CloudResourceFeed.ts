@@ -71,8 +71,8 @@ export type CloudResourceFeedRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "CloudAdmin", "CloudMember", "CreateCloudResourceFeed", "ProjectAdmin", "ProjectMember", "ProjectOwner", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer", "CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResourceFeed", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateCloudResourceFeed", "CloudAdmin", "CloudMember", "AppPlatformAdmin", "AppPlatformMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadCloudResourceFeed", "CloudAdmin", "CloudMember", "CloudViewer", "AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

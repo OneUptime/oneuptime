@@ -71,8 +71,8 @@ export type ServiceFeedRelation =
   | "service"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["CreateServiceFeed", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ServiceAdmin", "ServiceMember", "SettingsAdmin", "SettingsMember"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadServiceFeed", "ServiceAdmin", "ServiceMember", "ServiceViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "CreateServiceFeed", "ServiceAdmin", "ServiceMember"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadServiceFeed", "ServiceAdmin", "ServiceMember", "ServiceViewer"];
 const TABLE_UPDATE: PermissionList = [];
 const TABLE_DELETE: PermissionList = [];
 

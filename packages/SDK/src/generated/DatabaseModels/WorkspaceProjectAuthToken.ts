@@ -66,9 +66,9 @@ export type WorkspaceProjectAuthTokenRelation =
   | "project";
 
 const TABLE_CREATE: PermissionList = [];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["ProjectAdmin", "ProjectOwner"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
 
 /** How the `WorkspaceProjectAuthToken` table is stored, read and written. */
 export const WorkspaceProjectAuthTokenDescriptor: DatabaseModelDescriptor<
@@ -99,7 +99,7 @@ export const WorkspaceProjectAuthTokenDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { read: TABLE_READ, update: TABLE_UPDATE } },
-    authToken: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, encrypted: true, secret: true, access: { create: ["ProjectAdmin", "ProjectMember", "ProjectOwner"] } },
+    authToken: { type: "Very Long Text", sqlType: "text", tsType: "string", required: true, encrypted: true, secret: true, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember"] } },
     brokenReason: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { read: TABLE_READ } },
     brokenSince: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     createdAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
@@ -111,12 +111,12 @@ export const WorkspaceProjectAuthTokenDescriptor: DatabaseModelDescriptor<
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    miscData: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectAdmin", "ProjectMember", "ProjectOwner"], read: TABLE_READ } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectAdmin", "ProjectMember", "ProjectOwner"], read: TABLE_READ } },
+    miscData: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember"], read: TABLE_READ } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember"], read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    workspaceProjectId: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: ["ProjectAdmin", "ProjectMember", "ProjectOwner"], read: TABLE_READ } },
-    workspaceType: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: ["ProjectAdmin", "ProjectMember", "ProjectOwner"], read: TABLE_READ } },
+    workspaceProjectId: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember"], read: TABLE_READ } },
+    workspaceType: { type: "Long Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 500, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember"], read: TABLE_READ } },
   },
   relations: {
     createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },

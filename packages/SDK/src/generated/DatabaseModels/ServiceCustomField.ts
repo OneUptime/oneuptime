@@ -64,10 +64,10 @@ export type ServiceCustomFieldRelation =
   | "lastModifiedByUser"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["CreateService", "ProjectAdmin", "ProjectOwner", "ServiceAdmin", "SettingsAdmin"];
-const TABLE_READ: PermissionList = ["ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadService", "ServiceAdmin", "ServiceMember", "ServiceViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["EditService", "ProjectAdmin", "ProjectOwner", "ServiceAdmin", "SettingsAdmin"];
-const TABLE_DELETE: PermissionList = ["DeleteService", "ProjectAdmin", "ProjectOwner", "ServiceAdmin", "SettingsAdmin"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "CreateService", "ServiceAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadService", "ServiceAdmin", "ServiceMember", "ServiceViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "EditService", "ServiceAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "SettingsAdmin", "DeleteService", "ServiceAdmin"];
 
 /** How the `ServiceCustomField` table is stored, read and written. */
 export const ServiceCustomFieldDescriptor: DatabaseModelDescriptor<

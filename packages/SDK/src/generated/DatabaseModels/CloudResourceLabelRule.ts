@@ -76,10 +76,10 @@ export type CloudResourceLabelRuleRelation =
   | "matchLabels"
   | "project";
 
-const TABLE_CREATE: PermissionList = ["AppPlatformAdmin", "CloudAdmin", "CreateCloudResourceLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_READ: PermissionList = ["AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer", "CloudAdmin", "CloudMember", "CloudViewer", "ProjectAdmin", "ProjectMember", "ProjectOwner", "ReadCloudResourceLabelRule", "Viewer"];
-const TABLE_UPDATE: PermissionList = ["AppPlatformAdmin", "CloudAdmin", "EditCloudResourceLabelRule", "ProjectAdmin", "ProjectOwner"];
-const TABLE_DELETE: PermissionList = ["AppPlatformAdmin", "CloudAdmin", "DeleteCloudResourceLabelRule", "ProjectAdmin", "ProjectOwner"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CreateCloudResourceLabelRule", "CloudAdmin", "AppPlatformAdmin"];
+const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadCloudResourceLabelRule", "CloudAdmin", "CloudMember", "CloudViewer", "AppPlatformAdmin", "AppPlatformMember", "AppPlatformViewer"];
+const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "EditCloudResourceLabelRule", "CloudAdmin", "AppPlatformAdmin"];
+const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "DeleteCloudResourceLabelRule", "CloudAdmin", "AppPlatformAdmin"];
 
 /** How the `CloudResourceLabelRule` table is stored, read and written. */
 export const CloudResourceLabelRuleDescriptor: DatabaseModelDescriptor<
