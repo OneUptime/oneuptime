@@ -1368,6 +1368,123 @@ pub fn build_twiml_for_call_with_speech(steps: &[TwimlStep], speech: &CallSpeech
     fitted_twiml
 }
 
+/// Builds the ordered multi-attempt speech fallback chain matching Node's
+/// `CallService.getSpokenCalls` + `getSpeechAttempts` (`#14108`):
+///
+/// 1. When `language` is non-English and has a matching voice in [`CALL_LANGUAGE_VOICES`],
+///    tries that localized voice with SSML (if supported), then without SSML.
+/// 2. Tries the chosen English catalog voice (if any) with SSML (if supported), then
+///    without SSML.
+/// 3. Always ends with the Twilio account default voice (`voice: None`, `is_ssml_allowed: false`)
+///    so a voice or SSML issue never prevents an on-call page from being placed.
+pub fn build_speech_attempts(
+    language: &str,
+    preferred_voice: Option<&str>,
+    record_number_prefixes: &[String],
+) -> Vec<CallSpeechOptions> {
+    let mut attempts: Vec<CallSpeechOptions> = Vec::new();
+    let mut push_unique = |voice: Option<&str>, is_ssml_allowed: bool| {
+        let voice_opt = voice.map(str::to_owned);
+        let duplicate = attempts
+            .iter()
+            .any(|a| a.voice == voice_opt && a.is_ssml_allowed == is_ssml_allowed);
+        if !duplicate {
+            attempts.push(CallSpeechOptions {
+                voice: voice_opt,
+                record_number_prefixes: record_number_prefixes.to_vec(),
+                is_ssml_allowed,
+                say_number_template: None,
+            });
+        }
+    };
+
+    let chosen = get_spoken_call_voice(preferred_voice);
+    let norm_lang = normalize_reader_language(Some(language));
+
+    if norm_lang != "en" {
+        if let Some(localized) = get_call_voice_for_language(chosen, Some(language)) {
+            if localized.reads_ssml {
+                push_unique(Some(localized.value), true);
+            }
+            push_unique(Some(localized.value), false);
+        }
+    }
+
+    if let Some(en_voice) = chosen {
+        if en_voice.reads_ssml {
+            push_unique(Some(en_voice.value), true);
+        }
+        push_unique(Some(en_voice.value), false);
+    }
+
+    // Final guaranteed fallback: bare `<Say>` (Twilio account default English voice, no SSML).
+    push_unique(None, false);
+    attempts
+}
+
+/// Builds TwiML from the first speech attempt in [`build_speech_attempts`] that fits
+/// cleanly within [`MAX_CALL_TWIML_LENGTH`], falling back to the final bare `<Say>`
+/// attempt if every earlier attempt's markup exceeds the limit (`CallService.buildFirstSpokenTwiml`).
+pub fn build_first_spoken_twiml(
+    steps: &[TwimlStep],
+    language: &str,
+    preferred_voice: Option<&str>,
+    record_number_prefixes: &[String],
+) -> (String, CallSpeechOptions) {
+    let attempts = build_speech_attempts(language, preferred_voice, record_number_prefixes);
+    let mut last_result: Option<(String, CallSpeechOptions)> = None;
+    for attempt in attempts {
+        let twiml = build_twiml_for_call_with_speech(steps, &attempt);
+        if utf16_len(&twiml) <= MAX_CALL_TWIML_LENGTH {
+            return (twiml, attempt);
+        }
+        last_result = Some((twiml, attempt));
+    }
+    last_result.unwrap_or_else(|| {
+        let fallback = CallSpeechOptions {
+            voice: None,
+            record_number_prefixes: record_number_prefixes.to_vec(),
+            is_ssml_allowed: false,
+            say_number_template: None,
+        };
+        let twiml = build_twiml_for_call_with_speech(steps, &fallback);
+        (twiml, fallback)
+    })
+}
+
+/// Returns `true` when Twilio rejected a call specifically due to TwiML, SSML, or voice
+/// incompatibility (never for invalid recipient phone numbers, auth failures, or transport errors).
+pub fn is_twilio_twiml_or_voice_error(err: &TelephonyError) -> bool {
+    let TelephonyError::Provider {
+        status_code,
+        message,
+        ..
+    } = err
+    else {
+        return false;
+    };
+    if *status_code != 400 {
+        return false;
+    }
+    let lower = message.to_ascii_lowercase();
+    // Explicit Twilio TwiML / Say / voice error codes:
+    // 12100 Document parse failure, 12200 Schema validation warning,
+    // 13520 Say invalid text/SSML/voice, 21626 Invalid TwiML parameter.
+    if lower.contains("12100")
+        || lower.contains("12200")
+        || lower.contains("13520")
+        || lower.contains("21626")
+    {
+        return true;
+    }
+    lower.contains("twiml")
+        || lower.contains("ssml")
+        || lower.contains("unsupported voice")
+        || lower.contains("invalid voice")
+        || lower.contains("say-as")
+        || lower.contains("<say")
+}
+
 /// Builds a complete TwiML XML document fitted within `MAX_CALL_TWIML_LENGTH`
 /// (`4,000` characters, which Twilio refuses to exceed) as Node's
 /// `CallService.generateFittedTwiml` does: when the TwiML is over, its spoken texts
@@ -1934,22 +2051,14 @@ impl TwilioClient {
         created_sid(self.send(&|client| client.post(&url).form(&form)).await?).await
     }
 
-    /// Places a Twilio voice call as Node's `CallService.makeCall` places it: its
-    /// fitted TwiML (`<= 4,000`); its status posted to `status_callback_url` when it
-    /// completes (`#rc=3&rp=ct,5xx` retry fragment added); and, given
-    /// `voicemail_callback_url`, answering-machine detection run alongside the call
-    /// (`DetectMessageEnd`, `AsyncAmd`), whose answer is posted there, so the person
-    /// who picks up hears the call at once.
-    pub async fn make_call(
+    /// Posts a pre-built TwiML payload to Twilio's `Calls.json` endpoint.
+    async fn post_call_twiml(
         &self,
         to: &str,
-        steps: &[TwimlStep],
-        language: &str,
-        preferred_voice: Option<&str>,
+        twiml: String,
         status_callback_url: Option<&str>,
         voicemail_callback_url: Option<&str>,
     ) -> Result<String, TelephonyError> {
-        let twiml = build_twiml_for_call(steps, language, preferred_voice);
         let url = self.account_url("Calls.json");
         // In the order twilio-node writes Node's `calls.create`.
         let mut form = vec![("To", to.to_owned()), ("From", self.from_number.clone())];
@@ -1969,6 +2078,104 @@ impl TwilioClient {
         }
         form.push(("Twiml", twiml));
         created_sid(self.send(&|client| client.post(&url).form(&form)).await?).await
+    }
+
+    /// Places a Twilio voice call using Node's multi-attempt speech fallback chain
+    /// ([`build_speech_attempts`]): tries the chosen localized/English voice with SSML,
+    /// then without SSML, then English, and finally the Twilio account default voice
+    /// (`<Say>` without attributes) whenever Twilio refuses TwiML/voice/SSML (`#14108`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn make_call_with_speech_fallback(
+        &self,
+        to: &str,
+        steps: &[TwimlStep],
+        language: &str,
+        preferred_voice: Option<&str>,
+        record_number_prefixes: &[String],
+        status_callback_url: Option<&str>,
+        voicemail_callback_url: Option<&str>,
+    ) -> Result<String, TelephonyError> {
+        let attempts = build_speech_attempts(language, preferred_voice, record_number_prefixes);
+        let mut last_err: Option<TelephonyError> = None;
+        for (idx, attempt) in attempts.iter().enumerate() {
+            let twiml = build_twiml_for_call_with_speech(steps, attempt);
+            match self
+                .post_call_twiml(to, twiml, status_callback_url, voicemail_callback_url)
+                .await
+            {
+                Ok(sid) => return Ok(sid),
+                Err(err) => {
+                    let has_more = idx + 1 < attempts.len();
+                    if has_more && is_twilio_twiml_or_voice_error(&err) {
+                        tracing::warn!(
+                            voice = ?attempt.voice,
+                            ssml = attempt.is_ssml_allowed,
+                            error = %err,
+                            "Twilio rejected call TwiML/voice; falling back to simpler speech attempt"
+                        );
+                        last_err = Some(err);
+                        continue;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| {
+            TelephonyError::Validation("No call speech attempts available.".to_owned())
+        }))
+    }
+
+    /// Places a Twilio voice call as Node's `CallService.makeCall` places it: its
+    /// fitted TwiML (`<= 4,000`); its status posted to `status_callback_url` when it
+    /// completes (`#rc=3&rp=ct,5xx` retry fragment added); and, given
+    /// `voicemail_callback_url`, answering-machine detection run alongside the call
+    /// (`DetectMessageEnd`, `AsyncAmd`), whose answer is posted there, so the person
+    /// who picks up hears the call at once. If Twilio rejects the TwiML/voice/SSML on
+    /// the initial call, falls back down through [`build_speech_attempts`] to the
+    /// account's default English `<Say>` (`#14108`).
+    pub async fn make_call(
+        &self,
+        to: &str,
+        steps: &[TwimlStep],
+        language: &str,
+        preferred_voice: Option<&str>,
+        status_callback_url: Option<&str>,
+        voicemail_callback_url: Option<&str>,
+    ) -> Result<String, TelephonyError> {
+        let initial_twiml = build_twiml_for_call(steps, language, preferred_voice);
+        match self
+            .post_call_twiml(
+                to,
+                initial_twiml.clone(),
+                status_callback_url,
+                voicemail_callback_url,
+            )
+            .await
+        {
+            Ok(sid) => Ok(sid),
+            Err(initial_err) if is_twilio_twiml_or_voice_error(&initial_err) => {
+                let attempts = build_speech_attempts(language, preferred_voice, &[]);
+                let mut last_err = initial_err;
+                for attempt in attempts {
+                    let twiml = build_twiml_for_call_with_speech(steps, &attempt);
+                    if twiml == initial_twiml {
+                        continue;
+                    }
+                    match self
+                        .post_call_twiml(to, twiml, status_callback_url, voicemail_callback_url)
+                        .await
+                    {
+                        Ok(sid) => return Ok(sid),
+                        Err(err) if is_twilio_twiml_or_voice_error(&err) => {
+                            last_err = err;
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                Err(last_err)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Searches available phone numbers in a country (`US`, `GB`, etc.).

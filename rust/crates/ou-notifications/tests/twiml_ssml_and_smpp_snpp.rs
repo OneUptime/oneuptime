@@ -2,17 +2,25 @@
 //! fallback, `CALL_VOICES` / `CALL_LANGUAGE_VOICES`) and live loopback TCP
 //! SMPP v3.4 + RFC 1861 SNPP tests (#13851).
 
+use axum::body::Bytes;
+use axum::http::StatusCode;
+use axum::routing::post;
+use axum::Router;
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::smpp_snpp::{
     decode_smpp_pdu, encode_smpp_message_body, encode_snpp_data_block, parse_snpp_response_line,
     SmppCommandId, SMPP_HEADER_LENGTH, SMPP_STATUS_ROK,
 };
 use ou_notifications::{
-    build_plivo_voice_xml, build_polly_ssml, build_telnyx_texml, build_twiml_for_call_with_speech,
-    get_call_voice, get_call_voice_for_language, is_ssml_voice, resolve_polly_voice_id,
-    AlternativeProviderConfig, AlternativeTelephonyDispatcher, CallSpeechOptions,
-    TelephonyProviderKind, TwimlStep, CALL_LANGUAGE_VOICES, CALL_VOICES,
+    build_first_spoken_twiml, build_plivo_voice_xml, build_polly_ssml, build_speech_attempts,
+    build_telnyx_texml, build_twiml_for_call_with_speech, get_call_voice,
+    get_call_voice_for_language, is_ssml_voice, is_twilio_twiml_or_voice_error,
+    resolve_polly_voice_id, AlternativeProviderConfig, AlternativeTelephonyDispatcher,
+    CallSpeechOptions, TelephonyError, TelephonyProviderKind, TwilioClient, TwimlStep,
+    CALL_LANGUAGE_VOICES, CALL_VOICES,
 };
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -274,5 +282,293 @@ async fn snpp_rfc1861_live_tcp_dialogue_and_dot_stuffing() -> TestResult {
         Some("Message Sent Successfully")
     );
     let _ = server_task.await;
+    Ok(())
+}
+
+// ============================================================================
+// #14108: TwiML Golden Output & Multi-Attempt Speech Fallback
+// ============================================================================
+
+#[test]
+fn twiml_ssml_goldens_match_node_call_twiml_speech_exact_xml() {
+    // 1. Neural voice with SSML enabled: exact XML golden matching CallTwimlSpeech.ts.
+    let steps = [
+        TwimlStep::SaySpoken {
+            message: "OneUptime paging for INC-42 & API <prod>: \u{1b}[31mDown\u{1b}[0m.".to_owned(),
+            record_number: Some("INC-42".to_owned()),
+            code: None,
+        },
+        TwimlStep::Gather {
+            action_url: "https://oneuptime.local/notification/call/gather-input/tl-1?token=abc&x=1"
+                .to_owned(),
+            num_digits: 1,
+            timeout_seconds: 10,
+            intro_message: "Press 1 to acknowledge.".to_owned(),
+            no_input_message: Some("No input received.".to_owned()),
+        },
+        TwimlStep::Hangup,
+    ];
+    let xml = build_twiml_for_call_with_speech(
+        &steps,
+        &CallSpeechOptions {
+            voice: Some("Polly.Joanna-Neural".to_owned()),
+            record_number_prefixes: vec!["INC-".to_owned()],
+            is_ssml_allowed: true,
+            say_number_template: None,
+        },
+    );
+    assert_eq!(
+        xml,
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#,
+            r#"<Say voice="Polly.Joanna-Neural" language="en-US">One Uptime paging for <say-as interpret-as="characters">INC</say-as> 42 &amp; API &lt;prod&gt;: Down.</Say>"#,
+            r#"<Gather input="dtmf" numDigits="1" timeout="10" action="https://oneuptime.local/notification/call/gather-input/tl-1?token=abc&amp;x=1" method="POST" finishOnKey="">"#,
+            r#"<Say voice="Polly.Joanna-Neural" language="en-US">Press 1 to acknowledge.</Say>"#,
+            r#"</Gather>"#,
+            r#"<Say voice="Polly.Joanna-Neural" language="en-US">No input received.</Say>"#,
+            r#"<Hangup/></Response>"#,
+        )
+    );
+
+    // 2. Same call with SSML disabled: keeps voice attribute, emits spaced letters.
+    let no_ssml = build_twiml_for_call_with_speech(
+        &steps[..1],
+        &CallSpeechOptions {
+            voice: Some("Polly.Joanna-Neural".to_owned()),
+            record_number_prefixes: vec!["INC-".to_owned()],
+            is_ssml_allowed: false,
+            say_number_template: None,
+        },
+    );
+    assert_eq!(
+        no_ssml,
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#,
+            r#"<Say voice="Polly.Joanna-Neural" language="en-US">One Uptime paging for I N C 42 &amp; API &lt;prod&gt;: Down.</Say>"#,
+            r#"</Response>"#,
+        )
+    );
+
+    // 3. Default Twilio account voice (voice: None): bare <Say>, spaced letters, no attributes.
+    let default_voice = build_twiml_for_call_with_speech(
+        &steps[..1],
+        &CallSpeechOptions {
+            voice: None,
+            record_number_prefixes: vec!["INC-".to_owned()],
+            is_ssml_allowed: false,
+            say_number_template: None,
+        },
+    );
+    assert_eq!(
+        default_voice,
+        concat!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><Response>"#,
+            r#"<Say>One Uptime paging for I N C 42 &amp; API &lt;prod&gt;: Down.</Say>"#,
+            r#"</Response>"#,
+        )
+    );
+}
+
+#[test]
+fn speech_attempt_order_follows_localized_ssml_to_english_to_default_voice() {
+    // German call with Polly.Joanna-Neural -> Vicki SSML, Vicki plain, Joanna SSML, Joanna plain, default.
+    let de = build_speech_attempts("de", Some("Polly.Joanna-Neural"), &["INC-".to_owned()]);
+    let de_summary: Vec<(Option<&str>, bool)> = de
+        .iter()
+        .map(|a| (a.voice.as_deref(), a.is_ssml_allowed))
+        .collect();
+    assert_eq!(
+        de_summary,
+        vec![
+            (Some("Polly.Vicki-Neural"), true),
+            (Some("Polly.Vicki-Neural"), false),
+            (Some("Polly.Joanna-Neural"), true),
+            (Some("Polly.Joanna-Neural"), false),
+            (None, false),
+        ]
+    );
+
+    // Persian ("fa") has no neural voice -> skips localized voice, uses English chosen voice -> default.
+    let fa = build_speech_attempts("fa", Some("Polly.Matthew-Neural"), &[]);
+    let fa_summary: Vec<(Option<&str>, bool)> = fa
+        .iter()
+        .map(|a| (a.voice.as_deref(), a.is_ssml_allowed))
+        .collect();
+    assert_eq!(
+        fa_summary,
+        vec![
+            (Some("Polly.Matthew-Neural"), true),
+            (Some("Polly.Matthew-Neural"), false),
+            (None, false),
+        ]
+    );
+
+    // No chosen voice -> single default bare <Say> attempt.
+    let bare = build_speech_attempts("en", None, &[]);
+    assert_eq!(bare.len(), 1);
+    assert_eq!(bare[0].voice, None);
+    assert!(!bare[0].is_ssml_allowed);
+
+    // build_first_spoken_twiml returns the first fitting attempt.
+    let (twiml, chosen) = build_first_spoken_twiml(
+        &[TwimlStep::SaySpoken {
+            message: "Alert INC-7".to_owned(),
+            record_number: Some("INC-7".to_owned()),
+            code: None,
+        }],
+        "de",
+        Some("Polly.Joanna-Neural"),
+        &[],
+    );
+    assert_eq!(chosen.voice.as_deref(), Some("Polly.Vicki-Neural"));
+    assert!(chosen.is_ssml_allowed);
+    assert!(twiml.contains(r#"voice="Polly.Vicki-Neural""#));
+    assert!(twiml.contains(r#"<say-as interpret-as="characters">INC</say-as> 7"#));
+
+    // Twilio error classifier distinguishes TwiML/voice rejections from recipient/auth failures.
+    assert!(is_twilio_twiml_or_voice_error(&TelephonyError::Provider {
+        provider: "Twilio".to_owned(),
+        status_code: 400,
+        message: r#"{"code":12200,"message":"Schema validation warning: SSML invalid"}"#.to_owned(),
+    }));
+    assert!(!is_twilio_twiml_or_voice_error(&TelephonyError::Provider {
+        provider: "Twilio".to_owned(),
+        status_code: 400,
+        message: r#"{"code":21211,"message":"Invalid 'To' Phone Number"}"#.to_owned(),
+    }));
+    assert!(!is_twilio_twiml_or_voice_error(&TelephonyError::Provider {
+        provider: "Twilio".to_owned(),
+        status_code: 401,
+        message: "Authenticate".to_owned(),
+    }));
+}
+
+async fn start_scripted_twilio(
+    responses: Vec<(StatusCode, &'static str)>,
+) -> Result<(String, Arc<Mutex<Vec<String>>>), Box<dyn std::error::Error>> {
+    let queue = Arc::new(Mutex::new(VecDeque::from(responses)));
+    let seen_twiml = Arc::new(Mutex::new(Vec::<String>::new()));
+    let q = Arc::clone(&queue);
+    let seen = Arc::clone(&seen_twiml);
+
+    let app = Router::new().route(
+        "/2010-04-01/Accounts/{sid}/Calls.json",
+        post(move |body: Bytes| {
+            let q = Arc::clone(&q);
+            let seen = Arc::clone(&seen);
+            async move {
+                let twiml = url::form_urlencoded::parse(&body)
+                    .find(|(k, _)| k == "Twiml")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                if let Ok(mut guard) = seen.lock() {
+                    guard.push(twiml);
+                }
+                let next = q.lock().ok().and_then(|mut g| g.pop_front()).unwrap_or((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    r#"{"message":"no scripted response"}"#,
+                ));
+                (next.0, next.1)
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    Ok((format!("http://{addr}"), seen_twiml))
+}
+
+#[tokio::test]
+async fn twilio_make_call_with_speech_fallback_degrades_ssml_to_plain_to_default_voice(
+) -> TestResult {
+    let (base_url, seen_twiml) = start_scripted_twilio(vec![
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"code":12200,"message":"Schema validation warning: invalid SSML tag"}"#,
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"code":13520,"message":"Unsupported voice Polly.Joanna-Neural"}"#,
+        ),
+        (StatusCode::CREATED, r#"{"sid":"CA_FALLBACK_OK"}"#),
+    ])
+    .await?;
+
+    let client = TwilioClient::new("AC123", "tok", "+15550001111", Some(base_url));
+    let steps = [TwimlStep::SaySpoken {
+        message: "OneUptime alert for INC-42".to_owned(),
+        record_number: Some("INC-42".to_owned()),
+        code: None,
+    }];
+
+    let sid = client
+        .make_call_with_speech_fallback(
+            "+15550002222",
+            &steps,
+            "en",
+            Some("Polly.Joanna-Neural"),
+            &[],
+            None,
+            None,
+        )
+        .await?;
+    assert_eq!(sid, "CA_FALLBACK_OK");
+
+    let attempts = seen_twiml
+        .lock()
+        .map_err(|_| "lock poisoned")?
+        .clone();
+    assert_eq!(attempts.len(), 3);
+    // Attempt 1: Polly.Joanna-Neural + SSML <say-as>
+    assert!(attempts[0].contains(r#"voice="Polly.Joanna-Neural""#));
+    assert!(attempts[0].contains(r#"<say-as interpret-as="characters">INC</say-as>"#));
+    // Attempt 2: Polly.Joanna-Neural without SSML (spaced letters)
+    assert!(attempts[1].contains(r#"voice="Polly.Joanna-Neural""#));
+    assert!(attempts[1].contains("I N C 42"));
+    assert!(!attempts[1].contains("<say-as"));
+    // Attempt 3: Bare default <Say> without voice attribute
+    assert!(attempts[2].contains("<Say>One Uptime alert for I N C 42</Say>"));
+    assert!(!attempts[2].contains("voice="));
+    Ok(())
+}
+
+#[tokio::test]
+async fn twilio_make_call_does_not_retry_fallback_on_non_twiml_errors_like_invalid_phone(
+) -> TestResult {
+    let (base_url, seen_twiml) = start_scripted_twilio(vec![
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"code":21211,"message":"The 'To' number +1bad is not a valid phone number."}"#,
+        ),
+        (StatusCode::CREATED, r#"{"sid":"CA_SHOULD_NOT_BE_REACHED"}"#),
+    ])
+    .await?;
+
+    let client = TwilioClient::new("AC123", "tok", "+15550001111", Some(base_url));
+    let steps = [TwimlStep::SaySpoken {
+        message: "Alert INC-1".to_owned(),
+        record_number: Some("INC-1".to_owned()),
+        code: None,
+    }];
+
+    let err = client
+        .make_call(
+            "+1bad",
+            &steps,
+            "en",
+            Some("Polly.Joanna-Neural"),
+            None,
+            None,
+        )
+        .await;
+    assert!(err.is_err());
+    assert_eq!(
+        seen_twiml.lock().map_err(|_| "lock poisoned")?.len(),
+        1,
+        "21211 invalid phone must fail immediately without speech fallback retries"
+    );
     Ok(())
 }
