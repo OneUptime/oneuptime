@@ -187,7 +187,7 @@ describe("diagnose.sh, when Kubernetes does not let it do something", () => {
     // The app pod's was the one exec it tried.
     expect(execs).toHaveLength(1);
     expect(execs[0]).toMatch(
-      /^-n oneuptime exec oneuptime-app-\S+ -- node -e /,
+      /^-n oneuptime exec oneuptime-app-\S+ -- oneuptime in-container server-findings /,
     );
   });
 

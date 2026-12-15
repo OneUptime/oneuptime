@@ -3040,6 +3040,10 @@ dependencies = [
  "clap",
  "futures",
  "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "object_store",
  "ou-crypto",
  "ou-http-kit",
@@ -3050,6 +3054,8 @@ dependencies = [
  "regex-automata",
  "reqwest",
  "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "sqlx",
@@ -3057,6 +3063,8 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
+ "webpki-roots 0.26.11",
+ "x509-parser",
 ]
 
 [[package]]

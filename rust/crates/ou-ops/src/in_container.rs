@@ -17,6 +17,10 @@ use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEAD
 use serde_json::{json, Map, Value};
 
 use crate::http::{ask, Request};
+use crate::in_container_diagnose::{
+    run_address_check, run_diagnose_bundle, run_external_address, run_otlp_grpc,
+    run_server_findings, OtlpGrpcArgs,
+};
 
 /// Prefix of the JSON answer line expected by `DoctorInContainers.js` and `SupportBundle.js`.
 pub const APP_ANSWER_MARK: &str = "oneuptime-doctor-answer:";
@@ -57,6 +61,52 @@ pub enum InContainerCommand {
     Doctor,
     /// Ask the local app server for its support bundle (`SupportBundleInAppContainer.js`).
     SupportBundle,
+    /// Print `diagnose.sh`'s `SERVER_FINDINGS_SCRIPT` line protocol (`oneuptime in-container server-findings`).
+    ServerFindings {
+        /// `"1"` if the chart's ConfigMap findings were already printed by `diagnose.sh`.
+        #[arg(default_value = "0")]
+        chart_findings_said: String,
+        /// Kubernetes namespace.
+        #[arg(default_value = "oneuptime")]
+        namespace: String,
+        /// Helm release name.
+        #[arg(default_value = "oneuptime")]
+        release: String,
+    },
+    /// Check OTLP over gRPC (h2c) from inside the app pod (`OTLP_GRPC_CHECK_SCRIPT`).
+    OtlpGrpc {
+        /// `"cluster"` or `"from-here"`.
+        #[arg(default_value = "cluster")]
+        mode: String,
+        /// Target service/host address.
+        address: String,
+        /// Target port.
+        port: u16,
+        /// Helm release name.
+        #[arg(default_value = "oneuptime")]
+        release: String,
+        /// Kubernetes namespace.
+        #[arg(default_value = "oneuptime")]
+        namespace: String,
+        /// `kubectl` words to quote in fix instructions.
+        #[arg(default_value = "kubectl")]
+        kubectl: String,
+        /// `"true"` when the gateway expects PROXY protocol v1.
+        #[arg(default_value = "false")]
+        proxy_protocol: String,
+        /// `"true"` when `NGINX_HTTP2=off` on the gateway.
+        #[arg(default_value = "false")]
+        http2_off: String,
+    },
+    /// Check DNS, TLS certificate, and reachability of `HOST` (`EXTERNAL_ADDRESS_SCRIPT`).
+    ExternalAddress {
+        /// Optional readiness proof token from `server-findings`.
+        proof: Option<String>,
+    },
+    /// Run OneUptime's proxy/address check (`ADDRESS_CHECK_SCRIPT`).
+    AddressCheck,
+    /// Fetch support bundle and doctor JSON for `diagnose.sh --bundle` (`SUPPORT_BUNDLE_SCRIPT`).
+    DiagnoseBundle,
 }
 
 /// Outcome of reading the container's cluster key from `ONEUPTIME_SECRET_FILE` or `ONEUPTIME_SECRET`.
@@ -180,6 +230,42 @@ pub async fn run(args: &InContainerArgs, env: EnvLookup<'_>, out: &mut dyn Write
             )
             .await
         }
+        InContainerCommand::ServerFindings {
+            chart_findings_said,
+            namespace,
+            release,
+        } => {
+            let said =
+                chart_findings_said == "1" || chart_findings_said.eq_ignore_ascii_case("true");
+            run_server_findings(said, namespace, release, env, out).await
+        }
+        InContainerCommand::OtlpGrpc {
+            mode,
+            address,
+            port,
+            release,
+            namespace,
+            kubectl,
+            proxy_protocol,
+            http2_off,
+        } => {
+            let otlp_args = OtlpGrpcArgs {
+                mode: mode.clone(),
+                address: address.clone(),
+                port: *port,
+                release: release.clone(),
+                namespace: namespace.clone(),
+                kubectl: kubectl.clone(),
+                proxy_protocol: proxy_protocol == "true",
+                http2_off: http2_off == "true",
+            };
+            run_otlp_grpc(&otlp_args, out).await
+        }
+        InContainerCommand::ExternalAddress { proof } => {
+            run_external_address(proof.as_deref(), env, out).await
+        }
+        InContainerCommand::AddressCheck => run_address_check(env, out).await,
+        InContainerCommand::DiagnoseBundle => run_diagnose_bundle(env, out).await,
     }
 }
 

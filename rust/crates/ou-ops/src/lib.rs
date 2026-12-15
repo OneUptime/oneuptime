@@ -20,6 +20,7 @@ pub mod encryption_secret;
 pub mod files;
 pub mod http;
 pub mod in_container;
+pub mod in_container_diagnose;
 pub mod ingress;
 pub mod init;
 pub mod install;
