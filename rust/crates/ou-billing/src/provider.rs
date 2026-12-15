@@ -5,10 +5,11 @@ use async_trait::async_trait;
 use std::fmt;
 
 use crate::{
-    BillingError, BillingSubscription, Invoice, InvoiceCharge, InvoicePaymentResult,
-    MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions, NewCustomer, PaymentMethod,
-    PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec,
-    SubscriptionStatus, SubscriptionStatusPage,
+    BillingError, BillingSubscription, Invoice, InvoiceCharge, InvoiceEmailOptions,
+    InvoicePaymentResult, MarketplaceBalanceRecharge, MeteredPlanPrice, MeteredSubscription,
+    MeteredUsageWriteOptions, NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription,
+    SubscribeToMeteredPlan, SubscribeToPlan, SubscriptionItemSpec, SubscriptionStatus,
+    SubscriptionStatusPage,
 };
 
 /// The payment provider core's `BillingService` calls (Node's `BillingProvider`),
@@ -191,6 +192,54 @@ pub trait BillingProvider: Send + Sync + fmt::Debug {
         &self,
         charge: InvoiceCharge<'_>,
     ) -> Result<(), BillingError>;
+
+    /// Pays an invoice with explicit customer context and 3DS/SCA prompt control
+    /// (Node's `payInvoice(customerId, invoiceId, { canSurfaceAuthenticationPrompt })`).
+    async fn pay_invoice_with_options(
+        &self,
+        _customer_id: &str,
+        invoice_id: &str,
+        _can_surface_authentication_prompt: bool,
+    ) -> Result<InvoicePaymentResult, BillingError> {
+        self.pay_invoice(invoice_id).await
+    }
+
+    /// Reads the live state of a Stripe `PaymentIntent` (Node's `getPaymentIntent`).
+    async fn get_payment_intent(
+        &self,
+        _payment_intent_id: &str,
+    ) -> Result<PaymentIntentState, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+
+    /// Checks whether Stripe customer metadata enables invoice emails
+    /// (`metadata.send_invoices_by_email === "true"`, Node's `shouldSendInvoicesByEmail`).
+    async fn should_send_invoices_by_email(
+        &self,
+        _customer_id: &str,
+    ) -> Result<bool, BillingError> {
+        Ok(false)
+    }
+
+    /// Creates, finalizes, and charges a standalone prepaid invoice, optionally
+    /// delivering it by email to finance/customer addresses after payment succeeds.
+    async fn generate_invoice_and_charge_customer_with_email(
+        &self,
+        charge: InvoiceCharge<'_>,
+        _email: Option<InvoiceEmailOptions<'_>>,
+    ) -> Result<(), BillingError> {
+        self.generate_invoice_and_charge_customer(charge).await
+    }
+
+    /// Records a prepaid balance top-up against a project's active cloud marketplace
+    /// subscription (Node's `MarketplaceChargeService.recordBalanceRecharge`), returning
+    /// the created `MarketplaceCharge` UUID string.
+    async fn record_marketplace_balance_recharge(
+        &self,
+        _recharge: MarketplaceBalanceRecharge<'_>,
+    ) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
 }
 
 #[cfg(test)]
@@ -352,6 +401,46 @@ mod tests {
                 })
                 .await,
             refused
+        );
+        assert_eq!(
+            provider.pay_invoice_with_options("cus", "in", true).await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.get_payment_intent("pi_1").await,
+            Err(BillingError::NotEnabled)
+        );
+        assert_eq!(
+            provider.should_send_invoices_by_email("cus").await,
+            Ok(false)
+        );
+        assert_eq!(
+            provider
+                .generate_invoice_and_charge_customer_with_email(
+                    InvoiceCharge {
+                        customer_id: "cus",
+                        item_text: "AI Balance Recharge",
+                        amount_in_usd: 25.0,
+                    },
+                    Some(InvoiceEmailOptions {
+                        send_invoice_by_email: true,
+                        recipient_emails: &["fin@example.com"],
+                        project_id: Some("proj-1"),
+                    }),
+                )
+                .await,
+            refused
+        );
+        assert_eq!(
+            provider
+                .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
+                    project_id: "proj-1",
+                    balance_type: crate::MarketplaceBalanceType::Ai,
+                    amount_in_usd: 25.0,
+                    is_automatic: false,
+                })
+                .await,
+            Err(BillingError::NotEnabled)
         );
         assert_eq!(format!("{provider:?}"), "Refusing");
     }

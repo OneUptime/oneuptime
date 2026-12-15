@@ -4,10 +4,11 @@
 
 use chrono::{DateTime, Utc};
 use ou_notifications::rules::{
-    validate_membership_and_method_owner, NotificationChannel, OnCallRuleClaimStore,
-    PlannedUserDelivery, RuleError, UserNotificationEventType, UserNotificationMethod,
-    UserNotificationRule, UserNotificationRuleEngine, UserNotificationTickInput,
-    UserRuleEvaluationPolicy, FALLBACK_CLAIM_KEY,
+    choose_fallback_methods, validate_membership_and_method_owner, FallbackChannelPolicy,
+    NotificationChannel, OnCallRuleClaimStore, PlannedUserDelivery, RuleError,
+    UserNotificationEventType, UserNotificationMethod, UserNotificationRule,
+    UserNotificationRuleEngine, UserNotificationTickInput, UserRuleEvaluationPolicy,
+    WorkspacePlatform, FALLBACK_CLAIM_KEY,
 };
 use std::collections::HashSet;
 
@@ -287,7 +288,7 @@ fn the_fallback_reaches_an_unverified_phone_an_admin_added() -> TestResult {
 }
 
 #[test]
-fn the_fallback_never_picks_somebody_elses_method() -> TestResult {
+fn the_fallback_never_picks_somebody_elses_method_or_account_email() -> TestResult {
     let members = members();
     let methods = [UserNotificationMethod {
         user_id: "user-2".to_owned(),
@@ -299,13 +300,150 @@ fn the_fallback_never_picks_somebody_elses_method() -> TestResult {
     };
     let planned =
         UserNotificationRuleEngine::plan_due_deliveries(&input, &OnCallRuleClaimStore::new(None));
-    assert_eq!(planned.len(), 1);
-    // Their account's own email instead, as a verified email of theirs.
-    assert_eq!(planned[0].method.id, "account-email:user-1");
-    assert_eq!(planned[0].method.user_id, USER);
-    assert_eq!(planned[0].method.channel, NotificationChannel::Email);
-    assert_eq!(planned[0].method.destination, "jane@example.com");
-    assert!(planned[0].method.is_verified);
+    assert!(
+        planned.is_empty(),
+        "Node's chooseFallbackChannels never pages the account email or another user's method"
+    );
+    Ok(())
+}
+
+#[test]
+fn choose_fallback_pages_all_free_channels_and_skips_paid_and_broken_workspaces() -> TestResult {
+    let members = members();
+    let methods = [
+        method("m-push", NotificationChannel::Push),
+        method("m-email", NotificationChannel::Email),
+        method("m-slack", NotificationChannel::Slack),
+        method("m-teams", NotificationChannel::MicrosoftTeams),
+        method("m-mm", NotificationChannel::Mattermost),
+        method("m-custom-1", NotificationChannel::CustomChannel),
+        method("m-custom-2", NotificationChannel::CustomChannel),
+        method("m-sms", NotificationChannel::Sms),
+        method("m-webhook", NotificationChannel::Webhook),
+    ];
+
+    // All free channels working: Push, Email, Slack, Teams, Mattermost, both CustomChannels paged; SMS & Webhook skipped.
+    let planned = UserNotificationRuleEngine::plan_due_deliveries_with_fallback_policy(
+        &tick(&members, &[], &methods, now()?),
+        &OnCallRuleClaimStore::new(None),
+        &FallbackChannelPolicy::default(),
+    );
+    let ids: Vec<&str> = planned.iter().map(|p| p.method.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "m-push",
+            "m-email",
+            "m-slack",
+            "m-teams",
+            "m-mm",
+            "m-custom-1",
+            "m-custom-2"
+        ]
+    );
+
+    // Push turned off + Slack workspace broken -> skips Push and Slack.
+    let policy = FallbackChannelPolicy {
+        push_notifications_turned_off: true,
+        not_working_workspaces: HashSet::from([WorkspacePlatform::Slack]),
+        ..FallbackChannelPolicy::default()
+    };
+    let planned = UserNotificationRuleEngine::plan_due_deliveries_with_fallback_policy(
+        &tick(&members, &[], &methods, now()?),
+        &OnCallRuleClaimStore::new(None),
+        &policy,
+    );
+    let ids: Vec<&str> = planned.iter().map(|p| p.method.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["m-email", "m-teams", "m-mm", "m-custom-1", "m-custom-2"]
+    );
+    Ok(())
+}
+
+#[test]
+fn choose_fallback_selects_one_permitted_paid_channel_in_order_or_webhook() -> TestResult {
+    let members = members();
+    let methods = [
+        method("m-webhook", NotificationChannel::Webhook),
+        method("m-tg", NotificationChannel::Telegram),
+        method("m-wa", NotificationChannel::WhatsApp),
+        method("m-call", NotificationChannel::Call),
+        method("m-sms", NotificationChannel::Sms),
+    ];
+
+    // All paid allowed -> only SMS.
+    let p1 = UserNotificationRuleEngine::plan_due_deliveries_with_fallback_policy(
+        &tick(&members, &[], &methods, now()?),
+        &OnCallRuleClaimStore::new(None),
+        &FallbackChannelPolicy::default(),
+    );
+    assert_eq!(
+        p1.iter().map(|p| p.method.id.as_str()).collect::<Vec<_>>(),
+        vec!["m-sms"]
+    );
+
+    // SMS disabled -> only Call.
+    let p2 = UserNotificationRuleEngine::plan_due_deliveries_with_fallback_policy(
+        &tick(&members, &[], &methods, now()?),
+        &OnCallRuleClaimStore::new(None),
+        &FallbackChannelPolicy {
+            enable_sms_notifications: false,
+            ..FallbackChannelPolicy::default()
+        },
+    );
+    assert_eq!(
+        p2.iter().map(|p| p.method.id.as_str()).collect::<Vec<_>>(),
+        vec!["m-call"]
+    );
+
+    // SMS + Call disabled -> only WhatsApp.
+    let p3 = UserNotificationRuleEngine::plan_due_deliveries_with_fallback_policy(
+        &tick(&members, &[], &methods, now()?),
+        &OnCallRuleClaimStore::new(None),
+        &FallbackChannelPolicy {
+            enable_sms_notifications: false,
+            enable_call_notifications: false,
+            ..FallbackChannelPolicy::default()
+        },
+    );
+    assert_eq!(
+        p3.iter().map(|p| p.method.id.as_str()).collect::<Vec<_>>(),
+        vec!["m-wa"]
+    );
+
+    // SMS + Call + WhatsApp disabled -> only Telegram.
+    let p4 = UserNotificationRuleEngine::plan_due_deliveries_with_fallback_policy(
+        &tick(&members, &[], &methods, now()?),
+        &OnCallRuleClaimStore::new(None),
+        &FallbackChannelPolicy {
+            enable_sms_notifications: false,
+            enable_call_notifications: false,
+            enable_whatsapp_notifications: false,
+            ..FallbackChannelPolicy::default()
+        },
+    );
+    assert_eq!(
+        p4.iter().map(|p| p.method.id.as_str()).collect::<Vec<_>>(),
+        vec!["m-tg"]
+    );
+
+    // All paid disabled -> Webhook.
+    let p5 = UserNotificationRuleEngine::plan_due_deliveries_with_fallback_policy(
+        &tick(&members, &[], &methods, now()?),
+        &OnCallRuleClaimStore::new(None),
+        &FallbackChannelPolicy {
+            enable_sms_notifications: false,
+            enable_call_notifications: false,
+            enable_whatsapp_notifications: false,
+            enable_telegram_notifications: false,
+            ..FallbackChannelPolicy::default()
+        },
+    );
+    assert_eq!(
+        p5.iter().map(|p| p.method.id.as_str()).collect::<Vec<_>>(),
+        vec!["m-webhook"]
+    );
     Ok(())
 }
 
@@ -360,4 +498,84 @@ fn a_fallback_push_is_critical_on_a_device_that_opted_in() -> TestResult {
         assert_eq!(planned[0].is_critical_push, opted_in);
     }
     Ok(())
+}
+
+/// Table-driven Node `UserNotificationRuleService.chooseFallbackChannels` parity tests (#14110).
+#[test]
+fn choose_fallback_methods_table_driven_node_parity_matrix() {
+    let admin_unverified_sms = UserNotificationMethod {
+        is_verified: false,
+        added_by_admin: true,
+        ..method("m-sms-admin", NotificationChannel::Sms)
+    };
+    let self_unverified_sms = UserNotificationMethod {
+        is_verified: false,
+        added_by_admin: false,
+        ..method("m-sms-unverified", NotificationChannel::Sms)
+    };
+    let custom_ch = method("m-custom", NotificationChannel::CustomChannel);
+    let slack_ch = method("m-slack", NotificationChannel::Slack);
+    let teams_ch = method("m-teams", NotificationChannel::MicrosoftTeams);
+    let push_ch = method("m-push", NotificationChannel::Push);
+    let webhook_ch = method("m-webhook", NotificationChannel::Webhook);
+
+    // 1. Push turned off + Slack broken -> Teams + CustomChannel still paged as free, paid SMS untouched.
+    let mut broken = HashSet::new();
+    broken.insert(WorkspacePlatform::Slack);
+    let chosen = choose_fallback_methods(
+        PROJECT,
+        USER,
+        &[
+            push_ch.clone(),
+            slack_ch.clone(),
+            teams_ch.clone(),
+            custom_ch.clone(),
+            admin_unverified_sms.clone(),
+        ],
+        UserRuleEvaluationPolicy::default(),
+        &FallbackChannelPolicy {
+            push_notifications_turned_off: true,
+            not_working_workspaces: broken,
+            ..FallbackChannelPolicy::default()
+        },
+    );
+    let ids: Vec<&str> = chosen.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["m-teams", "m-custom"]);
+
+    // 2. No free channels + admin-added unverified SMS allowed by policy -> pages admin-added SMS.
+    let chosen_admin_sms = choose_fallback_methods(
+        PROJECT,
+        USER,
+        &[
+            self_unverified_sms.clone(),
+            admin_unverified_sms.clone(),
+            webhook_ch.clone(),
+        ],
+        UserRuleEvaluationPolicy {
+            allow_unverified_admin_added_phone: true,
+        },
+        &FallbackChannelPolicy::default(),
+    );
+    assert_eq!(
+        chosen_admin_sms
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["m-sms-admin"]
+    );
+
+    // 3. Same methods when allow_unverified_admin_added_phone = false -> skips unverified SMS, falls back to Webhook.
+    let chosen_wh = choose_fallback_methods(
+        PROJECT,
+        USER,
+        &[self_unverified_sms, admin_unverified_sms, webhook_ch],
+        UserRuleEvaluationPolicy {
+            allow_unverified_admin_added_phone: false,
+        },
+        &FallbackChannelPolicy::default(),
+    );
+    assert_eq!(
+        chosen_wh.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        vec!["m-webhook"]
+    );
 }

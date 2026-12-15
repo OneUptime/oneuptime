@@ -6,46 +6,30 @@ use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_domain_core::custom_domains::ORDER_BUDGET_LIMIT_REACHED_MESSAGE;
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
     DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
 };
 use ou_domain_core::files_settings::{
-    GITHUB_CONNECT_LINK_INVALID_MESSAGE, GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE,
-    RECHARGE_CANNOT_BE_PAID_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE, UPDATE_STATUS_NOT_SERVED_MESSAGE,
+    GITHUB_CONNECT_PERMISSION_MESSAGE, PLAN_UNKNOWN_MESSAGE, RECHARGE_CANNOT_BE_PAID_MESSAGE,
+    SUBSCRIPTION_UNPAID_MESSAGE, UPDATE_STATUS_NOT_SERVED_MESSAGE,
 };
 use ou_domain_core::not_served::{
     CERTIFICATE_ORDER_NOT_SERVED_MESSAGE, CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE,
-    CNAME_CHECK_NOT_SERVED_MESSAGE, DNS_CHECK_NOT_SERVED_MESSAGE,
-    GITHUB_INSTALLATIONS_NOT_SERVED_MESSAGE, TXT_CHECK_NOT_SERVED_MESSAGE,
 };
 use ou_domain_core::{
     master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomDomainKind,
     CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
-    CustomFieldRecordEntry, DomainRecord, GitHubConnectStateRecord, GlobalConfigState,
-    InMemoryDomainVerifier, InMemorySslOrderer, ServerAlertDestination, StoredFileRecord,
-    UserRecord, UserTotpAuthenticator, UserWebAuthnCredential,
+    CustomFieldRecordEntry, DomainRecord, GlobalConfigState, InMemoryDomainVerifier,
+    InMemorySslOrderer, ServerAlertDestination, StoredFileRecord, UserRecord,
+    UserTotpAuthenticator, UserWebAuthnCredential, BROWSER_BINDING_COOKIE_NAME,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 const MASTER_ONLY: &str = "Unauthorized: Only master admins can perform this action.";
 const SIGN_IN_FIRST: &str = "Authentication required. Please sign in to access this resource.";
-
-/// The server's products as a fresh installation has them: every one on.
-fn every_product_on() -> Value {
-    json!({
-        "alerts": true,
-        "cloud": true,
-        "incidents": true,
-        "kubernetes": true,
-        "monitors": true,
-        "network": true,
-        "on-call": true,
-        "status-pages": true,
-    })
-}
 
 /// Node opens the server's products to a master admin and to the master API
 /// key, which the command line reads them with
@@ -57,7 +41,20 @@ async fn the_server_products_are_read_by_a_master_admin_or_the_master_api_key() 
     for call in [fx.get(uri).by_master(), fx.get(uri).with_master_api_key()] {
         let reply = call.send().await?;
         reply.assert_ok();
-        assert_eq!(reply.json, json!({ "products": every_product_on() }));
+        assert_eq!(
+            reply.json,
+            json!({
+                "off": {},
+                "switchedOff": [],
+                "preset": "everything",
+                "source": "starting-value",
+                "startingValue": "",
+                "startingValueUnknownNames": [],
+                "isTelemetryIngestionStopped": false,
+                "shouldSuggestStoppingIngestion": false,
+                "changedAt": null,
+            })
+        );
     }
 
     // No access token (Node's isAuthorizedMasterAdminMiddleware): 401.
@@ -580,6 +577,12 @@ fn destination(id: &str, kind: &str, target: &str) -> ServerAlertDestination {
         id: id.to_string(),
         kind: kind.to_string(),
         target: target.to_string(),
+        name: String::new(),
+        secret: None,
+        key: None,
+        region: None,
+        on_call_policy_id: None,
+        added_at: None,
     }
 }
 
@@ -603,7 +606,7 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
     let reply = fx
         .post(DESTINATIONS)
         .by_master()
-        .json(json!({ "kind": "slack", "target": SLACK_HOOK }))
+        .json(json!({ "destination": { "kind": "slack", "name": "Ops Slack", "url": SLACK_HOOK } }))
         .send()
         .await?;
     reply.assert_ok();
@@ -611,12 +614,19 @@ async fn an_alert_destinations_address_is_never_sent_back_whole() -> TestResult 
         .as_str()
         .ok_or("no destination id")?
         .to_string();
-    let row = json!({ "id": id, "kind": "slack", "target": "https://hooks.slack.com/•••" });
-    assert_eq!(reply.json, json!({ "destination": row }));
-    assert_eq!(
-        destinations(&fx).await?,
-        vec![destination(&id, "slack", SLACK_HOOK)]
-    );
+    let row = json!({
+        "id": id,
+        "kind": "slack",
+        "name": "Ops Slack",
+        "target": "https://hooks.slack.com/•••",
+        "addedAt": "2026-01-01T00:00:00.000Z",
+    });
+    assert_eq!(reply.json["destination"], row);
+    assert_eq!(reply.json["destinations"], json!([row]));
+    let mut expected = destination(&id, "slack", SLACK_HOOK);
+    expected.name = "Ops Slack".to_string();
+    expected.added_at = Some("2026-01-01T00:00:00.000Z".to_string());
+    assert_eq!(destinations(&fx).await?, vec![expected]);
 
     let reply = fx.get(DESTINATIONS).by_master().send().await?;
     reply.assert_ok();
@@ -730,12 +740,25 @@ async fn a_destination_row_keeps_only_the_scheme_host_and_port_of_its_address() 
     let rows: Vec<Value> = cases
         .iter()
         .enumerate()
-        .map(
-            |(i, (kind, _, shown))| json!({ "id": format!("d{i}"), "kind": kind, "target": shown }),
-        )
+        .map(|(i, (kind, _, shown))| {
+            json!({
+                "id": format!("d{i}"),
+                "kind": kind,
+                "name": "",
+                "target": shown,
+                "addedAt": null,
+            })
+        })
         .collect();
     assert_eq!(reply.json, json!({ "destinations": rows }));
-    assert_eq!(destinations(&fx).await?, seeded);
+    let stored = destinations(&fx).await?;
+    assert_eq!(stored.len(), seeded.len());
+    for (got, want) in stored.iter().zip(seeded.iter()) {
+        assert_eq!(
+            (&got.id, &got.kind, &got.target),
+            (&want.id, &want.kind, &want.target)
+        );
+    }
     Ok(())
 }
 
@@ -831,7 +854,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
 
     let reply = fx.post(END_SESSIONS).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "endedSessionCount": 4 }));
+    assert_eq!(reply.json, json!({ "sessionsEnded": 4 }));
     let sessions: Vec<(String, u32)> = users_by_id(&fx)
         .await?
         .into_iter()
@@ -849,7 +872,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
 
     let reply = fx.post(CLEAR_SIGN_IN).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "clearedUserCount": 2 }));
+    assert_eq!(reply.json, json!({ "peopleCleared": 2 }));
     let owner = user(&fx, OWNER).await?;
     assert_eq!(
         (
@@ -1153,7 +1176,9 @@ async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -
     for call in [fx.get(uri).by_master(), fx.get(uri).with_master_api_key()] {
         let reply = call.send().await?;
         reply.assert_ok();
-        assert_eq!(reply.json, json!({ "hidden": false, "choices": {} }));
+        assert!(reply.json["checks"].is_array());
+        assert!(reply.json["openRequired"].is_array());
+        assert_eq!(reply.json["isHiddenForReader"], json!(false));
     }
     for call in [fx.get(uri), fx.get(uri).with_api_key()] {
         call.send()
@@ -1168,8 +1193,8 @@ async fn the_setup_checklist_is_read_by_a_master_admin_or_the_master_api_key() -
     Ok(())
 }
 
-/// A master admin makes a choice for a step of the checklist, and hides
-/// it; both are kept, and the checklist reads them back.
+/// A master admin makes a choice for a check of the checklist, and hides
+/// it; both are kept in Node's `serverSetupChoices` shape, and the checklist reads them back.
 #[tokio::test]
 async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestResult {
     let fx = Fixture::new()?;
@@ -1177,33 +1202,50 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
     let reply = fx
         .post(choice)
         .by_master()
-        .json(json!({ "step": "backups", "choice": "backed-up" }))
+        .json(json!({ "check": "backups", "choice": "confirmed" }))
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "choices": { "backups": "backed-up" } }));
+    let backups = reply.json["checks"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|c| c["id"] == "backups"))
+        .ok_or("backups check missing")?;
+    assert_eq!(backups["status"], "confirmed");
+    assert_eq!(backups["isFinished"], true);
+    assert_eq!(backups["choice"]["kind"], "confirmed");
+
     let reply = fx
         .post(choice)
         .by_master()
-        .json(json!({ "step": "email", "choice": "email-and-push-only" }))
+        .json(json!({ "check": "signups", "choice": "skipped" }))
         .send()
         .await?;
-    let both = json!({ "backups": "backed-up", "email": "email-and-push-only" });
-    assert_eq!(reply.json, json!({ "choices": both }));
+    reply.assert_ok();
+    let signups = reply.json["checks"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|c| c["id"] == "signups"))
+        .ok_or("signups check missing")?;
+    assert_eq!(signups["status"], "skipped");
+    assert!(!reply.json["openRequired"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v == "signups")));
+
     for (body, message) in [
-        (json!({ "choice": "backed-up" }), "step is required."),
         (
-            json!({ "step": "  ", "choice": "backed-up" }),
-            "step is required.",
+            json!({ "choice": "confirmed" }),
+            "Unknown setup checklist check.",
         ),
         (
-            json!({ "step": 7, "choice": "backed-up" }),
-            "step is required.",
+            json!({ "check": "unknown-check", "choice": "skipped" }),
+            "Unknown setup checklist check.",
         ),
-        (json!({ "step": "backups" }), "choice is required."),
         (
-            json!({ "step": "backups", "choice": null }),
-            "choice is required.",
+            json!({ "check": "backups", "choice": "skipped" }),
+            "This choice cannot be made for this check.",
+        ),
+        (
+            json!({ "check": "email", "choice": "skipped" }),
+            "This choice cannot be made for this check.",
         ),
     ] {
         fx.post(choice)
@@ -1214,110 +1256,184 @@ async fn a_master_admin_makes_setup_choices_and_hides_the_checklist() -> TestRes
             .assert_error(StatusCode::BAD_REQUEST, message);
     }
 
+    // Undo a choice with null.
+    let undo = fx
+        .post(choice)
+        .by_master()
+        .json(json!({ "check": "signups", "choice": null }))
+        .send()
+        .await?;
+    undo.assert_ok();
+    assert!(undo.json["openRequired"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|v| v == "signups")));
+
     let hide = "/api/global-config/setup-checklist/hide";
     let reply = fx.post(hide).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "hidden": true }));
-    let cfg = fx.store.get_global_config().await?;
-    assert!(cfg.setup_checklist_hidden);
-    assert_eq!(serde_json::to_value(&cfg.setup_checklist_choices)?, both);
+    assert_eq!(reply.json["isHiddenForReader"], json!(true));
     let reply = fx
         .get("/api/global-config/setup-checklist")
         .by_master()
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "hidden": true, "choices": both }));
+    assert_eq!(reply.json["isHiddenForReader"], json!(true));
     let reply = fx
         .post(hide)
         .by_master()
         .json(json!({ "hidden": false }))
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "hidden": false }));
-    assert!(!fx.store.get_global_config().await?.setup_checklist_hidden);
+    assert_eq!(reply.json["isHiddenForReader"], json!(false));
     Ok(())
 }
 
 /// Whether the server's email and Twilio are set up, as the sending
 /// status, the channel status and the environment pages tell a master
-/// admin, and the email log as it is kept.
+/// admin, and the email log in Node's `ServerEmailLogAnswer` shape.
 #[tokio::test]
 async fn a_master_admin_reads_whether_email_and_twilio_are_set_up() -> TestResult {
     let fx = Fixture::new()?;
-    let expect = |uri: &'static str, body: Value| (uri, body);
-    let set_up = [
-        expect(
-            "/api/global-config/sending-status",
-            json!({ "emailConfigured": true, "twilioConfigured": true }),
-        ),
-        expect(
-            "/api/global-config/messaging-channel-status",
-            json!({ "email": true, "sms": true, "call": true }),
-        ),
-        expect(
-            "/api/global-config/twilio-environment",
-            json!({ "configured": true }),
-        ),
-        expect(
-            "/api/global-config/email-environment",
-            json!({ "configured": true }),
-        ),
-        expect("/api/global-config/email-log", json!({ "logs": [] })),
-    ];
-    for (uri, body) in set_up {
-        let reply = fx.get(uri).by_master().send().await?;
-        reply.assert_ok();
-        assert_eq!(reply.json, body, "{uri}");
-    }
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    sending.assert_ok();
+    assert_eq!(sending.json["emailConfigured"], json!(true));
+    assert_eq!(sending.json["twilioConfigured"], json!(true));
+    assert_eq!(sending.json["channels"].as_array().map(Vec::len), Some(4));
 
-    let log = json!({ "to": "ops@acme.test", "status": "Sent" });
+    let msg = fx
+        .get("/api/global-config/messaging-channel-status")
+        .by_master()
+        .send()
+        .await?;
+    msg.assert_ok();
+    assert_eq!(msg.json["email"], json!(true));
+    assert_eq!(msg.json["sms"], json!(true));
+    assert_eq!(msg.json["call"], json!(true));
+    assert_eq!(msg.json["channels"].as_array().map(Vec::len), Some(2));
+
+    let twilio_env = fx
+        .get("/api/global-config/twilio-environment")
+        .by_master()
+        .send()
+        .await?;
+    twilio_env.assert_ok();
+    assert_eq!(twilio_env.json, json!({ "configured": true }));
+
+    let email_env = fx
+        .get("/api/global-config/email-environment")
+        .by_master()
+        .send()
+        .await?;
+    email_env.assert_ok();
+    assert_eq!(email_env.json, json!({ "configured": true }));
+
+    let empty_log = fx
+        .get("/api/global-config/email-log")
+        .by_master()
+        .send()
+        .await?;
+    empty_log.assert_ok();
+    assert_eq!(
+        empty_log.json,
+        json!({ "entries": [], "hasMore": false, "retentionInDays": 3 })
+    );
+
+    let log_id = "e1000000-0000-4000-8000-000000000001";
+    let failed_id = "e1000000-0000-4000-8000-000000000002";
     configure(&fx, |cfg| {
         cfg.email_configured = false;
         cfg.twilio_configured = false;
-        cfg.email_logs = vec![log.clone()];
+        cfg.email_logs = vec![
+            json!({
+                "id": log_id,
+                "toEmail": "ops@acme.test",
+                "subject": "Reset your password",
+                "templateType": "ForgotPassword.hbs",
+                "status": "Success",
+                "projectId": PROJECT,
+            }),
+            json!({
+                "id": failed_id,
+                "toEmail": "fail@acme.test",
+                "subject": "Verify email",
+                "templateType": "SignupWelcomeEmail.hbs",
+                "status": "Error",
+                "statusMessage": "550 Relay denied",
+            }),
+        ];
     })
     .await?;
-    let not_set_up = [
-        expect(
-            "/api/global-config/sending-status",
-            json!({ "emailConfigured": false, "twilioConfigured": false }),
-        ),
-        expect(
-            "/api/global-config/messaging-channel-status",
-            json!({ "email": false, "sms": false, "call": false }),
-        ),
-        expect(
-            "/api/global-config/twilio-environment",
-            json!({ "configured": false }),
-        ),
-        expect(
-            "/api/global-config/email-environment",
-            json!({ "configured": false }),
-        ),
-        expect("/api/global-config/email-log", json!({ "logs": [log] })),
-    ];
-    for (uri, body) in not_set_up {
-        let reply = fx.get(uri).by_master().send().await?;
-        assert_eq!(reply.json, body, "{uri}");
-    }
+
+    let sending = fx
+        .get("/api/global-config/sending-status")
+        .by_master()
+        .send()
+        .await?;
+    sending.assert_ok();
+    assert_eq!(sending.json["emailConfigured"], json!(false));
+    assert_eq!(sending.json["twilioConfigured"], json!(false));
+    assert_eq!(sending.json["channels"][0]["state"], json!("not-set-up"));
+
+    let logs = fx
+        .get("/api/global-config/email-log")
+        .by_master()
+        .send()
+        .await?;
+    logs.assert_ok();
+    assert_eq!(logs.json["hasMore"], json!(false));
+    assert_eq!(logs.json["retentionInDays"], json!(3));
+    let entries = logs.json["entries"].as_array().ok_or("entries array")?;
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["toEmail"], "ops@acme.test");
+    assert_eq!(entries[0]["templateName"], "ForgotPassword");
+    assert_eq!(entries[0]["status"], "sent");
+    assert_eq!(entries[0]["projectName"], "Acme Prod");
+    assert_eq!(entries[1]["status"], "failed");
+    assert_eq!(entries[1]["statusMessage"], "550 Relay denied");
+
+    let failed_only = fx
+        .get("/api/global-config/email-log?failedOnly=true")
+        .by_master()
+        .send()
+        .await?;
+    failed_only.assert_ok();
+    assert_eq!(
+        failed_only.json["entries"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(failed_only.json["entries"][0]["toEmail"], "fail@acme.test");
     Ok(())
 }
 
-/// What the Require SSO card counts: the sessions signed in without SSO,
-/// and the people other than master admins who still have a password or
-/// other local sign-in saved.
+/// What the Require SSO card counts (#14038): distinct non-master-admin people
+/// signed in without SSO (`{ peopleCount }`), and distinct non-master-admin
+/// people who still have any local sign-in setting saved (`{ peopleCount }`).
 #[tokio::test]
 async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> TestResult {
     let fx = Fixture::new()?;
     let sessions = "/api/global-config/sessions-without-sso";
     let saved = "/api/global-config/saved-sign-in-settings";
+    // Fixture seeds 4 users: MASTER (excluded), OWNER, MEMBER, OUTSIDER (each 1 session).
     let reply = fx.get(sessions).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "sessionCount": 4 }));
+    assert_eq!(reply.json, json!({ "peopleCount": 3 }));
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
     let reply = fx.get(saved).by_master().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "clearableUserCount": 3 }));
+    assert_eq!(reply.json, json!({ "peopleCount": 3 }));
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
 
+    // Multiple sessions on one person still count as 1 distinct person!
     let mut owner = user(&fx, OWNER).await?;
     owner.has_local_sign_in = false;
     owner.password_hash = Some("scrypt-hash".to_string());
@@ -1328,14 +1444,21 @@ async fn the_require_sso_card_counts_sessions_and_saved_sign_in_settings() -> Te
     outsider.sessions_without_sso = 0;
     fx.store.upsert_user(outsider).await?;
     let reply = fx.get(sessions).by_master().send().await?;
-    assert_eq!(reply.json, json!({ "sessionCount": 7 }));
+    assert_eq!(reply.json, json!({ "peopleCount": 2 }));
     let reply = fx.get(saved).by_master().send().await?;
-    assert_eq!(reply.json, json!({ "clearableUserCount": 2 }));
+    assert_eq!(reply.json, json!({ "peopleCount": 2 }));
+
+    // A pending password reset token also counts as a saved local sign-in setting.
+    let mut outsider_reset = user(&fx, OUTSIDER).await?;
+    outsider_reset.reset_password_token_hash = Some("pending-reset-hash".to_string());
+    fx.store.upsert_user(outsider_reset).await?;
+    let reply = fx.get(saved).by_master().send().await?;
+    assert_eq!(reply.json, json!({ "peopleCount": 3 }));
     Ok(())
 }
 
 /// How many projects keep resolved incidents or alerts a server maximum
-/// would clean up, out of all projects.
+/// would clean up, out of all projects, plus Node's `?kind=&maximumInDays=` query.
 #[tokio::test]
 async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> TestResult {
     let fx = Fixture::new()?;
@@ -1344,15 +1467,16 @@ async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> Tes
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "projectsReached": 0, "totalProjects": 2 })
+        json!({ "count": 0, "projectsReached": 0, "totalProjects": 2 })
     );
     let mut acme = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
     acme.retention.eligible_incidents = 3;
+    acme.retention.incident_days = 0; // Never
     fx.store.upsert_project(acme).await?;
     let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
         reply.json,
-        json!({ "projectsReached": 1, "totalProjects": 2 })
+        json!({ "count": 1, "projectsReached": 1, "totalProjects": 2 })
     );
     let mut other = fx
         .store
@@ -1360,12 +1484,22 @@ async fn a_master_admin_counts_the_projects_a_retention_maximum_reaches() -> Tes
         .await?
         .ok_or("no project")?;
     other.retention.eligible_alerts = 1;
+    other.retention.incident_days = 365;
     fx.store.upsert_project(other).await?;
     let reply = fx.get(uri).by_master().send().await?;
     assert_eq!(
         reply.json,
-        json!({ "projectsReached": 2, "totalProjects": 2 })
+        json!({ "count": 2, "projectsReached": 2, "totalProjects": 2 })
     );
+
+    // Node's exact query contract: ?kind=Incident&maximumInDays=90 reaches both (0=Never and 365>90).
+    let by_max = fx
+        .get(&format!("{uri}?kind=Incident&maximumInDays=90"))
+        .by_master()
+        .send()
+        .await?;
+    by_max.assert_ok();
+    assert_eq!(by_max.json, json!({ "count": 2 }));
     Ok(())
 }
 
@@ -1514,7 +1648,8 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "sent": true, "id": "d2" }));
+    assert_eq!(reply.json["took"], json!(true));
+    assert_eq!(reply.json["said"], Value::Null);
 
     let reply = fx
         .post(remove)
@@ -1523,14 +1658,16 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "removed": false, "id": "d9" }));
+    assert_eq!(reply.json["removed"], json!(false));
+    assert_eq!(reply.json["destinations"].as_array().map(Vec::len), Some(2));
     let reply = fx
         .post(remove)
         .by_master()
         .json(json!({ "id": "d1" }))
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "removed": true, "id": "d1" }));
+    assert_eq!(reply.json["removed"], json!(true));
+    assert_eq!(reply.json["destinations"].as_array().map(Vec::len), Some(1));
     assert_eq!(
         destinations(&fx).await?,
         vec![destination(
@@ -1542,8 +1679,8 @@ async fn an_alert_destination_is_added_with_a_target_and_removed_or_tested_by_id
     Ok(())
 }
 
-/// A master admin turns the server's products on and off: only true or
-/// false is taken, and the products as they now stand are answered.
+/// A master admin switches the server's products with Node's `{ product, isOn }`
+/// and `{ preset }` bodies, and reads back Node's `ServerProductsAnswer`.
 #[tokio::test]
 async fn a_master_admin_switches_the_servers_products() -> TestResult {
     let fx = Fixture::new()?;
@@ -1551,29 +1688,57 @@ async fn a_master_admin_switches_the_servers_products() -> TestResult {
     let reply = fx
         .post(uri)
         .by_master()
-        .json(json!({ "products": { "network": false, "kubernetes": "off", "ai": true } }))
+        .json(json!({ "product": "network", "isOn": false }))
         .send()
         .await?;
     reply.assert_ok();
-    let mut products = every_product_on();
-    products["network"] = json!(false);
-    products["ai"] = json!(true);
-    assert_eq!(reply.json, json!({ "products": products }));
-    assert_eq!(
-        serde_json::to_value(fx.store.get_global_config().await?.server_products)?,
-        products
-    );
-    let reply = fx.get(uri).by_master().send().await?;
-    assert_eq!(reply.json, json!({ "products": products }));
+    assert_eq!(reply.json["source"], json!("saved"));
+    assert_eq!(reply.json["switchedOff"], json!(["network"]));
+    assert_eq!(reply.json["off"]["network"], json!("switched-off"));
+    assert_eq!(reply.json["preset"], Value::Null);
+    assert_eq!(reply.json["changedAt"], json!("2026-01-01T00:00:00.000Z"));
 
-    for body in [json!({}), json!({ "products": ["network"] })] {
-        fx.post(uri)
-            .by_master()
-            .json(body)
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, "products object is required.");
-    }
+    let preset_reply = fx
+        .post(uri)
+        .by_master()
+        .json(json!({ "preset": "monitoring-and-status-pages" }))
+        .send()
+        .await?;
+    preset_reply.assert_ok();
+    assert_eq!(
+        preset_reply.json["preset"],
+        json!("monitoring-and-status-pages")
+    );
+    assert_eq!(preset_reply.json["off"]["logs"], json!("switched-off"));
+    assert!(preset_reply.json["off"].get("monitors").is_none());
+    assert_eq!(
+        preset_reply.json["shouldSuggestStoppingIngestion"],
+        json!(true)
+    );
+
+    let read_back = fx.get(uri).by_master().send().await?;
+    read_back.assert_ok();
+    assert_eq!(read_back.json, preset_reply.json);
+
+    // Core products cannot be switched off.
+    fx.post(uri)
+        .by_master()
+        .json(json!({ "product": "users", "isOn": false }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Users, Teams and Project Settings are always on: every project needs them to run itself.",
+        );
+    fx.post(uri)
+        .by_master()
+        .json(json!({ "preset": "not-a-preset" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Choose a preset: monitoring-and-status-pages, incident-response or everything.",
+        );
     Ok(())
 }
 
@@ -2089,6 +2254,17 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
 async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/notification/auto-recharge-state";
+    // Off by default until auto-recharge settings are enabled and positive.
+    let initial = fx.get(uri).by_member().send().await?;
+    initial.assert_ok();
+    assert_eq!(initial.json, json!({ "state": "Off" }));
+
+    let mut project = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
+    project.enable_auto_recharge_sms_or_call_balance = true;
+    project.auto_recharge_sms_or_call_by_balance_in_usd = 20;
+    project.auto_recharge_sms_or_call_when_current_balance_falls_in_usd = 10;
+    fx.store.upsert_project(project).await?;
+
     for call in [
         fx.get(uri).by_member(),
         fx.get(uri).by_master(),
@@ -2098,6 +2274,29 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "state": "Ready" }));
     }
+
+    // Recording a recent failure marker in cache switches computed state to "Failed".
+    ou_domain_core::billing_projects::mark_auto_recharge_failed(
+        fx.state.cache.as_ref(),
+        ou_domain_core::billing_projects::SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+        PROJECT,
+    )
+    .await;
+    let failed = fx.get(uri).by_owner().send().await?;
+    failed.assert_ok();
+    assert_eq!(failed.json, json!({ "state": "Failed" }));
+
+    // Clearing the marker restores "Ready".
+    ou_domain_core::billing_projects::clear_auto_recharge_failed(
+        fx.state.cache.as_ref(),
+        ou_domain_core::billing_projects::SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+        PROJECT,
+    )
+    .await;
+    let ready = fx.get(uri).by_owner().send().await?;
+    ready.assert_ok();
+    assert_eq!(ready.json, json!({ "state": "Ready" }));
+
     let free = Fixture::build(
         CoreDomainConfig {
             billing_enabled: false,
@@ -2110,18 +2309,6 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         (reply.status, reply.json),
         (StatusCode::OK, json!({ "state": "Off" }))
     );
-    for (stored, read) in [
-        ("Failed", "Failed"),
-        ("Off", "Off"),
-        ("Ready", "Ready"),
-        ("Charging", "Off"),
-    ] {
-        let mut project = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
-        project.auto_recharge_state = stored.to_string();
-        fx.store.upsert_project(project).await?;
-        let reply = fx.get(uri).by_owner().send().await?;
-        assert_eq!(reply.json, json!({ "state": read }), "{stored}");
-    }
 
     fx.resolver.add_project(ProjectAuthState {
         project_id: UNKNOWN_PROJECT.to_string(),
@@ -2249,12 +2436,9 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
             .send()
             .await?;
         reply.assert_ok();
-        let ordered = json!({
-            "domainId": DOMAIN, "domain": host, "status": "ordered", "onDemand": true,
-        });
         assert_eq!(
             reply.json,
-            json!({ "verified": true, "domain": host, "certificate": ordered }),
+            json!({ "certificateStatus": "Issuing" }),
             "{base}"
         );
         let stored = stored_domain(&fx, kind).await?;
@@ -2267,13 +2451,35 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
             (true, true, "Active")
         );
 
+        // Second on-demand order within the 15-minute window is throttled with 429.
+        fx.get(&format!("{base}/order-ssl/{DOMAIN}"))
+            .with_api_key()
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "A certificate was ordered for this domain less than 15 minutes ago. Please try again later.",
+            );
+
+        // A freshly verified domain whose window has not been claimed orders immediately.
+        let fresh_id = "d0000000-0000-4000-8000-000000000012";
+        let fresh_host = format!("fresh-{host}");
+        let mut fresh = custom_domain(kind, fresh_id, PROJECT);
+        fresh.full_domain = fresh_host.clone();
+        fresh.is_cname_verified = true;
+        fx.store.insert_custom_domain(fresh);
         let reply = fx
-            .get(&format!("{base}/order-ssl/{DOMAIN}"))
+            .get(&format!("{base}/order-ssl/{fresh_id}"))
             .with_api_key()
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json, ordered);
+        assert_eq!(
+            reply.json,
+            json!({
+                "domainId": fresh_id, "domain": fresh_host, "status": "ordered", "onDemand": true,
+            })
+        );
 
         let reply = fx
             .get(&format!("{base}/reissue-ssl/{}", DOMAIN.to_uppercase()))
@@ -2287,8 +2493,10 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
         );
         let stored = stored_domain(&fx, kind).await?;
         assert_eq!(stored.certificate_status, "Reissued");
+        // Advance clock by 15 minutes between kinds so per-project 5-order window resets.
+        fx.clock.advance_ms(15 * 60 * 1000);
     }
-    assert_eq!(*orderer.ordered_ids.read(), vec![DOMAIN.to_string(); 9]);
+    assert_eq!(orderer.ordered_ids.read().len(), 9);
     Ok(())
 }
 
@@ -2455,8 +2663,6 @@ async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> Test
                 .assert_error(StatusCode::BAD_REQUEST, DOMAIN_NOT_CHANGEABLE_MESSAGE);
         }
         for (action, message) in [
-            ("verify-cname", CNAME_CHECK_NOT_SERVED_MESSAGE),
-            ("check-dns", DNS_CHECK_NOT_SERVED_MESSAGE),
             (
                 "order-ssl",
                 "Verify the domain's CNAME record before ordering an SSL certificate.",
@@ -2472,6 +2678,16 @@ async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> Test
                 .await?
                 .assert_error(StatusCode::BAD_REQUEST, message);
         }
+        // Live DNS lookup on a reserved .test name finds no CNAME; check-dns answers 200 with isVerified: false.
+        let dns_reply = fx
+            .get(&format!("{base}/check-dns/{DOMAIN}"))
+            .by_owner()
+            .send()
+            .await?;
+        dns_reply.assert_ok();
+        assert_eq!(dns_reply.json["isVerified"], json!(false));
+        assert_eq!(dns_reply.json["records"][0]["type"], json!("CNAME"));
+
         // A domain whose record was verified before (by Node, say).
         let mut verified = stored_domain(&fx, kind).await?;
         assert!(!verified.is_cname_verified, "{base}");
@@ -2498,19 +2714,20 @@ async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> Test
         );
     }
 
+    // Reserved .test domain auto-verifies via check-txt without external DNS (Node's Domain.isTestDomain).
     fx.store.insert_domain(apex(APEX, PROJECT));
     let uri = format!("/api/domain/check-txt/{APEX}");
     fx.get(&uri).by_member().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "You do not have permission to verify this domain.",
     );
-    fx.get(&uri)
-        .by_owner()
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, TXT_CHECK_NOT_SERVED_MESSAGE);
-    let unverified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
-    assert!(!unverified.is_verified);
+    let txt_reply = fx.get(&uri).by_owner().send().await?;
+    txt_reply.assert_ok();
+    assert_eq!(txt_reply.json["isVerified"], json!(true));
+    assert_eq!(txt_reply.json["records"][0]["type"], json!("TXT"));
+    assert_eq!(txt_reply.json["records"][0]["outcome"], json!("Found"));
+    let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
+    assert!(verified.is_verified);
     Ok(())
 }
 
@@ -2563,10 +2780,8 @@ async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() ->
     Ok(())
 }
 
-/// Checking a domain's DNS tells what the lookup found against what its
-/// CNAME record must point to. Node's check asks what changing the domain
-/// asks (refused alike, below): the domain's edit permissions in the
-/// project, which a master admin holds in any.
+/// Checking a domain's DNS verifies the record, orders its free certificate,
+/// and returns Node's `{ isVerified, records, certificate }` shape (#13944).
 #[tokio::test]
 async fn whoever_may_change_a_custom_domain_checks_its_dns() -> TestResult {
     let fx = Fixture::new()?;
@@ -2585,11 +2800,94 @@ async fn whoever_may_change_a_custom_domain_checks_its_dns() -> TestResult {
             assert_eq!(
                 reply.json,
                 json!({
-                    "domain": host, "expectedCname": cname, "found": true, "records": [cname],
+                    "isVerified": true,
+                    "records": [{
+                        "type": "CNAME",
+                        "name": host,
+                        "expectedValue": cname,
+                        "foundValues": [cname],
+                        "outcome": "Found",
+                        "checkedAt": "2026-01-01T00:00:00.000Z",
+                    }],
+                    "certificate": {
+                        "certificateStatus": "Issuing",
+                    },
                 })
             );
         }
+        let stored = stored_domain(&fx, kind).await?;
+        assert!(stored.is_cname_verified);
+        assert!(stored.is_ssl_provisioned);
     }
+    Ok(())
+}
+
+/// On-demand certificate ordering enforces per-project (5 per 15-minute window)
+/// and per-domain (1 per 15-minute window) budgets with HTTP 429, while leaving
+/// other projects' budgets untouched and opening again in the next window (#13944).
+#[tokio::test]
+async fn custom_domain_order_ssl_enforces_per_project_and_per_domain_throttles() -> TestResult {
+    let fx = Fixture::new()?;
+    grant(&fx.resolver, OWNER, OTHER_PROJECT, &["ProjectOwner"]);
+    for idx in 1..=6u8 {
+        let id = format!("d0000000-0000-4000-8000-00000000010{idx}");
+        let mut domain = custom_domain(CustomDomainKind::StatusPage, &id, PROJECT);
+        domain.full_domain = format!("s{idx}.acme.test");
+        domain.is_cname_verified = true;
+        fx.store.insert_custom_domain(domain);
+
+        let reply = fx
+            .get(&format!("/api/status-page-domain/order-ssl/{id}"))
+            .by_owner()
+            .send()
+            .await?;
+        if idx <= 5 {
+            reply.assert_ok();
+        } else {
+            reply.assert_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                ORDER_BUDGET_LIMIT_REACHED_MESSAGE,
+            );
+        }
+    }
+
+    // Another project still has its own 5-order window.
+    let other_id = "d0000000-0000-4000-8000-000000000201";
+    let mut other = custom_domain(CustomDomainKind::StatusPage, other_id, OTHER_PROJECT);
+    other.full_domain = "other-s1.acme.test".to_string();
+    other.is_cname_verified = true;
+    fx.store.insert_custom_domain(other);
+    fx.get(&format!("/api/status-page-domain/order-ssl/{other_id}"))
+        .bearer(&fx.owner)
+        .project(OTHER_PROJECT)
+        .send()
+        .await?
+        .assert_ok();
+
+    // Advancing the clock by 15 minutes opens a fresh window so domain 6 succeeds.
+    fx.clock.advance_ms(15 * 60 * 1000);
+    fx.get("/api/status-page-domain/order-ssl/d0000000-0000-4000-8000-000000000106")
+        .by_owner()
+        .send()
+        .await?
+        .assert_ok();
+
+    // Custom uploaded certificates report Uploaded on check-dns and refuse order-ssl.
+    let uploaded_id = "d0000000-0000-4000-8000-000000000301";
+    let mut uploaded = custom_domain(CustomDomainKind::StatusPage, uploaded_id, PROJECT);
+    uploaded.full_domain = "uploaded.acme.test".to_string();
+    uploaded.is_custom_certificate = true;
+    fx.store.insert_custom_domain(uploaded);
+    let reply = fx
+        .get(&format!("/api/status-page-domain/check-dns/{uploaded_id}"))
+        .by_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json["certificate"],
+        json!({ "certificateStatus": "Uploaded" })
+    );
     Ok(())
 }
 
@@ -2662,16 +2960,16 @@ async fn anybody_signed_in_reads_whether_custom_domains_are_ready() -> TestResul
 }
 
 /// The certificates of a status page's, dashboard's or form's domains, in
-/// the caller's project, for whoever may open it.
+/// Node's `CustomDomainCertificates` shape (`{ domains: [{ domainId, expiresAt?, lastOrderError?, lastOrderFailedAt? }] }`, #14163).
 #[tokio::test]
 async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> TestResult {
     let fx = Fixture::new()?;
-    for (kind, column) in [
+    for (kind, _column) in [
         (CustomDomainKind::StatusPage, "statusPageId"),
         (CustomDomainKind::Dashboard, "dashboardId"),
         (CustomDomainKind::Form, "formId"),
     ] {
-        let (base, host, _) = kind_of(kind);
+        let (base, _host, _) = kind_of(kind);
         let mut domain = custom_domain(kind, DOMAIN, PROJECT);
         domain.is_cname_verified = true;
         domain.certificate_status = "Active".to_string();
@@ -2691,10 +2989,8 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
             assert_eq!(
                 reply.json,
                 json!({
-                    "parentColumn": column,
-                    "certificates": [{
-                        "domainId": DOMAIN, "fullDomain": host, "isCnameVerified": true,
-                        "isSslProvisioned": false, "status": "Active",
+                    "domains": [{
+                        "domainId": DOMAIN,
                     }],
                 })
             );
@@ -2706,10 +3002,7 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
             .by_owner()
             .send()
             .await?;
-        assert_eq!(
-            reply.json,
-            json!({ "parentColumn": column, "certificates": [] })
-        );
+        assert_eq!(reply.json, json!({ "domains": [] }));
         for (call, status, message) in [
             (
                 fx.get(&format!("{base}/certificates/not-a-parent"))
@@ -2749,19 +3042,32 @@ fn apex(id: &str, project: &str) -> DomainRecord {
 }
 
 /// A project's domain is verified once its TXT record carries the token,
-/// by its owners, admins or whoever may edit its domains.
+/// answering 200 `{ isVerified, records }` either way (Node's `DomainAPI.check-txt`, #13889).
 #[tokio::test]
 async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
     let (fx, verifier, _) = watched()?;
     fx.store.insert_domain(apex(APEX, PROJECT));
     let uri = format!("/api/domain/check-txt/{APEX}");
+    let expected_token = format!("oneuptime-verification-{APEX}");
     verifier
         .failing_domains
         .write()
         .insert("acme.test".to_string());
-    fx.get(&uri).by_owner().send().await?.assert_error(
-        StatusCode::BAD_REQUEST,
-        "TXT record for acme.test did not match.",
+    let miss = fx.get(&uri).by_owner().send().await?;
+    miss.assert_ok();
+    assert_eq!(
+        miss.json,
+        json!({
+            "isVerified": false,
+            "records": [{
+                "type": "TXT",
+                "name": "acme.test",
+                "expectedValue": expected_token,
+                "foundValues": [],
+                "outcome": "NotFound",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+            }],
+        })
     );
     let unverified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
     assert!(!unverified.is_verified);
@@ -2778,7 +3084,17 @@ async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
         reply.assert_ok();
         assert_eq!(
             reply.json,
-            json!({ "domain": "acme.test", "isVerified": true })
+            json!({
+                "isVerified": true,
+                "records": [{
+                    "type": "TXT",
+                    "name": "acme.test",
+                    "expectedValue": expected_token,
+                    "foundValues": [expected_token],
+                    "outcome": "Found",
+                    "checkedAt": "2026-01-01T00:00:00.000Z",
+                }],
+            })
         );
     }
     let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
@@ -2802,7 +3118,7 @@ async fn verifying_a_projects_domain_is_refused_to_anybody_who_may_not() -> Test
         (
             fx.get("/api/domain/check-txt/not-a-domain").by_owner(),
             StatusCode::BAD_REQUEST,
-            "Invalid domain ID.",
+            "The domain ID is not valid.",
         ),
         (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
         (
@@ -2896,101 +3212,247 @@ async fn an_acme_challenge_is_answered_as_plain_text_to_anybody() -> TestResult 
 }
 
 const GITHUB_CALLBACK: &str = "/api/github/auth/callback";
-const GITHUB_CONNECT_NOT_SERVED: &str =
-    "Connecting GitHub is not served by this OneUptime server yet.";
-/// How long a started GitHub connection may be finished.
-const GITHUB_CONNECT_LIFETIME_MS: i64 = 15 * 60 * 1000;
 
-/// A GitHub connection `user` started in `project`, kept as a start keeps
-/// it, with `lifetime_ms` to run: answers the state the browser brings back.
-async fn started_github_connection(
-    fx: &Fixture,
-    user: &str,
-    project: &str,
-    lifetime_ms: i64,
-) -> Res<String> {
-    let state = format!("{user}-{project}-{}", uuid::Uuid::new_v4().simple());
-    fx.store
-        .save_github_connect_state(
-            &hex::encode(Sha256::digest(state.as_bytes())),
-            GitHubConnectStateRecord {
-                project_id: project.to_string(),
-                user_id: user.to_string(),
-                expires_at_ms: fx.now_ms() + lifetime_ms,
-            },
-        )
-        .await?;
-    Ok(state)
+/// Extracts the `name=value` cookie pair from a `Set-Cookie` header matching `name`.
+fn extract_cookie_pair(reply: &Reply, name: &str) -> Option<String> {
+    for val in reply.headers.get_all("set-cookie") {
+        let Ok(raw) = val.to_str() else {
+            continue;
+        };
+        let first = raw.split(';').next().unwrap_or_default().trim();
+        if first.starts_with(&format!("{name}=")) {
+            return Some(first.to_string());
+        }
+    }
+    None
 }
 
-/// Brings `state` back from GitHub with a code.
-async fn finish_github_connection(fx: &Fixture, state: &str) -> Res<Reply> {
-    fx.get(&format!("{GITHUB_CALLBACK}?code=gh-code&state={state}"))
+/// Extracts an unencoded query parameter value from a URL string.
+fn extract_query_param(url: &str, key: &str) -> Option<String> {
+    let (_, query) = url.split_once('?')?;
+    for pair in query.split('&') {
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        if k == key {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+/// Asserts a 302 redirect and returns its `Location` header.
+#[track_caller]
+fn assert_redirect(reply: &Reply) -> &str {
+    assert_eq!(reply.status, StatusCode::FOUND, "body: {}", reply.json);
+    reply.header("location").unwrap_or_default()
+}
+
+/// Starts a GitHub App install flow as `MEMBER` and returns `(state, cookie_header)`.
+async fn start_github_install(fx: &Fixture) -> Res<(String, String)> {
+    let reply = fx.get("/api/github/install-url").by_member().send().await?;
+    reply.assert_ok();
+    let set_cookie = reply
+        .header("set-cookie")
+        .ok_or("missing Set-Cookie on install-url")?;
+    assert!(
+        set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Lax"),
+        "expected HttpOnly SameSite=Lax cookie, got {set_cookie}"
+    );
+    let cookie =
+        extract_cookie_pair(&reply, BROWSER_BINDING_COOKIE_NAME).ok_or("missing binding cookie")?;
+    let install_url = reply.json["installUrl"]
+        .as_str()
+        .ok_or("missing installUrl")?;
+    assert!(
+        install_url.starts_with("https://github.com/apps/oneuptime/installations/new?state="),
+        "unexpected installUrl: {install_url}"
+    );
+    let state = extract_query_param(install_url, "state").ok_or("missing state in installUrl")?;
+    Ok((state, cookie))
+}
+
+/// Starts a GitHub connect-existing flow as `MEMBER` and returns `(state, cookie_header)`.
+async fn start_github_connect_existing(fx: &Fixture) -> Res<(String, String)> {
+    let reply = fx
+        .get("/api/github/connect-existing-url")
+        .by_member()
         .send()
-        .await
+        .await?;
+    reply.assert_ok();
+    let cookie =
+        extract_cookie_pair(&reply, BROWSER_BINDING_COOKIE_NAME).ok_or("missing binding cookie")?;
+    let authorize_url = reply.json["authorizeUrl"]
+        .as_str()
+        .ok_or("missing authorizeUrl")?;
+    assert!(
+        authorize_url.starts_with(
+            "https://github.com/login/oauth/authorize?client_id=test-github-client-id&state="
+        ),
+        "unexpected authorizeUrl: {authorize_url}"
+    );
+    let state =
+        extract_query_param(authorize_url, "state").ok_or("missing state in authorizeUrl")?;
+    Ok((state, cookie))
 }
 
-/// GitHub sends a person back here with the code of the app they installed,
-/// for the project and the person the state names - the state the start
-/// kept, spent once and within fifteen minutes, never what the redirect
-/// says. Connecting is not served yet, so a state that may be spent says so.
+/// GitHub sends a person back here with the installation and OAuth code,
+/// bound to the browser cookie that started the flow, spent once within 15
+/// minutes, and ALWAYS answered with a 302 redirect (`#13945`).
 #[tokio::test]
-async fn githubs_sign_in_callback_spends_its_state_and_connects_nothing_yet() -> TestResult {
+async fn githubs_sign_in_callback_spends_its_state_and_binds_to_browser_cookie() -> TestResult {
     let fx = Fixture::new()?;
-    let started = || started_github_connection(&fx, MEMBER, PROJECT, GITHUB_CONNECT_LIFETIME_MS);
-    let state = started().await?;
-    finish_github_connection(&fx, &state)
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_NOT_SERVED);
-    // Spent: it finishes nothing again.
-    finish_github_connection(&fx, &state)
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_LINK_INVALID_MESSAGE);
+
+    // Provider-initiated setup_action redirects (no state of ours).
+    let update_reply = fx
+        .get(&format!("{GITHUB_CALLBACK}?setup_action=update"))
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&update_reply),
+        "http://localhost/dashboard/connect-return?provider=github"
+    );
+    let install_only_reply = fx
+        .get(&format!("{GITHUB_CALLBACK}?setup_action=install"))
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&install_only_reply),
+        "http://localhost/dashboard/connect-return?provider=github&notice=github-installed"
+    );
+
+    // Wrong or missing browser-binding cookie is refused with link-invalid (and burns the state).
+    let (state, cookie) = start_github_install(&fx).await?;
+    let no_cookie = fx
+        .get(&format!(
+            "{GITHUB_CALLBACK}?installation_id=10042&code=gh-code&state={state}"
+        ))
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&no_cookie),
+        "http://localhost/dashboard/connect-return?provider=github&error=link-invalid"
+    );
+    let burned = fx
+        .get(&format!(
+            "{GITHUB_CALLBACK}?installation_id=10042&code=gh-code&state={state}"
+        ))
+        .header("cookie", &cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&burned),
+        "http://localhost/dashboard/connect-return?provider=github&error=link-invalid"
+    );
+
+    // Valid browser cookie + state + verified OAuth code connects the installation & redirects.
+    let (state, cookie) = start_github_install(&fx).await?;
+    let ok_reply = fx
+        .get(&format!(
+            "{GITHUB_CALLBACK}?installation_id=10042&code=gh-code&state={state}"
+        ))
+        .header("cookie", &cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&ok_reply),
+        format!("http://localhost/dashboard/{PROJECT}/code?installation_id=10042")
+    );
+    let project = fx.store.get_project(PROJECT).await?.ok_or("project")?;
+    assert_eq!(project.github_app_installation_id.as_deref(), Some("10042"));
+
+    // Replaying the spent state fails with link-invalid.
+    let replay = fx
+        .get(&format!(
+            "{GITHUB_CALLBACK}?installation_id=10042&code=gh-code&state={state}"
+        ))
+        .header("cookie", &cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&replay),
+        "http://localhost/dashboard/connect-return?provider=github&error=link-invalid"
+    );
+
+    // Malformed / missing state -> link-invalid.
     for uri in [
         format!("{GITHUB_CALLBACK}?code=gh-code&state={PROJECT}:install"),
         format!("{GITHUB_CALLBACK}?code=gh-code"),
     ] {
-        fx.get(&uri)
-            .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_LINK_INVALID_MESSAGE);
+        let reply = fx.get(&uri).header("cookie", &cookie).send().await?;
+        assert_eq!(
+            assert_redirect(&reply),
+            "http://localhost/dashboard/connect-return?provider=github&error=link-invalid"
+        );
     }
-    let late = started().await?;
+
+    // Expired state (15 minutes elapsed) -> link-invalid.
+    let (late_state, late_cookie) = start_github_install(&fx).await?;
     fx.advance_ms(15 * 60 * 1000);
-    finish_github_connection(&fx, &late)
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_LINK_INVALID_MESSAGE);
-    for code in ["", "code=%20&"] {
-        let state = started().await?;
-        fx.get(&format!("{GITHUB_CALLBACK}?{code}state={state}"))
+    let expired = fx
+        .get(&format!(
+            "{GITHUB_CALLBACK}?installation_id=10042&code=gh-code&state={late_state}"
+        ))
+        .header("cookie", &late_cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&expired),
+        "http://localhost/dashboard/connect-return?provider=github&error=link-invalid"
+    );
+
+    // Missing installation_id -> github-no-installation; missing code -> github-no-authorization;
+    // unverified code -> github-not-verified; provider ?error=access_denied -> cancelled.
+    for (qs, expected_error) in [
+        ("code=gh-code", "github-no-installation"),
+        ("installation_id=10042", "github-no-authorization"),
+        ("installation_id=10042&code=%20", "github-no-authorization"),
+        (
+            "installation_id=10042&code=unverified-code",
+            "github-not-verified",
+        ),
+        ("error=access_denied", "cancelled"),
+        ("error=server_error", "could-not-finish"),
+    ] {
+        let (st, ck) = start_github_install(&fx).await?;
+        let reply = fx
+            .get(&format!("{GITHUB_CALLBACK}?{qs}&state={st}"))
+            .header("cookie", &ck)
             .send()
-            .await?
-            .assert_error(StatusCode::BAD_REQUEST, "OAuth code is required.");
+            .await?;
+        assert_eq!(
+            assert_redirect(&reply),
+            format!("http://localhost/dashboard/{PROJECT}/code?error={expected_error}"),
+            "qs={qs}"
+        );
     }
     Ok(())
 }
 
 /// Whoever started connecting GitHub is asked again when GitHub sends the
-/// browser back, as they are now (Node's `GitHubConnectAccess.assertMayFinish`):
-/// still a member who may add code repositories, held with no team blocking
-/// it, neither they nor the project blocked, the project still on the plan.
-/// Anybody who may no longer is refused; anybody who still may is told
-/// connecting is not served yet.
+/// browser back (`GitHubConnectAccess.assertMayFinish`), redirecting with
+/// `no-permission`, `plan-required`, or `could-not-finish` when revoked.
 #[tokio::test]
 async fn finishing_a_github_connection_asks_whoever_started_it_again() -> TestResult {
     let fx = Fixture::new()?;
-    let started = || started_github_connection(&fx, MEMBER, PROJECT, GITHUB_CONNECT_LIFETIME_MS);
-    let refused = |reply: Reply| {
-        reply.assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            GITHUB_CONNECT_PERMISSION_MESSAGE,
-        )
+    let finish = |state: &str, cookie: &str| {
+        fx.get(&format!(
+            "{GITHUB_CALLBACK}?installation_id=10042&code=gh-code&state={state}"
+        ))
+        .header("cookie", cookie)
     };
-    let state = started().await?;
+    let expected_err =
+        |code: &str| format!("http://localhost/dashboard/{PROJECT}/code?error={code}");
+
+    let (state, cookie) = start_github_install(&fx).await?;
     grant(&fx.resolver, MEMBER, PROJECT, &["Viewer"]);
-    refused(finish_github_connection(&fx, &state).await?);
+    assert_eq!(
+        assert_redirect(&finish(&state, &cookie).send().await?),
+        expected_err("no-permission")
+    );
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectMember"]);
-    let state = started().await?;
+
+    let (state, cookie) = start_github_install(&fx).await?;
     grant_rows(
         &fx.resolver,
         MEMBER,
@@ -3000,7 +3462,10 @@ async fn finishing_a_github_connection_asks_whoever_started_it_again() -> TestRe
             UserPermission::block("ProjectMember"),
         ],
     );
-    refused(finish_github_connection(&fx, &state).await?);
+    assert_eq!(
+        assert_redirect(&finish(&state, &cookie).send().await?),
+        expected_err("no-permission")
+    );
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectMember"]);
 
     let project =
@@ -3011,80 +3476,75 @@ async fn finishing_a_github_connection_asks_whoever_started_it_again() -> TestRe
             is_subscription_unpaid: unpaid,
             requires_sso: false,
         };
-    for (now, status, message) in [
-        (
-            project(false, Some(PlanType::Free), false),
-            StatusCode::PAYMENT_REQUIRED,
-            "This feature needs the Growth plan or above. Upgrade the project's plan in Project Settings > Billing and Invoices > Billing, then try again.",
-        ),
+    for (now, code) in [
+        (project(false, Some(PlanType::Free), false), "plan-required"),
         (
             project(false, Some(PlanType::Growth), true),
-            StatusCode::PAYMENT_REQUIRED,
-            SUBSCRIPTION_UNPAID_MESSAGE,
+            "plan-required",
         ),
-        (
-            project(false, None, false),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            PLAN_UNKNOWN_MESSAGE,
-        ),
+        (project(false, None, false), "could-not-finish"),
         (
             project(true, Some(PlanType::Growth), false),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            GITHUB_CONNECT_PERMISSION_MESSAGE,
+            "no-permission",
         ),
     ] {
         fx.resolver
             .add_project(project(false, Some(PlanType::Growth), false));
-        let state = started().await?;
+        let (state, cookie) = start_github_install(&fx).await?;
         fx.resolver.add_project(now);
-        finish_github_connection(&fx, &state)
-            .await?
-            .assert_error(status, message);
+        assert_eq!(
+            assert_redirect(&finish(&state, &cookie).send().await?),
+            expected_err(code)
+        );
     }
     fx.resolver
         .add_project(project(false, Some(PlanType::Free), false));
 
-    // A master admin who started it is held to no plan and holds every
-    // permission, as when they started.
+    // A master admin who is a member is held to no plan and holds every permission.
     grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);
-    let state = started_github_connection(&fx, MASTER, PROJECT, GITHUB_CONNECT_LIFETIME_MS).await?;
-    finish_github_connection(&fx, &state)
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_NOT_SERVED);
+    let master_start = fx.get("/api/github/install-url").by_master().send().await?;
+    master_start.assert_ok();
+    let master_cookie = extract_cookie_pair(&master_start, BROWSER_BINDING_COOKIE_NAME)
+        .ok_or("missing master binding cookie")?;
+    let master_state = extract_query_param(
+        master_start.json["installUrl"].as_str().unwrap_or_default(),
+        "state",
+    )
+    .ok_or("missing master state")?;
+    assert_eq!(
+        assert_redirect(&finish(&master_state, &master_cookie).send().await?),
+        format!("http://localhost/dashboard/{PROJECT}/code?installation_id=10042")
+    );
 
-    // Somebody who left the project, or whose project is gone.
-    for (project_id, user_id) in [(PROJECT, OUTSIDER), (UNKNOWN_PROJECT, MEMBER)] {
-        let state = started_github_connection(&fx, user_id, project_id, 60_000).await?;
-        refused(finish_github_connection(&fx, &state).await?);
-    }
-
+    // User blocked after starting -> no-permission.
     fx.resolver
         .add_project(project(false, Some(PlanType::Growth), false));
-    let state = started().await?;
+    let (state, cookie) = start_github_install(&fx).await?;
     fx.resolver.block_user(MEMBER);
-    refused(finish_github_connection(&fx, &state).await?);
+    assert_eq!(
+        assert_redirect(&finish(&state, &cookie).send().await?),
+        expected_err("no-permission")
+    );
     Ok(())
 }
 
-/// The addresses that install the GitHub app for a project, or connect an
-/// installation it already has, are for a member of the project who may add
-/// code repositories to it, with a credential that may write, on a plan
-/// that has them (Node's `GitHubConnectAccess.assertMayStart`). Whoever
-/// may not is told the one thing, whichever check refused them; whoever
-/// may is told connecting GitHub is not served yet.
+/// The start routes enforce `GitHubConnectAccess.assertMayStart` and return
+/// browser-bound install/authorize URLs to authorized members.
 #[tokio::test]
-async fn connecting_github_is_not_served_to_whoever_may_start_it_yet() -> TestResult {
+async fn connecting_github_enforces_access_and_returns_browser_bound_urls() -> TestResult {
     let fx = Fixture::new()?;
-    for uri in [
-        "/api/github/install-url",
-        "/api/github/connect-existing-url",
+    for (uri, field) in [
+        ("/api/github/install-url", "installUrl"),
+        ("/api/github/connect-existing-url", "authorizeUrl"),
     ] {
+        let ok = fx.get(uri).by_member().send().await?;
+        ok.assert_ok();
+        assert!(ok.json[field]
+            .as_str()
+            .is_some_and(|u| u.starts_with("https://github.com/")));
+        assert!(extract_cookie_pair(&ok, BROWSER_BINDING_COOKIE_NAME).is_some());
+
         for (call, status, message) in [
-            (
-                fx.get(uri).by_member(),
-                StatusCode::BAD_REQUEST,
-                GITHUB_CONNECT_NOT_SERVED,
-            ),
             (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
             (
                 fx.get(uri).bearer(&fx.member),
@@ -3118,10 +3578,9 @@ async fn connecting_github_is_not_served_to_whoever_may_start_it_yet() -> TestRe
     Ok(())
 }
 
-/// Adding code repositories takes a role that may create them, held with no
-/// team blocking it - a master admin who is a member holds every one - and
-/// the Growth plan or above, read as Node's `BillingPermissions` reads it.
-/// Whoever has all that is told connecting GitHub is not served yet.
+/// Adding code repositories takes a role that may create them (no blocking
+/// team) and the Growth plan or above (or billing disabled), while a master
+/// admin who is a member bypasses plan checks.
 #[tokio::test]
 async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growth_plan(
 ) -> TestResult {
@@ -3133,8 +3592,6 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
             GITHUB_CONNECT_PERMISSION_MESSAGE,
         )
     };
-    let not_served =
-        |reply: Reply| reply.assert_error(StatusCode::BAD_REQUEST, GITHUB_CONNECT_NOT_SERVED);
     grant(&fx.resolver, MEMBER, PROJECT, &["Viewer"]);
     refused(fx.get(uri).by_member().send().await?);
     grant_rows(
@@ -3148,9 +3605,9 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
     );
     refused(fx.get(uri).by_member().send().await?);
     grant(&fx.resolver, MEMBER, PROJECT, &["CreateCodeRepository"]);
-    not_served(fx.get(uri).by_member().send().await?);
+    fx.get(uri).by_member().send().await?.assert_ok();
     grant(&fx.resolver, MASTER, PROJECT, &["Viewer"]);
-    not_served(fx.get(uri).by_master().send().await?);
+    fx.get(uri).by_master().send().await?.assert_ok();
 
     let plan = |current_plan: Option<PlanType>, is_subscription_unpaid: bool| ProjectAuthState {
         project_id: PROJECT.to_string(),
@@ -3183,10 +3640,10 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
             .await?
             .assert_error(status, message);
         // A master admin is held to no plan.
-        not_served(fx.get(uri).by_master().send().await?);
+        fx.get(uri).by_master().send().await?.assert_ok();
     }
     fx.resolver.add_project(plan(Some(PlanType::Growth), false));
-    not_served(fx.get(uri).by_member().send().await?);
+    fx.get(uri).by_member().send().await?.assert_ok();
 
     // With billing off, no plan is asked about.
     let free = Fixture::build(
@@ -3197,70 +3654,193 @@ async fn connecting_github_takes_a_role_that_adds_code_repositories_on_the_growt
         |_| {},
     )?;
     free.resolver.add_project(plan(Some(PlanType::Free), true));
-    not_served(free.get(uri).by_member().send().await?);
+    free.get(uri).by_member().send().await?.assert_ok();
     Ok(())
 }
 
-/// The GitHub installations a person may connect are listed to whoever may
-/// start connecting GitHub (Node's `GitHubConnectAccess.assertMayStart`),
-/// and only to them.
+/// Connecting an existing installation supports zero (error redirect), one
+/// (immediate connect), and multiple installations (`?choice=` peek via
+/// `/api/github/installation-choices` + callback pick) (#13945).
 #[tokio::test]
-async fn whoever_may_start_connecting_github_lists_the_installations_they_may_connect() -> TestResult
-{
+async fn connect_existing_and_installation_choices_follow_browser_bound_flow() -> TestResult {
     let fx = Fixture::new()?;
-    let uri = "/api/github/installation-choices";
-    for (call, user) in [
-        (fx.get(uri).by_owner(), OWNER),
-        (fx.get(uri).by_member(), MEMBER),
-    ] {
-        let reply = call.send().await?;
-        reply.assert_ok();
+
+    // Zero installations -> github-no-installation-to-connect.
+    let (state, cookie) = start_github_connect_existing(&fx).await?;
+    let zero_reply = fx
+        .get(&format!("{GITHUB_CALLBACK}?code=no-install&state={state}"))
+        .header("cookie", &cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&zero_reply),
+        format!(
+            "http://localhost/dashboard/{PROJECT}/code?error=github-no-installation-to-connect"
+        )
+    );
+
+    // Single installation -> connects directly.
+    let (state, cookie) = start_github_connect_existing(&fx).await?;
+    let one_reply = fx
+        .get(&format!("{GITHUB_CALLBACK}?code=gh-code&state={state}"))
+        .header("cookie", &cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&one_reply),
+        format!("http://localhost/dashboard/{PROJECT}/code?installation_id=10042")
+    );
+
+    // Multiple installations -> redirects with ?choice=<token> + Set-Cookie.
+    let (state, cookie) = start_github_connect_existing(&fx).await?;
+    let multi_reply = fx
+        .get(&format!(
+            "{GITHUB_CALLBACK}?code=multi-install&state={state}"
+        ))
+        .header("cookie", &cookie)
+        .send()
+        .await?;
+    let loc = assert_redirect(&multi_reply);
+    assert!(
+        loc.starts_with(&format!(
+            "http://localhost/dashboard/{PROJECT}/code?choice="
+        )),
+        "unexpected multi-install redirect: {loc}"
+    );
+    let choice_token = extract_query_param(loc, "choice").ok_or("missing choice token")?;
+    let choice_cookie =
+        extract_cookie_pair(&multi_reply, BROWSER_BINDING_COOKIE_NAME).unwrap_or(cookie);
+
+    // Peeking choices works repeatedly for the starter with the matching browser cookie.
+    let choices_uri = format!("/api/github/installation-choices?choice={choice_token}");
+    for _ in 0..2 {
+        let peek = fx
+            .get(&choices_uri)
+            .by_member()
+            .header("cookie", &choice_cookie)
+            .send()
+            .await?;
+        peek.assert_ok();
         assert_eq!(
-            reply.json,
+            peek.json,
             json!({
                 "installations": [
-                    { "installationId": "10042", "accountLogin": "acme-org", "requestedBy": user },
-                ],
+                    { "installationId": "10042", "accountLogin": "acme-org", "accountType": "Organization" },
+                    { "installationId": "10043", "accountLogin": "beta-org", "accountType": "Organization" },
+                ]
             })
         );
     }
+
+    // Another user or missing cookie is refused on installation-choices.
+    let expired_msg = "This choice of GitHub installations has expired. Please connect again.";
+    fx.get(&choices_uri)
+        .by_owner()
+        .header("cookie", &choice_cookie)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, expired_msg);
+    fx.get(&choices_uri)
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, expired_msg);
     for (call, status, message) in [
-        (fx.get(uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
         (
-            fx.get(uri).bearer(&fx.outsider),
+            fx.get(&choices_uri),
+            StatusCode::UNAUTHORIZED,
+            SIGN_IN_FIRST,
+        ),
+        (
+            fx.get(&choices_uri).bearer(&fx.outsider),
             StatusCode::BAD_REQUEST,
             "Project ID is required",
         ),
         (
-            fx.get(uri).with_api_key(),
+            fx.get(&choices_uri).with_api_key(),
             StatusCode::UNPROCESSABLE_ENTITY,
             GITHUB_CONNECT_PERMISSION_MESSAGE,
         ),
         (
-            fx.get(uri).by_outsider(),
+            fx.get(&choices_uri).by_outsider(),
             StatusCode::UNPROCESSABLE_ENTITY,
             GITHUB_CONNECT_PERMISSION_MESSAGE,
         ),
     ] {
         call.send().await?.assert_error(status, message);
     }
+
+    // Picking an installation that was offered binds it and consumes the choice.
+    let pick_reply = fx
+        .get(&format!(
+            "{GITHUB_CALLBACK}?state={choice_token}&installation_id=10043"
+        ))
+        .header("cookie", &choice_cookie)
+        .send()
+        .await?;
+    assert_eq!(
+        assert_redirect(&pick_reply),
+        format!("http://localhost/dashboard/{PROJECT}/code?installation_id=10043")
+    );
+    let project = fx.store.get_project(PROJECT).await?.ok_or("project")?;
+    assert_eq!(project.github_app_installation_id.as_deref(), Some("10043"));
+
+    // Choice token is now consumed.
+    fx.get(&choices_uri)
+        .by_member()
+        .header("cookie", &choice_cookie)
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, expired_msg);
     Ok(())
 }
 
-/// A server with no port of the GitHub app yet says so to whoever may start
-/// connecting it, and lists no installation.
+/// A server without `GITHUB_APP_NAME` / `GITHUB_APP_CLIENT_ID` configured
+/// still enforces authorization first and tells authorized callers what env
+/// vars are missing.
 #[tokio::test]
-async fn a_server_says_it_does_not_list_github_installations_yet() -> TestResult {
+async fn an_unconfigured_server_reports_missing_github_app_settings() -> TestResult {
     let fx = Fixture::on_server()?;
-    let uri = "/api/github/installation-choices";
-    fx.get(uri).by_outsider().send().await?.assert_error(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        GITHUB_CONNECT_PERMISSION_MESSAGE,
-    );
-    fx.get(uri).by_member().send().await?.assert_error(
-        StatusCode::BAD_REQUEST,
-        GITHUB_INSTALLATIONS_NOT_SERVED_MESSAGE,
-    );
+    fx.get("/api/github/install-url")
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GITHUB_CONNECT_PERMISSION_MESSAGE,
+        );
+    fx.get("/api/github/install-url")
+        .by_member()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "GitHub App is not configured. Please set GITHUB_APP_NAME.",
+        );
+    fx.get("/api/github/connect-existing-url")
+        .by_member()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "GitHub App is not configured. Please set GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET.",
+        );
+    fx.get("/api/github/installation-choices")
+        .by_outsider()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            GITHUB_CONNECT_PERMISSION_MESSAGE,
+        );
+    fx.get("/api/github/installation-choices")
+        .by_member()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "This choice of GitHub installations has expired. Please connect again.",
+        );
     Ok(())
 }
 
@@ -3268,7 +3848,8 @@ const GITHUB_WEBHOOK: &str = "/api/github/webhook";
 const WEBHOOK_SECRET: &str = "test-github-webhook-secret";
 
 /// A delivery GitHub signed with the webhook secret is kept with its event,
-/// "unknown" when GitHub does not name it.
+/// "unknown" when GitHub does not name it, and answers with Node's exact
+/// `{ success: true, message: "Webhook received", handled, outcome }` JSON (#14164).
 #[tokio::test]
 async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
     let fx = Fixture::new()?;
@@ -3284,7 +3865,12 @@ async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "received": true, "event": "pull_request" })
+        json!({
+            "success": true,
+            "message": "Webhook received",
+            "handled": false,
+            "outcome": "not-tracked",
+        })
     );
     let reply = fx
         .post(GITHUB_WEBHOOK)
@@ -3292,7 +3878,15 @@ async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
         .raw(payload)
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "received": true, "event": "unknown" }));
+    assert_eq!(
+        reply.json,
+        json!({
+            "success": true,
+            "message": "Webhook received",
+            "handled": false,
+            "outcome": "event-not-interactive",
+        })
+    );
     let delivery = json!({ "action": "opened", "number": 7 });
     assert_eq!(
         fx.store.github_webhooks(),
@@ -3304,9 +3898,9 @@ async fn a_signed_github_delivery_is_kept_with_its_event() -> TestResult {
     Ok(())
 }
 
-/// A delivery is refused without a signature, with one the secret did not
-/// make for its body, or with a body that is no JSON; and every delivery is
-/// refused while the server has no webhook secret. None is kept.
+/// A delivery is refused with HTTP 400 matching Node's `GitHubAPI.ts` (#13889)
+/// without a signature, with one the secret did not make for its body, with
+/// a body that is no JSON, or while the server has no webhook secret. None is kept.
 #[tokio::test]
 async fn an_unsigned_or_forged_github_delivery_is_refused() -> TestResult {
     let fx = Fixture::new()?;
@@ -3315,32 +3909,32 @@ async fn an_unsigned_or_forged_github_delivery_is_refused() -> TestResult {
     let wrong_secret = ou_http_kit::sign_oneuptime_webhook("not-the-secret", payload);
     let bare_hex =
         ou_http_kit::sign_oneuptime_webhook(WEBHOOK_SECRET, payload).replace("sha256=", "");
-    let invalid = "Invalid GitHub webhook signature.";
+    let invalid = "Invalid webhook signature";
     for (call, status, message) in [
         (
             fx.post(GITHUB_WEBHOOK).raw(payload),
-            StatusCode::UNAUTHORIZED,
-            "Missing X-Hub-Signature-256 header.",
+            StatusCode::BAD_REQUEST,
+            "Missing webhook signature",
         ),
         (
             fx.post(GITHUB_WEBHOOK)
                 .header("x-hub-signature-256", &signed_other)
                 .raw(payload),
-            StatusCode::UNAUTHORIZED,
+            StatusCode::BAD_REQUEST,
             invalid,
         ),
         (
             fx.post(GITHUB_WEBHOOK)
                 .header("x-hub-signature-256", &wrong_secret)
                 .raw(payload),
-            StatusCode::UNAUTHORIZED,
+            StatusCode::BAD_REQUEST,
             invalid,
         ),
         (
             fx.post(GITHUB_WEBHOOK)
                 .header("x-hub-signature-256", &bare_hex)
                 .raw(payload),
-            StatusCode::UNAUTHORIZED,
+            StatusCode::BAD_REQUEST,
             invalid,
         ),
         (
@@ -3373,10 +3967,7 @@ async fn an_unsigned_or_forged_github_delivery_is_refused() -> TestResult {
             .raw(payload)
             .send()
             .await?
-            .assert_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "GitHub webhook secret is not configured.",
-            );
+            .assert_error(StatusCode::BAD_REQUEST, invalid);
         assert!(unset.store.github_webhooks().is_empty());
     }
     Ok(())

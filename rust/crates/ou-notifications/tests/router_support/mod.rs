@@ -9,6 +9,8 @@ use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::IntoResponse;
 use axum::Router;
 use http_body_util::BodyExt;
+use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
+use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_http_kit::cluster_key::CLUSTER_KEY_HEADER;
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::router::{notification_router, NotificationRouterState};
@@ -17,6 +19,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 pub type TestResult = Result<(), Box<dyn std::error::Error>>;
 pub type BoxError = Box<dyn std::error::Error>;
@@ -108,6 +111,210 @@ pub async fn post_json(app: &Router, path: &str, body: &Value) -> Result<Reply, 
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(body.to_string()))?;
     send(app, request).await
+}
+
+pub async fn post_json_with_headers(
+    app: &Router,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &Value,
+) -> Result<Reply, BoxError> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    send(app, builder.body(Body::from(body.to_string()))?).await
+}
+
+pub async fn get_with_headers(
+    app: &Router,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<Reply, BoxError> {
+    let mut builder = Request::builder().method("GET").uri(path);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    send(app, builder.body(Body::empty())?).await
+}
+
+pub async fn delete_with_headers(
+    app: &Router,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> Result<Reply, BoxError> {
+    let mut builder = Request::builder().method("DELETE").uri(path);
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    send(app, builder.body(Body::empty())?).await
+}
+
+/// Reusable `InMemoryAuthResolver` fixture with signed-in project owner, viewer, outsider,
+/// and master admin JWT tokens.
+pub struct TestAuthFixture {
+    pub resolver: Arc<InMemoryAuthResolver>,
+    pub project_id: String,
+    pub other_project_id: String,
+    pub owner_user_id: String,
+    pub viewer_user_id: String,
+    pub outsider_user_id: String,
+    pub master_admin_user_id: String,
+    pub owner_token: String,
+    pub viewer_token: String,
+    pub outsider_token: String,
+    pub master_admin_token: String,
+}
+
+impl TestAuthFixture {
+    pub fn build() -> Result<Self, BoxError> {
+        let resolver = Arc::new(InMemoryAuthResolver::new("test-notification-auth-secret"));
+        let project_id = Uuid::new_v4().to_string();
+        let other_project_id = Uuid::new_v4().to_string();
+        let owner_user_id = Uuid::new_v4().to_string();
+        let viewer_user_id = Uuid::new_v4().to_string();
+        let outsider_user_id = Uuid::new_v4().to_string();
+        let master_admin_user_id = Uuid::new_v4().to_string();
+
+        for pid in [&project_id, &other_project_id] {
+            resolver.add_project(ProjectAuthState {
+                project_id: pid.clone(),
+                is_blocked: false,
+                current_plan: None,
+                is_subscription_unpaid: false,
+                requires_sso: false,
+            });
+        }
+
+        let allow = |perm: &str| UserPermission::allow(perm);
+
+        resolver.set_user_global_permissions(
+            &owner_user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.clone()],
+                global_permissions: vec!["Public".to_owned(), "User".to_owned()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            &owner_user_id,
+            &project_id,
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![allow("ProjectOwner")],
+            },
+            Vec::new(),
+        );
+
+        resolver.set_user_global_permissions(
+            &viewer_user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.clone()],
+                global_permissions: vec!["Public".to_owned(), "User".to_owned()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            &viewer_user_id,
+            &project_id,
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![allow("Viewer")],
+            },
+            Vec::new(),
+        );
+
+        resolver.set_user_global_permissions(
+            &outsider_user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![other_project_id.clone()],
+                global_permissions: vec!["Public".to_owned(), "User".to_owned()],
+            },
+        );
+        resolver.set_user_tenant_permissions(
+            &outsider_user_id,
+            &other_project_id,
+            UserTenantAccessPermission {
+                is_sso_sign_in_awaited: false,
+                permissions: vec![allow("ProjectOwner")],
+            },
+            Vec::new(),
+        );
+
+        resolver.set_user_global_permissions(
+            &master_admin_user_id,
+            UserGlobalAccessPermission {
+                project_ids: vec![project_id.clone()],
+                global_permissions: vec!["Public".to_owned(), "User".to_owned()],
+            },
+        );
+
+        let exp = chrono::Utc::now().timestamp() + 3600;
+        let owner_token = resolver
+            .sign_user_jwt(&UserSessionClaims {
+                user_id: owner_user_id.clone(),
+                session_id: Some("sess-owner".to_owned()),
+                is_master_admin: false,
+                exp: Some(exp),
+            })
+            .map_err(|e| format!("jwt sign error: {e}"))?;
+        let viewer_token = resolver
+            .sign_user_jwt(&UserSessionClaims {
+                user_id: viewer_user_id.clone(),
+                session_id: Some("sess-viewer".to_owned()),
+                is_master_admin: false,
+                exp: Some(exp),
+            })
+            .map_err(|e| format!("jwt sign error: {e}"))?;
+        let outsider_token = resolver
+            .sign_user_jwt(&UserSessionClaims {
+                user_id: outsider_user_id.clone(),
+                session_id: Some("sess-outsider".to_owned()),
+                is_master_admin: false,
+                exp: Some(exp),
+            })
+            .map_err(|e| format!("jwt sign error: {e}"))?;
+        let master_admin_token = resolver
+            .sign_user_jwt(&UserSessionClaims {
+                user_id: master_admin_user_id.clone(),
+                session_id: Some("sess-ma".to_owned()),
+                is_master_admin: true,
+                exp: Some(exp),
+            })
+            .map_err(|e| format!("jwt sign error: {e}"))?;
+
+        Ok(Self {
+            resolver,
+            project_id,
+            other_project_id,
+            owner_user_id,
+            viewer_user_id,
+            outsider_user_id,
+            master_admin_user_id,
+            owner_token,
+            viewer_token,
+            outsider_token,
+            master_admin_token,
+        })
+    }
+
+    pub fn owner_headers(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("authorization", format!("Bearer {}", self.owner_token)),
+            ("tenantid", self.project_id.clone()),
+        ]
+    }
+
+    pub fn master_admin_headers(&self) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "authorization",
+                format!("Bearer {}", self.master_admin_token),
+            ),
+            ("tenantid", self.project_id.clone()),
+        ]
+    }
 }
 
 /// One request a fake provider was sent.

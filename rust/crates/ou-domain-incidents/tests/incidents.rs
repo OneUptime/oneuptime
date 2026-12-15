@@ -8,7 +8,14 @@ use axum::http::{HeaderMap, Method, Request, StatusCode};
 use chrono::{DateTime, TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
-use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{
+    PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
+};
+use ou_domain_incidents::escalation::{
+    ExecutionLogRecord, ExecutionLogTimelineRecord, OnCallDutyPolicyStatus, TriggeredRecordKind,
+    UserNotificationExecutionStatus, UserOnCallLogRecord, UserOnCallLogTimelineRecord,
+};
 use ou_domain_incidents::state::{
     AffectedResourceEntry, AiActivityLogEntry, AlertRecord, CallSummaryStatus, EpisodeKind,
     EpisodeMemberRecord, EpisodeRecord, EscalationRuleRecord, FileRecord, IncidentRecord,
@@ -198,6 +205,7 @@ fn monitor(id: &str, project_id: &str, status_page_ids: &[&str]) -> MonitorSumma
         on_call_policy_ids: Vec::new(),
         default_severity_id: None,
         monitor_group_ids: Vec::new(),
+        monitor_steps: None,
     }
 }
 
@@ -228,6 +236,7 @@ fn video_call(id: &str, incident_id: &str) -> IncidentVideoCallRecord {
         transcript: None,
         transcript_source: None,
         call_summary_status: CallSummaryStatus::NotStarted,
+        call_summary: None,
         call_summary_text: None,
         suggested_root_cause: None,
         root_cause_suggestion_status: None,
@@ -267,6 +276,7 @@ fn ai_log(
         model: "gpt-4o".to_string(),
         summary: "Found pool exhaustion".to_string(),
         created_at,
+        ..AiActivityLogEntry::default()
     }
 }
 
@@ -1815,7 +1825,9 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(ids_of(&body["logs"]), vec![AI_2]);
+    assert_eq!(ids_of(&body["entries"]), vec![AI_2]);
+    assert_eq!(body["hiddenKinds"], json!([]));
+    assert_eq!(body["nextBefore"], Value::Null);
 
     let uri = "/ai-activity/outcomes/records";
     let answer = w
@@ -1857,7 +1869,7 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
         assert_eq!(status, StatusCode::OK, "{part}");
         assert_eq!(
             body,
-            json!({ "part": part, "outcome": outcome, "records": [] })
+            json!({ "part": part, "outcome": outcome, "total": 0, "records": [], "nextSkip": null })
         );
     }
 
@@ -1954,7 +1966,8 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     let (_, logs) = w
         .post("/ai-activity/incident/logs", &incident_viewer, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec![AI_1]);
+    assert_eq!(ids_of(&logs["entries"]), vec![AI_1]);
+    assert_eq!(logs["hiddenKinds"], json!(["Fix", "Command"]));
     let (_, insights) = w
         .post(
             "/ai-activity/incident/insights",
@@ -1962,11 +1975,14 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
             json!({}),
         )
         .await?;
-    assert_eq!(insights["totalCount"], 1);
+    assert_eq!(insights["totals"]["investigations"], 1);
+    assert_eq!(insights["fixesHidden"], true);
     let (_, outcomes) = w
         .post("/ai-activity/outcomes", &incident_viewer, json!({}))
         .await?;
-    assert_eq!(outcomes["totalCount"], 1);
+    assert_eq!(outcomes["rootCauses"]["confirmed"], 1);
+    assert_eq!(outcomes["models"], Value::Null);
+    assert_eq!(outcomes["remediationFixes"], Value::Null);
     let (_, listed) = w
         .post(
             "/ai-activity/outcomes/records",
@@ -1975,11 +1991,13 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
         )
         .await?;
     assert_eq!(ids_of(&listed["records"]), vec![AI_1]);
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["nextSkip"], Value::Null);
 
     let (_, logs) = w
         .post("/ai-activity/alert/logs", &alert_viewer, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec![AI_3]);
+    assert_eq!(ids_of(&logs["entries"]), vec![AI_3]);
     let (_, listed) = w
         .post(
             "/ai-activity/outcomes/records",
@@ -1993,16 +2011,21 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     let (_, logs) = w
         .post("/ai-activity/incident/logs", &owner, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec![AI_1, AI_2]);
+    assert_eq!(ids_of(&logs["entries"]), vec![AI_1, AI_2]);
+    assert_eq!(logs["hiddenKinds"], json!([]));
     let (_, listed) = w
         .post("/ai-activity/outcomes/records", &owner, records)
         .await?;
     assert_eq!(ids_of(&listed["records"]), vec![AI_1, AI_2, AI_3]);
+    assert_eq!(listed["total"], 3);
     let (_, outcomes) = w.post("/ai-activity/outcomes", &owner, json!({})).await?;
+    assert_eq!(outcomes["rootCauses"]["confirmed"], 3);
+    assert_eq!(outcomes["rootCauses"]["completed"], 3);
     assert_eq!(
-        outcomes,
-        json!({ "totalCount": 3, "byOutcome": { "confirmed": 3 }, "byModel": { "gpt-4o": 3 } })
+        outcomes["models"]["rootCauses"],
+        json!([{ "modelName": "gpt-4o", "value": 3, "total": 3 }])
     );
+    assert_eq!(outcomes["weeks"].as_array().map(Vec::len), Some(12));
     Ok(())
 }
 
@@ -3786,9 +3809,6 @@ async fn policy(w: &World, id: &str, project_id: &str, levels: usize) -> TestRes
             name: format!("Policy {}", &id[..2]),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -4437,10 +4457,11 @@ fn told(id: &str, record: (&str, &str), restricted: bool) -> WhoWasToldEntry {
         record_kind: record.0.to_string(),
         record_id: record.1.to_string(),
         channel: "Email".to_string(),
-        recipient_label: "On-call engineer".to_string(),
+        recipient_label: "ops@example.com".to_string(),
         status: "Sent".to_string(),
         sent_at: t0(),
         restricted,
+        ..WhoWasToldEntry::default()
     }
 }
 
@@ -4474,7 +4495,7 @@ async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
             true,
         ))
         .await?;
-    let member = w.sign_in(MEMBER, &["IncidentViewer", "AlertViewer"])?;
+    let member = w.sign_in(MEMBER, &["IncidentViewer", "AlertViewer", "ReadEmailLog"])?;
 
     for (uri, message) in [
         (
@@ -4497,14 +4518,31 @@ async fn who_was_told_lists_what_the_caller_may_read() -> TestResult {
     let uri = format!("/who-was-told/incident/{INC_1}");
     let (status, body) = w.get(&uri, &member).await?;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["recordKind"], "Incident");
+    assert_eq!(body["recordId"], INC_1);
+    assert!(body["checkedAt"].is_string());
+    assert!(body["people"].is_array());
+    assert!(body["notPaged"].is_array());
+    assert!(body["runs"].is_array());
     assert_eq!(
-        ids_of(&body["entries"]),
-        vec!["71000000-0000-4000-8000-000000000001".to_string()]
+        body["channels"][0]["notifications"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
     );
-    assert_eq!(body["hiddenCount"], 1);
+    assert_eq!(
+        body["channels"][0]["notifications"][0]["id"],
+        "71000000-0000-4000-8000-000000000001"
+    );
+    assert_eq!(body["hiddenNotificationCount"], 1);
     let (_, body) = w.get(&uri, &w.owner()?).await?;
-    assert_eq!(ids_of(&body["entries"]).len(), 2);
-    assert_eq!(body["hiddenCount"], 0);
+    assert_eq!(
+        body["channels"][0]["notifications"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
+    assert_eq!(body["hiddenNotificationCount"], 0);
     Ok(())
 }
 
@@ -4568,9 +4606,9 @@ async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
     let (_, body) = w
         .post(logs, &owner, json!({ "before": at_t0, "kinds": null }))
         .await?;
-    assert_eq!(ids_of(&body["logs"]), vec![AI_2]);
+    assert_eq!(ids_of(&body["entries"]), vec![AI_2]);
     let (_, body) = w.post(logs, &owner, json!({ "before": "" })).await?;
-    assert_eq!(ids_of(&body["logs"]).len(), 2);
+    assert_eq!(ids_of(&body["entries"]).len(), 2);
     let an_hour_ago = (t0() - chrono::Duration::minutes(60)).to_rfc3339();
     let (_, body) = w
         .post(records, &owner, ask(("windowEnd", json!(an_hour_ago))))
@@ -4594,92 +4632,92 @@ fn resource(id: &str, kind: &str, name: &str) -> AffectedResourceEntry {
         kind: kind.to_string(),
         name: name.to_string(),
         subtitle: None,
+        ..AffectedResourceEntry::default()
     }
 }
 
-/// `AffectedResourceSearch` reads each kind with the caller's props: a kind the caller may not
-/// read (by its model's read permissions) is answered as unreadable and lists nothing.
-// In memory only: seeds an unknown `"printer"` kind (which PG rejects with BadData).
-#[tokio::test]
+/// `AffectedResourceSearch` reads each kind with the caller's props: readable kinds are returned
+/// under `kinds` / `counts` in request order, unreadable kinds go into `unreadableKinds`, and
+/// unknown kinds are refused with 400 BadData (#14084).
 async fn affected_resources_list_only_kinds_the_caller_may_read() -> TestResult {
     let w = World::new().await?;
     let kinds = [
-        "host",
-        "networkDevice",
-        "kubernetesCluster",
-        "databaseServer",
-        "cloudResource",
-        "service",
-        "monitor",
+        "Monitor",
+        "Host",
+        "NetworkDevice",
+        "KubernetesCluster",
+        "DockerHost",
+        "PodmanHost",
+        "ProxmoxCluster",
+        "OpenStackCloud",
+        "VMwareVCenter",
+        "XcpNgPool",
+        "CephCluster",
+        "StorageArray",
+        "DockerSwarmCluster",
+        "IoTFleet",
+        "DatabaseServer",
+        "CloudResource",
+        "NetworkSite",
+        "Service",
     ];
     for (n, kind) in kinds.iter().enumerate() {
         w.store
             .upsert_affected_resource(resource(
-                &format!("a0000000-0000-4000-8000-00000000000{n}"),
+                &format!("a0000000-0000-4000-8000-0000000000{n:02}"),
                 kind,
                 "Checkout",
             ))
             .await?;
     }
-    w.store
-        .upsert_affected_resource(resource(
-            "a0000000-0000-4000-8000-000000000009",
-            "printer",
-            "Checkout",
-        ))
-        .await?;
-    let readable = |body: &Value| -> Vec<(String, bool, u64)> {
-        body["groups"]
-            .as_array()
-            .map(|groups| {
-                groups
-                    .iter()
-                    .map(|g| {
-                        (
-                            g["kind"].as_str().unwrap_or_default().to_string(),
-                            g["readable"] == true,
-                            g["totalCount"].as_u64().unwrap_or_default(),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let all_kinds = json!({ "kinds": ["host", "networkDevice", "kubernetesCluster", "databaseServer", "cloudResource", "service", "monitor", "printer"] });
 
+    // Unknown kind is rejected with 400 BadData naming valid kinds.
+    let (bad_status, bad_body) = w
+        .post(
+            "/affected-resources/search",
+            &w.owner()?,
+            json!({ "search": "Checkout", "kinds": ["Printer"] }),
+        )
+        .await?;
+    assert_eq!(bad_status, StatusCode::BAD_REQUEST, "{bad_body}");
+
+    let all_kinds = json!({
+        "search": "Checkout",
+        "kinds": kinds,
+    });
     let (status, body) = w
         .post("/affected-resources/search", &w.owner()?, all_kinds.clone())
         .await?;
-    assert_eq!(status, StatusCode::OK);
-    let mut expected: Vec<(String, bool, u64)> =
-        kinds.iter().map(|k| (k.to_string(), true, 1)).collect();
-    expected.push(("printer".to_string(), false, 0));
-    assert_eq!(readable(&body), expected);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kinds"].as_array().map(Vec::len), Some(18));
+    assert_eq!(body["unreadableKinds"], json!([]));
 
     let reader = w.sign_in(
         MEMBER,
         &["ProjectUser", "ReadHost", "ReadService", "MonitorViewer"],
     )?;
-    let (_, body) = w
-        .post("/affected-resources/search", &reader, all_kinds)
+    let (status, body) = w
+        .post(
+            "/affected-resources/search",
+            &reader,
+            json!({
+                "search": "Checkout",
+                "kinds": ["Host", "NetworkDevice", "Service"],
+                "countKinds": ["Monitor", "DockerHost"],
+            }),
+        )
         .await?;
-    let expected: Vec<(String, bool, u64)> = [
-        "host",
-        "networkDevice",
-        "kubernetesCluster",
-        "databaseServer",
-        "cloudResource",
-        "service",
-        "monitor",
-        "printer",
-    ]
-    .iter()
-    .map(|k| {
-        let may = matches!(*k, "host" | "service" | "monitor");
-        (k.to_string(), may, u64::from(may))
-    })
-    .collect();
-    assert_eq!(readable(&body), expected);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed_kinds: Vec<&str> = body["kinds"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v["kind"].as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(listed_kinds, vec!["Host", "Service"]);
+    assert_eq!(body["counts"], json!([{ "kind": "Monitor", "count": 1 }]));
+    assert_eq!(
+        body["unreadableKinds"],
+        json!(["NetworkDevice", "DockerHost"])
+    );
     Ok(())
 }
 
@@ -4726,19 +4764,296 @@ async fn a_kind_s_affected_resources_come_by_name() -> TestResult {
         ("a0000000-0000-4000-8000-000000000002", "Api"),
     ] {
         w.store
-            .upsert_affected_resource(resource(id, "host", name))
+            .upsert_affected_resource(resource(id, "Host", name))
             .await?;
     }
     let (status, body) = w
         .post(
             "/affected-resources/search",
             &w.owner()?,
-            json!({ "kinds": ["host"] }),
+            json!({ "kinds": ["Host"] }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["groups"][0]["items"][0]["name"], "Api");
-    assert_eq!(body["groups"][0]["items"][1]["name"], "Web");
+    assert_eq!(body["kinds"][0]["kind"], "Host");
+    assert_eq!(body["kinds"][0]["count"], 2);
+    assert_eq!(body["kinds"][0]["matches"][0]["name"], "Api");
+    assert_eq!(body["kinds"][0]["matches"][1]["name"], "Web");
+    Ok(())
+}
+
+/// `GET /who-was-told/incident/:id` joins on-call execution logs, execution timelines,
+/// `UserOnCallLog`, and notification logs into the full `WhoWasToldResult` contract expected by
+/// Dashboard's `WhoWasToldApi.ts` (#14082).
+async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> TestResult {
+    let w = World::new().await?;
+    w.store.upsert_incident(incident(INC_1)).await?;
+    let pol_id = "61000000-0000-4000-8000-000000000001";
+    let rule_id = "62000000-0000-4000-8000-000000000001";
+    let run_id = "63000000-0000-4000-8000-000000000001";
+    let step_id = "64000000-0000-4000-8000-000000000001";
+    let ulog_id = "65000000-0000-4000-8000-000000000001";
+    let utl_id = "66000000-0000-4000-8000-000000000001";
+
+    w.oncall
+        .upsert_policy(OnCallPolicyRecord {
+            id: pol_id.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Primary SRE".to_string(),
+            repeat_policy_if_no_one_acknowledges: false,
+            repeat_policy_if_no_one_acknowledges_no_of_times: 0,
+            owner_team_ids: Vec::new(),
+        })
+        .await?;
+    w.oncall
+        .upsert_escalation_rule(EscalationRuleRecord {
+            id: rule_id.to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: pol_id.to_string(),
+            name: "Level 1".to_string(),
+            order: 1,
+            escalate_after_in_minutes: 15,
+            user_ids: vec![MEMBER.to_string()],
+            team_ids: Vec::new(),
+            schedule_ids: Vec::new(),
+            next_in_rotation_schedule_ids: Vec::new(),
+        })
+        .await?;
+    w.oncall
+        .upsert_execution_log(ExecutionLogRecord {
+            id: run_id.to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: pol_id.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INC_1.to_string(),
+            trigger_title: "Checkout outage".to_string(),
+            status: OnCallDutyPolicyStatus::Executing,
+            status_message: "Paging Level 1".to_string(),
+            last_executed_escalation_rule_order: 1,
+            last_executed_escalation_rule_id: Some(rule_id.to_string()),
+            last_escalation_rule_executed_at: Some(t0()),
+            execute_next_escalation_rule_in_minutes: 15,
+            executed_policy_repeats: 0,
+            user_notification_event_count: 1,
+            wait_until: None,
+            acknowledged_by_user_id: None,
+            acknowledged_at: None,
+            created_at: t0(),
+            passed_on_user_ids: Vec::new(),
+            is_test_page: false,
+            started_by_user_id: None,
+            walks_escalation: false,
+            is_observer_page: false,
+        })
+        .await?;
+    w.oncall
+        .add_execution_log_timeline(ExecutionLogTimelineRecord {
+            id: step_id.to_string(),
+            project_id: PROJ.to_string(),
+            execution_log_id: run_id.to_string(),
+            on_call_duty_policy_id: pol_id.to_string(),
+            escalation_rule_id: Some(rule_id.to_string()),
+            escalation_rule_order: Some(1),
+            alerted_user_id: Some(MEMBER.to_string()),
+            status: "Notification Sent".to_string(),
+            status_message: "Paged primary responder".to_string(),
+            is_skipped: false,
+            created_at: t0(),
+        })
+        .await?;
+    w.oncall
+        .upsert_user_on_call_log(UserOnCallLogRecord {
+            id: ulog_id.to_string(),
+            project_id: PROJ.to_string(),
+            execution_log_id: run_id.to_string(),
+            escalation_rule_id: Some(rule_id.to_string()),
+            user_id: MEMBER.to_string(),
+            record_kind: TriggeredRecordKind::Incident,
+            record_id: INC_1.to_string(),
+            status: UserNotificationExecutionStatus::Executing,
+            merged_into_user_on_call_log_id: None,
+            status_message: Some("Sending notifications".to_string()),
+            seen_at: None,
+            acknowledged_at: None,
+            created_at: t0(),
+            updated_at: t0(),
+        })
+        .await?;
+    w.oncall
+        .upsert_user_on_call_log_timeline(UserOnCallLogTimelineRecord {
+            id: utl_id.to_string(),
+            project_id: PROJ.to_string(),
+            user_on_call_log_id: ulog_id.to_string(),
+            execution_log_id: run_id.to_string(),
+            user_id: MEMBER.to_string(),
+            channel: "Push".to_string(),
+            status: "Sent".to_string(),
+            status_message: "Push sent".to_string(),
+            is_observer: false,
+            acknowledged_at: None,
+            created_at: t0(),
+        })
+        .await?;
+    w.store
+        .add_who_was_told(WhoWasToldEntry {
+            id: "67000000-0000-4000-8000-000000000001".to_string(),
+            project_id: PROJ.to_string(),
+            record_kind: "incident".to_string(),
+            record_id: INC_1.to_string(),
+            channel: "Slack".to_string(),
+            recipient_label: "#incidents".to_string(),
+            status: "Success".to_string(),
+            sent_at: t0(),
+            restricted: false,
+            workspace_type: Some("Slack".to_string()),
+            channel_name: Some("#incidents".to_string()),
+            ..WhoWasToldEntry::default()
+        })
+        .await?;
+
+    let (status, body) = w
+        .get(&format!("/who-was-told/incident/{INC_1}"), &w.owner()?)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recordKind"], "Incident");
+    assert_eq!(body["recordId"], INC_1);
+    assert_eq!(body["runs"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["runs"][0]["policyName"], "Primary SRE");
+    assert_eq!(body["people"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["people"][0]["userId"], MEMBER);
+    assert_eq!(body["people"][0]["status"], "Told");
+    assert_eq!(body["people"][0]["pages"][0]["channels"], json!(["Push"]));
+    assert_eq!(body["people"][0]["pages"][0]["levelOrder"], 1);
+    assert_eq!(body["people"][0]["pages"][0]["levelName"], "Level 1");
+    assert_eq!(body["channels"].as_array().map(Vec::len), Some(1));
+    assert_eq!(body["channels"][0]["channel"], "Slack");
+    assert_eq!(body["channels"][0]["name"], "#incidents");
+    assert_eq!(body["hiddenNotificationCount"], 0);
+    assert_eq!(body["hiddenRunCount"], 0);
+
+    // Caller with IncidentViewer only (no ReadWorkspaceNotificationLog, no OnCallViewer):
+    // notification and run are hidden and counted instead of exposed.
+    let limited = w.sign_in(LIMITED, &["IncidentViewer"])?;
+    let (status, body) = w
+        .get(&format!("/who-was-told/incident/{INC_1}"), &limited)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["people"], json!([]));
+    assert_eq!(body["channels"], json!([]));
+    assert_eq!(body["runs"], json!([]));
+    assert_eq!(body["hiddenNotificationCount"], 1);
+    assert_eq!(body["hiddenRunCount"], 1);
+    Ok(())
+}
+
+/// Affected resource search honours label-scoped and owned-scoped grants and matches
+/// `detail` and `search_text` (#14084).
+#[tokio::test]
+async fn affected_resources_honours_label_and_owner_scopes_and_matches_detail() -> TestResult {
+    const LABEL_A: &str = "1a000000-0000-4000-8000-000000000001";
+    const LABEL_B: &str = "1a000000-0000-4000-8000-000000000002";
+    let w = World::new().await?;
+
+    let mut host_a = resource("a1000000-0000-4000-8000-000000000001", "Host", "db-primary");
+    host_a.label_ids = vec![LABEL_A.to_string()];
+    host_a.search_text = Some("10.20.30.40 primary postgres".to_string());
+    w.store.upsert_affected_resource(host_a).await?;
+
+    let mut host_b = resource("a1000000-0000-4000-8000-000000000002", "Host", "db-replica");
+    host_b.label_ids = vec![LABEL_B.to_string()];
+    host_b.search_text = Some("10.20.30.41 replica postgres".to_string());
+    w.store.upsert_affected_resource(host_b).await?;
+
+    let mut dev = resource(
+        "a1000000-0000-4000-8000-000000000003",
+        "NetworkDevice",
+        "core-edge",
+    );
+    dev.detail = Some("edge-01.us-east.internal".to_string());
+    dev.search_text = Some("edge-01.us-east.internal core router".to_string());
+    w.store.upsert_affected_resource(dev).await?;
+
+    let mut svc_owned = resource(
+        "a1000000-0000-4000-8000-000000000004",
+        "Service",
+        "billing-api",
+    );
+    svc_owned.owner_user_ids = vec![MEMBER.to_string()];
+    w.store.upsert_affected_resource(svc_owned).await?;
+
+    let mut svc_other = resource(
+        "a1000000-0000-4000-8000-000000000005",
+        "Service",
+        "billing-worker",
+    );
+    svc_other.owner_user_ids = vec![OWNER.to_string()];
+    w.store.upsert_affected_resource(svc_other).await?;
+
+    // Search matches NetworkDevice detail and Host search_text.
+    let (status, body) = w
+        .post(
+            "/affected-resources/search",
+            &w.owner()?,
+            json!({ "search": "us-east", "kinds": ["NetworkDevice"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kinds"][0]["matches"][0]["name"], "core-edge");
+    assert_eq!(
+        body["kinds"][0]["matches"][0]["detail"],
+        "edge-01.us-east.internal"
+    );
+
+    let (status, body) = w
+        .post(
+            "/affected-resources/search",
+            &w.owner()?,
+            json!({ "search": "10.20.30.40", "kinds": ["Host"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kinds"][0]["count"], 1);
+    assert_eq!(body["kinds"][0]["matches"][0]["name"], "db-primary");
+
+    // Label-scoped grant only sees resources with LABEL_A.
+    let mut read_host_label_a = UserPermission::allow("ReadHost");
+    read_host_label_a.label_ids = vec![LABEL_A.to_string()];
+    let label_scoped = w.sign_in_to(
+        LIMITED,
+        PROJ,
+        vec![UserPermission::allow("ProjectUser"), read_host_label_a],
+        &[],
+    )?;
+    let (status, body) = w
+        .post(
+            "/affected-resources/search",
+            &label_scoped,
+            json!({ "search": "db-", "kinds": ["Host"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kinds"][0]["count"], 1);
+    assert_eq!(body["kinds"][0]["matches"][0]["name"], "db-primary");
+
+    // Owned-scoped grant only sees resources owned by the caller.
+    let mut read_service_owned = UserPermission::allow("ReadService");
+    read_service_owned.scope = Some(PermissionScope::Owned);
+    let owned_scoped = w.sign_in_to(
+        MEMBER,
+        PROJ,
+        vec![UserPermission::allow("ProjectUser"), read_service_owned],
+        &[],
+    )?;
+    let (status, body) = w
+        .post(
+            "/affected-resources/search",
+            &owned_scoped,
+            json!({ "search": "billing", "kinds": ["Service"] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["kinds"][0]["count"], 1);
+    assert_eq!(body["kinds"][0]["matches"][0]["name"], "billing-api");
     Ok(())
 }
 
@@ -4794,4 +5109,6 @@ ou_domain_incidents::twin_tests!(
     ai_activity_follows_the_callers_read_access,
     ai_activity_reads_its_dates_and_kinds,
     a_kind_s_affected_resources_come_by_name,
+    affected_resources_list_only_kinds_the_caller_may_read,
+    who_was_told_joins_on_call_execution_logs_into_dashboard_contract,
 );

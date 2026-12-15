@@ -9,10 +9,18 @@
 //! routes.
 
 use async_trait::async_trait;
-use ou_auth::account_mail::{AccountMail, AccountMailKind, AccountMailer};
-use serde_json::{Map, Value};
+use ou_auth::account_mail::{
+    AccountMail, AccountMailError, AccountMailKind, AccountMailer, ExtendedAccountMail,
+    ExtendedAccountMailKind,
+};
+use ou_auth::request_origin::RequestOriginEmailVars;
+use serde_json::{json, Map, Value};
 
-use crate::email_service::MailService;
+use crate::email_log::EmailAbout;
+use crate::email_service::{
+    EmailSendError, EmailSendOptions, MailService, EMAIL_SERVER_NOT_FOUND_MESSAGE,
+};
+use crate::email_settings::SERVER_EMAIL_NOT_SET_UP_MESSAGE;
 
 /// Default link validity in days for `SetPassword` and `CompleteRegistration`.
 const DEFAULT_LINK_EXPIRY_DAYS: &str = "7";
@@ -162,6 +170,173 @@ impl NotificationAccountMailer {
 
         (template, vars)
     }
+
+    /// Maps an [`ExtendedAccountMail`] to Node's template filename (`EmailTemplateType`)
+    /// and its Handlebars variables, including request origin detail card variables,
+    /// status page logo URL, and SSO project sign-in links.
+    pub fn extended_template_and_vars(
+        &self,
+        mail: &ExtendedAccountMail,
+    ) -> (&'static str, Map<String, Value>) {
+        let mut vars = Map::new();
+        let home = mail
+            .home_url
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.home_url)
+            .to_string();
+        vars.insert("homeUrl".to_string(), Value::String(home.clone()));
+        vars.insert("homeURL".to_string(), Value::String(home.clone()));
+        let link = mail.link.as_deref().unwrap_or_default().to_string();
+
+        if let Some(delivery) = &mail.status_page_delivery {
+            if let Some(logo_url) = delivery.logo_url.as_deref().filter(|s| !s.is_empty()) {
+                vars.insert("logoUrl".to_string(), Value::String(logo_url.to_string()));
+            }
+            vars.insert("statusPageUrl".to_string(), Value::String(home.clone()));
+        }
+
+        if let Some(origin) = &mail.origin {
+            insert_origin_vars(&mut vars, origin);
+        }
+
+        let template = match mail.kind {
+            ExtendedAccountMailKind::StatusPagePasswordChanged => {
+                let name = mail
+                    .resource_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Status Page");
+                vars.insert(
+                    "statusPageName".to_string(),
+                    Value::String(name.to_string()),
+                );
+                "StatusPagePasswordChanged.hbs"
+            }
+            ExtendedAccountMailKind::PrivateUserPasswordChanged => {
+                let name = mail
+                    .resource_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("OneUptime");
+                vars.insert("resourceName".to_string(), Value::String(name.to_string()));
+                "PrivateUserPasswordChanged.hbs"
+            }
+            ExtendedAccountMailKind::StatusPageForgotPassword => {
+                let name = mail
+                    .resource_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        mail.subject
+                            .strip_prefix("Password Reset Request for ")
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("Status Page");
+                vars.insert(
+                    "statusPageName".to_string(),
+                    Value::String(name.to_string()),
+                );
+                vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
+                "StatusPageForgotPassword.hbs"
+            }
+            ExtendedAccountMailKind::StatusPageMagicLink => {
+                let name = mail
+                    .resource_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        mail.subject
+                            .strip_prefix("Sign in to ")
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("Status Page");
+                vars.insert(
+                    "statusPageName".to_string(),
+                    Value::String(name.to_string()),
+                );
+                vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
+                vars.insert(
+                    "expiresInMinutes".to_string(),
+                    Value::String(DEFAULT_MAGIC_LINK_EXPIRY_MINUTES.to_string()),
+                );
+                "StatusPageMagicLink.hbs"
+            }
+            ExtendedAccountMailKind::PrivateUserForgotPassword => {
+                let name = mail
+                    .resource_name
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        mail.subject
+                            .strip_prefix("Password Reset Request for ")
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or("OneUptime");
+                vars.insert("resourceName".to_string(), Value::String(name.to_string()));
+                vars.insert("tokenVerifyUrl".to_string(), Value::String(link));
+                "PrivateUserForgotPassword.hbs"
+            }
+            ExtendedAccountMailKind::SsoSignInLinks => {
+                let projects: Vec<Value> = mail
+                    .sso_projects
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "projectName": p.project_name,
+                            "signInUrl": p.sign_in_url,
+                        })
+                    })
+                    .collect();
+                vars.insert("projects".to_string(), Value::Array(projects));
+                vars.insert(
+                    "hasMoreProjects".to_string(),
+                    Value::Bool(mail.has_more_sso_projects),
+                );
+                "SsoSignInLinks.hbs"
+            }
+        };
+
+        (template, vars)
+    }
+}
+
+fn insert_origin_vars(vars: &mut Map<String, Value>, origin: &RequestOriginEmailVars) {
+    if !origin.requested_at.is_empty() {
+        vars.insert(
+            "requestedAt".to_string(),
+            Value::String(origin.requested_at.clone()),
+        );
+    }
+    if !origin.request_ip_address.is_empty() {
+        vars.insert(
+            "requestIpAddress".to_string(),
+            Value::String(origin.request_ip_address.clone()),
+        );
+    }
+    if !origin.request_location.is_empty() {
+        vars.insert(
+            "requestLocation".to_string(),
+            Value::String(origin.request_location.clone()),
+        );
+    }
+    if !origin.request_device.is_empty() {
+        vars.insert(
+            "requestDevice".to_string(),
+            Value::String(origin.request_device.clone()),
+        );
+    }
+}
+
+fn map_mail_send_error(error: EmailSendError) -> AccountMailError {
+    match &error {
+        EmailSendError::BadData(msg)
+            if msg == SERVER_EMAIL_NOT_SET_UP_MESSAGE || msg == EMAIL_SERVER_NOT_FOUND_MESSAGE =>
+        {
+            AccountMailError::NotConfigured
+        }
+        _ => AccountMailError::DeliveryFailed(error.to_string()),
+    }
 }
 
 #[async_trait]
@@ -179,6 +354,73 @@ impl AccountMailer for NotificationAccountMailer {
                 template,
                 %error,
                 "Failed to deliver account email"
+            );
+        }
+    }
+
+    async fn try_send(&self, mail: AccountMail) -> Result<(), AccountMailError> {
+        let (template, vars) = self.template_and_vars(&mail);
+        if let Err(error) = self
+            .mail_service
+            .send_template(&mail.to, &mail.subject, template, vars)
+            .await
+        {
+            // Never log `mail.link` (it carries a credential token).
+            tracing::warn!(
+                kind = ?mail.kind,
+                template,
+                %error,
+                "Failed to deliver account email"
+            );
+            return Err(map_mail_send_error(error));
+        }
+        Ok(())
+    }
+
+    async fn is_email_configured(&self) -> Option<bool> {
+        self.mail_service.is_server_email_configured().await.ok()
+    }
+
+    async fn send_extended(&self, mail: ExtendedAccountMail) {
+        let (template, vars) = self.extended_template_and_vars(&mail);
+        let mut email_server = None;
+        let mut about = EmailAbout::default();
+
+        if let Some(delivery) = &mail.status_page_delivery {
+            about.status_page_id = Some(delivery.status_page_id.clone());
+            if let Some(smtp_id) = delivery.smtp_config_id.as_deref().filter(|s| !s.is_empty()) {
+                match self.mail_service.project_smtp_config_server(smtp_id).await {
+                    Ok(server) => email_server = server,
+                    Err(error) => {
+                        tracing::warn!(
+                            kind = ?mail.kind,
+                            smtp_config_id = smtp_id,
+                            %error,
+                            "Failed to load custom ProjectSMTPConfig for extended account email; falling back to server email settings"
+                        );
+                    }
+                }
+            }
+        }
+
+        let options = EmailSendOptions {
+            project_id: mail.project_id.clone(),
+            email_server,
+            timeout: None,
+            about,
+        };
+
+        if let Err(error) = self
+            .mail_service
+            .send_template_with_options(&mail.to, &mail.subject, template, vars, &options)
+            .await
+        {
+            // Never log `mail.link` (it carries a credential token).
+            tracing::warn!(
+                kind = ?mail.kind,
+                template,
+                %error,
+                "Failed to deliver extended account email"
             );
         }
     }

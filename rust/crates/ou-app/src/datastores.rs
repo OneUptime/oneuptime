@@ -118,6 +118,18 @@ impl AtomicCacheBackend for AppCache {
             Self::Local(l) => l.delete_if_value(key, expected).await,
         }
     }
+
+    async fn increment_by_with_expiry(
+        &self,
+        key: &str,
+        delta: u64,
+        ttl: Duration,
+    ) -> Result<u64, CacheError> {
+        match self {
+            Self::Valkey(v) => v.increment_by_with_expiry(key, delta, ttl).await,
+            Self::Local(l) => l.increment_by_with_expiry(key, delta, ttl).await,
+        }
+    }
 }
 
 #[async_trait]
@@ -133,6 +145,20 @@ impl DistributedLock for AppCache {
         match self {
             Self::Valkey(v) => v.release(lease).await,
             Self::Local(l) => l.release(lease).await,
+        }
+    }
+
+    async fn extend(&self, lease: &LockLease, ttl: Duration) -> Result<bool, CacheError> {
+        match self {
+            Self::Valkey(v) => v.extend(lease, ttl).await,
+            Self::Local(l) => l.extend(lease, ttl).await,
+        }
+    }
+
+    fn supports_extend(&self) -> bool {
+        match self {
+            Self::Valkey(v) => v.supports_extend(),
+            Self::Local(l) => l.supports_extend(),
         }
     }
 }

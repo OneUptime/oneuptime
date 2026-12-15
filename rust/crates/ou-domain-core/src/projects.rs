@@ -2,14 +2,15 @@
 //! `ProjectProductsAPI`, `ProjectSsoAPI`, `ProjectOidcAPI`, `MemberOnboardingAPI`),
 //! and `TeamMemberAPI`.
 
+use crate::billing_projects;
 use crate::state::{
     CoreDomainState, MemberOnboardingState, ProjectRecord, TeamMemberRecord, UserRecord,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_authenticated_user, assert_credential_can_write, assert_master_admin,
-    assert_permitted_in_project, assert_tenant_scoped, authenticate, no_store_json,
-    parse_json_object, parse_uuid, DomainError,
+    assert_permitted_in_project, assert_tenant_scoped, authenticate, holds_any_of, no_cache_json,
+    no_store_json, parse_json_object, parse_uuid, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -17,10 +18,20 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use ou_db_pg::PlanType;
-use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use chrono::{SecondsFormat, TimeZone, Utc};
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::invitation_sso_sign_in::{
+    sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
+};
+use ou_db_pg::server_products::{
+    parse_server_products_settings, parse_server_products_starting_value, product_off_message,
+    server_products_off, OffProduct, ProductKey, ServerProductOffReason,
+};
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Exact message returned when clearing saved sign-in settings without managed SSO enabled.
 pub const CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE: &str = "This project does not manage its people's sign-in with SSO, so their passwords and second steps still sign them in. Turn on Require SSO to Sign In and Manage Sign-In with SSO first.";
@@ -33,6 +44,11 @@ pub const CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE: &str =
 pub const LAST_TEAM_MEMBER_ERROR_MESSAGE: &str =
     "This team must have at least one accepted member. Add another member before removing the last one.";
 
+/// Exact message returned when looking up an invitation link by project + email
+/// for an address no longer invited to that project (`INVITATION_NOT_IN_PROJECT_MESSAGE`).
+pub const INVITATION_NOT_IN_PROJECT_MESSAGE: &str =
+    "This person is not invited to this project any more, so there is no invitation link to send. Invite them again from the project's Users page.";
+
 /// Exact message refusing a member search or invite suggestion of fewer than
 /// two letters (Node's `readProjectMemberSearchText`).
 pub const MEMBER_SEARCH_TOO_SHORT_MESSAGE: &str =
@@ -43,12 +59,30 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
     Router::new()
         // ProjectAPI
         .route("/project/list-user-projects", post(list_user_projects))
-        .route("/project/{id}/change-plan", put(change_plan))
-        .route("/project/{id}/extend-trial", put(extend_trial))
-        .route("/project/{id}/admin-change-plan", put(admin_change_plan))
-        .route("/project/{id}/adjust-balance", put(adjust_balance))
-        .route("/project/{id}/admin-invoices", get(admin_invoices))
-        .route("/project/{id}/admin-void-invoice", put(admin_void_invoice))
+        .route(
+            "/project/{id}/change-plan",
+            put(billing_projects::change_plan),
+        )
+        .route(
+            "/project/{id}/extend-trial",
+            put(billing_projects::extend_trial),
+        )
+        .route(
+            "/project/{id}/admin-change-plan",
+            put(billing_projects::admin_change_plan),
+        )
+        .route(
+            "/project/{id}/adjust-balance",
+            put(billing_projects::adjust_balance),
+        )
+        .route(
+            "/project/{id}/admin-invoices",
+            get(billing_projects::admin_invoices),
+        )
+        .route(
+            "/project/{id}/admin-void-invoice",
+            put(billing_projects::admin_void_invoice),
+        )
         .route("/project/{id}/numbering", get(get_numbering))
         .route(
             "/project/{id}/resolved-record-retention",
@@ -78,7 +112,10 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             "/project/{id}/saved-sign-in-settings/people/{userId}/clear",
             post(clear_person_saved_sign_in_settings),
         )
-        .route("/project/{id}/delete-project", post(delete_project))
+        .route(
+            "/project/{id}/delete-project",
+            post(billing_projects::delete_project),
+        )
         // Companion project routers
         .route("/project-can-send", get(project_can_send))
         .route("/project-products", get(get_project_products))
@@ -205,196 +242,71 @@ pub(crate) async fn remove_user_memberships_in_project(
 }
 
 // ============================================================================
-// ProjectAPI Handlers
+// ProjectAPI Handlers (Numbering, Retention, Telemetry Limits, Saved Sign-In)
 // ============================================================================
 
-async fn change_plan(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let payload = parse_json_object(&body)?;
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::from([("projectId".to_string(), project_id.clone())]),
-        qp,
-        Some(payload.clone()),
-    )
-    .await?;
-    assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "ManageProjectBilling"],
-        "You do not have permission to change this project's billing plan.",
-    )?;
+const NUMBERING_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "ReadProject",
+    "ProjectApiKey",
+    "ProjectUser",
+];
 
-    let plan_name = payload
-        .get("planName")
-        .or_else(|| payload.get("plan"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("planName is required.".to_string()))?;
-    let new_plan = PlanType::parse(plan_name)
-        .ok_or_else(|| DomainError::BadData(format!("Unknown plan '{plan_name}'.")))?;
+const RETENTION_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "ReadProject",
+    "ProjectApiKey",
+    "ProjectUser",
+];
 
-    let mut project = require_project(&state, &project_id).await?;
-    project.plan = new_plan;
-    if let Some(yearly) = payload.get("isYearly").and_then(Value::as_bool) {
-        project.is_yearly = yearly;
+const TELEMETRY_RETENTION_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "Viewer",
+    "ReadProject",
+];
+
+const CHOOSE_PRODUCTS_PERMISSIONS: &[&str] = &["ProjectOwner", "ProjectAdmin", "EditProject"];
+
+const VALID_SERVER_MAX_RETENTION_DAYS: &[i32] = &[30, 60, 90, 180, 365, 730, 1095];
+
+fn assert_path_project_matches_tenant(
+    id_param: &str,
+    tenant_project_id: &str,
+) -> Result<String, DomainError> {
+    let parsed = Uuid::parse_str(id_param.trim())
+        .map(|u| u.to_string())
+        .map_err(|_| {
+            DomainError::NotAuthorized(
+                "You are not authorized to access this project's data.".to_string(),
+            )
+        })?;
+    if !parsed.eq_ignore_ascii_case(tenant_project_id) {
+        return Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string(),
+        ));
     }
-    state.store.upsert_project(project.clone()).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "plan": project.plan.as_str(),
-        "isYearly": project.is_yearly,
-    })))
+    Ok(parsed)
 }
 
-async fn extend_trial(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_master_admin(&props)?;
-
-    let days = payload
-        .get("days")
-        .and_then(Value::as_i64)
-        .filter(|d| *d > 0 && *d <= 365)
-        .ok_or_else(|| DomainError::BadData("days must be between 1 and 365.".to_string()))?;
-
-    let mut project = require_project(&state, &project_id).await?;
-    let base = project
-        .trial_ends_at_ms
-        .unwrap_or_else(|| state.now_ms())
-        .max(state.now_ms());
-    let new_end = base.saturating_add(days.saturating_mul(86_400_000));
-    project.trial_ends_at_ms = Some(new_end);
-    state.store.upsert_project(project).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "trialEndsAtMs": new_end,
-    })))
+fn next_number_of(highest: u64, starts_at: Option<u64>) -> u64 {
+    highest.saturating_add(1).max(starts_at.unwrap_or(1))
 }
 
-async fn admin_change_plan(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_master_admin(&props)?;
-
-    let plan_name = payload
-        .get("planName")
-        .or_else(|| payload.get("plan"))
-        .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("planName is required.".to_string()))?;
-    let new_plan = PlanType::parse(plan_name)
-        .ok_or_else(|| DomainError::BadData(format!("Unknown plan '{plan_name}'.")))?;
-
-    let mut project = require_project(&state, &project_id).await?;
-    project.plan = new_plan;
-    state.store.upsert_project(project.clone()).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "plan": project.plan.as_str(),
-    })))
-}
-
-async fn adjust_balance(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_master_admin(&props)?;
-
-    let delta_cents = payload
-        .get("amountInCents")
-        .or_else(|| payload.get("deltaCents"))
-        .and_then(Value::as_i64)
-        .ok_or_else(|| DomainError::BadData("amountInCents is required.".to_string()))?;
-
-    let mut project = require_project(&state, &project_id).await?;
-    // Node keeps the balance in an `integer` column: it holds no more and no
-    // less than an `i32` does.
-    project.sms_or_call_balance_cents = project
-        .sms_or_call_balance_cents
-        .saturating_add(delta_cents)
-        .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-    state.store.upsert_project(project.clone()).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "balanceInCents": project.sms_or_call_balance_cents,
-    })))
-}
-
-async fn admin_invoices(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    assert_master_admin(&props)?;
-    let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "invoices": project.invoices,
-    })))
-}
-
-async fn admin_void_invoice(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_master_admin(&props)?;
-
-    let invoice_id = payload
-        .get("invoiceId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| DomainError::BadData("invoiceId is required.".to_string()))?;
-
-    let mut project = require_project(&state, &project_id).await?;
-    let invoice = project
-        .invoices
-        .iter_mut()
-        .find(|inv| inv.id == invoice_id)
-        .ok_or_else(|| DomainError::NotFound("Invoice not found.".to_string()))?;
-    invoice.status = "void".to_string();
-    state.store.upsert_project(project).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "invoiceId": invoice_id,
-        "status": "void",
-    })))
+fn opt_prefix(s: &str) -> Option<&str> {
+    let t = s.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t)
+    }
 }
 
 async fn get_numbering(
@@ -402,22 +314,68 @@ async fn get_numbering(
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::from([("projectId".to_string(), project_id.clone())]),
-        qp,
-        None,
-    )
-    .await?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let tenant_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &tenant_id)?;
+    let project_id = assert_path_project_matches_tenant(&id, &tenant_id)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        NUMBERING_READ_PERMISSIONS,
+        "You do not have permission to read this project's numbering.",
+    )?;
     let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "numbering": project.numbering,
-    })))
+    let n = &project.numbering;
+    let entries = vec![
+        json!({
+            "kind": "Incident",
+            "prefix": opt_prefix(&n.incident_prefix),
+            "highestNumber": n.incident_counter,
+            "nextNumber": next_number_of(n.incident_counter, n.incident_numbers_start_at),
+            "numbersStartAt": n.incident_numbers_start_at,
+        }),
+        json!({
+            "kind": "IncidentEpisode",
+            "prefix": opt_prefix(&n.incident_episode_prefix),
+            "highestNumber": n.incident_episode_counter,
+            "nextNumber": next_number_of(n.incident_episode_counter, n.incident_episode_numbers_start_at),
+            "numbersStartAt": n.incident_episode_numbers_start_at,
+        }),
+        json!({
+            "kind": "Alert",
+            "prefix": opt_prefix(&n.alert_prefix),
+            "highestNumber": n.alert_counter,
+            "nextNumber": next_number_of(n.alert_counter, n.alert_numbers_start_at),
+            "numbersStartAt": n.alert_numbers_start_at,
+        }),
+        json!({
+            "kind": "AlertEpisode",
+            "prefix": opt_prefix(&n.alert_episode_prefix),
+            "highestNumber": n.alert_episode_counter,
+            "nextNumber": next_number_of(n.alert_episode_counter, n.alert_episode_numbers_start_at),
+            "numbersStartAt": n.alert_episode_numbers_start_at,
+        }),
+        json!({
+            "kind": "ScheduledMaintenance",
+            "prefix": opt_prefix(&n.scheduled_maintenance_prefix),
+            "highestNumber": n.scheduled_maintenance_counter,
+            "nextNumber": next_number_of(n.scheduled_maintenance_counter, n.scheduled_maintenance_numbers_start_at),
+            "numbersStartAt": n.scheduled_maintenance_numbers_start_at,
+        }),
+        json!({
+            "kind": "SecurityCase",
+            "prefix": opt_prefix(&n.security_case_prefix),
+            "highestNumber": n.security_case_counter,
+            "nextNumber": next_number_of(n.security_case_counter, n.security_case_numbers_start_at),
+            "numbersStartAt": n.security_case_numbers_start_at,
+        }),
+    ];
+    Ok(no_cache_json(json!({ "numbering": entries })))
+}
+
+fn normalized_server_max_retention(days: Option<i32>) -> Option<i32> {
+    days.filter(|d| VALID_SERVER_MAX_RETENTION_DAYS.contains(d))
 }
 
 async fn get_resolved_record_retention(
@@ -425,21 +383,22 @@ async fn get_resolved_record_retention(
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::from([("projectId".to_string(), project_id.clone())]),
-        qp,
-        None,
-    )
-    .await?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "retention": project.retention,
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let tenant_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &tenant_id)?;
+    let project_id = assert_path_project_matches_tenant(&id, &tenant_id)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        RETENTION_READ_PERMISSIONS,
+        "You do not have permission to read this project's retention settings.",
+    )?;
+    let _ = require_project(&state, &project_id).await?;
+    let global = state.store.get_global_config().await?;
+    Ok(no_cache_json(json!({
+        "incidentMaximumInDays": normalized_server_max_retention(global.max_incident_retention_in_days),
+        "alertMaximumInDays": normalized_server_max_retention(global.max_alert_retention_in_days),
     })))
 }
 
@@ -449,25 +408,69 @@ async fn count_resolved_record_retention(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::from([("projectId".to_string(), project_id.clone())]),
-        qp,
-        Some(payload),
-    )
-    .await?;
-    assert_authenticated_project_principal(&props, &project_id)?;
-    let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "incidents": project.retention.eligible_incidents,
-        "alerts": project.retention.eligible_alerts,
-        "total": project.retention.eligible_incidents.saturating_add(project.retention.eligible_alerts),
-    })))
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    let tenant_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &tenant_id)?;
+    let project_id = assert_path_project_matches_tenant(&id, &tenant_id)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ProjectAdmin"],
+        "Only a Project Owner or Project Admin can count records due for retention.",
+    )?;
+
+    let kind = payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|k| matches!(*k, "Incident" | "Alert"))
+        .ok_or_else(|| {
+            DomainError::BadData("kind must be either Incident or Alert.".to_string())
+        })?;
+    let retention_in_days = payload
+        .get("retentionInDays")
+        .and_then(Value::as_i64)
+        .filter(|d| *d > 0)
+        .ok_or_else(|| {
+            DomainError::BadData("retentionInDays must be a positive whole number.".to_string())
+        })?;
+    let keep_completed_postmortem = payload
+        .get("keepIncidentsWithCompletedPostmortem")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let keep_postmortem_status_ids: Vec<String> = payload
+        .get("keepIncidentsInPostmortemStatusIds")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter_map(|s| Uuid::parse_str(s.trim()).ok().map(|u| u.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let _ = require_project(&state, &project_id).await?;
+    match state
+        .store
+        .count_due_resolved_records(
+            &project_id,
+            kind,
+            retention_in_days,
+            keep_completed_postmortem,
+            &keep_postmortem_status_ids,
+        )
+        .await
+    {
+        Ok((count, is_at_least)) => Ok(no_cache_json(json!({
+            "count": count,
+            "isAtLeast": is_at_least,
+        }))),
+        Err(_) => Ok(no_cache_json(json!({
+            "count": Value::Null,
+            "isAtLeast": false,
+        }))),
+    }
 }
 
 async fn get_telemetry_retention_limits(
@@ -475,21 +478,34 @@ async fn get_telemetry_retention_limits(
     Path(id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::from([("projectId".to_string(), project_id.clone())]),
-        qp,
-        None,
-    )
-    .await?;
-    assert_authenticated_project_principal(&props, &project_id)?;
+) -> Result<Response, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let tenant_id = assert_tenant_scoped(&props)?;
+    assert_authenticated_project_principal(&props, &tenant_id)?;
+    let project_id = assert_path_project_matches_tenant(&id, &tenant_id)?;
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        TELEMETRY_RETENTION_READ_PERMISSIONS,
+        "You do not have permission to read this project's telemetry retention settings.",
+    )?;
     let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "limits": project.telemetry_limits,
+    let global = state.store.get_global_config().await?;
+    let server_max = global.max_telemetry_retention_in_days.filter(|d| *d > 0);
+    let project_override = project.max_telemetry_retention_in_days;
+    let (effective, source): (Option<i32>, Option<&str>) = match project_override {
+        Some(0) => (None, Some("project")),
+        Some(n) if n > 0 => (Some(n), Some("project")),
+        _ => match server_max {
+            Some(n) => (Some(n), Some("instance")),
+            None => (None, None),
+        },
+    };
+    Ok(no_cache_json(json!({
+        "effectiveMaxInDays": effective,
+        "source": source,
+        "serverMaxInDays": server_max,
+        "projectMaxOverrideInDays": project_override,
     })))
 }
 
@@ -713,37 +729,6 @@ async fn clear_person_saved_sign_in_settings(
     })))
 }
 
-async fn delete_project(
-    State(state): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
-    let props = authenticate(
-        &state,
-        &headers,
-        HashMap::from([("projectId".to_string(), project_id.clone())]),
-        qp,
-        None,
-    )
-    .await?;
-    assert_credential_can_write(&props)?;
-    assert_permitted_in_project(
-        &props,
-        &project_id,
-        &["ProjectOwner", "DeleteProject"],
-        "Only Project Owners can delete a project.",
-    )?;
-    let mut project = require_project(&state, &project_id).await?;
-    project.is_deleted = true;
-    state.store.upsert_project(project).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "deleted": true,
-    })))
-}
-
 async fn list_user_projects(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -775,25 +760,317 @@ async fn list_user_projects(
 }
 
 // ============================================================================
-// Companion Project Routers
+// Companion Project Routers (`ProjectCanSendAPI`, `ProjectProductsAPI`, ...)
 // ============================================================================
+
+fn server_health_channel_failing(health: Option<&Value>, channel: &str) -> bool {
+    health
+        .and_then(|h| h.get(channel))
+        .and_then(|c| c.get("status"))
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("failing"))
+}
 
 async fn project_can_send(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_member(&props, &project_id)?;
     let project = require_project(&state, &project_id).await?;
-    Ok(Json(json!({
-        "projectId": project.id,
-        "canSendEmail": project.can_send_email,
-        "canSendSms": project.can_send_sms,
-        "canSendCall": project.can_send_call,
-        "canSendWhatsApp": project.can_send_whatsapp,
+    if state.config.billing_enabled {
+        return Ok(no_cache_json(json!({
+            "email": true,
+            "sms": true,
+            "call": true,
+        })));
+    }
+    let global = state.store.get_global_config().await?;
+    let server_email = global.email_configured
+        && global.email_set_up_problem.is_none()
+        && !server_health_channel_failing(global.server_sending_health.as_ref(), "email");
+    let server_sms = global.twilio_configured
+        && global.sms_set_up_problem.is_none()
+        && !server_health_channel_failing(global.server_sending_health.as_ref(), "sms");
+    let server_call = global.twilio_configured
+        && global.call_set_up_problem.is_none()
+        && !server_health_channel_failing(global.server_sending_health.as_ref(), "call");
+    Ok(no_cache_json(json!({
+        "email": server_email,
+        "sms": project.project_twilio_can_send_sms || server_sms,
+        "call": project.project_twilio_can_send_call || server_call,
     })))
+}
+
+fn preset_shown_products(preset: &str) -> Option<&'static [&'static str]> {
+    match preset {
+        "uptime-and-status-pages" => Some(&[
+            "monitors",
+            "incidents",
+            "on-call",
+            "status-pages",
+            "scheduled-maintenance",
+        ]),
+        "incident-and-on-call" => Some(&[
+            "monitors",
+            "incidents",
+            "alerts",
+            "on-call",
+            "status-pages",
+            "scheduled-maintenance",
+            "slos",
+            "workflows",
+            "runbooks",
+            "forms",
+        ]),
+        "full-stack-observability" => Some(&[
+            "monitors",
+            "incidents",
+            "alerts",
+            "on-call",
+            "status-pages",
+            "scheduled-maintenance",
+            "slos",
+            "logs",
+            "metrics",
+            "traces",
+            "profiles",
+            "exceptions",
+            "llm",
+            "topology",
+            "ai-chat",
+            "ai-insights",
+            "services",
+            "databases",
+            "queues",
+            "rum",
+            "dashboards",
+            "workflows",
+        ]),
+        "infrastructure-and-cloud" => Some(&[
+            "monitors",
+            "incidents",
+            "alerts",
+            "on-call",
+            "status-pages",
+            "scheduled-maintenance",
+            "slos",
+            "metrics",
+            "topology",
+            "inventory",
+            "hosts",
+            "kubernetes",
+            "docker",
+            "docker-swarm",
+            "podman",
+            "proxmox",
+            "openstack",
+            "vmware",
+            "xcp-ng",
+            "ceph",
+            "storage-arrays",
+            "network",
+            "iot",
+            "cloud",
+            "app-platforms",
+            "serverless",
+            "dashboards",
+        ]),
+        "security-and-data" => Some(&[
+            "monitors",
+            "incidents",
+            "alerts",
+            "on-call",
+            "logs",
+            "data-observability",
+            "security-events",
+            "data-security",
+            "inventory",
+            "databases",
+            "cloud",
+            "dashboards",
+            "workflows",
+            "runbooks",
+        ]),
+        "everything" => Some(&[]),
+        _ => None,
+    }
+}
+
+fn compute_server_products_off(
+    state: &CoreDomainState,
+    global: &crate::state::GlobalConfigState,
+) -> BTreeMap<ProductKey, ServerProductOffReason> {
+    let settings =
+        parse_server_products_settings(global.server_products_raw.as_ref()).or_else(|| {
+            if global.server_products.is_empty() {
+                None
+            } else {
+                let off: Vec<ProductKey> = ProductKey::ALL
+                    .iter()
+                    .copied()
+                    .filter(|p| {
+                        p.is_switchable() && global.server_products.get(p.as_str()) == Some(&false)
+                    })
+                    .collect();
+                Some(ou_db_pg::server_products::ServerProductsSettings {
+                    off,
+                    changed_at: None,
+                    changed_by_user_id: None,
+                })
+            }
+        });
+    let starting = parse_server_products_starting_value(&state.server_products_env);
+    server_products_off(
+        settings.as_ref(),
+        &starting.off,
+        state.disable_telemetry_ingestion,
+    )
+}
+
+fn parse_project_product_settings(
+    project: &ProjectRecord,
+) -> (Vec<ProductKey>, Vec<ProductKey>, Option<&'static str>) {
+    let Some(raw) = project
+        .product_settings_raw
+        .as_ref()
+        .and_then(Value::as_object)
+    else {
+        return (Vec::new(), Vec::new(), None);
+    };
+    let chosen_by = raw.get("chosenBy").and_then(Value::as_str);
+    if chosen_by == Some("goals") {
+        return (Vec::new(), Vec::new(), None);
+    }
+    let hidden_set: HashSet<ProductKey> = raw
+        .get("hidden")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter_map(ProductKey::parse)
+                .filter(|k| k.is_switchable())
+                .collect()
+        })
+        .unwrap_or_default();
+    let hidden: Vec<ProductKey> = ProductKey::ALL
+        .iter()
+        .copied()
+        .filter(|k| hidden_set.contains(k))
+        .collect();
+    let kept_set: HashSet<ProductKey> = raw
+        .get("keptHiddenWithData")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .filter_map(ProductKey::parse)
+                .filter(|k| hidden_set.contains(k))
+                .collect()
+        })
+        .unwrap_or_default();
+    let kept: Vec<ProductKey> = ProductKey::ALL
+        .iter()
+        .copied()
+        .filter(|k| kept_set.contains(k))
+        .collect();
+    let chosen = if chosen_by == Some("member") {
+        Some("member")
+    } else {
+        None
+    };
+    (hidden, kept, chosen)
+}
+
+fn build_product_settings_json(
+    hidden: &[ProductKey],
+    kept_hidden_with_data: &[ProductKey],
+    user_id: &str,
+    now_ms: i64,
+) -> Value {
+    let changed_at = Utc
+        .timestamp_millis_opt(now_ms)
+        .single()
+        .unwrap_or_else(Utc::now)
+        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    json!({
+        "hidden": hidden.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+        "keptHiddenWithData": kept_hidden_with_data.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+        "chosenBy": "member",
+        "changedAt": changed_at,
+        "changedByUserId": user_id,
+    })
+}
+
+async fn build_project_products_answer(
+    state: &CoreDomainState,
+    props: &ou_db_pg::InteractionProps,
+    project_id: &str,
+    user_id: &str,
+) -> Result<Value, DomainError> {
+    let project = require_project(state, project_id).await?;
+    let global = state.store.get_global_config().await?;
+    let off_map = compute_server_products_off(state, &global);
+    let (hidden, kept_hidden_with_data, chosen_by) = parse_project_product_settings(&project);
+
+    let pinned: Vec<String> = project
+        .user_pinned_products
+        .get(&user_id.to_ascii_lowercase())
+        .map(|list| {
+            let mut seen = HashSet::new();
+            list.iter()
+                .filter_map(|k| ProductKey::parse(k))
+                .filter(|k| seen.insert(*k))
+                .take(5)
+                .map(|k| k.as_str().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let usage_map = state
+        .store
+        .get_project_product_usage(project_id)
+        .await
+        .unwrap_or_default();
+    let mut usage_json = Map::new();
+    for key in ProductKey::ALL {
+        if usage_map.get(key.as_str()) == Some(&true) {
+            usage_json.insert(key.as_str().to_string(), json!("in-use"));
+        }
+    }
+
+    let can_choose =
+        props.is_master_admin || holds_any_of(props, project_id, CHOOSE_PRODUCTS_PERMISSIONS);
+
+    let hidden_with_data: Vec<&str> = if can_choose {
+        hidden
+            .iter()
+            .filter(|k| {
+                usage_map.get(k.as_str()) == Some(&true) && !kept_hidden_with_data.contains(k)
+            })
+            .map(|k| k.as_str())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut off_json = Map::new();
+    for (product, reason) in &off_map {
+        off_json.insert(product.as_str().to_string(), json!(reason.as_str()));
+    }
+
+    Ok(json!({
+        "hidden": hidden.iter().map(|k| k.as_str()).collect::<Vec<_>>(),
+        "chosenBy": chosen_by,
+        "pinned": pinned,
+        "usage": usage_json,
+        "neededPlans": {},
+        "canChooseProducts": can_choose,
+        "hiddenWithData": hidden_with_data,
+        "offOnServer": off_json,
+    }))
 }
 
 async fn get_project_products(
@@ -803,19 +1080,9 @@ async fn get_project_products(
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    assert_authenticated_project_member(&props, &project_id)?;
-    let project = require_project(&state, &project_id).await?;
-    let pinned = props
-        .user_id
-        .as_deref()
-        .and_then(|u| project.user_pinned_products.get(&u.to_ascii_lowercase()))
-        .cloned()
-        .unwrap_or_default();
-    Ok(Json(json!({
-        "projectId": project.id,
-        "visibleProducts": project.visible_products,
-        "pinnedProducts": pinned,
-    })))
+    let uid = assert_authenticated_project_member(&props, &project_id)?;
+    let answer = build_project_products_answer(&state, &props, &project_id, &uid).await?;
+    Ok(Json(answer))
 }
 
 async fn update_project_products_visibility(
@@ -828,36 +1095,221 @@ async fn update_project_products_visibility(
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
+    let uid = assert_authenticated_project_member(&props, &project_id)?;
     assert_permitted_in_project(
         &props,
         &project_id,
-        &["ProjectOwner", "ProjectAdmin"],
-        "Only Project Owners or Admins can change project product visibility.",
+        CHOOSE_PRODUCTS_PERMISSIONS,
+        "Only someone who may edit the project can choose the products it shows.",
     )?;
-    let requested: Vec<&str> = payload
-        .get("visibleProducts")
-        .and_then(Value::as_array)
-        .ok_or_else(|| DomainError::BadData("visibleProducts array is required.".to_string()))?
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    // What Node keeps is which products are hidden, of the ones a project can
-    // hide: the products shown are those, in the menu's order.
-    let hidden = crate::pg_store::hidden_products_of(
-        &requested
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>(),
-    );
-    let products: Vec<String> =
-        crate::pg_store::visible_products_of(Some(&json!({ "hidden": hidden })));
+
+    let global = state.store.get_global_config().await?;
+    let off_map = compute_server_products_off(&state, &global);
     let mut project = require_project(&state, &project_id).await?;
-    project.visible_products = products.clone();
+    let (current_hidden, current_kept, _) = parse_project_product_settings(&project);
+    let usage_map = state
+        .store
+        .get_project_product_usage(&project_id)
+        .await
+        .unwrap_or_default();
+
+    let assert_not_off = |product: ProductKey| -> Result<(), DomainError> {
+        if let Some(&reason) = off_map.get(&product) {
+            return Err(DomainError::BadData(product_off_message(OffProduct {
+                product,
+                reason,
+            })));
+        }
+        Ok(())
+    };
+
+    let (next_hidden, next_kept): (Vec<ProductKey>, Vec<ProductKey>) = if payload.get("showAll")
+        == Some(&Value::Bool(true))
+    {
+        (Vec::new(), Vec::new())
+    } else if let Some(preset_val) = payload.get("preset") {
+        let preset_str = preset_val.as_str().ok_or_else(|| {
+            DomainError::BadData("Choose one of the workspace presets.".to_string())
+        })?;
+        let shown = preset_shown_products(preset_str).ok_or_else(|| {
+            DomainError::BadData("Choose one of the workspace presets.".to_string())
+        })?;
+        if preset_str == "everything" {
+            (Vec::new(), Vec::new())
+        } else {
+            let shown_set: HashSet<&str> = shown.iter().copied().collect();
+            let hidden: Vec<ProductKey> = ProductKey::ALL
+                .iter()
+                .copied()
+                .filter(|k| k.is_switchable() && !shown_set.contains(k.as_str()))
+                .collect();
+            let kept: Vec<ProductKey> = hidden
+                .iter()
+                .copied()
+                .filter(|k| usage_map.get(k.as_str()) == Some(&true))
+                .collect();
+            (hidden, kept)
+        }
+    } else if let Some(hidden_val) = payload.get("hidden") {
+        let arr = hidden_val.as_array().ok_or_else(|| {
+            DomainError::BadData("Send hidden as a list of products, by their keys.".to_string())
+        })?;
+        let mut seen = HashSet::new();
+        for item in arr {
+            let Some(s) = item.as_str() else {
+                return Err(DomainError::BadData(
+                    "Choose known products, by their keys, such as logs or status-pages."
+                        .to_string(),
+                ));
+            };
+            let Some(k) = ProductKey::parse(s) else {
+                return Err(DomainError::BadData(
+                    "Choose known products, by their keys, such as logs or status-pages."
+                        .to_string(),
+                ));
+            };
+            if !k.is_switchable() {
+                return Err(DomainError::BadData(
+                    "Users, Teams and Project Settings are always shown.".to_string(),
+                ));
+            }
+            seen.insert(k);
+        }
+        let hidden: Vec<ProductKey> = ProductKey::ALL
+            .iter()
+            .copied()
+            .filter(|k| seen.contains(k))
+            .collect();
+        let kept: Vec<ProductKey> = hidden
+            .iter()
+            .copied()
+            .filter(|k| usage_map.get(k.as_str()) == Some(&true))
+            .collect();
+        (hidden, kept)
+    } else if let Some(products_val) = payload.get("products") {
+        let arr = products_val
+                .as_array()
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| {
+                    DomainError::BadData(
+                        "Send a non-empty list of products, by their keys, such as logs or status-pages."
+                            .to_string(),
+                    )
+                })?;
+        let is_shown = payload
+            .get("isShown")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Say whether to show the products: isShown must be true or false.".to_string(),
+                )
+            })?;
+        let mut batch = Vec::new();
+        for item in arr {
+            let Some(s) = item.as_str() else {
+                return Err(DomainError::BadData(
+                    "Choose known products, by their keys, such as logs or status-pages."
+                        .to_string(),
+                ));
+            };
+            let Some(k) = ProductKey::parse(s) else {
+                return Err(DomainError::BadData(
+                    "Choose known products, by their keys, such as logs or status-pages."
+                        .to_string(),
+                ));
+            };
+            if !k.is_switchable() {
+                return Err(DomainError::BadData(
+                    "Users, Teams and Project Settings are always shown.".to_string(),
+                ));
+            }
+            if is_shown {
+                assert_not_off(k)?;
+            }
+            batch.push(k);
+        }
+        let mut hidden_set: HashSet<ProductKey> = current_hidden.into_iter().collect();
+        let mut kept_set: HashSet<ProductKey> = current_kept.into_iter().collect();
+        for k in batch {
+            if is_shown {
+                hidden_set.remove(&k);
+                kept_set.remove(&k);
+            } else {
+                hidden_set.insert(k);
+                if usage_map.get(k.as_str()) == Some(&true) {
+                    kept_set.insert(k);
+                }
+            }
+        }
+        let hidden: Vec<ProductKey> = ProductKey::ALL
+            .iter()
+            .copied()
+            .filter(|k| hidden_set.contains(k))
+            .collect();
+        let kept: Vec<ProductKey> = ProductKey::ALL
+            .iter()
+            .copied()
+            .filter(|k| kept_set.contains(k) && hidden_set.contains(k))
+            .collect();
+        (hidden, kept)
+    } else {
+        let product = payload
+            .get("product")
+            .and_then(Value::as_str)
+            .and_then(ProductKey::parse)
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Choose one of the products, by its key, such as logs or status-pages."
+                        .to_string(),
+                )
+            })?;
+        let is_shown = payload
+            .get("isShown")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                DomainError::BadData(
+                    "Say whether to show the product: isShown must be true or false.".to_string(),
+                )
+            })?;
+        if !product.is_switchable() {
+            return Err(DomainError::BadData(
+                "Users, Teams and Project Settings are always shown.".to_string(),
+            ));
+        }
+        if is_shown {
+            assert_not_off(product)?;
+        }
+        let mut hidden_set: HashSet<ProductKey> = current_hidden.into_iter().collect();
+        let mut kept_set: HashSet<ProductKey> = current_kept.into_iter().collect();
+        if is_shown {
+            hidden_set.remove(&product);
+            kept_set.remove(&product);
+        } else {
+            hidden_set.insert(product);
+            if usage_map.get(product.as_str()) == Some(&true) {
+                kept_set.insert(product);
+            }
+        }
+        let hidden: Vec<ProductKey> = ProductKey::ALL
+            .iter()
+            .copied()
+            .filter(|k| hidden_set.contains(k))
+            .collect();
+        let kept: Vec<ProductKey> = ProductKey::ALL
+            .iter()
+            .copied()
+            .filter(|k| kept_set.contains(k) && hidden_set.contains(k))
+            .collect();
+        (hidden, kept)
+    };
+
+    let settings_json = build_product_settings_json(&next_hidden, &next_kept, &uid, state.now_ms());
+    project.visible_products = crate::pg_store::visible_products_of(Some(&settings_json));
+    project.product_settings_raw = Some(settings_json);
     state.store.upsert_project(project).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "visibleProducts": products,
-    })))
+
+    let answer = build_project_products_answer(&state, &props, &project_id, &uid).await?;
+    Ok(Json(answer))
 }
 
 async fn update_project_products_pins(
@@ -869,24 +1321,64 @@ async fn update_project_products_pins(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
+    assert_credential_can_write(&props)?;
     let uid = assert_authenticated_project_member(&props, &project_id)?;
-    let pins: Vec<String> = payload
-        .get("pinnedProducts")
+
+    let raw_pins = payload
+        .get("pinned")
         .and_then(Value::as_array)
-        .ok_or_else(|| DomainError::BadData("pinnedProducts array is required.".to_string()))?
-        .iter()
-        .filter_map(Value::as_str)
-        .map(ToString::to_string)
-        .collect();
+        .ok_or_else(|| {
+            DomainError::BadData("Send pinned as a list of product keys.".to_string())
+        })?;
+    let mut pins: Vec<ProductKey> = Vec::new();
+    let mut seen = HashSet::new();
+    for item in raw_pins {
+        let Some(s) = item.as_str() else {
+            return Err(DomainError::BadData(
+                "Choose known products to pin, by their keys.".to_string(),
+            ));
+        };
+        let Some(key) = ProductKey::parse(s) else {
+            return Err(DomainError::BadData(
+                "Choose known products to pin, by their keys.".to_string(),
+            ));
+        };
+        if seen.insert(key) {
+            pins.push(key);
+        }
+    }
+    if pins.len() > 5 {
+        return Err(DomainError::BadData(
+            "You can pin at most 5 products.".to_string(),
+        ));
+    }
+
+    let global = state.store.get_global_config().await?;
+    let off_map = compute_server_products_off(&state, &global);
     let mut project = require_project(&state, &project_id).await?;
-    project
+    let before: Vec<ProductKey> = project
         .user_pinned_products
-        .insert(uid.to_ascii_lowercase(), pins.clone());
+        .get(&uid.to_ascii_lowercase())
+        .map(|l| l.iter().filter_map(|s| ProductKey::parse(s)).collect())
+        .unwrap_or_default();
+    for &pin in &pins {
+        if !before.contains(&pin) {
+            if let Some(&reason) = off_map.get(&pin) {
+                return Err(DomainError::BadData(product_off_message(OffProduct {
+                    product: pin,
+                    reason,
+                })));
+            }
+        }
+    }
+    project.user_pinned_products.insert(
+        uid.to_ascii_lowercase(),
+        pins.iter().map(|k| k.as_str().to_string()).collect(),
+    );
     state.store.upsert_project(project).await?;
-    Ok(Json(json!({
-        "projectId": project_id,
-        "pinnedProducts": pins,
-    })))
+
+    let answer = build_project_products_answer(&state, &props, &project_id, &uid).await?;
+    Ok(Json(answer))
 }
 
 async fn list_project_sso(
@@ -1072,13 +1564,78 @@ async fn search_members(
     })))
 }
 
+fn parse_invite_suggestions_request(
+    payload: &Map<String, Value>,
+) -> Result<(String, Option<String>), DomainError> {
+    let raw_text = payload
+        .get("text")
+        .or_else(|| payload.get("query"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            DomainError::BadData("Send what was typed as text, a string.".to_string())
+        })?;
+    let trimmed: String = raw_text.trim().chars().take(100).collect();
+    let text = trimmed.trim().to_string();
+    if text.chars().count() < 2 {
+        return Err(DomainError::BadData(
+            MEMBER_SEARCH_TOO_SHORT_MESSAGE.to_string(),
+        ));
+    }
+    let team_id = match payload.get("teamId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => {
+            let parsed = Uuid::parse_str(s.trim()).map_err(|_| {
+                DomainError::BadData(
+                    "The team to suggest people for must be a team's ID. Leave it out to suggest people for the project."
+                        .to_string(),
+                )
+            })?;
+            Some(parsed.to_string())
+        }
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "The team to suggest people for must be a team's ID. Leave it out to suggest people for the project."
+                    .to_string(),
+            ))
+        }
+    };
+    Ok((text, team_id))
+}
+
+fn compute_invite_standing(
+    memberships: &[&TeamMemberRecord],
+    team_id: Option<&str>,
+) -> &'static str {
+    if memberships.is_empty() {
+        return "NotInProject";
+    }
+    if let Some(tid) = team_id {
+        let in_team: Vec<&&TeamMemberRecord> = memberships
+            .iter()
+            .filter(|m| m.team_id.eq_ignore_ascii_case(tid))
+            .collect();
+        if in_team.iter().any(|m| m.has_accepted_invitation) {
+            return "InThisTeam";
+        }
+        if !in_team.is_empty() {
+            return "InvitedToThisTeam";
+        }
+    }
+    if memberships.iter().any(|m| m.has_accepted_invitation) {
+        "Member"
+    } else {
+        "Invited"
+    }
+}
+
 async fn build_invite_suggestions(
     state: &CoreDomainState,
+    props: &ou_db_pg::InteractionProps,
     project_id: &str,
     query: &str,
+    team_id: Option<&str>,
 ) -> Result<Value, DomainError> {
-    // Fewer than two letters are refused rather than answered with everyone
-    // (Node's readProjectMemberSearchText).
     let needle = query.trim().to_ascii_lowercase();
     if needle.chars().count() < 2 {
         return Err(DomainError::BadData(
@@ -1086,24 +1643,97 @@ async fn build_invite_suggestions(
         ));
     }
     let members = state.store.list_team_members_in_project(project_id).await?;
-    let mut seen = HashSet::new();
-    let mut suggestions = Vec::new();
-    for m in members {
-        if (m.email.to_ascii_lowercase().contains(&needle)
-            || m.name.to_ascii_lowercase().contains(&needle))
-            && seen.insert(m.email.to_ascii_lowercase())
-        {
-            suggestions.push(json!({
-                "email": m.email,
-                "name": m.name,
-                "userId": m.user_id,
-            }));
+    let mut by_user: HashMap<String, Vec<&TeamMemberRecord>> = HashMap::new();
+    let mut project_order: Vec<String> = Vec::new();
+    for m in &members {
+        let uid = m
+            .user_id
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| m.email.to_ascii_lowercase());
+        if !by_user.contains_key(&uid) {
+            project_order.push(uid.clone());
+        }
+        by_user.entry(uid).or_default().push(m);
+    }
+
+    let mut seen_emails = HashSet::new();
+    let mut seen_user_ids = HashSet::new();
+    let mut people: Vec<Value> = Vec::new();
+    for uid_key in project_order {
+        if people.len() >= 10 {
+            break;
+        }
+        let Some(rows) = by_user.get(&uid_key) else {
+            continue;
+        };
+        let Some(first) = rows.first() else {
+            continue;
+        };
+        let email = first.email.trim().to_ascii_lowercase();
+        let name = first.name.trim().to_string();
+        if email.is_empty() {
+            continue;
+        }
+        if !email.contains(&needle) && !name.to_ascii_lowercase().contains(&needle) {
+            continue;
+        }
+        if !seen_emails.insert(email.clone()) {
+            continue;
+        }
+        let user_id = first.user_id.clone().unwrap_or_else(|| first.id.clone());
+        seen_user_ids.insert(user_id.to_ascii_lowercase());
+        let standing = compute_invite_standing(rows, team_id);
+        people.push(json!({
+            "userId": user_id,
+            "name": name,
+            "email": email,
+            "standing": standing,
+        }));
+    }
+
+    // On self-hosted servers (never Cloud), suggest other server accounts for
+    // master admins, or for anyone who may invite when the server allows it (#9744).
+    if !state.config.billing_enabled && people.len() < 10 {
+        let global = state.store.get_global_config().await?;
+        let may_invite = props.is_master_admin
+            || holds_any_of(
+                props,
+                project_id,
+                &["ProjectOwner", "ProjectAdmin", "CreateTeamMember"],
+            );
+        if props.is_master_admin || (may_invite && global.suggest_server_accounts_when_inviting) {
+            let mut added_server = 0usize;
+            for user in state.store.list_users().await? {
+                if people.len() >= 10 || added_server >= 5 {
+                    break;
+                }
+                let uid_lower = user.id.to_ascii_lowercase();
+                let email = user.email.trim().to_ascii_lowercase();
+                if email.is_empty()
+                    || seen_user_ids.contains(&uid_lower)
+                    || seen_emails.contains(&email)
+                {
+                    continue;
+                }
+                let name = user.name.trim().to_string();
+                if !email.contains(&needle) && !name.to_ascii_lowercase().contains(&needle) {
+                    continue;
+                }
+                seen_user_ids.insert(uid_lower);
+                seen_emails.insert(email.clone());
+                added_server += 1;
+                people.push(json!({
+                    "userId": user.id,
+                    "name": name,
+                    "email": email,
+                    "standing": "NotInProject",
+                }));
+            }
         }
     }
-    Ok(json!({
-        "data": suggestions,
-        "count": suggestions.len(),
-    }))
+
+    Ok(json!({ "people": people }))
 }
 
 async fn invite_suggestions(
@@ -1111,16 +1741,16 @@ async fn invite_suggestions(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     // Any principal of the project, a project API key too (Node's
     // `TeamMemberAPI`).
     assert_authenticated_project_principal(&props, &project_id)?;
-    let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
-    Ok(Json(
-        build_invite_suggestions(&state, &project_id, q).await?,
+    let (text, team_id) = parse_invite_suggestions_request(&payload)?;
+    Ok(no_cache_json(
+        build_invite_suggestions(&state, &props, &project_id, &text, team_id.as_deref()).await?,
     ))
 }
 
@@ -1130,8 +1760,15 @@ async fn invite_suggestions_in_project(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+) -> Result<Response, DomainError> {
+    let project_id = Uuid::parse_str(id.trim())
+        .map(|u| u.to_string())
+        .map_err(|_| {
+            DomainError::BadData(
+                "The project to suggest people for must be a project's ID. Open the project from the Projects list, then try again."
+                    .to_string(),
+            )
+        })?;
     let payload = parse_json_object(&body)?;
     // The Admin Dashboard's invitation forms, which work in no project: the
     // project is the one the path names and never the request's tenant (as
@@ -1139,15 +1776,15 @@ async fn invite_suggestions_in_project(
     // a master administrator (Node's TeamMemberAPI).
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     assert_master_admin(&props)?;
+    let (text, team_id) = parse_invite_suggestions_request(&payload)?;
     if state.store.get_project(&project_id).await?.is_none() {
         return Err(DomainError::NotFound(
             "This project does not exist. It may have been deleted: open another one from the Projects list."
                 .to_string(),
         ));
     }
-    let q = payload.get("query").and_then(Value::as_str).unwrap_or("");
-    Ok(Json(
-        build_invite_suggestions(&state, &project_id, q).await?,
+    Ok(no_cache_json(
+        build_invite_suggestions(&state, &props, &project_id, &text, team_id.as_deref()).await?,
     ))
 }
 
@@ -1159,39 +1796,128 @@ async fn invitation_link(
 ) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
     // The link claims the account at the invited address, so it is a master
     // administrator's to hand out and nobody else's - not even a project
-    // owner's (Node's TeamMemberAPI: MasterAdminAuthorization).
+    // owner's (Node's TeamMemberAPI: MasterAdminAuthorization, works with or
+    // without a tenant header).
     assert_master_admin(&props)?;
-    let member_id = payload
+
+    let team_member_id = payload
         .get("teamMemberId")
         .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("teamMemberId is required.".to_string()))?;
-    let member_uuid = parse_uuid(member_id, "Invalid teamMemberId.")?;
-    let member = state
+        .map(str::trim)
+        .unwrap_or("");
+    let requested_project_id = payload
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let requested_email = payload
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+
+    let member = if team_member_id.is_empty()
+        && !requested_project_id.is_empty()
+        && Uuid::parse_str(requested_project_id).is_ok()
+        && !requested_email.is_empty()
+        && requested_email.contains('@')
+    {
+        let project_id = parse_uuid(requested_project_id, "Invalid projectId.")?;
+        let user = state
+            .store
+            .find_user_by_email(requested_email)
+            .await?
+            .ok_or_else(|| DomainError::BadData(INVITATION_NOT_IN_PROJECT_MESSAGE.to_string()))?;
+        let members = state
+            .store
+            .list_team_members_in_project(&project_id)
+            .await?;
+        let pending = members.iter().find(|m| {
+            m.user_id
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(&user.id))
+                && !m.has_accepted_invitation
+        });
+        let accepted = members.iter().find(|m| {
+            m.user_id
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(&user.id))
+                && m.has_accepted_invitation
+        });
+        pending
+            .or(accepted)
+            .cloned()
+            .ok_or_else(|| DomainError::BadData(INVITATION_NOT_IN_PROJECT_MESSAGE.to_string()))?
+    } else {
+        if team_member_id.is_empty() {
+            return Err(DomainError::BadData(
+                "Team member ID is required.".to_string(),
+            ));
+        }
+        let member_uuid = parse_uuid(team_member_id, "Team member ID is required.")?;
+        state
+            .store
+            .get_team_member(&member_uuid)
+            .await?
+            .ok_or_else(|| DomainError::BadData("This invitation was not found.".to_string()))?
+    };
+
+    let user_id = member
+        .user_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("This invitation was not found.".to_string()))?;
+    let user = state
         .store
-        .get_team_member(&member_uuid)
+        .get_user(user_id)
         .await?
-        .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Team member invitation not found.".to_string()))?;
-    if member.has_accepted_invitation {
-        return Err(DomainError::BadData(
-            "This invitation has already been accepted.".to_string(),
-        ));
-    }
-    // On this server's own address: its configured protocol and host.
-    let link = format!(
-        "{}{}/accounts/register?invitationToken={}",
+        .filter(|u| !u.email.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("This invitation was not found.".to_string()))?;
+
+    let is_registered = user.password_hash.as_deref().is_some_and(|h| !h.is_empty());
+    let is_accepted = member.has_accepted_invitation;
+    let email = user.email.trim().to_ascii_lowercase();
+    let origin = format!(
+        "{}{}",
         state.config.http_protocol.as_prefix(),
-        state.config.host,
-        member.invitation_token
+        state.config.host
     );
+
+    let link = if is_registered {
+        format!("{origin}/accounts")
+    } else {
+        let token = Uuid::new_v4().to_string();
+        let now_ms = state.now_ms();
+        let expires_at_ms =
+            now_ms.saturating_add(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS.saturating_mul(86_400_000));
+        state
+            .store
+            .save_registration_token(&user.id, &email, &token, expires_at_ms)
+            .await?;
+        let expires_at_unix = expires_at_ms / 1_000;
+        let signing_key =
+            TokenSigningKey::from_encryption_secret(Some(&state.config.encryption_secret));
+        let signature = sign_expiring_invitation_token(
+            &signing_key,
+            &token,
+            &member.project_id,
+            expires_at_unix,
+        );
+        let encoded_email = utf8_percent_encode(&email, NON_ALPHANUMERIC);
+        format!(
+            "{origin}/accounts/register?email={encoded_email}&token={token}&expires={expires_at_unix}&signature={signature}"
+        )
+    };
+
     Ok(no_store_json(
         StatusCode::OK,
         json!({
-            "teamMemberId": member.id,
-            "invitationLink": link,
+            "link": link,
+            "isRegistered": is_registered,
+            "isAccepted": is_accepted,
+            "email": email,
         }),
     ))
 }

@@ -1,28 +1,43 @@
 //! The server's settings, over Node's one `GlobalConfig` row (its ID is the
-//! nil UUID, `ObjectID.getZeroObjectID()`).
+//! nil UUID, `ObjectID.getZeroObjectID()`), and its server email log
+//! (`ServerEmailLog`).
 //!
-//! Kept in Node's columns: the master API key (its hash in `masterApiKey`,
-//! its hint, whether it is on, when and by whom it was made) and the
-//! switches for project creation, push notifications, the call voice, SSO,
-//! sign-in links and master admins' two-factor authentication. Not kept as Node keeps them, so answered as
-//! `GlobalConfigState::default` holds them and never written: whether email
-//! and SMS can be sent (Node reads its SMTP and Twilio settings for that),
-//! the setup checklist (`serverSetupChoices` holds another shape), the
-//! server alert destinations, the server's products (`serverProducts` keeps
-//! the products switched off, of every product) and the email log
-//! (`EmailLog`'s rows).
+//! Reads and writes Node's canonical columns:
+//! - Master API key (`masterApiKey`, `masterApiKeyHint`, `isMasterApiKeyEnabled`,
+//!   `masterApiKeyCreatedAt`, `masterApiKeyCreatedByUserId`);
+//! - Server switches (`disableUserProjectCreation`, `disablePushNotifications`,
+//!   `letProjectsChooseCallVoice`, `requireSsoForLogin`, `disableSignup`,
+//!   `allowUnverifiedAdminPhoneNotifications`, `disableMagicLinkLogin`,
+//!   `requireTwoFactorAuthForMasterAdmins`, `suggestServerAccountsWhenInviting`);
+//! - Server retention ceilings (`maxIncidentRetentionInDays`,
+//!   `maxAlertRetentionInDays`, `maxTelemetryRetentionInDays`);
+//! - Email and SMS/Call setup & health (SMTP / SendGrid / Amazon SES / Mailgun /
+//!   Postmark / Resend columns, Twilio / Custom Gateway / provider columns,
+//!   `serverSendingHealth`, plus `GLOBAL_EMAIL_*` / `GLOBAL_TWILIO_*` env fallbacks);
+//! - Setup checklist choices (`serverSetupChoices` JSONB);
+//! - Encrypted server alert destinations (`serverAlertDestinations` TEXT, SaltedAES);
+//! - Server-wide switched-off products (`serverProducts` JSONB);
+//! - Server email log (`ServerEmailLog` joined with `Project`).
 //!
 //! A write that changes the master API key, whether it is on, or Require SSO
 //! to Sign In is announced to every server, as Node's
 //! `GlobalConfigService.onUpdateSuccess` announces it.
 
 use super::{at, failed, flag, ms_of, uuid_text, PgCoreStore};
-use crate::state::{GlobalConfigState, GlobalConfigStore};
+use crate::state::{
+    GlobalConfigState, GlobalConfigStore, ServerAlertDestination, ServerEmailLogEntry,
+};
 use crate::DomainError;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_auth::server_sending::{can_send_email_publicly, email_setup_problem, ServerEmailConfig};
+use ou_config::EnvSource;
+use ou_db_pg::server_products::{parse_server_products_settings, ProductKey};
 use ou_db_pg::AccessChange;
+use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// The settings every server keeps a copy of, and is told of when they
@@ -52,6 +67,390 @@ impl KeptEverywhere {
     }
 }
 
+fn non_empty_str(val: Option<&str>) -> Option<&str> {
+    val.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Evaluates whether the server's SMS and Call settings (DB + `GLOBAL_TWILIO_*` env)
+/// are configured, returning `(sms_problem, call_problem, can_send_sms_or_call)`.
+fn evaluate_call_and_sms_setup(
+    row: &PgRow,
+    health: Option<&Value>,
+    env: &EnvSource,
+) -> Result<(Option<String>, Option<String>, bool), sqlx::Error> {
+    let call_and_sms_provider: Option<String> = row.try_get("callAndSmsProvider")?;
+    let gateway_url: Option<String> = row.try_get("callAndSmsGatewayUrl")?;
+    let sms_provider: Option<String> = row.try_get("smsProvider")?;
+    let call_provider: Option<String> = row.try_get("callProvider")?;
+    let sms_provider_config: Option<Value> = row.try_get("smsProviderConfig")?;
+    let call_provider_config: Option<Value> = row.try_get("callProviderConfig")?;
+
+    let env_sid = env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID");
+    let env_token = env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN");
+    let env_primary = env.get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER");
+    let env_secondary = env.get_non_empty("GLOBAL_TWILIO_SECONDARY_PHONE_NUMBERS");
+    let env_sms = env.get_non_empty("GLOBAL_TWILIO_SMS_PHONE_NUMBERS");
+    let env_used_for = env.get_non_empty("GLOBAL_TWILIO_USED_FOR");
+    let env_twilio_active = env_sid.is_some()
+        || env_token.is_some()
+        || env_primary.is_some()
+        || env_secondary.is_some()
+        || env_sms.is_some();
+
+    let twilio_sid = if env_twilio_active {
+        env_sid
+    } else {
+        row.try_get::<Option<String>, _>("twilioAccountSID")?
+    };
+    let twilio_token = if env_twilio_active {
+        env_token
+    } else {
+        row.try_get::<Option<String>, _>("twilioAuthToken")?
+    };
+    let twilio_primary = if env_twilio_active {
+        env_primary
+    } else {
+        row.try_get::<Option<String>, _>("twilioPrimaryPhoneNumber")?
+    };
+    let twilio_secondary = if env_twilio_active {
+        env_secondary
+    } else {
+        row.try_get::<Option<String>, _>("twilioSecondaryPhoneNumbers")?
+    };
+    let twilio_sms = if env_twilio_active {
+        env_sms
+    } else {
+        row.try_get::<Option<String>, _>("twilioSmsPhoneNumbers")?
+    };
+    let twilio_used_for = if env_twilio_active {
+        env_used_for
+    } else {
+        row.try_get::<Option<String>, _>("twilioUsedFor")?
+    };
+
+    let has_twilio_creds = non_empty_str(twilio_sid.as_deref()).is_some()
+        && non_empty_str(twilio_token.as_deref()).is_some();
+    let has_call_number = non_empty_str(twilio_primary.as_deref()).is_some()
+        || non_empty_str(twilio_secondary.as_deref()).is_some();
+    let has_sms_number = has_call_number || non_empty_str(twilio_sms.as_deref()).is_some();
+    let used_for_lc = twilio_used_for
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let twilio_used_for_sms = used_for_lc != "callsonly" && used_for_lc != "calls only";
+    let twilio_used_for_calls = used_for_lc != "smsonly" && used_for_lc != "sms only";
+
+    let effective_sms_provider = non_empty_str(sms_provider.as_deref())
+        .or_else(|| non_empty_str(call_and_sms_provider.as_deref()))
+        .unwrap_or("Twilio");
+    let effective_call_provider = non_empty_str(call_provider.as_deref())
+        .or_else(|| non_empty_str(call_and_sms_provider.as_deref()))
+        .unwrap_or("Twilio");
+
+    let sms_problem = if effective_sms_provider.eq_ignore_ascii_case("Custom Gateway")
+        || effective_sms_provider.eq_ignore_ascii_case("Gateway")
+    {
+        if non_empty_str(gateway_url.as_deref()).is_some() {
+            None
+        } else {
+            Some("Nothing is set up for SMS.".to_string())
+        }
+    } else if effective_sms_provider.eq_ignore_ascii_case("Twilio") {
+        if has_twilio_creds && has_sms_number && twilio_used_for_sms {
+            None
+        } else {
+            Some("Nothing is set up for SMS.".to_string())
+        }
+    } else if sms_provider_config
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty())
+    {
+        None
+    } else {
+        Some("Nothing is set up for SMS.".to_string())
+    };
+
+    let call_problem = if effective_call_provider.eq_ignore_ascii_case("Custom Gateway")
+        || effective_call_provider.eq_ignore_ascii_case("Gateway")
+    {
+        if non_empty_str(gateway_url.as_deref()).is_some() {
+            None
+        } else {
+            Some("Nothing is set up for phone calls.".to_string())
+        }
+    } else if effective_call_provider.eq_ignore_ascii_case("Twilio") {
+        if has_twilio_creds && has_call_number && twilio_used_for_calls {
+            None
+        } else {
+            Some("Nothing is set up for phone calls.".to_string())
+        }
+    } else if call_provider_config
+        .as_ref()
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty())
+    {
+        None
+    } else {
+        Some("Nothing is set up for phone calls.".to_string())
+    };
+
+    let channel_can_send = |channel: &str, problem: &Option<String>| -> bool {
+        if problem.is_some() {
+            return false;
+        }
+        let Some(entry) = health
+            .and_then(|h| h.get(channel))
+            .and_then(Value::as_object)
+        else {
+            return true;
+        };
+        let last_worked = non_empty_str(entry.get("lastWorkedAt").and_then(Value::as_str))
+            .or_else(|| non_empty_str(entry.get("lastSucceededAt").and_then(Value::as_str)));
+        let failing_since = non_empty_str(entry.get("failingSince").and_then(Value::as_str));
+        !(failing_since.is_some() && last_worked.is_none())
+    };
+
+    let can_send_sms = channel_can_send("sms", &sms_problem);
+    let can_send_call = channel_can_send("call", &call_problem);
+    Ok((sms_problem, call_problem, can_send_sms || can_send_call))
+}
+
+/// Parses Node's `GlobalConfig.serverSetupChoices` JSONB into `(choices_map, any_hidden)`.
+pub(crate) fn parse_setup_choices_json(value: Option<&Value>) -> (BTreeMap<String, String>, bool) {
+    let mut choices = BTreeMap::new();
+    let Some(obj) = value.and_then(Value::as_object) else {
+        return (choices, false);
+    };
+    if let Some(map) = obj.get("choices").and_then(Value::as_object) {
+        for (k, v) in map {
+            if let Some(kind) = v
+                .as_object()
+                .and_then(|o| o.get("kind"))
+                .and_then(Value::as_str)
+            {
+                choices.insert(k.clone(), kind.to_string());
+            } else if let Some(kind) = v.as_str() {
+                choices.insert(k.clone(), kind.to_string());
+            }
+        }
+    }
+    let hidden = obj
+        .get("hiddenBy")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty())
+        || obj.get("hidden").and_then(Value::as_bool).unwrap_or(false);
+    (choices, hidden)
+}
+
+/// Serializes `GlobalConfigState`'s setup choices into Node's `serverSetupChoices` JSONB shape.
+fn setup_choices_to_json(cfg: &GlobalConfigState) -> Option<Value> {
+    if let Some(raw) = &cfg.server_setup_choices_raw {
+        return Some(raw.clone());
+    }
+    if cfg.setup_checklist_choices.is_empty() && !cfg.setup_checklist_hidden {
+        return None;
+    }
+    let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let mut choices = Map::new();
+    for (k, kind) in &cfg.setup_checklist_choices {
+        choices.insert(
+            k.clone(),
+            json!({
+                "kind": kind,
+                "at": now,
+                "byUserId": Value::Null,
+            }),
+        );
+    }
+    let mut hidden_by = Map::new();
+    if cfg.setup_checklist_hidden {
+        hidden_by.insert(
+            "default".to_string(),
+            json!({ "at": now, "openRequired": [] }),
+        );
+    }
+    Some(json!({
+        "choices": choices,
+        "hiddenBy": hidden_by,
+    }))
+}
+
+/// Parses Node's `GlobalConfig.serverAlertDestinations` JSON array into `Vec<ServerAlertDestination>`.
+pub(crate) fn parse_alert_destinations_json(text: &str) -> Vec<ServerAlertDestination> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(id) = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(kind) = obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        let url = obj.get("url").and_then(Value::as_str).map(str::to_string);
+        let project_id = obj
+            .get("projectId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let key = obj.get("key").and_then(Value::as_str).map(str::to_string);
+        let secret = obj
+            .get("secret")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let region = obj
+            .get("region")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let on_call_policy_id = obj
+            .get("onCallPolicyId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let added_at = obj
+            .get("addedAt")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let target = obj
+            .get("target")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| match kind {
+                "projectOnThisServer" => project_id.clone(),
+                "pagerDuty" | "opsgenie" => key.clone(),
+                _ => url.clone(),
+            })
+            .unwrap_or_default();
+        out.push(ServerAlertDestination {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            target,
+            name,
+            secret,
+            key,
+            region,
+            on_call_policy_id,
+            added_at,
+        });
+    }
+    out
+}
+
+/// Serializes `ServerAlertDestination` records into Node's `ServerAlertDestinationsUtil.toStored` JSON.
+pub(crate) fn alert_destinations_to_stored_json(
+    destinations: &[ServerAlertDestination],
+) -> Option<String> {
+    if destinations.is_empty() {
+        return None;
+    }
+    let items: Vec<Value> = destinations
+        .iter()
+        .map(|dest| {
+            let mut obj = Map::new();
+            obj.insert("id".to_string(), Value::String(dest.id.clone()));
+            obj.insert("kind".to_string(), Value::String(dest.kind.clone()));
+            obj.insert("name".to_string(), Value::String(dest.name.clone()));
+            match dest.kind.as_str() {
+                "webhook" => {
+                    obj.insert("url".to_string(), Value::String(dest.target.clone()));
+                    if let Some(secret) = &dest.secret {
+                        obj.insert("secret".to_string(), Value::String(secret.clone()));
+                    }
+                }
+                "slack" | "microsoftTeams" => {
+                    obj.insert("url".to_string(), Value::String(dest.target.clone()));
+                }
+                "pagerDuty" | "opsgenie" => {
+                    obj.insert(
+                        "key".to_string(),
+                        Value::String(dest.key.clone().unwrap_or_else(|| dest.target.clone())),
+                    );
+                    obj.insert(
+                        "region".to_string(),
+                        Value::String(dest.region.clone().unwrap_or_else(|| "us".to_string())),
+                    );
+                }
+                "remoteOneUptime" => {
+                    obj.insert("url".to_string(), Value::String(dest.target.clone()));
+                    if let Some(key) = &dest.key {
+                        obj.insert("key".to_string(), Value::String(key.clone()));
+                    }
+                    if let Some(policy) = &dest.on_call_policy_id {
+                        obj.insert("onCallPolicyId".to_string(), Value::String(policy.clone()));
+                    }
+                }
+                "projectOnThisServer" => {
+                    obj.insert("projectId".to_string(), Value::String(dest.target.clone()));
+                    if let Some(policy) = &dest.on_call_policy_id {
+                        obj.insert("onCallPolicyId".to_string(), Value::String(policy.clone()));
+                    }
+                }
+                _ => {
+                    obj.insert("url".to_string(), Value::String(dest.target.clone()));
+                }
+            }
+            if let Some(added_at) = &dest.added_at {
+                obj.insert("addedAt".to_string(), Value::String(added_at.clone()));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    serde_json::to_string(&items).ok()
+}
+
+/// Converts `GlobalConfig.serverProducts` JSONB into `BTreeMap<String, bool>` for every switchable product.
+pub(crate) fn server_products_map_from_raw(raw: Option<&Value>) -> BTreeMap<String, bool> {
+    let off = parse_server_products_settings(raw)
+        .map(|s| s.off)
+        .unwrap_or_default();
+    let mut map = BTreeMap::new();
+    for product in ProductKey::ALL
+        .iter()
+        .copied()
+        .filter(|p| p.is_switchable())
+    {
+        map.insert(product.as_str().to_string(), !off.contains(&product));
+    }
+    map
+}
+
+/// Converts `GlobalConfigState`'s `server_products` into Node's `GlobalConfig.serverProducts` JSONB.
+fn server_products_to_json(cfg: &GlobalConfigState) -> Option<Value> {
+    if let Some(raw) = &cfg.server_products_raw {
+        return Some(raw.clone());
+    }
+    let off: Vec<String> = ProductKey::ALL
+        .iter()
+        .copied()
+        .filter(|p| p.is_switchable())
+        .filter(|p| cfg.server_products.get(p.as_str()) == Some(&false))
+        .map(|p| p.as_str().to_string())
+        .collect();
+    if off.is_empty() {
+        None
+    } else {
+        Some(json!({ "off": off }))
+    }
+}
+
 impl PgCoreStore {
     /// Announces what a write changed of the settings every server keeps,
     /// in the order Node's `GlobalConfigService.onUpdateSuccess` does: the
@@ -71,6 +470,33 @@ impl PgCoreStore {
             announcer.announce(change).await;
         }
     }
+
+    fn decrypt_alert_destinations(&self, raw: Option<&str>) -> Vec<ServerAlertDestination> {
+        let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        if raw.starts_with('[') {
+            return parse_alert_destinations_json(raw);
+        }
+        if let Some(secret) = self.encryption_secret.as_deref() {
+            let previous = self.previous_encryption_secret.as_deref();
+            if let Ok(plain) = ou_crypto::decrypt_with_rotation(raw, secret, previous) {
+                return parse_alert_destinations_json(&plain);
+            }
+        }
+        Vec::new()
+    }
+
+    fn encrypt_alert_destinations(
+        &self,
+        destinations: &[ServerAlertDestination],
+    ) -> Option<String> {
+        let json_str = alert_destinations_to_stored_json(destinations)?;
+        match self.encryption_secret.as_deref() {
+            Some(secret) if !secret.is_empty() => Some(ou_crypto::encrypt(&json_str, secret)),
+            _ => Some(json_str),
+        }
+    }
 }
 
 #[async_trait]
@@ -80,8 +506,26 @@ impl GlobalConfigStore for PgCoreStore {
             r#"SELECT "masterApiKey", "masterApiKeyHint", "isMasterApiKeyEnabled",
                "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
                "disableUserProjectCreation", "disablePushNotifications",
-               "letProjectsChooseCallVoice", "requireSsoForLogin", "disableMagicLinkLogin",
-               "requireTwoFactorAuthForMasterAdmins"
+               "letProjectsChooseCallVoice", "requireSsoForLogin", "disableSignup",
+               "allowUnverifiedAdminPhoneNotifications", "disableMagicLinkLogin",
+               "requireTwoFactorAuthForMasterAdmins",
+               "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
+               "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
+               "emailServerType", "smtpTransportType", "smtpAuthType", "smtpHost",
+               "smtpPort", "smtpUsername", "smtpPassword", "smtpFromEmail", "smtpFromName",
+               "smtpClientId", "smtpClientSecret", "smtpTokenUrl",
+               "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
+               "amazonSesAuthenticationType", "amazonSesAccessKeyId",
+               "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
+               "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
+               "postmarkServerToken", "postmarkFromEmail",
+               "resendApiKey", "resendFromEmail",
+               "twilioAccountSID", "twilioAuthToken", "twilioPrimaryPhoneNumber",
+               "twilioSecondaryPhoneNumbers", "twilioSmsPhoneNumbers", "twilioUsedFor",
+               "callAndSmsProvider", "callAndSmsGatewayUrl", "callAndSmsGatewaySecret",
+               "smsProvider", "callProvider", "smsProviderConfig", "callProviderConfig",
+               "serverSendingHealth", "serverSetupChoices",
+               "serverAlertDestinations", "serverProducts"
                FROM "GlobalConfig" WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
@@ -90,8 +534,15 @@ impl GlobalConfigStore for PgCoreStore {
         .map_err(failed)?;
         let mut config = GlobalConfigState::default();
         let Some(row) = row else {
+            let env = EnvSource::from_process_env().unwrap_or_default();
+            config.email_set_up_problem = email_setup_problem(None, &env);
+            config.email_configured = can_send_email_publicly(None, &env);
+            config.sms_set_up_problem = Some("Nothing is set up for SMS.".to_string());
+            config.call_set_up_problem = Some("Nothing is set up for phone calls.".to_string());
+            config.twilio_configured = false;
             return Ok(config);
         };
+        let env = EnvSource::from_process_env().unwrap_or_default();
         let read = || -> Result<GlobalConfigState, sqlx::Error> {
             config.master_api_key_hash = row.try_get("masterApiKey")?;
             config.master_api_key_hint = row.try_get("masterApiKeyHint")?;
@@ -103,9 +554,74 @@ impl GlobalConfigStore for PgCoreStore {
             config.disable_push_notifications = flag(&row, "disablePushNotifications")?;
             config.let_projects_choose_call_voice = flag(&row, "letProjectsChooseCallVoice")?;
             config.require_sso_for_login = flag(&row, "requireSsoForLogin")?;
+            config.disable_signup = flag(&row, "disableSignup")?;
+            config.allow_unverified_admin_phone_notifications =
+                flag(&row, "allowUnverifiedAdminPhoneNotifications")?;
             config.disable_magic_link_login = flag(&row, "disableMagicLinkLogin")?;
             config.require_two_factor_auth_for_master_admins =
                 flag(&row, "requireTwoFactorAuthForMasterAdmins")?;
+            config.max_incident_retention_in_days = row.try_get("maxIncidentRetentionInDays")?;
+            config.max_alert_retention_in_days = row.try_get("maxAlertRetentionInDays")?;
+            config.max_telemetry_retention_in_days = row.try_get("maxTelemetryRetentionInDays")?;
+            config.suggest_server_accounts_when_inviting =
+                flag(&row, "suggestServerAccountsWhenInviting")?;
+
+            let health: Option<Value> = row.try_get("serverSendingHealth")?;
+            config.server_sending_health = health.clone();
+
+            let email_cfg = ServerEmailConfig {
+                email_server_type: row.try_get("emailServerType")?,
+                smtp_transport_type: row.try_get("smtpTransportType")?,
+                smtp_auth_type: row.try_get("smtpAuthType")?,
+                smtp_host: row.try_get("smtpHost")?,
+                smtp_port: row.try_get("smtpPort")?,
+                smtp_username: row.try_get("smtpUsername")?,
+                smtp_password: row.try_get("smtpPassword")?,
+                smtp_from_email: row.try_get("smtpFromEmail")?,
+                smtp_from_name: row.try_get("smtpFromName")?,
+                smtp_client_id: row.try_get("smtpClientId")?,
+                smtp_client_secret: row.try_get("smtpClientSecret")?,
+                smtp_token_url: row.try_get("smtpTokenUrl")?,
+                sendgrid_api_key: row.try_get("sendgridApiKey")?,
+                sendgrid_from_email: row.try_get("sendgridFromEmail")?,
+                sendgrid_from_name: row.try_get("sendgridFromName")?,
+                amazon_ses_authentication_type: row.try_get("amazonSesAuthenticationType")?,
+                amazon_ses_access_key_id: row.try_get("amazonSesAccessKeyId")?,
+                amazon_ses_secret_access_key: row.try_get("amazonSesSecretAccessKey")?,
+                amazon_ses_region: row.try_get("amazonSesRegion")?,
+                amazon_ses_from_email: row.try_get("amazonSesFromEmail")?,
+                mailgun_api_key: row.try_get("mailgunApiKey")?,
+                mailgun_domain: row.try_get("mailgunDomain")?,
+                mailgun_from_email: row.try_get("mailgunFromEmail")?,
+                postmark_server_token: row.try_get("postmarkServerToken")?,
+                postmark_from_email: row.try_get("postmarkFromEmail")?,
+                resend_api_key: row.try_get("resendApiKey")?,
+                resend_from_email: row.try_get("resendFromEmail")?,
+                server_sending_health: health.clone(),
+            };
+            config.email_set_up_problem = email_setup_problem(Some(&email_cfg), &env);
+            config.email_configured = can_send_email_publicly(Some(&email_cfg), &env);
+
+            let (sms_problem, call_problem, twilio_ok) =
+                evaluate_call_and_sms_setup(&row, health.as_ref(), &env)?;
+            config.sms_set_up_problem = sms_problem;
+            config.call_set_up_problem = call_problem;
+            config.twilio_configured = twilio_ok;
+
+            let setup_choices_raw: Option<Value> = row.try_get("serverSetupChoices")?;
+            let (choices_map, hidden) = parse_setup_choices_json(setup_choices_raw.as_ref());
+            config.server_setup_choices_raw = setup_choices_raw;
+            config.setup_checklist_choices = choices_map;
+            config.setup_checklist_hidden = hidden;
+
+            let alert_dests_raw: Option<String> = row.try_get("serverAlertDestinations")?;
+            config.server_alert_destinations =
+                self.decrypt_alert_destinations(alert_dests_raw.as_deref());
+
+            let server_products_raw: Option<Value> = row.try_get("serverProducts")?;
+            config.server_products = server_products_map_from_raw(server_products_raw.as_ref());
+            config.server_products_raw = server_products_raw;
+
             Ok(config)
         };
         read().map_err(failed)
@@ -116,6 +632,11 @@ impl GlobalConfigStore for PgCoreStore {
             .master_api_key_created_by_user_id
             .as_deref()
             .and_then(|id| Uuid::parse_str(id.trim()).ok());
+        let setup_choices_json = setup_choices_to_json(&cfg);
+        let encrypted_destinations =
+            self.encrypt_alert_destinations(&cfg.server_alert_destinations);
+        let server_products_json = server_products_to_json(&cfg);
+
         let mut tx = self.pool.begin().await.map_err(failed)?;
         // The row as it stands, held until this write is done: what the
         // write changes of it is what is announced.
@@ -137,9 +658,16 @@ impl GlobalConfigStore for PgCoreStore {
             r#"INSERT INTO "GlobalConfig" AS g ("_id", "masterApiKey", "masterApiKeyHint",
                "isMasterApiKeyEnabled", "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
                "disableUserProjectCreation", "disablePushNotifications",
-               "letProjectsChooseCallVoice", "requireSsoForLogin", "disableMagicLinkLogin",
-               "requireTwoFactorAuthForMasterAdmins", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, now(), now())
+               "letProjectsChooseCallVoice", "requireSsoForLogin", "disableSignup",
+               "allowUnverifiedAdminPhoneNotifications", "disableMagicLinkLogin",
+               "requireTwoFactorAuthForMasterAdmins",
+               "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
+               "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
+               "serverSendingHealth", "serverSetupChoices",
+               "serverAlertDestinations", "serverProducts",
+               "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+                       $17, $18, $19, $20, $21, $22, 1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "masterApiKey" = EXCLUDED."masterApiKey",
                "masterApiKeyHint" = EXCLUDED."masterApiKeyHint",
                "isMasterApiKeyEnabled" = EXCLUDED."isMasterApiKeyEnabled",
@@ -149,9 +677,20 @@ impl GlobalConfigStore for PgCoreStore {
                "disablePushNotifications" = EXCLUDED."disablePushNotifications",
                "letProjectsChooseCallVoice" = EXCLUDED."letProjectsChooseCallVoice",
                "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
+               "disableSignup" = EXCLUDED."disableSignup",
+               "allowUnverifiedAdminPhoneNotifications" =
+                 EXCLUDED."allowUnverifiedAdminPhoneNotifications",
                "disableMagicLinkLogin" = EXCLUDED."disableMagicLinkLogin",
                "requireTwoFactorAuthForMasterAdmins" =
-               EXCLUDED."requireTwoFactorAuthForMasterAdmins",
+                 EXCLUDED."requireTwoFactorAuthForMasterAdmins",
+               "maxIncidentRetentionInDays" = EXCLUDED."maxIncidentRetentionInDays",
+               "maxAlertRetentionInDays" = EXCLUDED."maxAlertRetentionInDays",
+               "maxTelemetryRetentionInDays" = EXCLUDED."maxTelemetryRetentionInDays",
+               "suggestServerAccountsWhenInviting" = EXCLUDED."suggestServerAccountsWhenInviting",
+               "serverSendingHealth" = COALESCE(EXCLUDED."serverSendingHealth", g."serverSendingHealth"),
+               "serverSetupChoices" = EXCLUDED."serverSetupChoices",
+               "serverAlertDestinations" = EXCLUDED."serverAlertDestinations",
+               "serverProducts" = EXCLUDED."serverProducts",
                "version" = g."version" + 1, "updatedAt" = now()"#,
         )
         .bind(Uuid::nil())
@@ -164,8 +703,18 @@ impl GlobalConfigStore for PgCoreStore {
         .bind(cfg.disable_push_notifications)
         .bind(cfg.let_projects_choose_call_voice)
         .bind(cfg.require_sso_for_login)
+        .bind(cfg.disable_signup)
+        .bind(cfg.allow_unverified_admin_phone_notifications)
         .bind(cfg.disable_magic_link_login)
         .bind(cfg.require_two_factor_auth_for_master_admins)
+        .bind(cfg.max_incident_retention_in_days)
+        .bind(cfg.max_alert_retention_in_days)
+        .bind(cfg.max_telemetry_retention_in_days)
+        .bind(cfg.suggest_server_accounts_when_inviting)
+        .bind(&cfg.server_sending_health)
+        .bind(&setup_choices_json)
+        .bind(&encrypted_destinations)
+        .bind(&server_products_json)
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
@@ -173,5 +722,102 @@ impl GlobalConfigStore for PgCoreStore {
         let after = KeptEverywhere::of_config(&cfg);
         self.announce_settings_changed(&before, &after).await;
         Ok(())
+    }
+
+    async fn list_server_email_logs(
+        &self,
+        failed_only: bool,
+        skip: u32,
+        limit: u32,
+    ) -> Result<(Vec<ServerEmailLogEntry>, bool), DomainError> {
+        let fetch_limit = i64::from(limit).saturating_add(1);
+        let offset = i64::from(skip);
+        let rows = if failed_only {
+            sqlx::query(
+                r#"SELECT l."_id", l."createdAt", l."toEmail", l."subject",
+                   l."templateType", l."status", l."statusMessage", l."projectId",
+                   p."name" AS "projectName"
+                   FROM "ServerEmailLog" l
+                   LEFT JOIN "Project" p ON p."_id" = l."projectId" AND p."deletedAt" IS NULL
+                   WHERE l."deletedAt" IS NULL AND l."status" = 'Error'
+                   ORDER BY l."createdAt" DESC, l."_id" DESC
+                   LIMIT $1 OFFSET $2"#,
+            )
+            .bind(fetch_limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+        } else {
+            sqlx::query(
+                r#"SELECT l."_id", l."createdAt", l."toEmail", l."subject",
+                   l."templateType", l."status", l."statusMessage", l."projectId",
+                   p."name" AS "projectName"
+                   FROM "ServerEmailLog" l
+                   LEFT JOIN "Project" p ON p."_id" = l."projectId" AND p."deletedAt" IS NULL
+                   WHERE l."deletedAt" IS NULL
+                   ORDER BY l."createdAt" DESC, l."_id" DESC
+                   LIMIT $1 OFFSET $2"#,
+            )
+            .bind(fetch_limit)
+            .bind(offset)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?
+        };
+        let page_size = usize::try_from(limit).unwrap_or(25);
+        let has_more = rows.len() > page_size;
+        let mut entries = Vec::with_capacity(rows.len().min(page_size));
+        for row in rows.iter().take(page_size) {
+            let id = row.try_get::<Uuid, _>("_id").map_err(failed)?.to_string();
+            let created_at = row
+                .try_get::<Option<DateTime<Utc>>, _>("createdAt")
+                .map_err(failed)?
+                .unwrap_or_else(Utc::now)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let to_email: String = row.try_get("toEmail").map_err(failed)?;
+            let subject: Option<String> = row.try_get("subject").map_err(failed)?;
+            let template_raw: Option<String> = row.try_get("templateType").map_err(failed)?;
+            let template_name = template_raw
+                .as_deref()
+                .map(|t| {
+                    if let Some(stripped) =
+                        t.strip_suffix(".hbs").or_else(|| t.strip_suffix(".HBS"))
+                    {
+                        stripped
+                    } else {
+                        t
+                    }
+                })
+                .filter(|t| !t.is_empty())
+                .map(str::to_string);
+            let raw_status: String = row.try_get("status").map_err(failed)?;
+            let status = if raw_status.eq_ignore_ascii_case("Success") {
+                "sent".to_string()
+            } else {
+                "failed".to_string()
+            };
+            let status_message: Option<String> = row
+                .try_get::<Option<String>, _>("statusMessage")
+                .map_err(failed)?
+                .filter(|s| !s.is_empty());
+            let project_id = uuid_text(row, "projectId").map_err(failed)?;
+            let project_name: Option<String> = row
+                .try_get::<Option<String>, _>("projectName")
+                .map_err(failed)?
+                .filter(|s| !s.is_empty());
+            entries.push(ServerEmailLogEntry {
+                id,
+                at: created_at,
+                to_email,
+                subject: subject.filter(|s| !s.is_empty()),
+                template_name,
+                status,
+                status_message,
+                project_id,
+                project_name,
+            });
+        }
+        Ok((entries, has_more))
     }
 }

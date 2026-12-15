@@ -3,7 +3,7 @@
 //! on call by person. Where the Rust ports Node (Types/OnCallDutyPolicy), the
 //! expected values are what the Node code gives for the same input.
 
-use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
 use ou_domain_incidents::schedule_math::{
     apply_restrictions, parse_timezone, step_rotation, subtract_holidays, DailyRestriction,
     DayOfWeek, HolidayDates, LayerConfig, LayerInput, LayerUtil, RestrictionTimes, RestrictionType,
@@ -1328,26 +1328,75 @@ fn working_hours_read_a_restriction_with_no_window_as_open() -> TestResult {
 
 #[test]
 fn holidays_are_cut_out_of_the_time_on_call() -> TestResult {
-    let holiday = |from: u32, until: u32| -> Result<HolidayDates, AnyError> {
-        Ok(HolidayDates {
-            name: None,
-            starts_at: jun1(from, 0, 0)?,
-            ends_at: jun1(until, 0, 0)?,
-        })
+    let utc_clock = parse_timezone(Some("UTC"));
+    let la_clock = parse_timezone(Some("America/Los_Angeles"));
+    let cph_clock = parse_timezone(Some("Europe/Copenhagen"));
+    let dt = |d: u32, h: u32| -> Result<DateTime<Utc>, AnyError> {
+        Utc.with_ymd_and_hms(2026, 6, d, h, 0, 0)
+            .single()
+            .ok_or_else(|| "dt".into())
     };
-    let stretch = |from: u32, until: u32| -> Result<(DateTime<Utc>, DateTime<Utc>), AnyError> {
-        Ok((jun1(from, 0, 0)?, jun1(until, 0, 0)?))
-    };
-    let on_call = vec![stretch(8, 10)?, stretch(12, 14)?, stretch(16, 18)?];
-    // 09:00 to 13:00 off, 20:00 to 22:00 off, and one that ends before it
-    // starts, which is no time off.
-    let holidays = [holiday(9, 13)?, holiday(20, 22)?, holiday(15, 11)?];
+    let on_call = vec![(dt(1, 0)?, dt(4, 0)?)];
+    let jun2 = HolidayDates::new(Some("Company Day".to_string()), "2026-06-02", "2026-06-02");
+    let invalid = HolidayDates::new(None, "2026-06-05", "2026-06-03");
+
+    // In UTC: 2026-06-02 cuts [Jun 2 00:00Z, Jun 3 00:00Z).
     assert_eq!(
-        subtract_holidays(on_call.clone(), &holidays),
-        [stretch(8, 9)?, stretch(13, 14)?, stretch(16, 18)?]
+        subtract_holidays(on_call.clone(), &[jun2.clone(), invalid.clone()], utc_clock),
+        [(dt(1, 0)?, dt(2, 0)?), (dt(3, 0)?, dt(4, 0)?)]
     );
-    assert_eq!(subtract_holidays(Vec::new(), &holidays), []);
-    assert_eq!(subtract_holidays(on_call.clone(), &[]), on_call);
+    // In America/Los_Angeles (PDT = UTC-7): 2026-06-02 cuts [Jun 2 07:00Z, Jun 3 07:00Z).
+    assert_eq!(
+        subtract_holidays(on_call.clone(), std::slice::from_ref(&jun2), la_clock),
+        [(dt(1, 0)?, dt(2, 7)?), (dt(3, 7)?, dt(4, 0)?)]
+    );
+    // In Europe/Copenhagen (CEST = UTC+2): 2026-06-02 cuts [Jun 1 22:00Z, Jun 2 22:00Z).
+    assert_eq!(
+        subtract_holidays(on_call.clone(), &[jun2], cph_clock),
+        [(dt(1, 0)?, dt(1, 22)?), (dt(2, 22)?, dt(4, 0)?)]
+    );
+    assert_eq!(subtract_holidays(Vec::new(), &[invalid], utc_clock), []);
+    assert_eq!(subtract_holidays(on_call.clone(), &[], utc_clock), on_call);
+
+    // Working hours skip whole-day holidays on the working-hours timezone clock.
+    let mon_to_fri_8_to_16 = RestrictionTimes {
+        restriction_type: RestrictionType::Weekly,
+        day_restriction_times: None,
+        weekly_restriction_times: [
+            DayOfWeek::Monday,
+            DayOfWeek::Tuesday,
+            DayOfWeek::Wednesday,
+            DayOfWeek::Thursday,
+            DayOfWeek::Friday,
+        ]
+        .into_iter()
+        .map(|day| WeeklyRestriction {
+            start_day: day,
+            start_time: WallClockTime::new(8, 0, 0),
+            end_day: day,
+            end_time: WallClockTime::new(16, 0, 0),
+        })
+        .collect(),
+    };
+    let christmas = HolidayDates::new(Some("Christmas".to_string()), "2026-12-25", "2026-12-25");
+    // Thu 2026-12-24 17:00 CET (= 16:00Z), Fri Dec 25 is a holiday -> Mon Dec 28 08:00 CET (= 07:00Z).
+    let thu_evening = Utc
+        .with_ymd_and_hms(2026, 12, 24, 16, 0, 0)
+        .single()
+        .ok_or("dt")?;
+    let mon_morning = Utc
+        .with_ymd_and_hms(2026, 12, 28, 7, 0, 0)
+        .single()
+        .ok_or("dt")?;
+    assert_eq!(
+        ou_domain_incidents::schedule_math::working_hours_next_start(
+            &mon_to_fri_8_to_16,
+            Some("Europe/Copenhagen"),
+            &[christmas],
+            thu_evening,
+        ),
+        Some(mon_morning)
+    );
     Ok(())
 }
 

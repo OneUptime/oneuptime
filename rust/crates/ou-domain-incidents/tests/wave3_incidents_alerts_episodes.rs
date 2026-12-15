@@ -872,6 +872,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             transcript: None,
             transcript_source: None,
             call_summary_status: CallSummaryStatus::NotStarted,
+            call_summary: None,
             call_summary_text: None,
             suggested_root_cause: None,
             root_cause_suggestion_status: None,
@@ -891,6 +892,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             on_call_policy_ids: Vec::new(),
             default_severity_id: Some(SEV_1.to_string()),
             status_page_ids: vec![SP_1.to_string()],
+            monitor_steps: None,
         })
         .await?;
     inc_store
@@ -911,6 +913,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             kind: "monitor".to_string(),
             name: "Checkout API".to_string(),
             subtitle: Some("https://api.example.com".to_string()),
+            ..AffectedResourceEntry::default()
         })
         .await?;
     inc_store
@@ -924,6 +927,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             status: "Sent".to_string(),
             sent_at: t0,
             restricted: false,
+            ..WhoWasToldEntry::default()
         })
         .await?;
     inc_store
@@ -937,6 +941,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             model: "gpt-4o".to_string(),
             summary: "Found pool exhaustion".to_string(),
             created_at: t0,
+            ..AiActivityLogEntry::default()
         })
         .await?;
 
@@ -1205,15 +1210,18 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, _) = req_json(
+    let (st, search_val) = req_json(
         &app,
         Method::POST,
         "/affected-resources/search",
         owner,
-        Some(json!({ "query": "Checkout" })),
+        Some(json!({ "search": "Checkout", "kinds": ["Monitor"] })),
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(search_val["kinds"][0]["kind"], "Monitor");
+    assert_eq!(search_val["kinds"][0]["count"], 1);
+    assert_eq!(search_val["kinds"][0]["matches"][0]["name"], "Checkout API");
 
     let (st, _) = req_json(
         &app,
@@ -1225,7 +1233,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
     .await?;
     assert_eq!(st, StatusCode::OK);
 
-    let (st, _) = req_json(
+    let (st, wwt_val) = req_json(
         &app,
         Method::GET,
         &format!("/who-was-told/incident/{INC_1}"),
@@ -1234,6 +1242,13 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
     )
     .await?;
     assert_eq!(st, StatusCode::OK);
+    assert_eq!(wwt_val["recordKind"], "Incident");
+    assert!(wwt_val["people"].is_array());
+    assert!(wwt_val["channels"].is_array());
+    assert!(wwt_val["notPaged"].is_array());
+    assert!(wwt_val["runs"].is_array());
+    assert!(wwt_val["checkedAt"].is_string());
+    assert_eq!(wwt_val["hiddenNotificationCount"], 0);
 
     let (st, _) = req_json(
         &app,

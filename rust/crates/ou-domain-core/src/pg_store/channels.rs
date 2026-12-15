@@ -27,8 +27,8 @@ use super::{
 };
 use crate::state::{
     ChannelStore, CustomNotificationChannelRecord, FailedAttemptIncrement,
-    NotificationChannelRecord, PushDeviceRecord, TelegramChannelRecord, TestableChannelRecord,
-    VerificationChannelKind,
+    NotificationChannelRecord, NotificationDeletionImpact, PushDeviceRecord, TelegramChannelRecord,
+    TestableChannelRecord, VerificationChannelKind,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -36,6 +36,7 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Every kind of channel a code verifies, in the order a person's channels
@@ -301,23 +302,88 @@ fn push_of(row: &PgRow) -> Result<PushDeviceRecord, sqlx::Error> {
     })
 }
 
-/// The sound a device's preferences name, as Node keeps one.
+/// The sound a device's preferences name, as Node keeps one (`CriticalAlertSound`).
 fn preferred_sound(preferences: &Value) -> Option<String> {
     preferences
         .get("sound")
+        .or_else(|| preferences.get("criticalAlertSound"))
         .and_then(Value::as_str)
         .and_then(nonempty)
+        .filter(|s| {
+            matches!(
+                *s,
+                "default" | "klaxon" | "siren" | "digital" | "smoke_alarm" | "rising"
+            )
+        })
         .map(str::to_string)
 }
 
 /// The volume a device's preferences name, when Node's column can hold it:
-/// a whole percent.
+/// a whole percent from 10 to 100 (`CRITICAL_ALERT_VOLUME_MIN_PERCENT..=MAX`).
 fn preferred_volume(preferences: &Value) -> Option<i32> {
     preferences
         .get("volume")
+        .or_else(|| preferences.get("criticalAlertVolume"))
         .and_then(Value::as_i64)
-        .filter(|volume| (0..=100).contains(volume))
+        .filter(|volume| (10..=100).contains(volume))
         .and_then(|volume| i32::try_from(volume).ok())
+}
+
+/// Extracts digits from a phone string for Node's `Phone.isSameNumber`.
+fn phone_digits(phone: &str) -> String {
+    phone.chars().filter(char::is_ascii_digit).collect()
+}
+
+/// Extracts default paging ladder steps `(notifyAfterMinutes, repeatEveryMinutes)`
+/// for `kind` from `Project.defaultPagingLadder`. Returns `None` when no default
+/// ladder is configured (meaning: create immediate 0-minute rules).
+fn ladder_steps_for_kind(
+    kind: VerificationChannelKind,
+    default_paging_ladder: Option<&Value>,
+) -> Option<Vec<(i32, i32)>> {
+    let entries = default_paging_ladder.and_then(Value::as_array)?;
+    if entries.is_empty() {
+        return None;
+    }
+    let channel_name = match kind {
+        VerificationChannelKind::Email => "Email",
+        VerificationChannelKind::Sms => "SMS",
+        VerificationChannelKind::Call => "Call",
+        VerificationChannelKind::WhatsApp => "WhatsApp",
+        VerificationChannelKind::IncomingCallNumber => return Some(Vec::new()),
+    };
+    let mut steps = Vec::new();
+    let mut any_valid = false;
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(channel) = obj.get("channel").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(wait) = obj.get("notifyAfterMinutes").and_then(Value::as_i64) else {
+            continue;
+        };
+        if !(0..=1440).contains(&wait) {
+            continue;
+        }
+        any_valid = true;
+        if channel.eq_ignore_ascii_case(channel_name) {
+            let repeat = obj
+                .get("repeatEveryMinutes")
+                .and_then(Value::as_i64)
+                .filter(|r| (0..=1440).contains(r))
+                .and_then(|r| i32::try_from(r).ok())
+                .unwrap_or(0);
+            let wait_i32 = i32::try_from(wait).unwrap_or(0);
+            steps.push((wait_i32, repeat));
+        }
+    }
+    if any_valid {
+        Some(steps)
+    } else {
+        None
+    }
 }
 
 /// The table and column a workspace or webhook channel's test message goes
@@ -630,6 +696,418 @@ impl ChannelStore for PgCoreStore {
             })
             .collect::<Result<_, sqlx::Error>>()
             .map_err(failed)
+    }
+
+    async fn create_default_notification_rules_for_channel(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError> {
+        let Some(channel_col) = verifiable(kind).rule_column else {
+            return Ok(0);
+        };
+        let (Some(project), Some(user), Some(channel)) =
+            (id_of(project_id), id_of(user_id), id_of(channel_id))
+        else {
+            return Ok(0);
+        };
+
+        let steps =
+            ladder_steps_for_kind(kind, default_paging_ladder).unwrap_or_else(|| vec![(0, 0)]);
+
+        let mut inserted = 0u32;
+
+        if !steps.is_empty() {
+            let incident_severities: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "IncidentSeverity"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+
+            let alert_severities: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id" FROM "AlertSeverity"
+                   WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+
+            let scoped_groups: [(&str, &str, &[Uuid]); 4] = [
+                (
+                    "When incident on-call policy is executed",
+                    "incidentSeverityId",
+                    &incident_severities,
+                ),
+                (
+                    "When alert on-call policy is executed",
+                    "alertSeverityId",
+                    &alert_severities,
+                ),
+                (
+                    "When alert episode on-call policy is executed",
+                    "alertSeverityId",
+                    &alert_severities,
+                ),
+                (
+                    "When incident episode on-call policy is executed",
+                    "incidentSeverityId",
+                    &incident_severities,
+                ),
+            ];
+
+            for (rule_type, sev_col, sev_ids) in scoped_groups {
+                for &sev_id in sev_ids {
+                    let check_sql = format!(
+                        r#"SELECT EXISTS (
+                             SELECT 1 FROM "UserNotificationRule"
+                             WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
+                               AND "{sev_col}" = $4 AND "{channel_col}" = $5
+                               AND "deletedAt" IS NULL
+                           )"#
+                    );
+                    let exists: bool = sqlx::query_scalar(&check_sql)
+                        .bind(project)
+                        .bind(user)
+                        .bind(rule_type)
+                        .bind(sev_id)
+                        .bind(channel)
+                        .fetch_one(self.pool())
+                        .await
+                        .map_err(failed)?;
+                    if exists {
+                        continue;
+                    }
+                    let insert_sql = format!(
+                        r#"INSERT INTO "UserNotificationRule"
+                           ("_id", "projectId", "userId", "ruleType", "{sev_col}",
+                            "{channel_col}", "notifyAfterMinutes", "repeatEveryMinutes",
+                            "createdByActorType", "version", "createdAt", "updatedAt")
+                           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, now(), now())"#
+                    );
+                    for &(wait_mins, repeat_mins) in &steps {
+                        sqlx::query(&insert_sql)
+                            .bind(Uuid::new_v4())
+                            .bind(project)
+                            .bind(user)
+                            .bind(rule_type)
+                            .bind(sev_id)
+                            .bind(channel)
+                            .bind(wait_mins)
+                            .bind(repeat_mins)
+                            .bind(SYSTEM_ACTOR)
+                            .execute(self.pool())
+                            .await
+                            .map_err(failed)?;
+                        inserted = inserted.saturating_add(1);
+                    }
+                }
+            }
+        }
+
+        for shift_rule in ["When user goes on call", "When user goes off call"] {
+            let check_sql = format!(
+                r#"SELECT EXISTS (
+                     SELECT 1 FROM "UserNotificationRule"
+                     WHERE "projectId" = $1 AND "userId" = $2 AND "ruleType" = $3
+                       AND "{channel_col}" = $4 AND "deletedAt" IS NULL
+                   )"#
+            );
+            let exists: bool = sqlx::query_scalar(&check_sql)
+                .bind(project)
+                .bind(user)
+                .bind(shift_rule)
+                .bind(channel)
+                .fetch_one(self.pool())
+                .await
+                .map_err(failed)?;
+            if exists {
+                continue;
+            }
+            let insert_sql = format!(
+                r#"INSERT INTO "UserNotificationRule"
+                   ("_id", "projectId", "userId", "ruleType", "{channel_col}",
+                    "notifyAfterMinutes", "repeatEveryMinutes",
+                    "createdByActorType", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, 0, 0, $6, 1, now(), now())"#
+            );
+            sqlx::query(&insert_sql)
+                .bind(Uuid::new_v4())
+                .bind(project)
+                .bind(user)
+                .bind(shift_rule)
+                .bind(channel)
+                .bind(SYSTEM_ACTOR)
+                .execute(self.pool())
+                .await
+                .map_err(failed)?;
+            inserted = inserted.saturating_add(1);
+        }
+
+        Ok(inserted)
+    }
+
+    async fn verify_matching_call_numbers_for_sms(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        phone: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError> {
+        let target_digits = phone_digits(phone);
+        if target_digits.is_empty() {
+            return Ok(0);
+        }
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(0);
+        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "phone", "isAddedByAdmin", "createdByUserId"
+               FROM "UserCall"
+               WHERE "projectId" = $1 AND "userId" = $2
+                 AND "isVerified" = false AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .bind(user)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let mut verified = 0u32;
+        for row in rows {
+            let call_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let call_phone: String = text(&row, "phone").map_err(failed)?;
+            let is_added_by_admin = flag(&row, "isAddedByAdmin").map_err(failed)?;
+            let created_by: Option<Uuid> = row.try_get("createdByUserId").map_err(failed)?;
+            // Self-added check: Node checks createdByUserId == userId; if createdByUserId
+            // is NULL (seeded rows), ensure !isAddedByAdmin.
+            let is_self_added = match created_by {
+                Some(creator) => creator == user && !is_added_by_admin,
+                None => !is_added_by_admin,
+            };
+            if !is_self_added || phone_digits(&call_phone) != target_digits {
+                continue;
+            }
+            sqlx::query(
+                r#"UPDATE "UserCall" SET
+                     "isVerified" = true,
+                     "verificationFailedAttempts" = 0,
+                     "verificationCode" = $2,
+                     "verificationCodeExpiresAt" = NULL,
+                     "version" = "version" + 1,
+                     "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(call_id)
+            .bind(unusable_digest())
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+            let _ = self
+                .create_default_notification_rules_for_channel(
+                    project_id,
+                    user_id,
+                    VerificationChannelKind::Call,
+                    &call_id.to_string(),
+                    default_paging_ladder,
+                )
+                .await?;
+            verified = verified.saturating_add(1);
+        }
+        Ok(verified)
+    }
+
+    async fn get_notification_method_deletion_impact(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+    ) -> Result<NotificationDeletionImpact, DomainError> {
+        let not_found = || DomainError::NotFound("Notification method not found.".to_string());
+        let (Some(project), Some(user), Some(channel)) =
+            (id_of(project_id), id_of(user_id), id_of(channel_id))
+        else {
+            return Err(not_found());
+        };
+        let exists = self
+            .get_notification_channel(kind, channel_id)
+            .await?
+            .is_some_and(|c| {
+                c.project_id.eq_ignore_ascii_case(project_id)
+                    && c.user_id.eq_ignore_ascii_case(user_id)
+            });
+        if !exists {
+            return Err(not_found());
+        }
+
+        let disable_fallback: Option<bool> = sqlx::query_scalar(
+            r#"SELECT "disableOnCallNotificationFallback" FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let is_fallback_enabled = !disable_fallback.unwrap_or(false);
+
+        const RULE_LIMIT: i64 = 1000;
+        let rule_rows = sqlx::query(
+            r#"SELECT "ruleType", "incidentSeverityId", "alertSeverityId",
+                      "userEmailId", "userSmsId", "userCallId", "userWhatsAppId"
+               FROM "UserNotificationRule"
+               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               LIMIT $3"#,
+        )
+        .bind(project)
+        .bind(user)
+        .bind(RULE_LIMIT + 1)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let is_truncated = i64::try_from(rule_rows.len()).unwrap_or(0) > RULE_LIMIT;
+
+        let mut rules_deleted_count = 0u32;
+        let mut deleted_cells: HashSet<(String, Option<Uuid>, Option<Uuid>)> = HashSet::new();
+        let mut surviving_cells: HashSet<(String, Option<Uuid>, Option<Uuid>)> = HashSet::new();
+
+        for row in rule_rows.iter().take(RULE_LIMIT as usize) {
+            let rule_type: String = text(row, "ruleType").map_err(failed)?;
+            let inc_sev: Option<Uuid> = row.try_get("incidentSeverityId").map_err(failed)?;
+            let alert_sev: Option<Uuid> = row.try_get("alertSeverityId").map_err(failed)?;
+            let matches_deleted = match kind {
+                VerificationChannelKind::Email => {
+                    row.try_get::<Option<Uuid>, _>("userEmailId")
+                        .map_err(failed)?
+                        == Some(channel)
+                }
+                VerificationChannelKind::Sms => {
+                    row.try_get::<Option<Uuid>, _>("userSmsId")
+                        .map_err(failed)?
+                        == Some(channel)
+                }
+                VerificationChannelKind::Call => {
+                    row.try_get::<Option<Uuid>, _>("userCallId")
+                        .map_err(failed)?
+                        == Some(channel)
+                }
+                VerificationChannelKind::WhatsApp => {
+                    row.try_get::<Option<Uuid>, _>("userWhatsAppId")
+                        .map_err(failed)?
+                        == Some(channel)
+                }
+                VerificationChannelKind::IncomingCallNumber => false,
+            };
+            let is_shift_rule = matches!(
+                rule_type.as_str(),
+                "When user goes on call" | "When user goes off call"
+            );
+            let cell = (rule_type, inc_sev, alert_sev);
+            if matches_deleted {
+                rules_deleted_count = rules_deleted_count.saturating_add(1);
+                if !is_shift_rule {
+                    deleted_cells.insert(cell);
+                }
+            } else if !is_shift_rule {
+                surviving_cells.insert(cell);
+            }
+        }
+
+        let coverage_lost_count = deleted_cells
+            .iter()
+            .filter(|cell| !surviving_cells.contains(*cell))
+            .count();
+
+        let allow_unverified: bool = sqlx::query_scalar(
+            r#"SELECT COALESCE("allowUnverifiedAdminPhoneNotifications", false)
+               FROM "GlobalConfig" WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?
+        .unwrap_or(false);
+
+        let mut remaining_verified = 0u32;
+        let mut remaining_free_verified = false;
+        let channels = self
+            .list_notification_channels_for_user(project_id, user_id)
+            .await?;
+        for ch in channels {
+            if ch.kind == VerificationChannelKind::IncomingCallNumber
+                || (ch.kind == kind && ch.id.eq_ignore_ascii_case(channel_id))
+            {
+                continue;
+            }
+            let usable = ch.is_verified
+                || (allow_unverified
+                    && ch.is_added_by_admin
+                    && matches!(
+                        ch.kind,
+                        VerificationChannelKind::Sms | VerificationChannelKind::Call
+                    ));
+            if usable {
+                remaining_verified = remaining_verified.saturating_add(1);
+                if ch.kind == VerificationChannelKind::Email {
+                    remaining_free_verified = true;
+                }
+            }
+        }
+
+        let extra_free: i64 = sqlx::query_scalar(
+            r#"SELECT
+                 (SELECT COUNT(*) FROM "UserPush" WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = true AND "deletedAt" IS NULL) +
+                 (SELECT COUNT(*) FROM "UserSlack" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL) +
+                 (SELECT COUNT(*) FROM "UserMicrosoftTeams" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL) +
+                 (SELECT COUNT(*) FROM "UserMattermost" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL) +
+                 (SELECT COUNT(*) FROM "UserWebhook" WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL)"#,
+        )
+        .bind(project)
+        .bind(user)
+        .fetch_one(self.pool())
+        .await
+        .map_err(failed)?;
+        if extra_free > 0 {
+            remaining_verified =
+                remaining_verified.saturating_add(u32::try_from(extra_free).unwrap_or(u32::MAX));
+            remaining_free_verified = true;
+        }
+        let telegram_verified: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "UserTelegram"
+               WHERE "projectId" = $1 AND "userId" = $2 AND "isVerified" = true AND "deletedAt" IS NULL"#,
+        )
+        .bind(project)
+        .bind(user)
+        .fetch_one(self.pool())
+        .await
+        .map_err(failed)?;
+        if telegram_verified > 0 {
+            remaining_verified = remaining_verified
+                .saturating_add(u32::try_from(telegram_verified).unwrap_or(u32::MAX));
+        }
+
+        let reachability = if remaining_verified == 0 {
+            "NotReachable"
+        } else if remaining_free_verified {
+            "Reachable"
+        } else {
+            "DependsOnProjectSettings"
+        };
+
+        Ok(NotificationDeletionImpact {
+            rules_deleted_count,
+            coverage_lost_count: u32::try_from(coverage_lost_count).unwrap_or(u32::MAX),
+            verified_method_count_after_deletion: remaining_verified,
+            reachability: reachability.to_string(),
+            is_fallback_enabled,
+            is_truncated,
+        })
     }
 }
 

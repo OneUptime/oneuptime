@@ -18,11 +18,11 @@ use ou_ee::license::{
 };
 use ou_ee::scim::{
     build_scim_api_router, build_scim_identity_router, evaluate_below_plan_scim,
-    member_ids_from_member_filter, parse_scim_filter, plan_scim_group_patch,
-    read_scim_access_token, scim_client_secret_fingerprint, scim_group_patch_below_plan,
-    sign_scim_access_token, BelowPlanDecision, ScimAccessTokenClaims, ScimApiState,
-    ScimConnectionConfig, ScimConnectionType, ScimGroupPatchAction, ScimUpdateBelowPlan,
-    SCIM_BULK_MAX_OPERATIONS,
+    get_scim_stopped_message, member_ids_from_member_filter, parse_scim_filter,
+    plan_scim_group_patch, read_scim_access_token, scim_client_secret_fingerprint,
+    scim_group_patch_below_plan, sign_scim_access_token, BelowPlanDecision, ScimAccessTokenClaims,
+    ScimApiState, ScimConnectionConfig, ScimConnectionType, ScimGroupPatchAction,
+    ScimUpdateBelowPlan, SCIM_BULK_MAX_OPERATIONS, SCIM_REQUIRED_PLAN,
 };
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -65,6 +65,7 @@ fn connection(project: &str, bearer: &str, secret: &str) -> ScimConnectionConfig
         id: Uuid::new_v4(),
         scope_id: project.to_string(),
         below_plan: false,
+        project_plan: None,
         bearer_token_hash: Some(ScimConnectionConfig::hash_secret(bearer)),
         oauth_client_secret_hash: Some(ScimConnectionConfig::hash_secret(secret)),
         oauth_client_secret_expires_at: Some(Utc::now() + ChronoDuration::days(30)),
@@ -256,8 +257,18 @@ async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult 
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
-    assert_eq!(body["hasPreviousSecret"], json!(true));
+    assert_eq!(body["clientId"], json!(ours_id));
+    assert!(body["clientSecretExpiresAt"].is_string());
+    assert!(body["previousClientSecretExpiresAt"].is_string());
+    assert_eq!(
+        body["tokenEndpoint"],
+        json!("https://oneuptime.example/identity/scim/oauth/token")
+    );
     let new_secret = body["clientSecret"].as_str().ok_or("clientSecret")?;
+    assert_eq!(new_secret.len(), 64);
+    assert!(new_secret
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
     let (status, _, _) = send(
         &identity,
         token_request(
@@ -276,7 +287,16 @@ async fn client_secrets_change_only_for_the_callers_own_project() -> TestResult 
         )?,
     )
     .await?;
-    assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
+    assert_eq!(
+        (status, body),
+        (
+            StatusCode::OK,
+            json!({
+                "clientId": our_page_id,
+                "previousClientSecretExpiresAt": null,
+            })
+        )
+    );
     Ok(())
 }
 
@@ -304,8 +324,7 @@ async fn client_secrets_change_only_for_whoever_may_save_the_connection() -> Tes
     let admin = ids.member(project, &["ProjectAdmin"])?;
     let sso_editor = ids.member(project, &["EditStatusPageSSO"])?;
     let outsider = ids.user()?;
-    let not_allowed =
-        |table: &str| json!({ "error": format!("You do not have permission to update {table}.") });
+    let not_allowed = |table: &str, role: &str| json!({ "error": format!("You do not have permission to update {table}. Ask a Project Owner to give you this permission: {role}.") });
     for (kind, id, headers, status, body) in [
         // Nobody, whatever they write.
         (
@@ -346,28 +365,28 @@ async fn client_secrets_change_only_for_whoever_may_save_the_connection() -> Tes
             conn_id.as_str(),
             &[viewer, tenant(project)],
             StatusCode::UNPROCESSABLE_ENTITY,
-            not_allowed("SCIM"),
+            not_allowed("SCIM", "Project Owner"),
         ),
         (
             "project-scim",
             conn_id.as_str(),
             &[admin, tenant(project)],
             StatusCode::UNPROCESSABLE_ENTITY,
-            not_allowed("SCIM"),
+            not_allowed("SCIM", "Project Owner"),
         ),
         (
             "status-page-scim",
             page_id.as_str(),
             &[viewer, tenant(project)],
             StatusCode::UNPROCESSABLE_ENTITY,
-            not_allowed("Status Page SCIM"),
+            json!({ "error": "You do not have permission to update status page SCIM. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Status Page SSO." }),
         ),
         (
             "status-page-scim",
             page_id.as_str(),
             &[sso_editor, tenant(project)],
             StatusCode::UNPROCESSABLE_ENTITY,
-            json!({ "error": "You must have permission to read Status Page SCIM in order to update it." }),
+            json!({ "error": "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Read Status Page SSO." }),
         ),
     ] {
         for request in [rotate(kind, id, headers)?, revoke(kind, id, headers)?] {
@@ -408,8 +427,12 @@ async fn client_secrets_change_only_for_whoever_may_save_the_connection() -> Tes
         let (status, _, body) = send(&api, rotate(kind, id, &[caller, tenant(project)])?).await?;
         assert_eq!(status, StatusCode::OK, "{kind} {caller:?}");
         assert!(body["clientSecret"].is_string());
-        let (status, _, _) = send(&api, revoke(kind, id, &[caller, tenant(project)])?).await?;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{kind} {caller:?}");
+        let (status, _, body) = send(&api, revoke(kind, id, &[caller, tenant(project)])?).await?;
+        assert_eq!(status, StatusCode::OK, "{kind} {caller:?}");
+        assert_eq!(
+            body,
+            json!({ "clientId": id, "previousClientSecretExpiresAt": null })
+        );
     }
 
     // Outside the Enterprise Edition no connection is saved, so no secret is made.
@@ -1975,30 +1998,31 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
     if let Some(c) = state.project_connections.write().get_mut(&id) {
         c.below_plan = true;
     }
+    let stopped = get_scim_stopped_message(SCIM_REQUIRED_PLAN);
     for (method, uri, body, detail) in [
         (
             Method::PUT,
             user_uri.clone(),
             json!({ "displayName": "Mallory" }),
-            "Upgrade your plan to update SCIM users",
+            stopped.as_str(),
         ),
         (
             Method::POST,
             format!("{base}/Groups"),
             json!({ "displayName": "New" }),
-            "Upgrade your plan to create SCIM groups",
+            stopped.as_str(),
         ),
         (
             Method::PATCH,
             group_uri.clone(),
             json!({ "Operations": [{ "op": "add", "path": "members", "value": [{ "value": "u" }] }] }),
-            "Upgrade your plan to modify SCIM groups",
+            stopped.as_str(),
         ),
         (
             Method::POST,
             format!("{base}/Bulk"),
             json!({ "Operations": [{ "method": "POST", "path": "/Users" }] }),
-            "Upgrade your plan for non-DELETE SCIM bulk operations",
+            stopped.as_str(),
         ),
     ] {
         let (status, _, answer) = send(&identity, ask(method.clone(), uri.clone(), body)?).await?;
@@ -2024,10 +2048,7 @@ async fn scim_routes_refuse_strangers_and_answer_owners() -> TestResult {
     .await?;
     assert_eq!(
         (status, &refused["detail"]),
-        (
-            StatusCode::PAYMENT_REQUIRED,
-            &json!("Upgrade your plan to modify SCIM groups")
-        )
+        (StatusCode::PAYMENT_REQUIRED, &json!(stopped))
     );
     let (_, _, kept) = send(&identity, ask(Method::GET, group_uri.clone(), json!({}))?).await?;
     assert_eq!(member_ids(&kept), member_ids(&group));
@@ -2830,7 +2851,7 @@ async fn below_the_plan_group_patches_only_take_access_away() -> TestResult {
     }
     let refusal = (
         StatusCode::PAYMENT_REQUIRED,
-        json!("Upgrade your plan to modify SCIM groups"),
+        json!(get_scim_stopped_message(SCIM_REQUIRED_PLAN)),
         sorted(&[&alice, &bob]),
     );
     for (operations, (status, detail, members)) in [
@@ -3232,9 +3253,7 @@ async fn bulk_requests_stop_after_fail_on_errors_failures() -> TestResult {
     let identity = build_scim_identity_router(state_with(trial_license(), vec![conn], vec![]));
     let uri = format!("/scim/v2/{id}/Bulk");
     let fails = json!({ "method": "DELETE", "path": "/Users/nobody" });
-    let creates = |n: usize| json!({ "method": "POST", "path": "/Groups", "data": { "displayName": format!("Group {n}") } });
-    let operations = json!([creates(1), fails, creates(2), fails, creates(3)]);
-    for (fail_on_errors, answered) in [
+    for (idx, (fail_on_errors, answered)) in [
         (None, 5),
         (Some(json!(0)), 5),
         (Some(json!(2)), 4),
@@ -3242,7 +3261,12 @@ async fn bulk_requests_stop_after_fail_on_errors_failures() -> TestResult {
         (Some(json!(1)), 2),
         (Some(json!(-1)), 5),
         (Some(json!("1")), 5),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let creates = |n: usize| json!({ "method": "POST", "path": "/Groups", "data": { "displayName": format!("Group {idx}-{n}") } });
+        let operations = json!([creates(1), fails, creates(2), fails, creates(3)]);
         let mut body = json!({ "schemas": [BULK_REQUEST_SCHEMA], "Operations": operations });
         if let Some(limit) = &fail_on_errors {
             body["failOnErrors"] = limit.clone();

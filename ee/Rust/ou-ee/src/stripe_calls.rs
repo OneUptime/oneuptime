@@ -10,17 +10,46 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use crate::billing::{
-    BillingError, BillingSubscription, Invoice, MeteredPlanPrice, MeteredUsageWriteOptions,
-    PaymentMethod, SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusEntry,
-    SubscriptionStatusPage, DEFAULT_STRIPE_INVOICE_FOOTER, RETIRED_LICENSED_METERED_PRICE_IDS,
+    BillingError, BillingSubscription, Invoice, InvoicePaymentResult, MeteredPlanPrice,
+    MeteredUsageWriteOptions, PaymentIntentState, PaymentMethod, SubscriptionItemSpec,
+    SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
+    DEFAULT_STRIPE_INVOICE_FOOTER, RETIRED_LICENSED_METERED_PRICE_IDS,
 };
-use crate::stripe_api::{encode_path_segment, id_of, list_data, CallError, StripeApi};
+use crate::stripe_api::{
+    encode_path_segment, id_of, list_data, CallError, StripeApi, StripeFailure,
+};
 use ou_billing::{
     InvoiceCharge, MeteredPlanReportOptions, MeteredSubscription, NewCustomer, PlanSubscription,
     SubscribeToMeteredPlan, SubscribeToPlan, Trial, INVOICE_NOT_GENERATED,
     MIN_REQUIRED_PAYMENT_METHOD_NOT_MET, PAYMENT_METHOD_NOT_OWNED, PROMO_CODE_INVALID,
     SUBSCRIPTION_ITEM_NOT_FOUND, UNEXPECTED_INVOICE_DISCOUNT,
 };
+
+/// Node's `Errors.BillingService.NO_PAYMENTS_METHODS`.
+pub const NO_PAYMENT_METHODS_MESSAGE: &str = "Payment Method not added. Please go to Project Settings > Billing and Invoices > Billing and add a payment method.";
+
+/// Stripe invoice fields needed to compose an `Invoice.hbs` email (`sendInvoiceByEmail`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StripeInvoiceEmailDetails {
+    /// Stripe invoice ID (`in_...`).
+    pub id: String,
+    /// Human-readable invoice number.
+    pub number: Option<String>,
+    /// Unix creation timestamp (seconds).
+    pub created: Option<i64>,
+    /// Amount due in minor currency units (cents).
+    pub amount_due: i64,
+    /// ISO currency code (e.g. `"usd"`).
+    pub currency: String,
+    /// Hosted PDF download URL.
+    pub invoice_pdf: Option<String>,
+    /// Invoice description, if present.
+    pub description: Option<String>,
+    /// Customer email recorded on the invoice.
+    pub customer_email: Option<String>,
+    /// Customer ID on the invoice.
+    pub customer_id: Option<String>,
+}
 
 /// The payment method types a customer's methods are listed by, in Node's
 /// order (`PAYMENT_METHOD_TYPES`).
@@ -799,6 +828,109 @@ impl StripeApi<'_> {
         Ok(())
     }
 
+    /// Node's `getPaymentIntent`: reads PaymentIntent state for 3DS / processing checks.
+    pub(crate) async fn get_payment_intent(
+        &self,
+        payment_intent_id: &str,
+    ) -> Result<PaymentIntentState, BillingError> {
+        let path = format!(
+            "/payment_intents/{}",
+            encode_path_segment(payment_intent_id)
+        );
+        let pi = self.read(|| self.get(&path, &[])).await?;
+        Ok(PaymentIntentState {
+            id: id_of(&pi["id"]).unwrap_or(payment_intent_id).to_string(),
+            status: text(&pi["status"]),
+            client_secret: id_of(&pi["client_secret"]).map(str::to_string),
+            payment_method_id: id_of(&pi["payment_method"]).map(str::to_string),
+            last_payment_error_message: id_of(&pi["last_payment_error"]["message"])
+                .map(str::to_string),
+        })
+    }
+
+    /// Node's `shouldSendInvoicesByEmail`: true when Stripe customer metadata
+    /// sets `send_invoices_by_email = "true"`.
+    pub(crate) async fn should_send_invoices_by_email(
+        &self,
+        customer_id: &str,
+    ) -> Result<bool, BillingError> {
+        let path = customer_path(customer_id);
+        let customer = self.read(|| self.get(&path, &[])).await?;
+        if customer["deleted"].as_bool() == Some(true) {
+            return Ok(false);
+        }
+        Ok(customer["metadata"]["send_invoices_by_email"].as_str() == Some("true"))
+    }
+
+    /// Retrieves full Stripe invoice details needed to render `Invoice.hbs`.
+    pub(crate) async fn get_invoice_email_details(
+        &self,
+        invoice_id: &str,
+    ) -> Result<StripeInvoiceEmailDetails, BillingError> {
+        let path = format!("/invoices/{}", encode_path_segment(invoice_id));
+        let invoice = self.read(|| self.get(&path, &[])).await?;
+        Ok(StripeInvoiceEmailDetails {
+            id: id_of(&invoice["id"]).unwrap_or(invoice_id).to_string(),
+            number: id_of(&invoice["number"]).map(str::to_string),
+            created: invoice["created"].as_i64().filter(|ts| *ts != 0),
+            amount_due: invoice["amount_due"].as_i64().unwrap_or(0),
+            currency: id_of(&invoice["currency"]).unwrap_or("usd").to_string(),
+            invoice_pdf: id_of(&invoice["invoice_pdf"]).map(str::to_string),
+            description: id_of(&invoice["description"]).map(str::to_string),
+            customer_email: id_of(&invoice["customer_email"]).map(str::to_string),
+            customer_id: id_of(&invoice["customer"]).map(str::to_string),
+        })
+    }
+
+    /// Node's `payInvoice(customerId, invoiceId, { canSurfaceAuthenticationPrompt })`:
+    /// tries up to 3 customer payment methods (default first), stopping immediately
+    /// on 3DS action requirements or non-card/non-method refusals.
+    pub(crate) async fn pay_invoice_with_options(
+        &self,
+        customer_id: &str,
+        invoice_id: &str,
+        can_surface_authentication_prompt: bool,
+    ) -> Result<InvoicePaymentResult, BillingError> {
+        let methods = self.get_payment_methods(customer_id).await?;
+        if methods.is_empty() {
+            return Err(BillingError::BadData(
+                NO_PAYMENT_METHODS_MESSAGE.to_string(),
+            ));
+        }
+        let path = format!("/invoices/{}/pay", encode_path_segment(invoice_id));
+        let mut last_error = BillingError::BadData(NO_PAYMENT_METHODS_MESSAGE.to_string());
+        for method in methods.iter().take(3) {
+            match self
+                .post(&path, &[("payment_method", method.id.as_str())], None)
+                .await
+            {
+                Ok(val) => {
+                    return Ok(InvoicePaymentResult {
+                        invoice_id: id_of(&val["id"]).unwrap_or(invoice_id).to_string(),
+                        status: id_of(&val["status"]).unwrap_or("paid").to_string(),
+                    });
+                }
+                Err(failure) => {
+                    let msg = format!(
+                        "Failed to pay invoice {invoice_id} with {} ending in {}: {}",
+                        method.payment_method_type, method.last4_digits, failure.message
+                    );
+                    tracing::error!("{msg}");
+                    let retryable = can_retry_with_different_payment_method(
+                        &failure,
+                        can_surface_authentication_prompt,
+                    );
+                    let err: BillingError = failure.into();
+                    if !retryable {
+                        return Err(err);
+                    }
+                    last_error = err;
+                }
+            }
+        }
+        Err(last_error)
+    }
+
     /// Node's `generateInvoiceAndChargeCustomer`: creates an invoice with
     /// inherited customer-level coupons cleared (`discounts=""`), adds a
     /// non-discountable line item (`discountable="false"`), finalizes it, and
@@ -845,6 +977,24 @@ impl StripeApi<'_> {
         }
         Ok(invoice_id.to_string())
     }
+}
+
+/// Node's `StripeBillingProvider.canRetryWithDifferentPaymentMethod`.
+fn can_retry_with_different_payment_method(
+    failure: &StripeFailure,
+    can_surface_authentication_prompt: bool,
+) -> bool {
+    let code = failure.code.as_deref().unwrap_or_default();
+    if code == "invoice_payment_intent_requires_action" {
+        return false;
+    }
+    if can_surface_authentication_prompt && code == "authentication_required" {
+        return false;
+    }
+    if failure.error_type == "StripeCardError" {
+        return true;
+    }
+    code.starts_with("payment_method_") || code.starts_with("bank_account_")
 }
 
 /// Sum of `total_discount_amounts[*].amount` on a finalized Stripe invoice

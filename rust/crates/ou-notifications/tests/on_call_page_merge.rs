@@ -528,3 +528,25 @@ fn only_a_page_that_takes_over_imports_its_covers_claims() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn passed_on_and_already_paged_serialize_as_node_strings_and_passed_on_cover_transfers_claims(
+) -> TestResult {
+    assert_eq!(
+        serde_json::to_string(&UserOnCallPageStatus::PassedOn)?,
+        r#""Passed On""#
+    );
+    assert_eq!(
+        serde_json::to_string(&UserOnCallPageStatus::AlreadyPaged)?,
+        r#""Already Paged""#
+    );
+    assert_eq!(UserOnCallPageStatus::PassedOn.as_str(), "Passed On");
+    assert_eq!(UserOnCallPageStatus::AlreadyPaged.as_str(), "Already Paged");
+
+    let mut cover = page("cover-passed-on", policy_run("run-a"), t0()?);
+    cover.status = UserOnCallPageStatus::PassedOn;
+    let reading = evaluate_merged_page_standing(Some(&cover), false);
+    assert_eq!(reading.standing, OnCallMergedPageStanding::TakesOver);
+    assert!(reading.claims_to_import.contains_key("rule-a"));
+    Ok(())
+}

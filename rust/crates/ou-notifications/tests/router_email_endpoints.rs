@@ -29,7 +29,8 @@ use ou_notifications::email_templates::EmailRenderSettings;
 use ou_notifications::notification_records::NotificationRecords;
 use ou_notifications::router::{EmailEventSecrets, NotificationRouterState};
 use router_support::{
-    assert_unexplained, post_json, router, send, RecordingMailTransport, Reply, TestResult,
+    assert_unexplained, post_json, post_json_with_headers, router, send, RecordingMailTransport,
+    Reply, TestAuthFixture, TestResult,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -321,25 +322,29 @@ async fn email_send_answers_500_when_the_mail_server_fails_unexplained() -> Test
 
 #[tokio::test]
 async fn smtp_config_test_sends_through_the_smtp_test_transport() -> TestResult {
+    let auth = TestAuthFixture::build()?;
     let smtp = Arc::new(RecordingMailTransport::default());
     let mail = Arc::new(RecordingMailTransport::default());
-    let app = router(NotificationRouterState {
-        smtp_test_transport: Some(Arc::clone(&smtp) as _),
-        mail_transport: Some(Arc::clone(&mail) as _),
-        ..NotificationRouterState::default()
-    });
+    let app = router(
+        NotificationRouterState {
+            smtp_test_transport: Some(Arc::clone(&smtp) as _),
+            mail_transport: Some(Arc::clone(&mail) as _),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _),
+    );
+    let bearer = format!("Bearer {}", auth.owner_token);
 
-    let reply = post_json(
+    let reply = post_json_with_headers(
         &app,
         "/smtp-config/test",
-        &json!({ "to": "admin@example.com", "from_email": "smtp@example.com", "subject": "SMTP test" }),
+        &[("authorization", &bearer), ("tenantid", &auth.project_id)],
+        &json!({ "toEmail": "admin@example.com", "fromEmail": "smtp@example.com", "subject": "SMTP test" }),
     )
     .await?;
 
     assert_eq!(reply.status, StatusCode::OK);
-    let answer = reply.json()?;
-    assert_eq!(answer["ok"], true);
-    assert_eq!(answer["result"]["message_id"], "message-1");
+    assert_eq!(reply.json()?, json!({}));
     assert!(mail.sent().is_empty());
     let sent = smtp.sent();
     let email = sent.first().ok_or("the SMTP test transport sent nothing")?;
@@ -350,13 +355,16 @@ async fn smtp_config_test_sends_through_the_smtp_test_transport() -> TestResult 
 
 #[tokio::test]
 async fn smtp_config_test_falls_back_to_the_mail_transport_and_reports_its_failure() -> TestResult {
+    let auth = TestAuthFixture::build()?;
     let mail = Arc::new(RecordingMailTransport::failing_for(&["admin@example.com"]));
-    let app = router(state_with_mail(&mail));
+    let app = router(state_with_mail(&mail).with_auth_resolver(Arc::clone(&auth.resolver) as _));
+    let bearer = format!("Bearer {}", auth.owner_token);
 
-    let reply = post_json(
+    let reply = post_json_with_headers(
         &app,
         "/smtp-config/test",
-        &json!({ "to": "admin@example.com", "from_email": "smtp@example.com", "subject": "SMTP test", "html": "<p>custom</p>" }),
+        &[("authorization", &bearer), ("tenantid", &auth.project_id)],
+        &json!({ "toEmail": "admin@example.com", "fromEmail": "smtp@example.com", "subject": "SMTP test", "html": "<p>custom</p>" }),
     )
     .await?;
 

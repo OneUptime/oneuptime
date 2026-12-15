@@ -45,7 +45,7 @@ use ou_notifications::rules::{
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
 use ou_notifications::voice_sms::{
-    compute_twilio_signature, sign_keypad_token, CallAndSmsGatewayClient, TwilioClient, TwimlStep,
+    compute_twilio_signature, CallAndSmsGatewayClient, TwilioClient, TwimlStep,
 };
 use serde_json::{json, Value};
 use sha2::Sha256;
@@ -782,9 +782,9 @@ async fn user_and_workspace_notification_rule_engines_all_invariants() -> TestRe
     assert!(tick_ack.is_empty());
 
     // Zero-rule fallback fires when user has 0 matching rules, EXCEPT when explicitly opted out!
-    let fb = UserNotificationRuleEngine::plan_due_deliveries(
+    let fb_no_methods = UserNotificationRuleEngine::plan_due_deliveries(
         &UserNotificationTickInput {
-            log_id: "log-fb",
+            log_id: "log-fb-none",
             project_id: "proj-1",
             user_id: "user-1",
             event_type: UserNotificationEventType::AlertCreated,
@@ -800,9 +800,33 @@ async fn user_and_workspace_notification_rule_engines_all_invariants() -> TestRe
         },
         &store,
     );
-    assert_eq!(fb.len(), 1);
-    assert!(fb[0].is_fallback);
-    assert_eq!(fb[0].claim_key, "__fallback__");
+    assert!(
+        fb_no_methods.is_empty(),
+        "Node's chooseFallbackChannels never falls back to account email"
+    );
+
+    let fb = UserNotificationRuleEngine::plan_due_deliveries(
+        &UserNotificationTickInput {
+            log_id: "log-fb",
+            project_id: "proj-1",
+            user_id: "user-1",
+            event_type: UserNotificationEventType::AlertCreated,
+            severity_id: Some("sev-1"),
+            minutes_since_start: 0,
+            is_acknowledged: false,
+            now: t0,
+            project_members: &members,
+            rules: &[],
+            methods: &methods,
+            fallback_account_email: None,
+            policy: UserRuleEvaluationPolicy::default(),
+        },
+        &store,
+    );
+    assert!(!fb.is_empty());
+    assert!(fb
+        .iter()
+        .all(|p| p.is_fallback && p.claim_key == "__fallback__"));
 
     let opt_out_rule = vec![UserNotificationRule {
         id: "r-optout".to_owned(),
@@ -1025,11 +1049,14 @@ async fn user_and_workspace_notification_rule_engines_all_invariants() -> TestRe
 
     // Disagreement disambiguated by current_type, refused without current_type
     let disagree = json!({
-        "restrictionType": "None",
-        "restictionType": "Daily",
-        "dayRestrictionTimes": {
-            "startTime": "2026-01-05T09:00:00Z",
-            "endTime": "2026-01-05T17:00:00Z"
+        "_type": "RestrictionTimes",
+        "value": {
+            "restrictionType": "None",
+            "restictionType": "Daily",
+            "dayRestrictionTimes": {
+                "startTime": "2026-01-05T09:00:00Z",
+                "endTime": "2026-01-05T17:00:00Z"
+            }
         }
     });
     assert!(RestrictionTimes::from_written_json(&disagree, None).is_err());
@@ -1041,13 +1068,16 @@ async fn user_and_workspace_notification_rule_engines_all_invariants() -> TestRe
 
     // Weekly week-wrapping Friday 18:00 -> Monday 08:00
     let weekly_json = json!({
-        "restrictionType": "Weekly",
-        "weeklyRestrictionTimes": [{
-            "startDay": "Friday",
-            "endDay": "Monday",
-            "startTime": "2026-01-02T18:00:00Z",
-            "endTime": "2026-01-05T08:00:00Z"
-        }]
+        "_type": "RestrictionTimes",
+        "value": {
+            "restrictionType": "Weekly",
+            "weeklyRestrictionTimes": [{
+                "startDay": "Friday",
+                "endDay": "Monday",
+                "startTime": "2026-01-02T18:00:00Z",
+                "endTime": "2026-01-05T08:00:00Z"
+            }]
+        }
     });
     let rt_weekly = RestrictionTimes::from_written_json(&weekly_json, None)?;
     // Saturday noon is inside Fri 18:00 -> Mon 08:00; Wednesday noon is outside.
@@ -1309,6 +1339,9 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
     let mut gw = CallAndSmsGatewayClient::new(format!("{base}/gateway"), "gw-sec");
     gw.retry_delays = [Duration::from_millis(1), Duration::from_millis(1)];
 
+    let auth = router_support::TestAuthFixture::build()?;
+    let owner_bearer = format!("Bearer {}", auth.owner_token);
+    let ma_bearer = format!("Bearer {}", auth.master_admin_token);
     let state = NotificationRouterState {
         mail_transport: Some(Arc::new(OkMailTransport)),
         twilio_client: Some(Arc::new(TwilioClient::new(
@@ -1323,8 +1356,11 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         gateway_client: Some(Arc::new(gw)),
         gateway_callback_token: Some("gw-cb-tok".to_owned()),
         telegram_client: Some(Arc::new(TelegramClient::new(&base))),
+        telegram_bot_token: Some("123:TOK".to_owned()),
         telegram_webhook_secret: Some(TELEGRAM_SECRET.to_owned()),
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&base))),
+        whatsapp_access_token: Some("tok".to_owned()),
+        whatsapp_phone_number_id: Some("pn1".to_owned()),
         whatsapp_app_secret: Some("wa-sec".to_owned()),
         whatsapp_verify_token: Some("wa-verify".to_owned()),
         expo_client: Some(Arc::new(ExpoPushClient::new(
@@ -1335,10 +1371,12 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         push_relay_server_enabled: true,
         slack_client: Some(Arc::new(SlackClient::new(&base, false))),
         slack_signing_secret: Some("slack-sec".to_owned()),
+        slack_bot_token: Some("xoxb-1".to_owned()),
         teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
             MicrosoftTeamsCloud::Commercial,
             false,
         ))),
+        teams_bot_token: Some("btok".to_owned()),
         email_event_secrets: EmailEventSecrets {
             postmark_basic_username: Some("pmu".to_owned()),
             postmark_basic_password: Some("pmp".to_owned()),
@@ -1348,7 +1386,8 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         webhook_ssrf_policy: wh_policy,
         webhook_retry_delays: [Duration::from_millis(1), Duration::from_millis(1)],
         ..NotificationRouterState::default()
-    };
+    }
+    .with_auth_resolver(Arc::clone(&auth.resolver) as _);
 
     let app = router_support::keyed_router(Arc::new(state));
 
@@ -1368,17 +1407,21 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             "prefix={prefix} body={v}"
         );
 
-        let (st, _) = send_json(
+        let smtp_reply = router_support::post_json_with_headers(
             &app,
             &format!("{prefix}/smtp-config/test"),
-            json!({
-                "to": "a@b.com",
-                "from_email": "noreply@oneuptime.local",
+            &[
+                ("authorization", &owner_bearer),
+                ("tenantid", &auth.project_id),
+            ],
+            &json!({
+                "toEmail": "a@b.com",
+                "fromEmail": "noreply@oneuptime.local",
                 "subject": "SMTP Test"
             }),
         )
         .await?;
-        assert_eq!(st, StatusCode::OK);
+        assert_eq!(smtp_reply.status, StatusCode::OK);
 
         // The broadcast is a master admin's: without a session, nothing is sent.
         let (st, v) = send_json(
@@ -1429,19 +1472,37 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         .await?;
         assert_eq!(st, StatusCode::OK);
 
-        let kt = sign_keypad_token(
+        let mut answers = serde_json::Map::new();
+        answers.insert("1".to_owned(), json!({ "sayMessage": "Acknowledged." }));
+        answers.insert("default".to_owned(), json!({ "sayMessage": "Done." }));
+        let item_id = format!("tl-{}", if prefix.is_empty() { "root" } else { "api" });
+        let kt = ou_notifications::router::sign_on_call_keypad_token(
             "test-keypad-secret",
-            "tl-1",
-            "ack",
-            Utc::now().timestamp() + 300,
-        );
-        let (st, _) = send_json(
-            &app,
-            &format!("{prefix}/call/gather-input"),
-            json!({ "token": kt, "timeline_id": "tl-1", "action": "ack", "digits": "1" }),
+            &item_id,
+            &answers,
+            None,
+            None,
+            Utc::now(),
         )
-        .await?;
-        assert_eq!(st, StatusCode::OK);
+        .ok_or("failed to sign keypad token")?;
+        let gather_path = format!("{prefix}/call/gather-input/{item_id}?token={kt}");
+        let gather_public_path = format!("{public_prefix}/call/gather-input/{item_id}?token={kt}");
+        let gather_params = BTreeMap::from([("Digits".to_owned(), vec!["1".to_owned()])]);
+        let gather_sig = compute_twilio_signature(
+            "twilio-auth",
+            &format!("https://oneuptime.local{gather_public_path}"),
+            &gather_params,
+        );
+        let gather_req = Request::builder()
+            .method("POST")
+            .uri(&gather_path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-twilio-signature", gather_sig)
+            .body(Body::from("Digits=1"))?;
+        assert_eq!(
+            app.clone().oneshot(gather_req).await?.status(),
+            StatusCode::OK
+        );
 
         // Twilio signed status callback
         let cb_path = "/sms/status-callback/cb-tok";
@@ -1509,34 +1570,50 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             StatusCode::OK
         );
 
-        // Phone numbers
-        let (st, _) = send_json(
-            &app,
-            &format!("{prefix}/phone-number/search"),
-            json!({ "country_code": "US" }),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK);
-        let (st, _) = send_json(
-            &app,
-            &format!("{prefix}/phone-number/purchase"),
-            json!({ "phone_number": "+1555" }),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK);
-        let (st, _) = send_json(
-            &app,
-            &format!("{prefix}/phone-number/release"),
-            json!({ "incoming_number_sid": "PN-R1" }),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK);
+        // Phone numbers (project-member authenticated)
+        let ph_headers = [
+            ("authorization", owner_bearer.as_str()),
+            ("tenantid", auth.project_id.as_str()),
+        ];
+        assert_eq!(
+            router_support::post_json_with_headers(
+                &app,
+                &format!("{prefix}/phone-number/search"),
+                &ph_headers,
+                &json!({ "countryCode": "US" }),
+            )
+            .await?
+            .status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            router_support::post_json_with_headers(
+                &app,
+                &format!("{prefix}/phone-number/purchase"),
+                &ph_headers,
+                &json!({ "phoneNumber": "+1555" }),
+            )
+            .await?
+            .status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            router_support::post_json_with_headers(
+                &app,
+                &format!("{prefix}/phone-number/release"),
+                &ph_headers,
+                &json!({ "phoneNumberId": "PN-R1" }),
+            )
+            .await?
+            .status,
+            StatusCode::OK
+        );
 
         // Telegram send + webhook
         let (st, _) = send_json(
             &app,
             &format!("{prefix}/telegram/send"),
-            json!({ "bot_token": "123:TOK", "chat_id": "1", "text": "Hi" }),
+            json!({ "chat_id": "1", "text": "Hi" }),
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
@@ -1553,8 +1630,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             &app,
             &format!("{prefix}/whatsapp/send"),
             json!({
-                "phone_number_id": "pn1",
-                "access_token": "tok",
                 "to": "+1555",
                 "template_name": "alert",
                 "language_code": "en_US",
@@ -1596,7 +1671,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             &format!("{prefix}/webhook/send"),
             json!({
                 "url": format!("{base}/webhook-sink"),
-                "resolved_ips": ["127.0.0.1"],
                 "secret": "s1",
                 "payload": { "ok": true }
             }),
@@ -1622,21 +1696,30 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         assert_eq!(st, StatusCode::OK);
         assert_eq!(v, json!({ "receipts": { "t1": { "status": "ok" } } }));
 
-        // Server test send (email & sms)
-        let (st, _) = send_json(
-            &app,
-            &format!("{prefix}/server-test/send"),
-            json!({ "channel": "email", "to": "admin@example.com" }),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK);
-        let (st, _) = send_json(
-            &app,
-            &format!("{prefix}/server-test/send"),
-            json!({ "channel": "sms", "to": "+15551112222" }),
-        )
-        .await?;
-        assert_eq!(st, StatusCode::OK);
+        // Server test send (email & sms, master-admin authenticated)
+        let ma_headers = [("authorization", ma_bearer.as_str())];
+        assert_eq!(
+            router_support::post_json_with_headers(
+                &app,
+                &format!("{prefix}/server-test/email"),
+                &ma_headers,
+                &json!({ "toEmail": "admin@example.com" }),
+            )
+            .await?
+            .status,
+            StatusCode::OK
+        );
+        assert_eq!(
+            router_support::post_json_with_headers(
+                &app,
+                &format!("{prefix}/server-test/sms"),
+                &ma_headers,
+                &json!({ "toPhone": "+15551112222" }),
+            )
+            .await?
+            .status,
+            StatusCode::OK
+        );
     }
 
     // Workspace routes: /api/slack/*, /api/microsoft-bot/*, /api/microsoft-teams/*
@@ -1668,7 +1751,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         &app,
         "/api/slack/send",
         json!({
-            "auth_token": "xoxb-1",
             "channel": "C1",
             "title": "Alert",
             "markdown": "**Down**"
@@ -1693,7 +1775,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         json!({
             "service_url": base,
             "conversation_id": "conv-1",
-            "bot_token": "btok",
             "title": "Alert",
             "markdown": "Down"
         }),

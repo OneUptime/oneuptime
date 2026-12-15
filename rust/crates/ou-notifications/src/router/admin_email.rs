@@ -180,7 +180,7 @@ impl UserEmails for PgUserEmails {
 }
 
 /// `isAuthorizedMasterAdminMiddleware`: nothing, for a master admin; else its answer.
-async fn master_admin_answer(
+pub(crate) async fn master_admin_answer(
     state: &NotificationRouterState,
     headers: &HeaderMap,
     request_id: &str,

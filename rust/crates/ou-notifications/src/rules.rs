@@ -1,4 +1,5 @@
-use chrono::{DateTime, Datelike, Timelike, Utc, Weekday};
+use crate::tzif;
+use chrono::{DateTime, Datelike, NaiveDateTime, SecondsFormat, Timelike, Utc, Weekday};
 use ou_cache::CacheBackend;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,7 @@ pub enum NotificationChannel {
     MicrosoftTeams,
     Mattermost,
     Webhook,
+    CustomChannel,
 }
 
 /// Push DND sound behavior per notification rule.
@@ -582,7 +584,7 @@ pub struct OnCallPageCoverName {
     pub name: Option<String>,
 }
 
-/// Lifecycle status of a user on-call page.
+/// Lifecycle status of a user on-call page (`UserNotificationExecutionStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UserOnCallPageStatus {
     Scheduled,
@@ -590,9 +592,29 @@ pub enum UserOnCallPageStatus {
     Executing,
     Completed,
     Acknowledged,
+    #[serde(rename = "Passed On")]
+    PassedOn,
     Escalated,
     Error,
+    #[serde(rename = "Already Paged")]
     AlreadyPaged,
+}
+
+impl UserOnCallPageStatus {
+    /// Wire/database string stored in `UserOnCallLog.userNotificationExecutionStatus`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "Scheduled",
+            Self::Started => "Started",
+            Self::Executing => "Executing",
+            Self::Completed => "Completed",
+            Self::Acknowledged => "Acknowledged",
+            Self::PassedOn => "Passed On",
+            Self::Escalated => "Escalated",
+            Self::Error => "Error",
+            Self::AlreadyPaged => "Already Paged",
+        }
+    }
 }
 
 /// Lifecycle status of the owning policy execution run.
@@ -871,16 +893,181 @@ pub struct UserNotificationTickInput<'a> {
     pub policy: UserRuleEvaluationPolicy,
 }
 
+/// Project & server settings governing Node's `UserNotificationRuleService.chooseFallbackChannels`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackChannelPolicy {
+    /// Server-wide switch (`GlobalConfig.pushNotificationsTurnedOff`): skips Push when `true`.
+    pub push_notifications_turned_off: bool,
+    /// Workspaces whose project connection is currently broken (Slack/Teams/Mattermost skipped).
+    pub not_working_workspaces: HashSet<WorkspacePlatform>,
+    /// `Project.enableSmsNotifications`.
+    pub enable_sms_notifications: bool,
+    /// `Project.enableCallNotifications`.
+    pub enable_call_notifications: bool,
+    /// `Project.enableWhatsAppNotifications`.
+    pub enable_whatsapp_notifications: bool,
+    /// `Project.enableTelegramNotifications`.
+    pub enable_telegram_notifications: bool,
+}
+
+impl Default for FallbackChannelPolicy {
+    fn default() -> Self {
+        Self {
+            push_notifications_turned_off: false,
+            not_working_workspaces: HashSet::new(),
+            enable_sms_notifications: true,
+            enable_call_notifications: true,
+            enable_whatsapp_notifications: true,
+            enable_telegram_notifications: true,
+        }
+    }
+}
+
+/// Chooses fallback methods for a responder with no matching notification rule,
+/// matching Node's `UserNotificationRuleService.chooseFallbackChannels`:
+///
+/// 1. Every available free channel first:
+///    - `Push` (unless `push_notifications_turned_off`),
+///    - `Email`,
+///    - `Slack`, `MicrosoftTeams`, `Mattermost` (each only when its workspace is working),
+///    - every eligible `CustomChannel`.
+///
+///    If at least one free channel is available, return all of them without touching paid channels.
+/// 2. Otherwise, a single project-enabled paid channel in strict order:
+///    `Sms` -> `Call` -> `WhatsApp` -> `Telegram` (preferring verified, then
+///    admin-added phone when `eval_policy.allow_unverified_admin_added_phone`).
+/// 3. Otherwise, a single `Webhook` method.
+/// 4. Never falls back to the user's unconfigured account email.
+pub fn choose_fallback_methods(
+    project_id: &str,
+    user_id: &str,
+    methods: &[UserNotificationMethod],
+    eval_policy: UserRuleEvaluationPolicy,
+    fallback_policy: &FallbackChannelPolicy,
+) -> Vec<UserNotificationMethod> {
+    let belongs = |m: &&UserNotificationMethod| -> bool {
+        m.project_id == project_id && m.user_id == user_id
+    };
+    let find_verified = |channel: NotificationChannel| -> Option<UserNotificationMethod> {
+        methods
+            .iter()
+            .find(|m| belongs(m) && m.channel == channel && m.is_verified)
+            .cloned()
+    };
+    let find_phone = |channel: NotificationChannel| -> Option<UserNotificationMethod> {
+        find_verified(channel).or_else(|| {
+            if !eval_policy.allow_unverified_admin_added_phone {
+                return None;
+            }
+            methods
+                .iter()
+                .find(|m| {
+                    belongs(m)
+                        && m.channel == channel
+                        && is_method_eligible_for_delivery(m, eval_policy)
+                })
+                .cloned()
+        })
+    };
+
+    let mut chosen: Vec<UserNotificationMethod> = Vec::new();
+
+    if !fallback_policy.push_notifications_turned_off {
+        if let Some(m) = find_verified(NotificationChannel::Push) {
+            chosen.push(m);
+        }
+    }
+    if let Some(m) = find_verified(NotificationChannel::Email) {
+        chosen.push(m);
+    }
+    if !fallback_policy
+        .not_working_workspaces
+        .contains(&WorkspacePlatform::Slack)
+    {
+        if let Some(m) = find_verified(NotificationChannel::Slack) {
+            chosen.push(m);
+        }
+    }
+    if !fallback_policy
+        .not_working_workspaces
+        .contains(&WorkspacePlatform::MicrosoftTeams)
+    {
+        if let Some(m) = find_verified(NotificationChannel::MicrosoftTeams) {
+            chosen.push(m);
+        }
+    }
+    if !fallback_policy
+        .not_working_workspaces
+        .contains(&WorkspacePlatform::Mattermost)
+    {
+        if let Some(m) = find_verified(NotificationChannel::Mattermost) {
+            chosen.push(m);
+        }
+    }
+    for m in methods.iter().filter(|m| {
+        belongs(m)
+            && m.channel == NotificationChannel::CustomChannel
+            && is_method_eligible_for_delivery(m, eval_policy)
+    }) {
+        chosen.push(m.clone());
+    }
+
+    if !chosen.is_empty() {
+        return chosen;
+    }
+
+    if fallback_policy.enable_sms_notifications {
+        if let Some(m) = find_phone(NotificationChannel::Sms) {
+            return vec![m];
+        }
+    }
+    if fallback_policy.enable_call_notifications {
+        if let Some(m) = find_phone(NotificationChannel::Call) {
+            return vec![m];
+        }
+    }
+    if fallback_policy.enable_whatsapp_notifications {
+        if let Some(m) = find_verified(NotificationChannel::WhatsApp) {
+            return vec![m];
+        }
+    }
+    if fallback_policy.enable_telegram_notifications {
+        if let Some(m) = find_verified(NotificationChannel::Telegram) {
+            return vec![m];
+        }
+    }
+    if let Some(m) = find_verified(NotificationChannel::Webhook) {
+        return vec![m];
+    }
+
+    Vec::new()
+}
+
 /// Engine evaluating `UserNotificationRule` rows, opt-outs, ownership guards,
 /// push repeats, atomic claims, and zero-rule fallbacks.
 #[derive(Debug, Default)]
 pub struct UserNotificationRuleEngine;
 
 impl UserNotificationRuleEngine {
-    /// Plan and atomically claim all notifications due on this tick.
+    /// Plan and atomically claim all notifications due on this tick using the
+    /// default [`FallbackChannelPolicy`].
     pub fn plan_due_deliveries(
         input: &UserNotificationTickInput<'_>,
         claim_store: &OnCallRuleClaimStore,
+    ) -> Vec<PlannedUserDelivery> {
+        Self::plan_due_deliveries_with_fallback_policy(
+            input,
+            claim_store,
+            &FallbackChannelPolicy::default(),
+        )
+    }
+
+    /// Plan and atomically claim all notifications due on this tick with explicit
+    /// project/server [`FallbackChannelPolicy`] settings.
+    pub fn plan_due_deliveries_with_fallback_policy(
+        input: &UserNotificationTickInput<'_>,
+        claim_store: &OnCallRuleClaimStore,
+        fallback_policy: &FallbackChannelPolicy,
     ) -> Vec<PlannedUserDelivery> {
         if input.is_acknowledged || !input.project_members.contains(input.user_id) {
             return Vec::new();
@@ -920,9 +1107,7 @@ impl UserNotificationRuleEngine {
             if explicitly_opted_out {
                 return Vec::new();
             }
-            return Self::plan_zero_rule_fallback(input, claim_store)
-                .into_iter()
-                .collect();
+            return Self::plan_zero_rule_fallback(input, claim_store, fallback_policy);
         }
 
         let mut planned = Vec::new();
@@ -993,68 +1178,44 @@ impl UserNotificationRuleEngine {
         planned
     }
 
-    /// The fallback for a person with no rule for the page: once per log, under the
-    /// reserved claim key. The atomic claim alone decides whether it was sent already.
+    /// The fallback for a person with no rule for the page (`chooseFallbackChannels`):
+    /// pages every eligible free channel, or else one permitted paid channel
+    /// (`SMS -> Call -> WhatsApp -> Telegram`), or else one webhook (never account email),
+    /// claimed once per log under [`FALLBACK_CLAIM_KEY`].
     fn plan_zero_rule_fallback(
         input: &UserNotificationTickInput<'_>,
         claim_store: &OnCallRuleClaimStore,
-    ) -> Option<PlannedUserDelivery> {
-        const PRIORITY: &[NotificationChannel] = &[
-            NotificationChannel::Email,
-            NotificationChannel::Sms,
-            NotificationChannel::Call,
-            NotificationChannel::Push,
-            NotificationChannel::WhatsApp,
-            NotificationChannel::Telegram,
-            NotificationChannel::Slack,
-            NotificationChannel::MicrosoftTeams,
-            NotificationChannel::Mattermost,
-            NotificationChannel::Webhook,
-        ];
-
-        // Their first eligible method by channel priority, else their account's email.
-        let method = PRIORITY
-            .iter()
-            .find_map(|channel| {
-                input.methods.iter().find(|m| {
-                    m.project_id == input.project_id
-                        && m.user_id == input.user_id
-                        && m.channel == *channel
-                        && is_method_eligible_for_delivery(m, input.policy)
-                })
-            })
-            .cloned()
-            .or_else(|| {
-                let email = input
-                    .fallback_account_email
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                Some(UserNotificationMethod {
-                    id: format!("account-email:{}", input.user_id),
-                    project_id: input.project_id.to_owned(),
-                    user_id: input.user_id.to_owned(),
-                    channel: NotificationChannel::Email,
-                    destination: email.to_owned(),
-                    is_verified: true,
-                    added_by_admin: false,
-                    is_critical_alert_enabled: false,
-                })
-            })?;
+        fallback_policy: &FallbackChannelPolicy,
+    ) -> Vec<PlannedUserDelivery> {
+        let chosen = choose_fallback_methods(
+            input.project_id,
+            input.user_id,
+            input.methods,
+            input.policy,
+            fallback_policy,
+        );
+        if chosen.is_empty() {
+            return Vec::new();
+        }
         if !claim_store.try_claim(input.log_id, FALLBACK_CLAIM_KEY, input.now) {
-            return None;
+            return Vec::new();
         }
 
-        let is_critical_push = method.channel == NotificationChannel::Push
-            && is_critical_push_notification(None, method.is_critical_alert_enabled);
-
-        Some(PlannedUserDelivery {
-            rule_id: None,
-            claim_key: FALLBACK_CLAIM_KEY.to_owned(),
-            execution_number: 0,
-            method,
-            is_critical_push,
-            is_fallback: true,
-        })
+        chosen
+            .into_iter()
+            .map(|method| {
+                let is_critical_push = method.channel == NotificationChannel::Push
+                    && is_critical_push_notification(None, method.is_critical_alert_enabled);
+                PlannedUserDelivery {
+                    rule_id: None,
+                    claim_key: FALLBACK_CLAIM_KEY.to_owned(),
+                    execution_number: 0,
+                    method,
+                    is_critical_push,
+                    is_fallback: true,
+                }
+            })
+            .collect()
     }
 }
 
@@ -1190,7 +1351,202 @@ fn parse_moment_value(val: &Value, field: &str) -> Result<DateTime<Utc>, RuleErr
     )))
 }
 
+fn unwrap_start_and_end_time(val: &Value) -> Option<&Map<String, Value>> {
+    let obj = val.as_object()?;
+    if obj.get("_type").and_then(Value::as_str) == Some("StartAndEndTime") {
+        obj.get("value").and_then(Value::as_object)
+    } else {
+        Some(obj)
+    }
+}
+
+fn is_usable_day_window_json(val: Option<&Value>) -> bool {
+    let Some(day) = val.and_then(unwrap_start_and_end_time) else {
+        return false;
+    };
+    let (Ok(start), Ok(end)) = (
+        parse_moment_value(
+            day.get("startTime").unwrap_or(&Value::Null),
+            "dayRestrictionTimes.startTime",
+        ),
+        parse_moment_value(
+            day.get("endTime").unwrap_or(&Value::Null),
+            "dayRestrictionTimes.endTime",
+        ),
+    ) else {
+        return false;
+    };
+    utc_second_of_day(start) != utc_second_of_day(end)
+}
+
+fn is_usable_weekly_window_json(val: &Value) -> bool {
+    let Some(w) = val.as_object() else {
+        return false;
+    };
+    let (Ok(start), Ok(end)) = (
+        parse_moment_value(
+            w.get("startTime").unwrap_or(&Value::Null),
+            "weeklyRestrictionTimes.startTime",
+        ),
+        parse_moment_value(
+            w.get("endTime").unwrap_or(&Value::Null),
+            "weeklyRestrictionTimes.endTime",
+        ),
+    ) else {
+        return false;
+    };
+    let start_day = w
+        .get("startDay")
+        .and_then(Value::as_str)
+        .and_then(DayOfWeek::parse_str)
+        .unwrap_or_else(|| DayOfWeek::from_chrono(start.weekday()));
+    let end_day = w
+        .get("endDay")
+        .and_then(Value::as_str)
+        .and_then(DayOfWeek::parse_str)
+        .unwrap_or_else(|| DayOfWeek::from_chrono(end.weekday()));
+    utc_second_of_week(start_day, start) != utc_second_of_week(end_day, end)
+}
+
+/// The keys a restriction's `value` object holds (`RestrictionTimes.RESTRICTION_TIMES_VALUE_KEYS`).
+const RESTRICTION_TIMES_VALUE_KEYS: [&str; 4] = [
+    RESTRICTION_TYPE_KEY,
+    LEGACY_RESTRICTION_TYPE_KEY,
+    "dayRestrictionTimes",
+    "weeklyRestrictionTimes",
+];
+
+const SPELLED_RESTRICTION_TYPES: &str = "None (on call around the clock), Daily or Weekly";
+
+fn date_time_wrapper_json(dt: DateTime<Utc>) -> Value {
+    json!({
+        "_type": "DateTime",
+        "value": dt.to_rfc3339_opts(SecondsFormat::Millis, true),
+    })
+}
+
+fn local_second_of_day(dt: NaiveDateTime) -> u32 {
+    dt.hour() * 3600 + dt.minute() * 60 + dt.second()
+}
+
+fn local_second_of_week(day: DayOfWeek, dt: NaiveDateTime) -> u32 {
+    day.index_from_sunday() * 86_400 + local_second_of_day(dt)
+}
+
+fn format_refused_value(val: &Value) -> String {
+    match val {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
 impl RestrictionTimes {
+    /// Infers the restriction type of a stored record missing both `restrictionType`
+    /// and `restictionType` (`RestrictionTimes.inferRestrictionType`): usable weekly
+    /// windows -> `Weekly`, usable daily window -> `Daily`, else `None`.
+    pub fn infer_restriction_type(value_obj: &Map<String, Value>) -> RestrictionType {
+        if let Some(arr) = value_obj
+            .get("weeklyRestrictionTimes")
+            .and_then(Value::as_array)
+        {
+            if arr.iter().any(is_usable_weekly_window_json) {
+                return RestrictionType::Weekly;
+            }
+        }
+        if is_usable_day_window_json(value_obj.get("dayRestrictionTimes")) {
+            return RestrictionType::Daily;
+        }
+        RestrictionType::None
+    }
+
+    /// Reads a stored `RestrictionTimes` JSON record (`RestrictionTimes.fromJSON`),
+    /// accepting wrapped `{"_type": "RestrictionTimes", "value": ...}` or plain objects,
+    /// unwrapping `StartAndEndTime` and `DateTime` wrappers, and inferring the restriction
+    /// type for legacy stored records missing the key.
+    pub fn from_stored_json(raw: &Value) -> Result<Self, RuleError> {
+        let obj = raw
+            .as_object()
+            .ok_or_else(|| RuleError::Validation("Invalid Restriction Times".to_owned()))?;
+        let value_obj = if obj.get("_type").and_then(Value::as_str) == Some("RestrictionTimes") {
+            obj.get("value")
+                .and_then(Value::as_object)
+                .ok_or_else(|| RuleError::Validation("Invalid Restriction Times".to_owned()))?
+        } else {
+            obj
+        };
+        let explicit = value_obj
+            .get(RESTRICTION_TYPE_KEY)
+            .and_then(Value::as_str)
+            .and_then(RestrictionType::parse_str)
+            .or_else(|| {
+                value_obj
+                    .get(LEGACY_RESTRICTION_TYPE_KEY)
+                    .and_then(Value::as_str)
+                    .and_then(RestrictionType::parse_str)
+            });
+        let restriction_type = explicit.unwrap_or_else(|| Self::infer_restriction_type(value_obj));
+        let day_restriction_times = value_obj
+            .get("dayRestrictionTimes")
+            .and_then(unwrap_start_and_end_time)
+            .and_then(|day| {
+                let start_time = parse_moment_value(
+                    day.get("startTime").unwrap_or(&Value::Null),
+                    "dayRestrictionTimes.startTime",
+                )
+                .ok()?;
+                let end_time = parse_moment_value(
+                    day.get("endTime").unwrap_or(&Value::Null),
+                    "dayRestrictionTimes.endTime",
+                )
+                .ok()?;
+                Some(DailyRestrictionWindow {
+                    start_time,
+                    end_time,
+                })
+            });
+        let weekly_restriction_times = value_obj
+            .get("weeklyRestrictionTimes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let w = item.as_object()?;
+                        let start_time = parse_moment_value(
+                            w.get("startTime").unwrap_or(&Value::Null),
+                            "weeklyRestrictionTimes.startTime",
+                        )
+                        .ok()?;
+                        let end_time = parse_moment_value(
+                            w.get("endTime").unwrap_or(&Value::Null),
+                            "weeklyRestrictionTimes.endTime",
+                        )
+                        .ok()?;
+                        let start_day = w
+                            .get("startDay")
+                            .and_then(Value::as_str)
+                            .and_then(DayOfWeek::parse_str)
+                            .unwrap_or_else(|| DayOfWeek::from_chrono(start_time.weekday()));
+                        let end_day = w
+                            .get("endDay")
+                            .and_then(Value::as_str)
+                            .and_then(DayOfWeek::parse_str)
+                            .unwrap_or_else(|| DayOfWeek::from_chrono(end_time.weekday()));
+                        Some(WeeklyRestrictionWindow {
+                            start_day,
+                            end_day,
+                            start_time,
+                            end_time,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            restriction_type,
+            day_restriction_times,
+            weekly_restriction_times,
+        })
+    }
     /// Serialize for API responses (includes both `restrictionType` and legacy `restictionType`).
     pub fn to_api_json(&self) -> Value {
         self.to_json(&[RESTRICTION_TYPE_KEY, LEGACY_RESTRICTION_TYPE_KEY])
@@ -1201,7 +1557,8 @@ impl RestrictionTimes {
         self.to_json(&[RESTRICTION_TYPE_KEY])
     }
 
-    /// The wrapped value, with the type under each of `type_keys`.
+    /// The wrapped value, with the type under each of `type_keys` and Node's
+    /// `{"_type": "DateTime", "value": "<ISO-8601-ms>"}` moment wrappers (`#14111`).
     fn to_json(&self, type_keys: &[&str]) -> Value {
         let mut inner = Map::new();
         for key in type_keys {
@@ -1214,8 +1571,8 @@ impl RestrictionTimes {
             "dayRestrictionTimes".to_owned(),
             match &self.day_restriction_times {
                 Some(w) => json!({
-                    "startTime": w.start_time.to_rfc3339(),
-                    "endTime": w.end_time.to_rfc3339(),
+                    "startTime": date_time_wrapper_json(w.start_time),
+                    "endTime": date_time_wrapper_json(w.end_time),
                 }),
                 None => Value::Null,
             },
@@ -1229,8 +1586,8 @@ impl RestrictionTimes {
                         json!({
                             "startDay": format!("{:?}", w.start_day),
                             "endDay": format!("{:?}", w.end_day),
-                            "startTime": w.start_time.to_rfc3339(),
-                            "endTime": w.end_time.to_rfc3339(),
+                            "startTime": date_time_wrapper_json(w.start_time),
+                            "endTime": date_time_wrapper_json(w.end_time),
                         })
                     })
                     .collect(),
@@ -1243,21 +1600,31 @@ impl RestrictionTimes {
     }
 
     /// Parse and strictly validate a written `RestrictionTimes` JSON payload,
-    /// accepting both `restrictionType` and legacy `restictionType`.
+    /// matching Node's `RestrictionTimes.fromWrittenJSON` (`#11269`, `#14111`):
+    ///
+    /// - requires `{"_type": "RestrictionTimes", "value": { ... }}`;
+    /// - reads both `restrictionType` and legacy `restictionType`, naming unread/typo
+    ///   keys when neither is present;
+    /// - resolves conflicting spellings via `current_type` when updating an existing record;
+    /// - rejects bare `"09:00"` times and zero-duration windows.
     pub fn from_written_json(
         raw: &Value,
         current_type: Option<RestrictionType>,
     ) -> Result<Self, RuleError> {
-        let obj = raw.as_object().ok_or_else(|| {
-            RuleError::Validation("restrictionTimes must be a JSON object".to_owned())
-        })?;
-        // Support both wrapped `{"_type": "RestrictionTimes", "value": {...}}` and unwrapped value objects.
-        let value_obj = if obj.get("_type").and_then(Value::as_str) == Some("RestrictionTimes") {
-            obj.get("value").and_then(Value::as_object).ok_or_else(|| {
-                RuleError::Validation("restrictionTimes.value must be an object".to_owned())
-            })?
-        } else {
-            obj
+        let Some(obj) = raw.as_object() else {
+            return Err(RuleError::Validation(format!(
+                r#"restrictionTimes must be {{"_type": "RestrictionTimes", "value": {{"{RESTRICTION_TYPE_KEY}": "None"}}}}, with {RESTRICTION_TYPE_KEY} {SPELLED_RESTRICTION_TYPES}."#
+            )));
+        };
+        if obj.get("_type").and_then(Value::as_str) != Some("RestrictionTimes") {
+            return Err(RuleError::Validation(format!(
+                r#"restrictionTimes must be {{"_type": "RestrictionTimes", "value": {{"{RESTRICTION_TYPE_KEY}": "None"}}}}, with {RESTRICTION_TYPE_KEY} {SPELLED_RESTRICTION_TYPES}."#
+            )));
+        }
+        let Some(value_obj) = obj.get("value").and_then(Value::as_object) else {
+            return Err(RuleError::Validation(format!(
+                "restrictionTimes.value must be an object with {RESTRICTION_TYPE_KEY}: {SPELLED_RESTRICTION_TYPES}."
+            )));
         };
 
         let named_raw = value_obj.get(RESTRICTION_TYPE_KEY).filter(|v| !v.is_null());
@@ -1265,28 +1632,52 @@ impl RestrictionTimes {
             .get(LEGACY_RESTRICTION_TYPE_KEY)
             .filter(|v| !v.is_null());
 
-        let named =
-            match named_raw {
-                Some(v) => Some(v.as_str().and_then(RestrictionType::parse_str).ok_or_else(
-                    || {
-                        RuleError::Validation(format!(
-                            "restrictionTimes.value.{RESTRICTION_TYPE_KEY} has an unsupported value"
-                        ))
-                    },
-                )?),
-                None => None,
-            };
+        if named_raw.is_none() && legacy_raw.is_none() {
+            let mut unread: Vec<&str> = value_obj
+                .keys()
+                .map(String::as_str)
+                .filter(|k| !RESTRICTION_TIMES_VALUE_KEYS.contains(k))
+                .collect();
+            unread.sort_unstable();
+            let mut msg = format!(
+                "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing. Set it to {SPELLED_RESTRICTION_TYPES}."
+            );
+            if !unread.is_empty() {
+                let quoted: Vec<String> = unread.iter().map(|k| format!("\"{k}\"")).collect();
+                let verb = if unread.len() == 1 {
+                    "is not a key"
+                } else {
+                    "are not keys"
+                };
+                msg.push_str(&format!(
+                    " {} {verb} OneUptime reads: a restriction's keys are {RESTRICTION_TYPE_KEY}, dayRestrictionTimes and weeklyRestrictionTimes.",
+                    quoted.join(", ")
+                ));
+            }
+            return Err(RuleError::Validation(msg));
+        }
+
+        let named = match named_raw {
+            Some(v) => Some(v.as_str().and_then(RestrictionType::parse_str).ok_or_else(
+                || {
+                    RuleError::Validation(format!(
+                        "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is \"{}\", which is not a restriction type. Set it to {SPELLED_RESTRICTION_TYPES}.",
+                        format_refused_value(v)
+                    ))
+                },
+            )?),
+            None => None,
+        };
 
         let legacy = match legacy_raw {
-            Some(v) => Some(
-                v.as_str()
-                    .and_then(RestrictionType::parse_str)
-                    .ok_or_else(|| {
-                        RuleError::Validation(format!(
-                            "restrictionTimes.value.{LEGACY_RESTRICTION_TYPE_KEY} has an unsupported value"
-                        ))
-                    })?,
-            ),
+            Some(v) => Some(v.as_str().and_then(RestrictionType::parse_str).ok_or_else(
+                || {
+                    RuleError::Validation(format!(
+                        "restrictionTimes.value.{LEGACY_RESTRICTION_TYPE_KEY} is \"{}\", which is not a restriction type. Set it to {SPELLED_RESTRICTION_TYPES}.",
+                        format_refused_value(v)
+                    ))
+                },
+            )?),
             None => None,
         };
 
@@ -1298,7 +1689,7 @@ impl RestrictionTimes {
                     l
                 } else {
                     return Err(RuleError::Validation(format!(
-                        "restrictionTimes names conflicting types: {RESTRICTION_TYPE_KEY}={} and {LEGACY_RESTRICTION_TYPE_KEY}={}",
+                        "restrictionTimes.value names two restriction types: {RESTRICTION_TYPE_KEY} is \"{}\" and {LEGACY_RESTRICTION_TYPE_KEY} is \"{}\". Send {RESTRICTION_TYPE_KEY} alone: {LEGACY_RESTRICTION_TYPE_KEY} is its older spelling.",
                         n.as_str(),
                         l.as_str()
                     )));
@@ -1308,7 +1699,7 @@ impl RestrictionTimes {
             (None, Some(l)) => l,
             (None, None) => {
                 return Err(RuleError::Validation(format!(
-                    "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing"
+                    "restrictionTimes.value.{RESTRICTION_TYPE_KEY} is missing. Set it to {SPELLED_RESTRICTION_TYPES}."
                 )));
             }
         };
@@ -1321,11 +1712,11 @@ impl RestrictionTimes {
             RestrictionType::Daily => {
                 let day = value_obj
                     .get("dayRestrictionTimes")
-                    .and_then(Value::as_object)
+                    .and_then(unwrap_start_and_end_time)
                     .ok_or_else(|| {
-                        RuleError::Validation(
-                            "Daily restriction requires dayRestrictionTimes".to_owned(),
-                        )
+                        RuleError::Validation(format!(
+                            "A Daily restriction needs restrictionTimes.value.dayRestrictionTimes: {{\"startTime\": ..., \"endTime\": ...}}, the window the layer is on call each day. For on call around the clock, set {RESTRICTION_TYPE_KEY} to None."
+                        ))
                     })?;
                 let start = parse_moment_value(
                     day.get("startTime").unwrap_or(&Value::Null),
@@ -1337,7 +1728,8 @@ impl RestrictionTimes {
                 )?;
                 if utc_second_of_day(start) == utc_second_of_day(end) {
                     return Err(RuleError::Validation(
-                        "Daily restriction startTime and endTime cannot be identical".to_owned(),
+                        "Daily restriction 'From' and 'To' times cannot be the same. Choose a window with a positive duration, or set restrictions to None for 24/7 coverage."
+                            .to_owned(),
                     ));
                 }
                 day_restriction_times = Some(DailyRestrictionWindow {
@@ -1351,15 +1743,14 @@ impl RestrictionTimes {
                     .and_then(Value::as_array)
                     .filter(|a| !a.is_empty())
                     .ok_or_else(|| {
-                        RuleError::Validation(
-                            "Weekly restriction requires non-empty weeklyRestrictionTimes"
-                                .to_owned(),
-                        )
+                        RuleError::Validation(format!(
+                            "A Weekly restriction needs restrictionTimes.value.weeklyRestrictionTimes: a list of windows, each {{\"startDay\", \"startTime\", \"endDay\", \"endTime\"}}. For on call around the clock, set {RESTRICTION_TYPE_KEY} to None."
+                        ))
                     })?;
                 for (idx, item) in arr.iter().enumerate() {
                     let w = item.as_object().ok_or_else(|| {
                         RuleError::Validation(format!(
-                            "weeklyRestrictionTimes[{idx}] must be an object"
+                            "restrictionTimes.value.weeklyRestrictionTimes[{idx}] must be a window: {{\"startDay\", \"startTime\", \"endDay\", \"endTime\"}}."
                         ))
                     })?;
                     let start_day = w
@@ -1392,7 +1783,7 @@ impl RestrictionTimes {
                         == utc_second_of_week(end_day, end_time)
                     {
                         return Err(RuleError::Validation(format!(
-                            "weeklyRestrictionTimes[{idx}] has zero duration"
+                            "restrictionTimes.value.weeklyRestrictionTimes[{idx}] opens and closes at the same moment of the week, so it is never open. Give it an end after its start, or set {RESTRICTION_TYPE_KEY} to None for on call around the clock."
                         )));
                     }
                     weekly_restriction_times.push(WeeklyRestrictionWindow {
@@ -1412,40 +1803,87 @@ impl RestrictionTimes {
         })
     }
 
-    /// Check whether `timestamp` (UTC) falls inside the configured restriction window.
-    /// Handles both normal and overnight/week-wrapping intervals cleanly.
-    pub fn is_within(&self, timestamp: DateTime<Utc>) -> bool {
+    /// Check whether `timestamp` falls inside the configured restriction window on the
+    /// wall clock of `timezone` (an IANA time zone such as `"America/New_York"`,
+    /// `"Europe/London"`, `"Asia/Kolkata"`, or `None` for UTC), with full DST handling
+    /// matching Node's `WorkingHours.isWithin` (`#14111`).
+    ///
+    /// Returns `Err(RuleError::Validation)` when `timezone` is `Some` and does not name
+    /// a known IANA time zone.
+    pub fn is_within_in_timezone(
+        &self,
+        timestamp: DateTime<Utc>,
+        timezone: Option<&str>,
+    ) -> Result<bool, RuleError> {
+        let tz = match timezone {
+            None => "UTC",
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || !tzif::is_known_iana_timezone(trimmed) {
+                    return Err(RuleError::Validation(format!(
+                        "Unknown IANA time zone: \"{trimmed}\""
+                    )));
+                }
+                trimmed
+            }
+        };
+
+        let to_local = |dt: DateTime<Utc>| -> Result<NaiveDateTime, RuleError> {
+            tzif::to_local_wall_clock(tz, dt).ok_or_else(|| {
+                RuleError::Validation(format!("Failed to convert instant in time zone \"{tz}\""))
+            })
+        };
+
         match self.restriction_type {
-            RestrictionType::None => true,
+            RestrictionType::None => Ok(true),
             RestrictionType::Daily => {
                 let Some(window) = &self.day_restriction_times else {
-                    return false;
+                    return Ok(false);
                 };
-                let now_sec = utc_second_of_day(timestamp);
-                let start_sec = utc_second_of_day(window.start_time);
-                let end_sec = utc_second_of_day(window.end_time);
-                if start_sec < end_sec {
+                let now_sec = local_second_of_day(to_local(timestamp)?);
+                let start_sec = local_second_of_day(to_local(window.start_time)?);
+                let end_sec = local_second_of_day(to_local(window.end_time)?);
+                if start_sec == end_sec {
+                    return Ok(false);
+                }
+                Ok(if start_sec < end_sec {
                     now_sec >= start_sec && now_sec < end_sec
                 } else {
-                    // Overnight window (e.g. 22:00 -> 06:00).
+                    // Overnight window (e.g. 22:00 -> 06:00 local).
                     now_sec >= start_sec || now_sec < end_sec
-                }
-            }
-            RestrictionType::Weekly => {
-                let now_day = DayOfWeek::from_chrono(timestamp.weekday());
-                let now_sec = utc_second_of_week(now_day, timestamp);
-                self.weekly_restriction_times.iter().any(|w| {
-                    let start_sec = utc_second_of_week(w.start_day, w.start_time);
-                    let end_sec = utc_second_of_week(w.end_day, w.end_time);
-                    if start_sec < end_sec {
-                        now_sec >= start_sec && now_sec < end_sec
-                    } else {
-                        // Week-wrapping window (e.g. Friday 18:00 -> Monday 08:00).
-                        now_sec >= start_sec || now_sec < end_sec
-                    }
                 })
             }
+            RestrictionType::Weekly => {
+                let local_now = to_local(timestamp)?;
+                let now_day = DayOfWeek::from_chrono(local_now.weekday());
+                let now_sec = local_second_of_week(now_day, local_now);
+                for w in &self.weekly_restriction_times {
+                    let start_local = to_local(w.start_time)?;
+                    let end_local = to_local(w.end_time)?;
+                    let start_sec = local_second_of_week(w.start_day, start_local);
+                    let end_sec = local_second_of_week(w.end_day, end_local);
+                    if start_sec == end_sec {
+                        continue;
+                    }
+                    let inside = if start_sec < end_sec {
+                        now_sec >= start_sec && now_sec < end_sec
+                    } else {
+                        // Week-wrapping window (e.g. Friday 18:00 -> Monday 08:00 local).
+                        now_sec >= start_sec || now_sec < end_sec
+                    };
+                    if inside {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
         }
+    }
+
+    /// Check whether `timestamp` falls inside the configured restriction window in UTC.
+    /// For IANA time-zone and DST evaluation, use [`Self::is_within_in_timezone`].
+    pub fn is_within(&self, timestamp: DateTime<Utc>) -> bool {
+        self.is_within_in_timezone(timestamp, None).unwrap_or(false)
     }
 }
 
@@ -1775,10 +2213,21 @@ fn condition_filter_value(condition: &RuleCondition) -> ConditionValue {
 pub struct WorkspaceNotificationRuleEngine;
 
 impl WorkspaceNotificationRuleEngine {
-    /// Check whether `rule` matches `ctx` (project, resource type, event kind, restriction hours, conditions).
+    /// Check whether `rule` matches `ctx` (project, resource type, event kind, restriction
+    /// hours in UTC, conditions).
     pub fn matches_rule(
         rule: &WorkspaceNotificationRule,
         ctx: &WorkspaceEventContext,
+    ) -> Result<bool, RuleError> {
+        Self::matches_rule_in_timezone(rule, ctx, None)
+    }
+
+    /// Check whether `rule` matches `ctx`, evaluating any `restriction_times` in `timezone`
+    /// (IANA time zone with DST handling, or UTC when `None`).
+    pub fn matches_rule_in_timezone(
+        rule: &WorkspaceNotificationRule,
+        ctx: &WorkspaceEventContext,
+        timezone: Option<&str>,
     ) -> Result<bool, RuleError> {
         if rule.project_id != ctx.project_id || rule.resource_type != ctx.resource_type {
             return Ok(false);
@@ -1788,7 +2237,7 @@ impl WorkspaceNotificationRuleEngine {
         }
         if let Some(rt_json) = &rule.restriction_times {
             let rt = RestrictionTimes::from_written_json(&rt_json.0, None)?;
-            if !rt.is_within(ctx.occurred_at) {
+            if !rt.is_within_in_timezone(ctx.occurred_at, timezone)? {
                 return Ok(false);
             }
         }

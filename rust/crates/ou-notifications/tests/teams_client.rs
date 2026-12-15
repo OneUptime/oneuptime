@@ -353,8 +353,11 @@ async fn refused_token_request_reports_its_status_and_reason() -> TestResult {
         StatusCode::BAD_REQUEST,
         json!({ "error": "unauthorized_client" }),
     );
-    fake.reply(path, StatusCode::BAD_GATEWAY, "<html>Bad gateway</html>");
-    let client = client_for(&base, MicrosoftTeamsCloud::Commercial);
+    for _ in 0..3 {
+        fake.reply(path, StatusCode::BAD_GATEWAY, "<html>Bad gateway</html>");
+    }
+    let mut client = client_for(&base, MicrosoftTeamsCloud::Commercial);
+    client.retry_base_delay = std::time::Duration::ZERO;
 
     for expected in [
         "HTTP 401: AADSTS7000215: Invalid client secret.",

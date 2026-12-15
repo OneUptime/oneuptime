@@ -33,40 +33,51 @@ use ou_app::datastores::Datastores;
 use ou_app::enterprise::{
     EnterpriseContext, EnterpriseError, EnterpriseModule, EnterpriseMount, EnterpriseRouter,
 };
+use ou_app::licensing::EnterpriseLicensing;
 use ou_auth::session_length::SessionLengthSource;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings};
 use ou_billing::BillingProvider;
+use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::{CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
 use ou_frontend_host::spa::ProductBranding;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
+use parking_lot::RwLock;
 use serde_json::Value;
 
 use crate::billing::StripeBillingProvider;
+use crate::billing_hooks::{
+    register_billing_model_hooks, BillingHookRuntime, BillingHookRuntimeCell,
+};
 use crate::caller::EeAuth;
 use crate::governance::validate_branding_image_data_url;
 use crate::license::{
     LicenseInputsLoader, LicenseProvider, LicenseServerRateLimiter, TrustedLicenseKeyRing,
 };
-use crate::pg_billing::{build_pg_billing_router, PgBillingApiState, PgBillingStore};
+use crate::pg_billing::{
+    build_pg_billing_router, subscription_plans_from_env, BillingMailer, EnterpriseBillingProvider,
+    NotificationBillingMailer, PgBillingApiState, PgBillingStore,
+};
 use crate::pg_governance::{
     build_pg_admin_health_router, build_pg_audit_export_router, build_pg_backup_router,
     build_pg_custom_channel_router, build_pg_help_and_support_router,
     build_pg_session_length_router, build_pg_team_compliance_router, build_pg_white_label_router,
-    PgAuditLogRecorder, PgGovernanceApiState, PgGovernanceStore,
+    register_governance_model_hooks, PgAuditLogRecorder, PgAuditRecorderCell, PgGovernanceApiState,
+    PgGovernanceStore,
 };
 use crate::pg_license::{
     build_pg_license_client_router, build_pg_license_server_router, parse_ed25519_signing_key_pem,
-    PgLicenseApiState, PgLicenseStore,
+    PgEnterpriseLicensing, PgLicenseApiState, PgLicenseStore,
 };
 use crate::pg_marketplace::{
     build_pg_cloud_marketplace_api_router, build_pg_cloud_marketplace_identity_router,
     PgCloudMarketplaceState, PgMarketplaceStore,
 };
 use crate::pg_scim::{
-    build_pg_scim_api_router, build_pg_scim_identity_router, PgScimApiState, PgScimStore,
+    build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
+    PgScimApiState, PgScimStore,
 };
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
 use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
@@ -228,8 +239,8 @@ pub const ENTERPRISE_ROUTERS: &[EnterpriseRouterSpec] = &[
         area: "Billing",
         kind: EnterpriseRouterKind::Billing,
         mount: EnterpriseMount::Api,
-        name: "ou-ee billing (Node's Billing area: /api/billing/webhook, /api/billing/pay-as-you-go-status, /api/billing/customer-balance)",
-        billing_only: true,
+        name: "ou-ee billing (Node's Billing area: /api/billing/webhook, /api/billing/pay-as-you-go-status, /api/billing/customer-balance, /api/billing-payment-methods/setup, /api/billing-payment-methods/set-default, /api/billing-invoices/pay)",
+        billing_only: false,
     },
     EnterpriseRouterSpec {
         area: "CloudMarketplace",
@@ -338,10 +349,18 @@ pub struct OneUptimeEnterprise {
     session_lengths: OnceLock<Arc<SessionLengthProvider>>,
     /// Shared PostgreSQL license store & provider (configured when `init`/routes run).
     license: OnceLock<(Arc<PgLicenseStore>, Arc<LicenseProvider>)>,
+    /// Shared `EnterpriseLicensing` / `SeatLimitChecker` adapter.
+    licensing_adapter: OnceLock<Arc<PgEnterpriseLicensing>>,
     /// Shared PostgreSQL/ClickHouse governance store.
     governance_store: OnceLock<Arc<PgGovernanceStore>>,
     /// Shared ClickHouse + PG audit log recorder.
     audit_recorder: OnceLock<Arc<PgAuditLogRecorder>>,
+    /// Shared audit recorder cell for `Project` update/delete cache-invalidation hooks.
+    audit_recorder_cell: Arc<PgAuditRecorderCell>,
+    /// Runtime cell shared with registered billing `ModelHooks`.
+    billing_hook_runtime: Arc<BillingHookRuntimeCell>,
+    /// Active `ENCRYPTION_SECRET` cell shared with registered SCIM bearer-token `ModelHooks`.
+    scim_encryption_secret: Arc<RwLock<String>>,
     /// Optional custom trusted Ed25519 license key ring (defaults to production ring).
     custom_key_ring: Option<TrustedLicenseKeyRing>,
     /// Whether this server runs with billing (`BILLING_ENABLED=true`).
@@ -426,12 +445,14 @@ impl OneUptimeEnterprise {
             .map(is_billing_enabled)
             .unwrap_or_else(|| self.billing_enabled.load(Ordering::Relaxed));
         let recorder = self.audit_recorder.get_or_init(|| {
-            Arc::new(PgAuditLogRecorder::new(
+            let rec = Arc::new(PgAuditLogRecorder::new(
                 datastores.postgres.clone(),
                 datastores.clickhouse.clone(),
                 Arc::clone(license),
                 billing,
-            ))
+            ));
+            self.audit_recorder_cell.set(Arc::clone(&rec));
+            rec
         });
         if env.is_some() {
             recorder.set_billing_enabled(billing);
@@ -439,11 +460,65 @@ impl OneUptimeEnterprise {
         recorder
     }
 
-    fn stripe_for(&self, env: &EnvSource) -> Option<Arc<dyn BillingProvider>> {
+    fn stripe_for(
+        &self,
+        env: &EnvSource,
+        datastores: &Datastores,
+    ) -> Option<Arc<dyn BillingProvider>> {
         if !is_billing_enabled(env) {
             return None;
         }
-        self.stripe.get_or_init(|| stripe(env)).clone()
+        self.stripe
+            .get_or_init(|| {
+                let raw = stripe_client(env)?;
+                let cache = datastores
+                    .cache
+                    .as_ref()
+                    .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+                let public_url = public_url_from_env(env);
+                let mailer: Arc<dyn BillingMailer> = Arc::new(NotificationBillingMailer::from_env(
+                    datastores.postgres.clone(),
+                    env,
+                    cache,
+                    &public_url,
+                ));
+                let enterprise: Arc<dyn BillingProvider> =
+                    Arc::new(EnterpriseBillingProvider::new(
+                        raw,
+                        datastores.postgres.clone(),
+                        Some(mailer),
+                        public_url,
+                    ));
+                Some(enterprise)
+            })
+            .clone()
+    }
+
+    fn update_scim_encryption_secret(&self, env: &EnvSource) -> (String, Option<String>) {
+        let current = env
+            .get_non_empty("ENCRYPTION_SECRET")
+            .unwrap_or_else(|| "secret".to_string());
+        *self.scim_encryption_secret.write() = current.clone();
+        let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        (current, previous)
+    }
+
+    fn update_billing_hook_runtime(&self, env: &EnvSource, datastores: &Datastores) {
+        let billing = is_billing_enabled(env);
+        let cache = datastores
+            .cache
+            .as_ref()
+            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+        let semaphore = Arc::new(Semaphore::from_backend(datastores.cache.as_deref()));
+        let provider = self.stripe_for(env, datastores);
+        self.billing_hook_runtime.set(BillingHookRuntime {
+            is_billing_enabled: billing,
+            pool: Some(datastores.postgres.clone()),
+            provider,
+            cache,
+            semaphore,
+            plans: subscription_plans_from_env(env),
+        });
     }
 }
 
@@ -458,7 +533,10 @@ impl EnterpriseModule for OneUptimeEnterprise {
     }
 
     fn register_model_hooks(&self, registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
-        crate::license_hooks::register_model_hooks(registry)
+        crate::license_hooks::register_model_hooks(registry)?;
+        register_billing_model_hooks(registry, Arc::clone(&self.billing_hook_runtime))?;
+        register_governance_model_hooks(registry, Arc::clone(&self.audit_recorder_cell))?;
+        register_scim_model_hooks(registry, Arc::clone(&self.scim_encryption_secret))
     }
 
     fn audit_log_recorder(&self, datastores: &Datastores) -> Option<Arc<dyn AuditEmitter>> {
@@ -469,6 +547,8 @@ impl EnterpriseModule for OneUptimeEnterprise {
     async fn init(&self, context: &EnterpriseContext<'_>) -> Result<(), EnterpriseError> {
         let billing = is_billing_enabled(context.env);
         self.billing_enabled.store(billing, Ordering::Relaxed);
+        self.update_billing_hook_runtime(context.env, context.datastores);
+        let _ = self.update_scim_encryption_secret(context.env);
         let (_, license) = self.license_parts_for(context.datastores, Some(context.env));
         let _ = self.audit_recorder_for(context.datastores, Some(context.env));
         let governance = self.governance_store_for(context.datastores);
@@ -497,6 +577,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
     fn routers(&self, context: &EnterpriseContext<'_>) -> Vec<EnterpriseRouter> {
         let billing = is_billing_enabled(context.env);
         self.billing_enabled.store(billing, Ordering::Relaxed);
+        self.update_billing_hook_runtime(context.env, context.datastores);
         let auth = resolve_ee_auth(context);
         let (license_store, license_provider) =
             self.license_parts_for(context.datastores, Some(context.env));
@@ -504,14 +585,15 @@ impl EnterpriseModule for OneUptimeEnterprise {
         governance_store.set_backup_env(context.env.clone());
 
         let public_url = public_url_from_env(context.env);
+        let (scim_secret, scim_prev_secret) = self.update_scim_encryption_secret(context.env);
         let scim_state = Arc::new(PgScimApiState {
             license: Arc::clone(license_provider),
             token_signing_key: context.signing_key.clone(),
             public_url,
-            store: Arc::new(PgScimStore::new(
-                context.datastores.postgres.clone(),
-                billing,
-            )),
+            store: Arc::new(
+                PgScimStore::new(context.datastores.postgres.clone(), billing)
+                    .with_encryption_secrets(scim_secret, scim_prev_secret),
+            ),
         });
 
         let rate_limiter = Arc::new(build_rate_limiter(context.datastores, context.env));
@@ -586,15 +668,37 @@ impl EnterpriseModule for OneUptimeEnterprise {
                     build_pg_help_and_support_router(Arc::clone(&gov_state), auth.clone())
                 }
                 EnterpriseRouterKind::Billing => {
-                    let billing_state = Arc::new(PgBillingApiState {
-                        is_billing_enabled: billing,
-                        webhook_secret: context
-                            .env
-                            .get_non_empty("BILLING_WEBHOOK_SECRET")
-                            .unwrap_or_default(),
-                        provider: self.stripe_for(context.env),
-                        store: Arc::new(PgBillingStore::new(context.datastores.postgres.clone())),
-                    });
+                    let cache = context
+                        .datastores
+                        .cache
+                        .as_ref()
+                        .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
+                    let semaphore =
+                        Arc::new(Semaphore::from_backend(context.datastores.cache.as_deref()));
+                    let dashboard_url = public_url_from_env(context.env);
+                    let mailer: Arc<dyn BillingMailer> =
+                        Arc::new(NotificationBillingMailer::from_env(
+                            context.datastores.postgres.clone(),
+                            context.env,
+                            cache.clone(),
+                            &dashboard_url,
+                        ));
+                    let billing_state = Arc::new(
+                        PgBillingApiState::new(
+                            billing,
+                            context
+                                .env
+                                .get_non_empty("BILLING_WEBHOOK_SECRET")
+                                .unwrap_or_default(),
+                            self.stripe_for(context.env, context.datastores),
+                            Arc::new(PgBillingStore::new(context.datastores.postgres.clone())),
+                        )
+                        .with_cache(cache)
+                        .with_semaphore(semaphore)
+                        .with_plans(subscription_plans_from_env(context.env))
+                        .with_mailer(Some(mailer))
+                        .with_dashboard_url(dashboard_url),
+                    );
                     build_pg_billing_router(billing_state, auth.clone())
                 }
                 EnterpriseRouterKind::CloudMarketplaceApi => build_pg_cloud_marketplace_api_router(
@@ -656,7 +760,8 @@ impl EnterpriseModule for OneUptimeEnterprise {
         &self,
         context: &EnterpriseContext<'_>,
     ) -> Option<Arc<dyn BillingProvider>> {
-        self.stripe_for(context.env)
+        self.update_billing_hook_runtime(context.env, context.datastores);
+        self.stripe_for(context.env, context.datastores)
     }
 
     async fn help_and_support_settings(&self) -> Result<Option<Value>, EnterpriseError> {
@@ -684,6 +789,17 @@ impl EnterpriseModule for OneUptimeEnterprise {
         Some(lengths)
     }
 
+    fn licensing(&self, context: &EnterpriseContext<'_>) -> Option<Arc<dyn EnterpriseLicensing>> {
+        let (store, provider) = self.license_parts_for(context.datastores, Some(context.env));
+        let adapter = self.licensing_adapter.get_or_init(|| {
+            Arc::new(PgEnterpriseLicensing::new(
+                Arc::clone(store),
+                Arc::clone(provider),
+            ))
+        });
+        Some(Arc::clone(adapter) as Arc<dyn EnterpriseLicensing>)
+    }
+
     fn register_worker_jobs(
         &self,
         executors: &mut DomainExecutorRegistry,
@@ -693,26 +809,45 @@ impl EnterpriseModule for OneUptimeEnterprise {
     ) {
         let billing = is_billing_enabled(env);
         self.billing_enabled.store(billing, Ordering::Relaxed);
+        self.update_billing_hook_runtime(env, datastores);
         let (_, license) = self.license_parts_for(datastores, Some(env));
         let session_lengths = self.session_length_provider_for(datastores);
         let audit_recorder = self.audit_recorder_for(datastores, Some(env));
         let governance_store = self.governance_store_for(datastores);
-        let billing_provider = self.stripe_for(env);
+        let billing_provider = self.stripe_for(env, datastores);
+        let cache = datastores
+            .cache
+            .as_ref()
+            .map(|c| Arc::clone(c) as Arc<dyn CacheBackend>);
         let lock = datastores
             .cache
             .as_ref()
             .map(|c| Arc::clone(c) as Arc<dyn DistributedLock>);
-
-        let job_ctx = Arc::new(EnterpriseJobContext::new(
+        let semaphore = Arc::new(Semaphore::from_backend(datastores.cache.as_deref()));
+        let dashboard_url = public_url_from_env(env);
+        let mailer: Arc<dyn BillingMailer> = Arc::new(NotificationBillingMailer::from_env(
             datastores.postgres.clone(),
-            lock,
-            env.clone(),
-            Arc::clone(license),
-            Arc::clone(session_lengths),
-            Arc::clone(audit_recorder),
-            Arc::clone(governance_store),
-            billing_provider,
+            env,
+            cache.clone(),
+            &dashboard_url,
         ));
+
+        let job_ctx = Arc::new(
+            EnterpriseJobContext::new(
+                datastores.postgres.clone(),
+                lock,
+                env.clone(),
+                Arc::clone(license),
+                Arc::clone(session_lengths),
+                Arc::clone(audit_recorder),
+                Arc::clone(governance_store),
+                billing_provider,
+            )
+            .with_cache(cache)
+            .with_semaphore(semaphore)
+            .with_billing_mailer(Some(mailer))
+            .with_dashboard_url(dashboard_url),
+        );
         register_enterprise_worker_jobs(executors, job_ctx);
     }
 }
@@ -750,7 +885,7 @@ fn build_rate_limiter(datastores: &Datastores, env: &EnvSource) -> LicenseServer
 
 /// Stripe, with `BILLING_PRIVATE_KEY` (Node's `BillingPrivateKey`, empty when
 /// unset), or nothing, said in the log, when its HTTP client cannot be built.
-fn stripe(env: &EnvSource) -> Option<Arc<dyn BillingProvider>> {
+fn stripe_client(env: &EnvSource) -> Option<Arc<StripeBillingProvider>> {
     let key = env.get("BILLING_PRIVATE_KEY").unwrap_or_default();
     let provider = or_logged(StripeBillingProvider::new(key, None), STRIPE_NOT_BUILT)?;
     Some(Arc::new(provider))

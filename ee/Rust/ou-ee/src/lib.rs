@@ -17,11 +17,13 @@
 //! (`ou_app::enterprise::EnterpriseModule`), which `oneuptime-ee` hands it.
 
 pub mod billing;
+pub mod billing_hooks;
 pub mod caller;
 pub mod governance;
 pub mod license;
 pub mod license_hooks;
 pub mod marketplace;
+pub mod marketplace_clients;
 pub mod pg_billing;
 pub mod pg_governance;
 pub mod pg_license;

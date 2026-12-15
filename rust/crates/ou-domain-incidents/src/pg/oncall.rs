@@ -18,15 +18,14 @@ use crate::schedule_math::{
 };
 use crate::state::{
     schedule_layers_state_of, DomainError, EscalationRuleRecord, FireDrillRecord,
-    HolidayCalendarRecord, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
-    OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord, ReadinessMethodRecord,
+    HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
+    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord, PagingLadderStep,
+    ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
     UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use async_trait::async_trait;
-use chrono::{
-    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc,
-};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use ou_db_pg::Slug;
 use parking_lot::RwLock;
@@ -313,8 +312,6 @@ impl PgOnCallStore {
                    'repeatPolicyIfNoOneAcknowledges', p."repeatPolicyIfNoOneAcknowledges",
                    'repeatPolicyIfNoOneAcknowledgesNoOfTimes',
                        GREATEST(p."repeatPolicyIfNoOneAcknowledgesNoOfTimes", 0),
-                   'workingHours', NULL, 'workingHoursTimezone', NULL,
-                   'workingHoursHolidayCalendarId', NULL,
                    'ownerTeamIds', COALESCE((SELECT jsonb_agg(o."teamId" ORDER BY o."createdAt", o."_id")
                        FROM "OnCallDutyPolicyOwnerTeam" o WHERE o."onCallDutyPolicyId" = p."_id"
                        AND o."deletedAt" IS NULL), '[]'::jsonb))
@@ -333,9 +330,18 @@ impl PgOnCallStore {
             r#"SELECT jsonb_build_object('id', s."_id", 'projectId', s."projectId", 'name', s."name",
                    'timezone', s."timezone", 'coversOnlyActiveHours', s."coversOnlyActiveHours",
                    'rosterOffHoursUntil', s."rosterOffHoursUntil",
+                   'currentUserIdOnRoster', s."currentUserIdOnRoster",
+                   'nextUserIdOnRoster', s."nextUserIdOnRoster",
+                   'shiftConfigVersion', COALESCE(s."shiftConfigVersion", 0),
                    'ownerTeamIds', COALESCE((SELECT jsonb_agg(o."teamId" ORDER BY o."createdAt", o."_id")
                        FROM "OnCallDutyPolicyScheduleOwnerTeam" o
                        WHERE o."onCallDutyPolicyScheduleId" = s."_id" AND o."deletedAt" IS NULL), '[]'::jsonb),
+                   'ownerUserIds', COALESCE((SELECT jsonb_agg(u."userId" ORDER BY u."createdAt", u."_id")
+                       FROM "OnCallDutyPolicyScheduleOwnerUser" u
+                       WHERE u."onCallDutyPolicyScheduleId" = s."_id" AND u."deletedAt" IS NULL), '[]'::jsonb),
+                   'labelIds', COALESCE((SELECT jsonb_agg(l."labelId" ORDER BY l."labelId")
+                       FROM "OnCallDutyPolicyScheduleLabel" l
+                       WHERE l."onCallDutyPolicyScheduleId" = s."_id"), '[]'::jsonb),
                    'layers', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', l."_id",
                        'name', l."name", 'order', l."order", 'startsAt', l."startsAt",
                        'handOffTime', l."handOffTime", 'rotation', l."rotation",
@@ -876,7 +882,17 @@ struct ScheduleRow {
     timezone: Option<String>,
     covers_only_active_hours: bool,
     roster_off_hours_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    current_user_id_on_roster: Option<String>,
+    #[serde(default)]
+    next_user_id_on_roster: Option<String>,
+    #[serde(default)]
+    shift_config_version: i64,
     owner_team_ids: Vec<String>,
+    #[serde(default)]
+    owner_user_ids: Vec<String>,
+    #[serde(default)]
+    label_ids: Vec<String>,
     layers: Vec<LayerRow>,
 }
 
@@ -916,8 +932,13 @@ impl ScheduleRow {
             timezone: self.timezone,
             layers,
             owner_team_ids: self.owner_team_ids,
+            owner_user_ids: self.owner_user_ids,
+            label_ids: self.label_ids,
             covers_only_active_hours: self.covers_only_active_hours,
             roster_off_hours_until: self.roster_off_hours_until,
+            current_user_id_on_roster: self.current_user_id_on_roster,
+            next_user_id_on_roster: self.next_user_id_on_roster,
+            shift_config_version: self.shift_config_version,
         })
     }
 }
@@ -958,30 +979,120 @@ struct CalendarRow {
     holidays: Vec<HolidayRow>,
 }
 
-/// A holiday's days (`Holiday.startsOn`, `endsOn`, inclusive) as the moments this crate reads
-/// them on: from the first day's midnight to the midnight after the last, in UTC.
+/// A holiday's calendar days (`Holiday.startsOn`, `endsOn`, inclusive `YYYY-MM-DD`), kept as
+/// whole calendar days so they are evaluated in the layer/schedule or working-hours timezone
+/// (#14086).
 fn holiday_of(row: HolidayRow) -> Option<HolidayDates> {
     let starts = NaiveDate::parse_from_str(row.starts_on.trim(), "%Y-%m-%d").ok()?;
     let ends = NaiveDate::parse_from_str(row.ends_on.trim(), "%Y-%m-%d").unwrap_or(starts);
-    let midnight = |day: NaiveDate| NaiveDateTime::from(day).and_utc();
+    if ends < starts {
+        return None;
+    }
     Some(HolidayDates {
         name: Some(row.name).filter(|name| !name.is_empty()),
-        starts_at: midnight(starts),
-        ends_at: midnight(ends) + Duration::days(1),
+        starts_on: starts.format("%Y-%m-%d").to_string(),
+        ends_on: ends.format("%Y-%m-%d").to_string(),
     })
 }
 
-/// The days a holiday covers, as Node keeps them: its first, and its last (the day before
-/// the midnight it ends at, or its first).
+/// The calendar days a holiday covers (`startsOn`, `endsOn`, inclusive `YYYY-MM-DD`).
 fn holiday_days(holiday: &HolidayDates) -> (String, String) {
-    let starts = holiday.starts_at.date_naive();
-    let last = (holiday.ends_at - Duration::nanoseconds(1))
-        .date_naive()
-        .max(starts);
-    (
-        starts.format("%Y-%m-%d").to_string(),
-        last.format("%Y-%m-%d").to_string(),
-    )
+    let starts = holiday.starts_on.trim().to_string();
+    let ends = if holiday.ends_on.trim().is_empty() {
+        starts.clone()
+    } else {
+        holiday.ends_on.trim().to_string()
+    };
+    (starts, ends)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnCallRuleRow {
+    id: String,
+    project_id: String,
+    name: String,
+    is_enabled: bool,
+    when_to_page: String,
+    working_hours: Option<Value>,
+    working_hours_timezone: Option<String>,
+    working_hours_holiday_calendar_id: Option<String>,
+    ai_hold_time_in_minutes: Option<i32>,
+    on_call_duty_policy_ids: Vec<String>,
+}
+
+fn on_call_rule_tables(kind: OnCallRuleKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        OnCallRuleKind::Incident => (
+            "IncidentOnCallRule",
+            "IncidentOnCallRuleOnCallDutyPolicy",
+            "incidentOnCallRuleId",
+        ),
+        OnCallRuleKind::Alert => (
+            "AlertOnCallRule",
+            "AlertOnCallRuleOnCallDutyPolicy",
+            "alertOnCallRuleId",
+        ),
+        OnCallRuleKind::IncidentEpisode => (
+            "IncidentEpisodeOnCallRule",
+            "IncidentEpisodeOnCallRuleOnCallDutyPolicy",
+            "incidentEpisodeOnCallRuleId",
+        ),
+        OnCallRuleKind::AlertEpisode => (
+            "AlertEpisodeOnCallRule",
+            "AlertEpisodeOnCallRuleOnCallDutyPolicy",
+            "alertEpisodeOnCallRuleId",
+        ),
+    }
+}
+
+fn when_to_page_str(when: OnCallRuleWhenToPage) -> &'static str {
+    match when {
+        OnCallRuleWhenToPage::RightAway => "Right Away",
+        OnCallRuleWhenToPage::WorkingHours => "Working Hours",
+        OnCallRuleWhenToPage::AfterOneUptimeAi => "After OneUptime AI",
+    }
+}
+
+fn when_to_page_of(raw: &str) -> OnCallRuleWhenToPage {
+    match raw {
+        "Working Hours" => OnCallRuleWhenToPage::WorkingHours,
+        "After OneUptime AI" => OnCallRuleWhenToPage::AfterOneUptimeAi,
+        _ => OnCallRuleWhenToPage::RightAway,
+    }
+}
+
+fn on_call_rule_of(kind: OnCallRuleKind, row: OnCallRuleRow) -> OnCallRuleRecord {
+    let tz: Tz = row
+        .working_hours_timezone
+        .as_deref()
+        .and_then(|z| z.trim().parse::<Tz>().ok())
+        .unwrap_or(chrono_tz::UTC);
+    let working_hours = row
+        .working_hours
+        .as_ref()
+        .map(|val| restriction_of(Some(val), tz));
+    OnCallRuleRecord {
+        id: row.id.to_lowercase(),
+        project_id: row.project_id.to_lowercase(),
+        kind,
+        name: row.name,
+        is_enabled: row.is_enabled,
+        when_to_page: when_to_page_of(&row.when_to_page),
+        working_hours,
+        working_hours_timezone: row.working_hours_timezone,
+        working_hours_holiday_calendar_id: row
+            .working_hours_holiday_calendar_id
+            .map(|id| id.to_lowercase()),
+        ai_hold_time_in_minutes: row
+            .ai_hold_time_in_minutes
+            .and_then(|v| u32::try_from(v).ok()),
+        on_call_duty_policy_ids: row
+            .on_call_duty_policy_ids
+            .into_iter()
+            .map(|id| id.to_lowercase())
+            .collect(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1007,6 +1118,10 @@ struct ExecutionLogRow {
     passed_on_user_ids: Vec<String>,
     test_page_record_kind: Option<String>,
     created_by_user_id: Option<String>,
+    #[serde(default)]
+    walks_escalation: bool,
+    #[serde(default)]
+    is_observer_page: bool,
 }
 
 fn record_kind_of(name: &str) -> TriggeredRecordKind {
@@ -1068,6 +1183,8 @@ impl ExecutionLogRow {
             passed_on_user_ids: self.passed_on_user_ids,
             is_test_page,
             started_by_user_id: self.created_by_user_id,
+            walks_escalation: self.walks_escalation,
+            is_observer_page: self.is_observer_page,
         })
     }
 }
@@ -1100,7 +1217,9 @@ const EXECUTION_LOG_SELECT: &str = r#"SELECT jsonb_build_object('id', e."_id",
             FROM "OnCallDutyPolicyExecutionLogTimeline" t
             WHERE t."onCallDutyPolicyExecutionLogId" = e."_id" AND t."status" = 'Passed On'
             AND t."alertSentToUserId" IS NOT NULL AND t."deletedAt" IS NULL), '[]'::jsonb),
-        'testPageRecordKind', e."testPageRecordKind", 'createdByUserId', e."createdByUserId")
+        'testPageRecordKind', e."testPageRecordKind", 'createdByUserId', e."createdByUserId",
+        'walksEscalation', COALESCE(e."testPageWalksEscalation", false),
+        'isObserverPage', COALESCE(e."isObserverPage", false))
     FROM "OnCallDutyPolicyExecutionLog" e"#;
 
 #[derive(Deserialize)]
@@ -1404,6 +1523,59 @@ impl OnCallStore for PgOnCallStore {
             &teams,
         )
         .await?;
+        let owner_users = ids_to_write(&schedule.owner_user_ids)?;
+        sqlx::query(
+            r#"DELETE FROM "OnCallDutyPolicyScheduleOwnerUser"
+               WHERE "onCallDutyPolicyScheduleId" = $1 AND NOT ("userId" = ANY($2))"#,
+        )
+        .bind(id)
+        .bind(&owner_users)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if !owner_users.is_empty() {
+            sqlx::query(&format!(
+                r#"INSERT INTO "OnCallDutyPolicyScheduleOwnerUser" (
+                       "_id", "projectId", "onCallDutyPolicyScheduleId", "userId",
+                       "isOwnerNotified", "version", "createdByActorType", "createdAt", "updatedAt"
+                   )
+                   SELECT gen_random_uuid(), $1, $2, x.id, false, 1, '{SYSTEM_ACTOR}', {IN_ORDER}, {IN_ORDER}
+                   FROM unnest($3::uuid[]) WITH ORDINALITY AS x(id, n)
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM "OnCallDutyPolicyScheduleOwnerUser" o
+                       WHERE o."onCallDutyPolicyScheduleId" = $2 AND o."userId" = x.id AND o."deletedAt" IS NULL
+                   )"#
+            ))
+            .bind(project_id)
+            .bind(id)
+            .bind(&owner_users)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+        let label_uuids = ids_to_write(&schedule.label_ids)?;
+        sqlx::query(
+            r#"DELETE FROM "OnCallDutyPolicyScheduleLabel"
+               WHERE "onCallDutyPolicyScheduleId" = $1 AND NOT ("labelId" = ANY($2))"#,
+        )
+        .bind(id)
+        .bind(&label_uuids)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if !label_uuids.is_empty() {
+            sqlx::query(
+                r#"INSERT INTO "OnCallDutyPolicyScheduleLabel" ("onCallDutyPolicyScheduleId", "labelId")
+                   SELECT $1, x.id
+                   FROM unnest($2::uuid[]) AS x(id)
+                   ON CONFLICT DO NOTHING"#,
+            )
+            .bind(id)
+            .bind(&label_uuids)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
         Self::write_layers(
             &mut tx,
             project_id,
@@ -1454,6 +1626,70 @@ impl OnCallStore for PgOnCallStore {
             .await?
             .ok_or_else(not_found)?;
         Ok(schedule_layers_state_of(&saved))
+    }
+
+    async fn refresh_schedule_roster_and_bump_version(
+        &self,
+        schedule_id: &str,
+        current_user_id: Option<String>,
+        next_user_id: Option<String>,
+        roster_start_at: Option<DateTime<Utc>>,
+        roster_handoff_at: Option<DateTime<Utc>>,
+        roster_off_hours_until: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError> {
+        let Some(id) = uuid_of(schedule_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicySchedule"
+               SET "currentUserIdOnRoster" = $2,
+                   "nextUserIdOnRoster" = $3,
+                   "rosterStartAt" = $4,
+                   "rosterHandoffAt" = $5,
+                   "rosterOffHoursUntil" = $6,
+                   "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(optional_id(current_user_id.as_deref())?)
+        .bind(optional_id(next_user_id.as_deref())?)
+        .bind(roster_start_at)
+        .bind(roster_handoff_at)
+        .bind(roster_off_hours_until)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn resolve_label_names(
+        &self,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let Some(pid) = uuid_of(project_id) else {
+            return Ok(HashMap::new());
+        };
+        let uuids: Vec<Uuid> = label_ids.iter().filter_map(|s| uuid_of(s)).collect();
+        if uuids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name"
+               FROM "Label"
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name)| (id.to_string().to_lowercase(), name))
+            .collect())
     }
 
     /// `ProjectScopedReferenceValidator.findProjectMemberIds`: a `TeamMember` row in any of
@@ -1652,6 +1888,32 @@ impl OnCallStore for PgOnCallStore {
             return Ok(Vec::new());
         };
         self.read_user_readiness(project_id, None).await
+    }
+
+    async fn get_project_readiness_settings(
+        &self,
+        project_id: &str,
+    ) -> Result<ProjectReadinessSettings, DomainError> {
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(ProjectReadinessSettings::default());
+        };
+        let row: Option<(bool, bool)> = sqlx::query_as(
+            r#"SELECT COALESCE(NOT "disableOnCallNotificationFallback", true),
+                      COALESCE("requirePhoneMethodForOnCall", false)
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(row.map_or_else(
+            ProjectReadinessSettings::default,
+            |(is_fallback_enabled, require_phone_method_for_on_call)| ProjectReadinessSettings {
+                is_fallback_enabled,
+                require_phone_method_for_on_call,
+            },
+        ))
     }
 
     async fn upsert_user_readiness(
@@ -2097,6 +2359,168 @@ impl OnCallStore for PgOnCallStore {
         tx.commit().await.map_err(failed)
     }
 
+    async fn upsert_on_call_rule(&self, rule: OnCallRuleRecord) -> Result<(), DomainError> {
+        let (rule_table, join_table, fk_col) = on_call_rule_tables(rule.kind);
+        let id = id_to_write(&rule.id)?;
+        let project_id = id_to_write(&rule.project_id)?;
+        let cal_id = optional_id(rule.working_hours_holiday_calendar_id.as_deref())?;
+        let policy_ids = ids_to_write(&rule.on_call_duty_policy_ids)?;
+        let tz: Tz = rule
+            .working_hours_timezone
+            .as_deref()
+            .and_then(|z| z.trim().parse::<Tz>().ok())
+            .unwrap_or(chrono_tz::UTC);
+        let working_hours_val = rule
+            .working_hours
+            .as_ref()
+            .map(|rt| restriction_json(rt, tz));
+        let ai_hold = rule
+            .ai_hold_time_in_minutes
+            .and_then(|v| i32::try_from(v).ok());
+
+        let mut tx = self.begin().await?;
+        sqlx::query(&format!(
+            r#"INSERT INTO "{rule_table}" (
+                   "_id", "projectId", "name", "isEnabled", "whenToPage", "pageAs",
+                   "workingHours", "workingHoursTimezone", "workingHoursHolidayCalendarId",
+                   "aiHoldTimeInMinutes", "version", "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES ($1, $2, $3, $4, $5, 'Responder', $6, $7, $8, $9, 1, '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "name" = EXCLUDED."name",
+                   "isEnabled" = EXCLUDED."isEnabled",
+                   "whenToPage" = EXCLUDED."whenToPage",
+                   "workingHours" = EXCLUDED."workingHours",
+                   "workingHoursTimezone" = EXCLUDED."workingHoursTimezone",
+                   "workingHoursHolidayCalendarId" = EXCLUDED."workingHoursHolidayCalendarId",
+                   "aiHoldTimeInMinutes" = EXCLUDED."aiHoldTimeInMinutes",
+                   "version" = "{rule_table}"."version" + 1,
+                   "updatedAt" = now()"#
+        ))
+        .bind(id)
+        .bind(project_id)
+        .bind(fit(&rule.name, 100))
+        .bind(rule.is_enabled)
+        .bind(when_to_page_str(rule.when_to_page))
+        .bind(working_hours_val)
+        .bind(&rule.working_hours_timezone)
+        .bind(cal_id)
+        .bind(ai_hold)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+
+        sqlx::query(&format!(
+            r#"DELETE FROM "{join_table}" WHERE "{fk_col}" = $1"#
+        ))
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+
+        for pid in policy_ids {
+            sqlx::query(&format!(
+                r#"INSERT INTO "{join_table}" ("{fk_col}", "onCallDutyPolicyId")
+                   VALUES ($1, $2) ON CONFLICT DO NOTHING"#
+            ))
+            .bind(id)
+            .bind(pid)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+
+        tx.commit().await.map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_on_call_rules(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        let Some(project_uuid) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let (rule_table, join_table, fk_col) = on_call_rule_tables(kind);
+        let sql = format!(
+            r#"SELECT jsonb_build_object(
+                   'id', r."_id",
+                   'projectId', r."projectId",
+                   'name', r."name",
+                   'isEnabled', r."isEnabled",
+                   'whenToPage', r."whenToPage",
+                   'workingHours', r."workingHours",
+                   'workingHoursTimezone', r."workingHoursTimezone",
+                   'workingHoursHolidayCalendarId', r."workingHoursHolidayCalendarId",
+                   'aiHoldTimeInMinutes', r."aiHoldTimeInMinutes",
+                   'onCallDutyPolicyIds', COALESCE((
+                       SELECT jsonb_agg(j."onCallDutyPolicyId" ORDER BY j."onCallDutyPolicyId")
+                       FROM "{join_table}" j
+                       WHERE j."{fk_col}" = r."_id"
+                   ), '[]'::jsonb)
+               )
+               FROM "{rule_table}" r
+               WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
+               ORDER BY r."name", r."_id""#
+        );
+        let rows: Vec<OnCallRuleRow> = decode_all(self.all(&sql, project_uuid).await?)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| on_call_rule_of(kind, row))
+            .collect())
+    }
+
+    async fn list_on_call_rules_for_policy(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+        policy_id: &str,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        let (Some(project_uuid), Some(policy_uuid)) = (uuid_of(project_id), uuid_of(policy_id))
+        else {
+            return Ok(Vec::new());
+        };
+        let (rule_table, join_table, fk_col) = on_call_rule_tables(kind);
+        let sql = format!(
+            r#"SELECT jsonb_build_object(
+                   'id', r."_id",
+                   'projectId', r."projectId",
+                   'name', r."name",
+                   'isEnabled', r."isEnabled",
+                   'whenToPage', r."whenToPage",
+                   'workingHours', r."workingHours",
+                   'workingHoursTimezone', r."workingHoursTimezone",
+                   'workingHoursHolidayCalendarId', r."workingHoursHolidayCalendarId",
+                   'aiHoldTimeInMinutes', r."aiHoldTimeInMinutes",
+                   'onCallDutyPolicyIds', COALESCE((
+                       SELECT jsonb_agg(j."onCallDutyPolicyId" ORDER BY j."onCallDutyPolicyId")
+                       FROM "{join_table}" j
+                       WHERE j."{fk_col}" = r."_id"
+                   ), '[]'::jsonb)
+               )
+               FROM "{rule_table}" r
+               WHERE r."projectId" = $1
+                 AND r."deletedAt" IS NULL
+                 AND r."isEnabled" = TRUE
+                 AND EXISTS (
+                     SELECT 1 FROM "{join_table}" j
+                     WHERE j."{fk_col}" = r."_id" AND j."onCallDutyPolicyId" = $2
+                 )
+               ORDER BY r."name", r."_id""#
+        );
+        let raw: Vec<Value> = sqlx::query_scalar(&sql)
+            .bind(project_uuid)
+            .bind(policy_uuid)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        let rows: Vec<OnCallRuleRow> = decode_all(raw)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| on_call_rule_of(kind, row))
+            .collect())
+    }
+
     async fn get_holiday_calendar(
         &self,
         calendar_id: &str,
@@ -2322,9 +2746,10 @@ impl OnCallStore for PgOnCallStore {
                    "lastEscalationRuleExecutedAt", "executeNextEscalationRuleInMinutes",
                    "onCallPolicyExecutionRepeatCount", "pagingStartsAt", "acknowledgedByUserId",
                    "acknowledgedAt", "createdAt", "testPageRecordKind", "pageMessage",
-                   "createdByUserId", "version", "createdByActorType", "updatedAt"{column})
+                   "createdByUserId", "testPageWalksEscalation", "isObserverPage",
+                   "version", "createdByActorType", "updatedAt"{column})
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                   $19, 1, '{SYSTEM_ACTOR}', now(){value})
+                   $19, $20, $21, 1, '{SYSTEM_ACTOR}', now(){value})
                ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
                    "onCallDutyPolicyId" = EXCLUDED."onCallDutyPolicyId",
                    "statusMessage" = EXCLUDED."statusMessage",
@@ -2337,6 +2762,8 @@ impl OnCallStore for PgOnCallStore {
                    "acknowledgedByUserId" = EXCLUDED."acknowledgedByUserId",
                    "acknowledgedAt" = EXCLUDED."acknowledgedAt",
                    "createdByUserId" = EXCLUDED."createdByUserId",
+                   "testPageWalksEscalation" = EXCLUDED."testPageWalksEscalation",
+                   "isObserverPage" = EXCLUDED."isObserverPage",
                    "version" = "OnCallDutyPolicyExecutionLog"."version" + 1, "updatedAt" = now()"#
         );
         let query = sqlx::query(&sql)
@@ -2364,7 +2791,9 @@ impl OnCallStore for PgOnCallStore {
             .bind(is_test_page.then_some("Incident"))
             .bind(is_test_page.then(|| fit(&log.trigger_title, 500)))
             .bind(optional_id(Some(&log.record_id))?)
-            .bind(optional_id(log.started_by_user_id.as_deref())?);
+            .bind(optional_id(log.started_by_user_id.as_deref())?)
+            .bind(log.walks_escalation)
+            .bind(log.is_observer_page);
         query.execute(&self.pool).await.map_err(failed)?;
         Ok(())
     }
@@ -2645,6 +3074,95 @@ impl OnCallStore for PgOnCallStore {
             ));
         }
         Ok(())
+    }
+
+    async fn claim_user_on_call_log_timeline_acknowledge(
+        &self,
+        id: &str,
+        from_statuses: &[&str],
+        acknowledged_at: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        let Some(row_id) = uuid_of(id) else {
+            return Ok(false);
+        };
+        let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
+        let done = sqlx::query(
+            r#"UPDATE "UserOnCallLogTimeline"
+               SET "status" = 'Acknowledged',
+                   "statusMessage" = $3,
+                   "isAcknowledged" = true,
+                   "acknowledgedAt" = $4,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL
+                 AND "status" = ANY($2)"#,
+        )
+        .bind(row_id)
+        .bind(&allowed)
+        .bind(status_message)
+        .bind(acknowledged_at)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn transition_user_on_call_log_timelines_status(
+        &self,
+        user_on_call_log_id: &str,
+        from_statuses: &[&str],
+        to_status: &str,
+        status_message: &str,
+    ) -> Result<u64, DomainError> {
+        let Some(log_id) = uuid_of(user_on_call_log_id) else {
+            return Ok(0);
+        };
+        let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
+        let done = sqlx::query(
+            r#"UPDATE "UserOnCallLogTimeline"
+               SET "status" = $3,
+                   "statusMessage" = $4,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "userNotificationLogId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "status" = ANY($2)"#,
+        )
+        .bind(log_id)
+        .bind(&allowed)
+        .bind(to_status)
+        .bind(status_message)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected())
+    }
+
+    async fn resolve_user_display_names(
+        &self,
+        _project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let uuids: Vec<Uuid> = user_ids.iter().filter_map(|s| uuid_of(s)).collect();
+        if uuids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", COALESCE(NULLIF(btrim("name"), ''), NULLIF(btrim("email"), ''), '')
+               FROM "User"
+               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, name)| !name.is_empty())
+            .map(|(id, name)| (id.to_string().to_lowercase(), name))
+            .collect())
     }
 }
 
@@ -2975,8 +3493,9 @@ impl PgOnCallStore {
         let user_ids: Vec<Uuid> = teams_by_user.keys().copied().collect();
 
         // 2. Load User rows.
-        let user_rows: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
-            r#"SELECT u."_id", COALESCE(u."name", ''), u."email", u."timezone"
+        type ReadinessUserRow = (Uuid, String, String, Option<String>, Option<Uuid>);
+        let user_rows: Vec<ReadinessUserRow> = sqlx::query_as(
+            r#"SELECT u."_id", COALESCE(u."name", ''), u."email", u."timezone", u."profilePictureId"
                FROM "User" u
                WHERE u."_id" = ANY($1) AND u."deletedAt" IS NULL
                ORDER BY u."_id""#,
@@ -3283,7 +3802,7 @@ impl PgOnCallStore {
         }
 
         // Attach enabled custom notification channels.
-        for (uid, _, _, _) in &user_rows {
+        for (uid, _, _, _, _) in &user_rows {
             let user_custom = custom_channels_by_user.get(uid);
             for (cid, cname, pages_everyone) in &custom_channels {
                 if *pages_everyone || user_custom.is_some_and(|set| set.contains(cid)) {
@@ -3309,7 +3828,7 @@ impl PgOnCallStore {
         // 11. Build UserReadinessProfile per user.
         let project_id_str = project_id.to_string();
         let mut profiles = Vec::with_capacity(user_rows.len());
-        for (uid, user_name, user_email, timezone) in user_rows {
+        for (uid, user_name, user_email, timezone, profile_pic_id) in user_rows {
             let mut user_methods = methods_by_user.remove(&uid).unwrap_or_default();
             user_methods.sort_by(|a, b| {
                 a.0.cmp(&b.0)
@@ -3350,6 +3869,7 @@ impl PgOnCallStore {
                 project_id: project_id_str.clone(),
                 user_name,
                 user_email,
+                user_profile_picture_id: profile_pic_id.map(|id| id.to_string()),
                 timezone,
                 methods,
                 coverage,

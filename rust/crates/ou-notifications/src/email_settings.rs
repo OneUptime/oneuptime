@@ -1633,3 +1633,332 @@ pub fn posted_email_server(body: &Map<String, Value>) -> Result<EmailServer, Inc
         ..EmailServer::default()
     })
 }
+
+/// `ProjectAmazonSesAuthenticationType.IamRole`, as stored on `ProjectSMTPConfig`.
+pub const PROJECT_AMAZON_SES_IAM_ROLE: &str = "IAM Role";
+
+/// Refusal when a project's Amazon SES IAM Role ARN is missing or invalid
+/// (`AMAZON_SES_ROLE_ARN_INVALID`).
+pub const AMAZON_SES_ROLE_ARN_INVALID_MESSAGE: &str = "Enter the ARN of an IAM role in your AWS account, such as arn:aws:iam::123456789012:role/OneUptimeSes.";
+
+/// Refusal when a project's Amazon SES IAM Role region is missing or invalid
+/// (`AMAZON_SES_ROLE_REGION_REQUIRED`).
+pub const AMAZON_SES_ROLE_REGION_REQUIRED_MESSAGE: &str =
+    "Enter the AWS Region your sender's identity is verified in, such as us-east-1.";
+
+/// Whether `value` is a valid AWS IAM role ARN (`Common/Types/Cloud/AwsRoleArn.ts`).
+pub fn is_aws_role_arn(value: &str) -> bool {
+    let parts: Vec<&str> = value.split(':').collect();
+    if parts.len() != 6 || parts[0] != "arn" || parts[2] != "iam" {
+        return false;
+    }
+    let partition = parts[1];
+    let account_id = parts[4];
+    let resource = parts[5];
+    if !matches!(partition, "aws" | "aws-us-gov" | "aws-cn") {
+        return false;
+    }
+    if !parts[3].is_empty() || account_id.len() != 12 {
+        return false;
+    }
+    if !account_id.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some(role_path) = resource.strip_prefix("role/") else {
+        return false;
+    };
+    if role_path.is_empty() || resource.len() > 517 || resource.ends_with('/') {
+        return false;
+    }
+    role_path.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'+' | b'=' | b',' | b'.' | b'@' | b'_' | b'-' | b'/')
+    })
+}
+
+/// Unwraps a OneUptime wire object `{"_type": ..., "value": ...}` if present, else
+/// returns `value` as-is.
+fn unwrap_wire_value(value: &Value) -> &Value {
+    if let Some(obj) = value.as_object() {
+        if obj.contains_key("_type") {
+            if let Some(inner) = obj.get("value") {
+                return inner;
+            }
+        }
+    }
+    value
+}
+
+fn row_text(row: &Map<String, Value>, key: &str) -> Option<String> {
+    let val = unwrap_wire_value(row.get(key)?);
+    match val {
+        Value::Null => None,
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn row_port(row: &Map<String, Value>, key: &str) -> Result<Option<u16>, IncompleteSettings> {
+    let Some(raw) = row.get(key) else {
+        return Ok(None);
+    };
+    let val = unwrap_wire_value(raw);
+    match val {
+        Value::Null => Ok(None),
+        Value::Number(n) => {
+            let text = n.to_string();
+            port_from_text(&text).map(Some).map_err(IncompleteSettings)
+        }
+        Value::String(s) if !s.is_empty() => {
+            port_from_text(s).map(Some).map_err(IncompleteSettings)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn row_bool(row: &Map<String, Value>, key: &str) -> bool {
+    row.get(key)
+        .map(unwrap_wire_value)
+        .is_some_and(|v| match v {
+            Value::Bool(flag) => *flag,
+            Value::String(s) => s.eq_ignore_ascii_case("true"),
+            _ => false,
+        })
+}
+
+/// Converts a decrypted `ProjectSMTPConfig` row from PostgreSQL into an [`EmailServer`],
+/// matching Node's `ProjectSmtpConfigService.toEmailServer`.
+pub fn project_smtp_config_to_email_server(
+    row: &Map<String, Value>,
+) -> Result<EmailServer, IncompleteSettings> {
+    let id = row_text(row, "_id")
+        .or_else(|| row_text(row, "id"))
+        .ok_or_else(|| IncompleteSettings("Project SMTP config id is not set".to_string()))?;
+    let transport_type = MailTransportType::from_value(row_text(row, "transportType").as_deref());
+    let from_email = row_text(row, "fromEmail")
+        .ok_or_else(|| IncompleteSettings("Project SMTP config from email is not set".to_string()))?
+        .to_ascii_lowercase();
+    let from_name = row_text(row, "fromName").ok_or_else(|| {
+        IncompleteSettings("Project SMTP config from name is not set".to_string())
+    })?;
+
+    if transport_type.is_api_key() {
+        let base = EmailServer {
+            id: Some(id),
+            transport_type,
+            from_email,
+            from_name,
+            ..EmailServer::default()
+        };
+        let require_key = |col: &str, title: &str| -> Result<String, IncompleteSettings> {
+            row_text(row, col)
+                .map(|s| s.trim_matches(is_js_space).to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    IncompleteSettings(format!("Project SMTP config {title} is not set"))
+                })
+        };
+        return match transport_type {
+            MailTransportType::AmazonSes => {
+                if row_text(row, "amazonSesAuthenticationType").as_deref()
+                    == Some(PROJECT_AMAZON_SES_IAM_ROLE)
+                {
+                    let role_arn = row_text(row, "amazonSesRoleArn")
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_default();
+                    let region = row_text(row, "amazonSesRegion")
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let project_id = row_text(row, "projectId").unwrap_or_default();
+                    if !is_aws_role_arn(&role_arn) {
+                        return Err(IncompleteSettings(
+                            AMAZON_SES_ROLE_ARN_INVALID_MESSAGE.to_string(),
+                        ));
+                    }
+                    if region.is_empty() || !is_aws_region(&region) {
+                        return Err(IncompleteSettings(
+                            AMAZON_SES_ROLE_REGION_REQUIRED_MESSAGE.to_string(),
+                        ));
+                    }
+                    if project_id.is_empty() {
+                        return Err(IncompleteSettings(
+                            "This SMTP config was read without its project, so its Amazon SES role cannot be signed in to.".to_string(),
+                        ));
+                    }
+                    return Ok(EmailServer {
+                        aws_role_arn: Some(role_arn),
+                        aws_role_project_id: Some(project_id),
+                        aws_region: Some(region),
+                        ..base
+                    });
+                }
+                let access_key_id =
+                    require_key("amazonSesAccessKeyId", "Amazon SES Access Key ID")?;
+                let secret_access_key =
+                    require_key("amazonSesSecretAccessKey", "Amazon SES Secret Access Key")?;
+                let region = row_text(row, "amazonSesRegion")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        IncompleteSettings(
+                            "Project SMTP config Amazon SES Region is not set".to_string(),
+                        )
+                    })?;
+                if !is_aws_region(&region) {
+                    let short: String = region.chars().take(40).collect();
+                    return Err(IncompleteSettings(format!(
+                        "Project SMTP config Amazon SES Region \"{short}\" is not an AWS Region. Use a code such as us-east-1."
+                    )));
+                }
+                Ok(EmailServer {
+                    aws_access_key_id: Some(access_key_id),
+                    aws_secret_access_key: Some(secret_access_key),
+                    aws_region: Some(region),
+                    ..base
+                })
+            }
+            MailTransportType::SendGrid => Ok(EmailServer {
+                api_key: Some(require_key("sendgridApiKey", "SendGrid API Key")?),
+                ..base
+            }),
+            MailTransportType::Mailgun => {
+                let api_key = require_key("mailgunApiKey", "Mailgun API Key")?;
+                let domain = row_text(row, "mailgunDomain")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        IncompleteSettings(
+                            "Project SMTP config Mailgun Domain is not set".to_string(),
+                        )
+                    })?;
+                if !is_mailgun_domain(&domain) {
+                    let short: String = domain.chars().take(60).collect();
+                    return Err(IncompleteSettings(format!(
+                        "Project SMTP config Mailgun Domain \"{short}\" is not a domain. Use the sending domain as Mailgun lists it, such as mg.example.com."
+                    )));
+                }
+                let region = MailgunRegion::from_setting(row_text(row, "mailgunRegion").as_deref());
+                Ok(EmailServer {
+                    api_key: Some(api_key),
+                    mailgun_domain: Some(domain),
+                    mailgun_region: Some(region),
+                    ..base
+                })
+            }
+            MailTransportType::Postmark => Ok(EmailServer {
+                api_key: Some(require_key(
+                    "postmarkServerToken",
+                    "Postmark Server API Token",
+                )?),
+                ..base
+            }),
+            MailTransportType::Resend => Ok(EmailServer {
+                api_key: Some(require_key("resendApiKey", "Resend API Key")?),
+                ..base
+            }),
+            MailTransportType::Smtp | MailTransportType::MicrosoftGraph => {
+                Err(IncompleteSettings(format!(
+                    "Project SMTP config transport \"{}\" does not send through an HTTP API.",
+                    transport_type.as_str()
+                )))
+            }
+        };
+    }
+
+    let auth_type = if transport_type == MailTransportType::MicrosoftGraph {
+        SMTP_AUTH_OAUTH.to_string()
+    } else {
+        row_text(row, "authType").unwrap_or_else(|| SMTP_AUTH_USERNAME_AND_PASSWORD.to_string())
+    };
+
+    let hostname = row_text(row, "hostname");
+    let port = row_port(row, "port")?;
+
+    if transport_type == MailTransportType::Smtp {
+        if hostname.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config host is not set".to_string(),
+            ));
+        }
+        if port.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config port is not set".to_string(),
+            ));
+        }
+    }
+
+    let username = row_text(row, "username");
+    let password = row_text(row, "password");
+    let client_id = row_text(row, "clientId");
+    let client_secret = row_text(row, "clientSecret");
+    let token_url_raw = row_text(row, "tokenUrl");
+    let scope = row_text(row, "scope");
+
+    if auth_type == SMTP_AUTH_USERNAME_AND_PASSWORD {
+        if username.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config username is not set".to_string(),
+            ));
+        }
+        if password.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config password is not set".to_string(),
+            ));
+        }
+    } else if auth_type == SMTP_AUTH_OAUTH {
+        if transport_type == MailTransportType::Smtp && username.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config username (email address) is not set for OAuth".to_string(),
+            ));
+        }
+        if client_id.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config OAuth Client ID is not set".to_string(),
+            ));
+        }
+        if client_secret.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config OAuth Client Secret is not set".to_string(),
+            ));
+        }
+        if token_url_raw.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config OAuth Token URL is not set".to_string(),
+            ));
+        }
+        if scope.is_none() {
+            return Err(IncompleteSettings(
+                "Project SMTP config OAuth Scope is not set".to_string(),
+            ));
+        }
+    }
+
+    let host = hostname
+        .map(|h| hostname_from_text(&h))
+        .transpose()
+        .map_err(IncompleteSettings)?;
+    let token_url = token_url_raw
+        .map(|u| url_from_string(&u))
+        .transpose()
+        .map_err(IncompleteSettings)?;
+
+    Ok(EmailServer {
+        id: Some(id),
+        transport_type,
+        host,
+        port,
+        username,
+        password,
+        from_email,
+        from_name,
+        secure: Some(row_bool(row, "secure")),
+        auth_type: Some(auth_type),
+        client_id,
+        client_secret,
+        token_url,
+        scope,
+        oauth_provider_type: row_text(row, "oauthProviderType"),
+        ..EmailServer::default()
+    })
+}

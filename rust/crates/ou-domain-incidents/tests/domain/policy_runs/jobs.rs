@@ -4,6 +4,8 @@
 use super::RecordingCache;
 use crate::common::{AnyError, TestResult};
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_domain_incidents::policy_runs::execute_pending::EXECUTE_PENDING_EXECUTIONS;
+use ou_domain_incidents::policy_runs::page_again::PAGE_AGAIN_AFTER_ACK_TIMEOUT;
 use ou_domain_incidents::policy_runs::register_executors;
 use ou_domain_incidents::policy_runs::stuck::TIMEOUT_STUCK_EXECUTIONS;
 use ou_workers::catalog::{find_job_spec, DomainExecutorRegistry, JobExecutionResult};
@@ -79,9 +81,19 @@ async fn the_job_has_an_executor_of_its_own_and_runs_on_a_server() -> TestResult
     // Every job of the crate's, as the server puts them on its executors.
     let mut registry = DomainExecutorRegistry::ported_only();
     ou_domain_incidents::register_executors(&mut registry, &deps);
-    assert_eq!(registry.job_overrides(), [TIMEOUT_STUCK_EXECUTIONS]);
-    let spec = find_job_spec(TIMEOUT_STUCK_EXECUTIONS, false).ok_or("the catalog has the job")?;
-    assert!(registry.runs(spec));
+    let mut overrides = registry.job_overrides();
+    overrides.sort();
+    let mut expected = vec![
+        EXECUTE_PENDING_EXECUTIONS,
+        PAGE_AGAIN_AFTER_ACK_TIMEOUT,
+        TIMEOUT_STUCK_EXECUTIONS,
+    ];
+    expected.sort();
+    assert_eq!(overrides, expected);
+    for job_name in expected {
+        let spec = find_job_spec(job_name, false).ok_or("the catalog has the job")?;
+        assert!(registry.runs(spec), "registry must run {job_name}");
+    }
     Ok(())
 }
 

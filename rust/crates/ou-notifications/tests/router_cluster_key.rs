@@ -15,21 +15,17 @@ use router_support::{send, Reply, TestResult};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-const GUARDED: [&str; 17] = [
+const GUARDED: [&str; 13] = [
     "/email/send",
-    "/smtp-config/test",
     "/sms/send",
     "/call/make-call",
     "/call/twiml",
     "/call-and-sms-gateway/send",
     "/call-and-sms-gateway/test",
-    "/phone-number/search",
-    "/phone-number/purchase",
-    "/phone-number/release",
+    "/phone-number/internal/release",
     "/telegram/send",
     "/whatsapp/send",
     "/webhook/send",
-    "/server-test/send",
     "/api/slack/send",
     "/api/microsoft-teams/send",
     "/api/microsoft-teams/webhook",
@@ -142,6 +138,29 @@ async fn by_default_no_key_opens_a_guarded_route() -> TestResult {
 }
 
 #[tokio::test]
+async fn user_and_master_admin_routes_refuse_cluster_key_only_callers() -> TestResult {
+    let app = notification_router(Arc::new(state()));
+    for path in [
+        "/smtp-config/test",
+        "/phone-number/search",
+        "/phone-number/purchase",
+        "/phone-number/release",
+        "/server-test/email",
+        "/server-test/sms",
+        "/server-test/call",
+        "/server-test/push",
+        "/server-test/send",
+        "/subscriber-notification-preview/preview",
+        "/subscriber-notification-preview/send-test",
+    ] {
+        // Carrying the cluster key without a user session is refused as unauthenticated (401).
+        let reply = post(&app, path, Some(&secret())).await?;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_routes_providers_call_need_no_key() -> TestResult {
     let app = notification_router(Arc::new(state()));
 
@@ -149,6 +168,7 @@ async fn the_routes_providers_call_need_no_key() -> TestResult {
         "/email/events/sendgrid",
         "/telegram/webhook",
         "/whatsapp/webhook",
+        "/incoming-call/voice",
         "/incoming-call/webhook",
         "/call/gather-input",
         "/api/slack/events",

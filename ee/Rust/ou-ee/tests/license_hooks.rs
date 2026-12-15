@@ -321,7 +321,19 @@ fn lines_say_what_was_issued_changed_and_deleted_as_nodes_do() {
 fn the_enterprise_module_registers_the_hooks_once() -> TestResult {
     let mut registry = PgHookRegistry::new();
     OneUptimeEnterprise::default().register_model_hooks(&mut registry)?;
-    assert_eq!(registry.table_names(), [ENTERPRISE_LICENSE_TABLE]);
+    assert_eq!(
+        registry.table_names(),
+        [
+            "BillingInvoice",
+            "BillingPaymentMethod",
+            ENTERPRISE_LICENSE_TABLE,
+            "Monitor",
+            "Project",
+            "ProjectSCIM",
+            "StatusPageSCIM",
+            "TeamMember",
+        ]
+    );
     assert!(matches!(
         register_model_hooks(&mut registry),
         Err(HookRegistryError::AlreadyRegistered("EnterpriseLicense"))

@@ -70,10 +70,14 @@ ou-base-api = { path = "../../rust/crates/ou-base-api" }
 ou-billing = { path = "../../rust/crates/ou-billing" }
 ou-cache = { path = "../../rust/crates/ou-cache" }
 ou-config = { path = "../../rust/crates/ou-config" }
+ou-crypto = { path = "../../rust/crates/ou-crypto" }
 ou-db-ch = { path = "../../rust/crates/ou-db-ch" }
 ou-db-pg = { path = "../../rust/crates/ou-db-pg" }
 ou-frontend-host = { path = "../../rust/crates/ou-frontend-host" }
 ou-http-kit = { path = "../../rust/crates/ou-http-kit" }
+ou-jobs = { path = "../../rust/crates/ou-jobs" }
+ou-notifications = { path = "../../rust/crates/ou-notifications" }
+ou-schema-ir = { path = "../../rust/crates/ou-schema-ir" }
 ou-security = { path = "../../rust/crates/ou-security" }
 ou-testkit = { path = "../../rust/crates/ou-testkit" }
 ou-wire = { path = "../../rust/crates/ou-wire" }

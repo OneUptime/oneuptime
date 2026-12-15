@@ -140,10 +140,13 @@ fn incoming_webhook_card_carries_the_text_without_its_images() {
         build_incoming_webhook_message_card("DB Alert", &markdown),
         json!({
             "@type": "MessageCard",
-            "@context": "http://schema.org/extensions",
+            "@context": "https://schema.org/extensions",
             "summary": "DB Alert",
             "title": "DB Alert",
-            "text": "Database is down CPU graph"
+            "sections": [{
+                "markdown": true,
+                "text": "Database is down CPU graph"
+            }]
         })
     );
 }

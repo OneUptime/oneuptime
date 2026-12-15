@@ -15,11 +15,13 @@
 //! Node keeps its audit log in ClickHouse, not in these tables.
 
 use super::{key, sql, Seed, TwinStore};
+use ou_db_pg::InteractionProps;
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
-    AuditLogEntry, DomainError, GlobalProbeMove, InMemoryCoreStore, MonitorGroupRecord,
-    MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore,
-    MonitorTemplateChangeRecord, MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord,
+    AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, DomainError, GlobalProbeMove,
+    InMemoryCoreStore, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
+    MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
+    MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, SeriesOpenRecord,
 };
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -35,6 +37,7 @@ pub(super) enum MonitorSeed {
     TemplateLinks(MonitorTemplateRecord),
     Group(MonitorGroupRecord),
     Capture(PacketCaptureRecord),
+    AutoImportRule(AutoImportRuleRecord),
 }
 
 /// What a test last wrote of each monitor-area record, for the fields
@@ -55,7 +58,10 @@ impl MonitorSeed {
         match self {
             Self::Status(_) | Self::Probe(_) | Self::Template(_) => 3,
             Self::Monitor(_) => 5,
-            Self::TemplateLinks(_) | Self::Group(_) | Self::Capture(_) => 6,
+            Self::TemplateLinks(_)
+            | Self::Group(_)
+            | Self::Capture(_)
+            | Self::AutoImportRule(_) => 6,
         }
     }
 
@@ -75,7 +81,8 @@ impl MonitorSeed {
             Self::Capture(capture) => {
                 written.captures.insert(key(&capture.id), capture.clone());
             }
-            Self::Status(_) | Self::TemplateLinks(_) | Self::Group(_) => {}
+            Self::Status(_) | Self::TemplateLinks(_) | Self::Group(_) | Self::AutoImportRule(_) => {
+            }
         }
     }
 
@@ -87,6 +94,7 @@ impl MonitorSeed {
             Self::Monitor(monitor) => memory.insert_monitor(monitor),
             Self::Group(group) => memory.insert_monitor_group(group),
             Self::Capture(capture) => memory.insert_packet_capture(capture),
+            Self::AutoImportRule(rule) => memory.insert_auto_import_rule(rule),
             Self::TemplateLinks(_) => {}
         }
     }
@@ -105,6 +113,7 @@ impl MonitorSeed {
             Self::TemplateLinks(template) => link_template(pool, &template).await,
             Self::Group(group) => seed_group(pool, &group).await,
             Self::Capture(capture) => seed_capture(pool, &capture).await,
+            Self::AutoImportRule(rule) => seed_auto_import_rule(pool, &rule).await,
         }
     }
 }
@@ -134,7 +143,7 @@ async fn ensure_status(
            NOT COALESCE($5, true), 1, 1, now(), now())
            ON CONFLICT ("_id") DO UPDATE SET
            "isOperationalState" = COALESCE($5, "MonitorStatus"."isOperationalState"),
-           "isOfflineState" = NOT COALESCE($5, "MonitorStatus"."isOperationalState")"#,
+           "isOfflineState" = CASE WHEN $5 IS NOT NULL THEN NOT $5 ELSE "MonitorStatus"."isOfflineState" END"#,
     )
     .bind(id)
     .bind(project)
@@ -152,7 +161,13 @@ async fn seed_status(pool: &PgPool, status: &MonitorStatusRecord) -> Result<(), 
     sqlx::query(
         r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color",
            "isOperationalState", "isOfflineState", "priority", "version", "createdAt",
-           "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, now(), now())"#,
+           "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, now(), now())
+           ON CONFLICT ("_id") DO UPDATE SET
+           "name" = EXCLUDED."name",
+           "color" = EXCLUDED."color",
+           "isOperationalState" = EXCLUDED."isOperationalState",
+           "isOfflineState" = EXCLUDED."isOfflineState",
+           "priority" = EXCLUDED."priority""#,
     )
     .bind(uuid(&status.id)?)
     .bind(uuid(&status.project_id)?)
@@ -216,16 +231,58 @@ async fn seed_probe(pool: &PgPool, probe: &ProbeRecord) -> Result<(), DomainErro
 /// A template as its create writes one: of Manual monitors, as no test asks
 /// what a template makes.
 async fn seed_template(pool: &PgPool, template: &MonitorTemplateRecord) -> Result<(), DomainError> {
+    let monitor_type = if template.monitor_type.is_empty() {
+        "API"
+    } else {
+        template.monitor_type.as_str()
+    };
     sqlx::query(
         r#"INSERT INTO "MonitorTemplate" ("_id", "projectId", "templateName", "slug",
-           "monitorType", "version", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, 'Manual', 1, now(), now())
-           ON CONFLICT ("_id") DO UPDATE SET "templateName" = EXCLUDED."templateName""#,
+           "monitorType", "monitorSteps", "monitoringInterval", "minimumProbeAgreement",
+           "customFields", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, now(), now())
+           ON CONFLICT ("_id") DO UPDATE SET
+           "templateName" = EXCLUDED."templateName",
+           "monitorType" = EXCLUDED."monitorType",
+           "monitorSteps" = EXCLUDED."monitorSteps",
+           "monitoringInterval" = EXCLUDED."monitoringInterval",
+           "minimumProbeAgreement" = EXCLUDED."minimumProbeAgreement",
+           "customFields" = EXCLUDED."customFields""#,
     )
     .bind(uuid(&template.id)?)
     .bind(uuid(&template.project_id)?)
     .bind(&template.name)
     .bind(ou_db_pg::Slug::get_slug(&template.name, Some(100)))
+    .bind(monitor_type)
+    .bind(template.monitor_steps.clone())
+    .bind(template.monitoring_interval.clone())
+    .bind(template.minimum_probe_agreement)
+    .bind(template.custom_fields.clone())
+    .execute(pool)
+    .await
+    .map_err(sql)?;
+    Ok(())
+}
+
+async fn seed_auto_import_rule(
+    pool: &PgPool,
+    rule: &AutoImportRuleRecord,
+) -> Result<(), DomainError> {
+    let tid = rule.monitor_template_id.as_deref().map(uuid).transpose()?;
+    sqlx::query(
+        r#"INSERT INTO "NetworkDeviceAutoImportRule" ("_id", "projectId", "name", "isExclusion",
+           "monitorTemplateId", "isEnabled", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, true, 1, now(), now())
+           ON CONFLICT ("_id") DO UPDATE SET
+           "name" = EXCLUDED."name",
+           "isExclusion" = EXCLUDED."isExclusion",
+           "monitorTemplateId" = EXCLUDED."monitorTemplateId""#,
+    )
+    .bind(uuid(&rule.id)?)
+    .bind(uuid(&rule.project_id)?)
+    .bind(&rule.name)
+    .bind(rule.is_exclusion)
+    .bind(tid)
     .execute(pool)
     .await
     .map_err(sql)?;
@@ -386,6 +443,10 @@ impl TwinStore {
         self.seed(Seed::Monitors(MonitorSeed::Capture(capture)));
     }
 
+    pub fn insert_auto_import_rule(&self, rule: AutoImportRuleRecord) {
+        self.seed(Seed::Monitors(MonitorSeed::AutoImportRule(rule)));
+    }
+
     fn note(&self, seed: &MonitorSeed) {
         if let Some(mut written) = self.written() {
             seed.note(&mut written.monitors);
@@ -499,6 +560,144 @@ impl MonitorStore for TwinStore {
             return self.memory.get_monitor_status(project_id, status_id).await;
         };
         pg.get_monitor_status(project_id, status_id).await
+    }
+
+    async fn list_monitor_statuses(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorStatusRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.list_monitor_statuses(project_id).await;
+        };
+        pg.list_monitor_statuses(project_id).await
+    }
+
+    async fn check_caller_can_read_monitor_timeline(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        props: &InteractionProps,
+    ) -> Result<bool, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory
+                .check_caller_can_read_monitor_timeline(project_id, monitor_id, props)
+                .await;
+        };
+        pg.check_caller_can_read_monitor_timeline(project_id, monitor_id, props)
+            .await
+    }
+
+    async fn find_series_open_records(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        kind: &str,
+        fingerprints: &[String],
+        props: &InteractionProps,
+    ) -> Result<Vec<SeriesOpenRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory
+                .find_series_open_records(project_id, monitor_id, kind, fingerprints, props)
+                .await;
+        };
+        pg.find_series_open_records(project_id, monitor_id, kind, fingerprints, props)
+            .await
+    }
+
+    async fn list_monitor_probe_telemetry(
+        &self,
+        project_id: &str,
+        monitor_ids: &[String],
+    ) -> Result<Vec<MonitorProbeTelemetry>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory
+                .list_monitor_probe_telemetry(project_id, monitor_ids)
+                .await;
+        };
+        pg.list_monitor_probe_telemetry(project_id, monitor_ids)
+            .await
+    }
+
+    async fn suggest_cloud_resources_for_monitor(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        hosts: &[String],
+        props: &InteractionProps,
+    ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory
+                .suggest_cloud_resources_for_monitor(project_id, monitor_id, hosts, props)
+                .await;
+        };
+        let found = pg
+            .suggest_cloud_resources_for_monitor(project_id, monitor_id, hosts, props)
+            .await?;
+        if !found.is_empty() {
+            return Ok(found);
+        }
+        Ok(self
+            .written()
+            .and_then(|w| w.monitors.monitors.get(&key(monitor_id)).cloned())
+            .map(|m| {
+                m.suggested_cloud_resources
+                    .into_iter()
+                    .map(|cid| CloudEndpointSuggestion {
+                        cloud_resource_id: cid.clone(),
+                        name: cid,
+                        resource_type: "cloud_resource".to_string(),
+                        provider: "AWS".to_string(),
+                        endpoint: String::new(),
+                        via: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn list_template_blocking_references(
+        &self,
+        project_id: &str,
+        template_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory
+                .list_template_blocking_references(project_id, template_id)
+                .await;
+        };
+        pg.list_template_blocking_references(project_id, template_id)
+            .await
+    }
+
+    async fn get_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Option<AutoImportRuleRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.get_auto_import_rule(project_id, rule_id).await;
+        };
+        pg.get_auto_import_rule(project_id, rule_id).await
+    }
+
+    async fn list_monitors_for_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory
+                .list_monitors_for_auto_import_rule(project_id, rule_id)
+                .await;
+        };
+        pg.list_monitors_for_auto_import_rule(project_id, rule_id)
+            .await
     }
 
     async fn list_monitor_timeline(
@@ -661,6 +860,16 @@ impl MonitorStore for TwinStore {
         };
         let probes = pg.list_probes().await?;
         Ok(probes.into_iter().map(|p| self.overlay_probe(p)).collect())
+    }
+
+    async fn get_probe_device_poll_demand(
+        &self,
+        probe_id: &str,
+    ) -> Result<(u64, f64), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.get_probe_device_poll_demand(probe_id).await;
+        };
+        pg.get_probe_device_poll_demand(probe_id).await
     }
 
     async fn get_packet_capture(

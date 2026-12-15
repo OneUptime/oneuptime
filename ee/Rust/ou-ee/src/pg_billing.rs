@@ -1,24 +1,1357 @@
-//! PostgreSQL-backed Enterprise Billing store, `/api/billing/*` router, and billing
-//! reconciliation job helpers over `Project`, `BillingInvoice`, `BillingPaymentMethod`,
-//! `PromoCode`, `TeamMember`, `Monitor`, and `TelemetryUsageBilling`.
+//! PostgreSQL-backed Enterprise Billing store, `/api/billing/*` & custom billing POST routes,
+//! `EnterpriseBillingProvider`, `PgPayAsYouGoService`, `PgNotificationRechargeService`, and
+//! all 7 billing reconciliation/reporting jobs over `Project`, `BillingInvoice`,
+//! `BillingPaymentMethod`, `PromoCode`, `TeamMember`, `Monitor`, `MonitorProbe`, and
+//! `TelemetryUsageBilling`.
 
 use crate::billing::{
-    verify_stripe_webhook_signature, BillingError, BillingProvider, StripeWebhookEvent,
-    PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
+    verify_stripe_webhook_signature, BillingError, BillingProvider, BillingService,
+    BillingSettings, BillingSubscription, Invoice, InvoiceCharge, InvoiceEmailOptions,
+    InvoicePaymentResult, LiveUsageAuthorization, MarketplaceBalanceRecharge,
+    MarketplaceBalanceType, MeteredPaymentCheck, MeteredPlanPrice, MeteredUsageWriteOptions,
+    NewCustomer, PaymentIntentState, PaymentMethod, PlanSubscription, ProductType,
+    StripeBillingProvider, StripeInvoiceEmailDetails, StripeWebhookEvent, SubscribeToMeteredPlan,
+    SubscribeToPlan, SubscriptionItemSpec, SubscriptionPlans, SubscriptionStatus,
+    SubscriptionStatusPage, NO_PAYMENT_METHODS_MESSAGE, PROJECT_CUSTOMER_BALANCE_READ_PERMISSIONS,
 };
 use crate::caller::{thrown, unexplained, with_callers, Caller, EeAuth};
+use crate::marketplace::CloudMarketplaceKind;
+use crate::pg_marketplace::PgMarketplaceStore;
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_base_api::session_token::is_valid_email;
+use ou_cache::redis_semaphore::{HeldLock, LockRequest, Semaphore};
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
+use ou_config::EnvSource;
+use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+use ou_notifications::email_address::to_email;
+use ou_notifications::email_service::{
+    EmailSendOptions, MailService, OutgoingEmail, ProviderMailTransports,
+};
+use ou_notifications::email_settings::{
+    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::{EmailEnvelope, EmailRenderSettings};
+use ou_notifications::smtp_egress::EgressPolicy;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 use uuid::Uuid;
+
+/// Who may add a payment method (`PAYMENT_METHOD_ADD_PERMISSIONS`, `ProjectBilling.ts`).
+pub const PAYMENT_METHOD_ADD_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ManageProjectBilling",
+    "CreateBillingPaymentMethod",
+];
+
+/// Who may change the default payment method (`PAYMENT_METHOD_SET_DEFAULT_PERMISSIONS`).
+pub const PAYMENT_METHOD_SET_DEFAULT_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ManageProjectBilling",
+    "CreateBillingPaymentMethod",
+    "EditBillingPaymentMethod",
+];
+
+/// Who may pay project invoices (`PROJECT_INVOICE_PAY_PERMISSIONS`).
+pub const PROJECT_INVOICE_PAY_PERMISSIONS: &[&str] =
+    &["ProjectOwner", "ManageProjectBilling", "EditInvoices"];
+
+/// Valkey namespace for pay-as-you-go verdicts (`PayAsYouGoBillingService.ts`).
+pub const BILLING_ADMISSION_NAMESPACE: &str = "billing-admission";
+
+/// Valkey namespace for recently-synced invoice lists (`BillingInvoiceService.ts`).
+pub const INVOICE_LIST_READ_NAMESPACE: &str = "billing-invoice-list-read";
+
+/// Semaphore namespace for one invoice-list refresh at a time (`BillingInvoiceService.ts`).
+pub const INVOICE_LIST_LOCK_NAMESPACE: &str = "BillingInvoiceService.readInvoiceList";
+
+/// Semaphore namespace for subscription refresh (preserves Node's exact spelling).
+pub const REFRESH_SUBSCRIPTION_LOCK_NAMESPACE: &str =
+    "BillingInoviceService.refreshSubscriptionStatus";
+
+/// Valkey key for the daily subscription-status reconciliation cursor.
+pub const SUBSCRIPTION_STATUS_PASS_KEY: &str = "billing-subscription-status-pass-v1";
+
+/// Valkey key for the daily metered-usage report pass cursor.
+pub const METERED_REPORT_PASS_KEY: &str = "billing-metered-report-pass-v1";
+
+/// Semaphore namespace for the daily metered-usage cron pass.
+pub const METERED_REPORT_LOCK_NAMESPACE: &str = "Workers.Cron";
+
+/// Semaphore key for the daily metered-usage cron pass.
+pub const METERED_REPORT_LOCK_KEY: &str = "MeteredPlan:ReportTelemetryMeteredPlan";
+
+/// Semaphore namespace for SMS/Call notification balance recharge.
+pub const NOTIFICATION_RECHARGE_LOCK_NAMESPACE: &str = "NotificationService.recharge";
+
+/// Semaphore namespace for per-project team seat synchronization.
+pub const TEAM_MEMBER_SEAT_SYNC_LOCK_NAMESPACE: &str = "TeamMemberService.syncSeats";
+
+/// How long an invoice list read stays fresh in Valkey (5 minutes).
+pub const INVOICE_LIST_FRESH_FOR_SECS: u64 = 300;
+
+/// How long a positive pay-as-you-go verdict is kept in Valkey (10 minutes).
+pub const ADMISSION_APPROVAL_TTL_SECS: u64 = 600;
+
+/// How long a negative pay-as-you-go verdict is kept in Valkey (1 minute).
+pub const ADMISSION_DENIAL_TTL_SECS: u64 = 60;
+
+/// How long a project's pay-as-you-go generation counter is kept in Valkey (24 hours).
+pub const ADMISSION_GENERATION_TTL_SECS: u64 = 86_400;
+
+/// How long a kept payment-method answer on `Project` is trusted before re-reading Stripe (24 hours).
+pub const KEPT_PAYMENT_METHOD_MAX_AGE_SECS: i64 = 86_400;
+
+/// How long pass cursors stay in Valkey (30 days).
+pub const PASS_CURSOR_TTL_SECS: u64 = 30 * 86_400;
+
+/// Active subscription statuses (`SubscriptionStatusUtil.getActiveSubscriptionStatuses`).
+pub const ACTIVE_SUBSCRIPTION_STATUSES: &[&str] = &["active", "trialing"];
+
+/// Stripe webhook events that synchronize subscription statuses (`SUBSCRIPTION_STATUS_STRIPE_WEBHOOK_EVENTS`).
+pub const SUBSCRIPTION_STATUS_WEBHOOK_EVENTS: &[&str] = &[
+    "customer.subscription.created",
+    "customer.subscription.updated",
+    "customer.subscription.deleted",
+    "invoice.paid",
+    "invoice.payment_failed",
+];
+
+/// Fallback message when Stripe declines without a cardholder message (`PAYMENT_PROVIDER_REFUSED_MESSAGE`).
+pub const PAYMENT_PROVIDER_REFUSED_MESSAGE: &str =
+    "The payment provider did not accept this payment.";
+
+/// Node's `PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE`.
+pub const PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE: &str = "Add a payment method in Project Settings > Billing and Invoices > Billing before using paid monitoring or telemetry. These features have usage charges even on the Free plan. Manual monitors remain free.";
+
+/// Node's minimum SMS/Call manual recharge amount in USD.
+pub const MIN_NOTIFICATION_RECHARGE_USD: f64 = 20.0;
+
+/// Node's maximum SMS/Call manual recharge amount in USD.
+pub const MAX_NOTIFICATION_RECHARGE_USD: f64 = 1000.0;
+
+const ZERO_DECIMAL_CURRENCIES: &[&str] = &[
+    "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv",
+    "xaf", "xof", "xpf",
+];
+
+const THREE_DECIMAL_CURRENCIES: &[&str] = &["bhd", "jod", "kwd", "omr", "tnd"];
+
+/// Formats a Stripe card/provider refusal into Node's actionable message (`getPaymentNotCompletedMessage`).
+pub fn format_payment_not_completed_message(provider_message: &str) -> String {
+    let trimmed = provider_message.trim();
+    let msg = if trimmed.is_empty() {
+        PAYMENT_PROVIDER_REFUSED_MESSAGE
+    } else {
+        trimmed
+    };
+    let sentence = if msg.ends_with('.') || msg.ends_with('!') || msg.ends_with('?') {
+        msg.to_string()
+    } else {
+        format!("{msg}.")
+    };
+    format!(
+        "Your payment could not be completed: {sentence} Please update your payment method in Project Settings > Billing and Invoices > Billing and try again."
+    )
+}
+
+/// Formats Node's `MarketplaceChargeService.getInactivePurchaseMessage`.
+pub fn inactive_marketplace_purchase_message(marketplace: Option<&str>) -> String {
+    let name = match marketplace.map(str::trim) {
+        Some("aws") => "AWS Marketplace",
+        Some("azure") => "Microsoft Azure Marketplace",
+        Some("gcp" | "google-cloud") => "Google Cloud Marketplace",
+        Some("vercel") => "Vercel Marketplace",
+        _ => "its cloud marketplace",
+    };
+    format!(
+        "This project is billed through {name}, and its subscription there is not active. Resolve it on {name}, then try again."
+    )
+}
+
+/// Parses a comma/semicolon/whitespace-separated list of email addresses, deduplicating lowercase valid addresses.
+pub fn parse_email_list(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for part in raw.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let lower = part.trim().to_lowercase();
+        if !lower.is_empty() && is_valid_email(&lower) && !out.contains(&lower) {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+/// Converts Stripe minor currency units into major units honoring zero- and three-decimal currencies.
+pub fn amount_in_major_units(amount_minor: i64, currency: &str) -> f64 {
+    let lower = currency.trim().to_ascii_lowercase();
+    if ZERO_DECIMAL_CURRENCIES.contains(&lower.as_str()) {
+        amount_minor as f64
+    } else if THREE_DECIMAL_CURRENCIES.contains(&lower.as_str()) {
+        amount_minor as f64 / 1000.0
+    } else {
+        amount_minor as f64 / 100.0
+    }
+}
+
+/// Node's `SubscriptionStatusSync.getStatusToStore`: an inactive status is stored
+/// only while the customer still has an unpaid invoice (`open` or `uncollectible`).
+pub fn status_to_store(
+    status: SubscriptionStatus,
+    has_unpaid_invoices: bool,
+) -> SubscriptionStatus {
+    if matches!(
+        status,
+        SubscriptionStatus::Active | SubscriptionStatus::Trialing
+    ) {
+        return status;
+    }
+    if has_unpaid_invoices {
+        status
+    } else {
+        SubscriptionStatus::Active
+    }
+}
+
+/// Returns `true` when `status` is an active subscription status (`active` or `trialing`).
+pub fn is_subscription_status_active(status: &str) -> bool {
+    ACTIVE_SUBSCRIPTION_STATUSES.contains(&status)
+}
+
+/// Parses a stored subscription status string into [`SubscriptionStatus`].
+pub fn parse_subscription_status(raw: &str) -> SubscriptionStatus {
+    match raw.trim() {
+        "active" => SubscriptionStatus::Active,
+        "trialing" => SubscriptionStatus::Trialing,
+        "past_due" => SubscriptionStatus::PastDue,
+        "canceled" => SubscriptionStatus::Canceled,
+        "unpaid" => SubscriptionStatus::Unpaid,
+        "incomplete" => SubscriptionStatus::Incomplete,
+        "incomplete_expired" => SubscriptionStatus::IncompleteExpired,
+        "paused" => SubscriptionStatus::Paused,
+        _ => SubscriptionStatus::Canceled,
+    }
+}
+
+fn parse_marketplace_kind(raw: &str) -> Option<CloudMarketplaceKind> {
+    match raw.trim() {
+        "aws" => Some(CloudMarketplaceKind::Aws),
+        "azure" => Some(CloudMarketplaceKind::Azure),
+        "gcp" | "google-cloud" => Some(CloudMarketplaceKind::GoogleCloud),
+        "vercel" => Some(CloudMarketplaceKind::Vercel),
+        _ => None,
+    }
+}
+
+/// Builds a [`BillingSettings`] from `env` (`BILLING_ENABLED`, `BILLING_PRIVATE_KEY`,
+/// `WATCHED_TABLE_STRIPE_PRICE_ID`).
+pub fn billing_settings_from_env(env: &EnvSource) -> BillingSettings {
+    let mut warnings = Vec::new();
+    let enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
+    let private_key = env.get_non_empty("BILLING_PRIVATE_KEY").unwrap_or_default();
+    let watched = env
+        .get_non_empty("WATCHED_TABLE_STRIPE_PRICE_ID")
+        .unwrap_or_default();
+    BillingSettings::new(enabled, &private_key, &watched)
+}
+
+/// Reads configured `SUBSCRIPTION_PLAN_*` variables from `env`.
+pub fn subscription_plans_from_env(env: &EnvSource) -> SubscriptionPlans {
+    let vars: Vec<(String, String)> = [
+        "SUBSCRIPTION_PLAN_FREE",
+        "SUBSCRIPTION_PLAN_GROWTH",
+        "SUBSCRIPTION_PLAN_SCALE",
+        "SUBSCRIPTION_PLAN_ENTERPRISE",
+    ]
+    .into_iter()
+    .filter_map(|k| env.get_non_empty(k).map(|v| (k.to_string(), v)))
+    .collect();
+    SubscriptionPlans::from_env(vars)
+}
+
+// ============================================================================
+// Billing Mailer & Marketing Events
+// ============================================================================
+
+/// Outbound transactional email delivery for billing (invoices, overdue notices, recharge confirmations).
+#[async_trait]
+pub trait BillingMailer: Send + Sync + fmt::Debug {
+    /// Renders `template` (e.g. `"Invoice.hbs"`, `"ProjectSubscriptionOverdue.hbs"`) and sends it.
+    async fn send_template(
+        &self,
+        recipient: &str,
+        subject: &str,
+        template: &str,
+        vars: Map<String, Value>,
+        project_id: Option<Uuid>,
+    ) -> Result<(), String>;
+}
+
+/// Production [`BillingMailer`] backed by `ou_notifications::email_service::MailService`.
+pub struct NotificationBillingMailer {
+    service: Arc<MailService>,
+}
+
+impl fmt::Debug for NotificationBillingMailer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NotificationBillingMailer { .. }")
+    }
+}
+
+impl NotificationBillingMailer {
+    /// Wraps `service`.
+    pub fn new(service: Arc<MailService>) -> Self {
+        Self { service }
+    }
+
+    /// Builds a production mailer over PostgreSQL `GlobalConfig` / `GLOBAL_EMAIL_*` settings.
+    pub fn from_env(
+        pool: PgPool,
+        env: &EnvSource,
+        cache: Option<Arc<dyn CacheBackend>>,
+        dashboard_url: &str,
+    ) -> Self {
+        let mut warnings = Vec::new();
+        let billing_enabled = env.parse_switch("BILLING_ENABLED", false, false, &mut warnings);
+        let block_private = env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            billing_enabled,
+            false,
+            &mut warnings,
+        );
+        let cache_backend: Arc<dyn CacheBackend> =
+            cache.unwrap_or_else(|| Arc::new(LocalCacheBackend::new(64)));
+        let pg_service = Arc::new(PgService::new(
+            Arc::new(SqlxPgExecutor::new(pool, None)),
+            PgServiceConfig::default(),
+        ));
+        let store = Arc::new(PgEmailStore::new(pg_service));
+        let transports = Arc::new(ProviderMailTransports::new(
+            cache_backend,
+            EgressPolicy::new(block_private),
+        ));
+        let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+            .iter()
+            .filter_map(|&name| Some((name.to_string(), env.get(name)?.to_string())))
+            .collect();
+        let env_reading = read_server_email_environment(&values);
+        let render_settings = EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: billing_enabled,
+            server_support_email: None,
+            year: None,
+        };
+        let admin_url = format!("{}/admin", dashboard_url.trim_end_matches('/'));
+        let service = MailService::new(store, transports, env_reading, render_settings, admin_url);
+        Self::new(Arc::new(service))
+    }
+}
+
+#[async_trait]
+impl BillingMailer for NotificationBillingMailer {
+    async fn send_template(
+        &self,
+        recipient: &str,
+        subject: &str,
+        template: &str,
+        vars: Map<String, Value>,
+        project_id: Option<Uuid>,
+    ) -> Result<(), String> {
+        let to_email = to_email(recipient)?;
+        let email = OutgoingEmail {
+            to_email,
+            envelope: EmailEnvelope {
+                subject: subject.to_string(),
+                template_type: Some(template.to_string()),
+                vars,
+                ..EmailEnvelope::default()
+            },
+            ..OutgoingEmail::default()
+        };
+        let options = EmailSendOptions {
+            project_id: project_id.map(|id| id.to_string()),
+            ..EmailSendOptions::default()
+        };
+        self.service
+            .send(&email, &options)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Formats and emails `Invoice.hbs` to `recipients` (or falls back to `details.customer_email`).
+/// Returns how many emails were delivered; delivery errors are logged and never fail the caller.
+pub async fn send_invoice_email(
+    mailer: &dyn BillingMailer,
+    details: &StripeInvoiceEmailDetails,
+    explicit_recipients: &[String],
+    project_id: Option<Uuid>,
+    dashboard_url: &str,
+    now: DateTime<Utc>,
+) -> usize {
+    let recipients: Vec<String> = if !explicit_recipients.is_empty() {
+        explicit_recipients.to_vec()
+    } else if let Some(customer_email) = details.customer_email.as_deref() {
+        parse_email_list(customer_email)
+    } else {
+        Vec::new()
+    };
+    if recipients.is_empty() {
+        return 0;
+    }
+
+    let invoice_number = details.number.as_deref().unwrap_or(&details.id);
+    let invoice_date = details
+        .created
+        .and_then(|ts| DateTime::from_timestamp(ts, 0))
+        .unwrap_or(now)
+        .format("%b %d, %Y")
+        .to_string();
+    let amount = format!(
+        "{:.2} {}",
+        details.amount_due as f64 / 100.0,
+        details.currency.to_ascii_uppercase()
+    );
+    let mut vars = Map::new();
+    vars.insert(
+        "invoiceNumber".to_string(),
+        Value::String(invoice_number.to_string()),
+    );
+    vars.insert("invoiceDate".to_string(), Value::String(invoice_date));
+    vars.insert("amount".to_string(), Value::String(amount));
+    if let Some(desc) = &details.description {
+        vars.insert("description".to_string(), Value::String(desc.clone()));
+    }
+    if let Some(pdf) = &details.invoice_pdf {
+        vars.insert("invoicePdfUrl".to_string(), Value::String(pdf.clone()));
+    }
+    let trimmed_base = dashboard_url.trim_end_matches('/');
+    if let Some(pid) = project_id {
+        if !trimmed_base.is_empty() {
+            vars.insert(
+                "dashboardLink".to_string(),
+                Value::String(format!("{trimmed_base}/dashboard/{pid}/settings/billing")),
+            );
+            vars.insert(
+                "usageLink".to_string(),
+                Value::String(format!(
+                    "{trimmed_base}/dashboard/{pid}/settings/usage-history"
+                )),
+            );
+        }
+    }
+
+    let subject = format!("Invoice #{invoice_number} from OneUptime");
+    let mut sent = 0;
+    for recipient in &recipients {
+        match mailer
+            .send_template(recipient, &subject, "Invoice.hbs", vars.clone(), project_id)
+            .await
+        {
+            Ok(()) => sent += 1,
+            Err(err) => {
+                let id = &details.id;
+                tracing::error!("Failed to send invoice email for {id} to {recipient}: {err}");
+            }
+        }
+    }
+    sent
+}
+
+/// Structured marketing event emitted by Stripe webhooks (`BillingMarketingEvents.ts`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BillingMarketingEvent {
+    /// `invoice.paid` conversion event.
+    InvoicePaid {
+        /// Project ID if mapped from Stripe customer.
+        project_id: Option<Uuid>,
+        /// Stripe invoice ID.
+        invoice_id: String,
+        /// Stripe customer ID.
+        customer_id: String,
+        /// Amount paid in major currency units.
+        amount: f64,
+        /// Lowercase currency code.
+        currency: String,
+    },
+    /// `customer.subscription.deleted` or `customer.subscription.updated` into `unpaid`/`incomplete_expired`.
+    SubscriptionEnded {
+        /// Project ID if mapped from Stripe customer.
+        project_id: Option<Uuid>,
+        /// Stripe subscription ID.
+        subscription_id: String,
+        /// Terminal Stripe status.
+        status: String,
+        /// Reason (`payment_failed` or `canceled`).
+        reason: String,
+    },
+}
+
+/// Sink receiving billing marketing events in the background (never fails the webhook).
+#[async_trait]
+pub trait MarketingEventSink: Send + Sync + fmt::Debug {
+    /// Records one marketing event.
+    async fn record(&self, event: BillingMarketingEvent);
+}
+
+/// Default sink logging marketing events via `tracing`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LoggingMarketingEventSink;
+
+#[async_trait]
+impl MarketingEventSink for LoggingMarketingEventSink {
+    async fn record(&self, event: BillingMarketingEvent) {
+        tracing::info!(?event, "Recorded billing marketing event");
+    }
+}
+
+/// Derives a [`BillingMarketingEvent`] from a Stripe webhook event when applicable.
+pub fn derive_marketing_event(
+    event: &StripeWebhookEvent,
+    project_id: Option<Uuid>,
+) -> Option<BillingMarketingEvent> {
+    let obj = &event.data["object"];
+    match event.event_type.as_str() {
+        "invoice.paid" => {
+            let invoice_id = obj["id"].as_str()?.to_string();
+            let customer_id = obj["customer"].as_str().unwrap_or_default().to_string();
+            let amount_minor = obj["amount_paid"]
+                .as_i64()
+                .or_else(|| obj["amount_due"].as_i64())
+                .unwrap_or(0);
+            let currency = obj["currency"]
+                .as_str()
+                .unwrap_or("usd")
+                .to_ascii_lowercase();
+            Some(BillingMarketingEvent::InvoicePaid {
+                project_id,
+                invoice_id,
+                customer_id,
+                amount: amount_in_major_units(amount_minor, &currency),
+                currency,
+            })
+        }
+        "customer.subscription.deleted" => {
+            let subscription_id = obj["id"].as_str()?.to_string();
+            let status = obj["status"].as_str().unwrap_or("canceled").to_string();
+            let reason = if status == "unpaid" {
+                "payment_failed"
+            } else {
+                "canceled"
+            }
+            .to_string();
+            Some(BillingMarketingEvent::SubscriptionEnded {
+                project_id,
+                subscription_id,
+                status,
+                reason,
+            })
+        }
+        "customer.subscription.updated" => {
+            let status = obj["status"].as_str()?;
+            if !matches!(status, "unpaid" | "incomplete_expired") {
+                return None;
+            }
+            let subscription_id = obj["id"].as_str()?.to_string();
+            Some(BillingMarketingEvent::SubscriptionEnded {
+                project_id,
+                subscription_id,
+                status: status.to_string(),
+                reason: "payment_failed".to_string(),
+            })
+        }
+        _ => None,
+    }
+}
+
+// ============================================================================
+// EnterpriseBillingProvider (Stripe + Cloud Marketplace + Invoice Emailing)
+// ============================================================================
+
+/// Enterprise [`BillingProvider`] composing [`StripeBillingProvider`],
+/// [`PgMarketplaceStore`] (for cloud marketplace balance recharges: AI & SMS/Call),
+/// and [`BillingMailer`] (for prepaid invoice emails when `sendInvoicesByEmail` is enabled).
+pub struct EnterpriseBillingProvider {
+    stripe: Arc<StripeBillingProvider>,
+    marketplace: Arc<PgMarketplaceStore>,
+    pool: PgPool,
+    mailer: Option<Arc<dyn BillingMailer>>,
+    dashboard_url: String,
+}
+
+impl fmt::Debug for EnterpriseBillingProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EnterpriseBillingProvider")
+            .field("has_mailer", &self.mailer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EnterpriseBillingProvider {
+    /// Creates a new [`EnterpriseBillingProvider`].
+    pub fn new(
+        stripe: Arc<StripeBillingProvider>,
+        pool: PgPool,
+        mailer: Option<Arc<dyn BillingMailer>>,
+        dashboard_url: impl Into<String>,
+    ) -> Self {
+        let marketplace = Arc::new(PgMarketplaceStore::new(pool.clone()));
+        Self {
+            stripe,
+            marketplace,
+            pool,
+            mailer,
+            dashboard_url: dashboard_url.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl BillingProvider for EnterpriseBillingProvider {
+    async fn create_customer(&self, customer: NewCustomer<'_>) -> Result<String, BillingError> {
+        self.stripe.create_customer(customer).await
+    }
+
+    async fn subscribe_to_plan(
+        &self,
+        request: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        self.stripe.subscribe_to_plan(request).await
+    }
+
+    async fn subscribe_to_metered_plan(
+        &self,
+        request: SubscribeToMeteredPlan<'_>,
+    ) -> Result<ou_billing::MeteredSubscription, BillingError> {
+        self.stripe.subscribe_to_metered_plan(request).await
+    }
+
+    async fn is_promo_code_valid(&self, promo_code: &str) -> Result<bool, BillingError> {
+        self.stripe.is_promo_code_valid(promo_code).await
+    }
+
+    async fn change_plan(
+        &self,
+        subscription_id: &str,
+        current_items: &[SubscriptionItemSpec],
+        new_plan_price_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        self.stripe
+            .change_plan(subscription_id, current_items, new_plan_price_id)
+            .await
+    }
+
+    async fn change_quantity(
+        &self,
+        subscription_id: &str,
+        quantity: u64,
+        price_id: &str,
+    ) -> Result<(), BillingError> {
+        self.stripe
+            .change_quantity(subscription_id, quantity, price_id)
+            .await
+    }
+
+    async fn add_or_update_metered_pricing(
+        &self,
+        subscription_id: &str,
+        plan: &MeteredPlanPrice,
+        quantity: u64,
+        options: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        self.stripe
+            .add_or_update_metered_pricing(subscription_id, plan, quantity, options)
+            .await
+    }
+
+    async fn pay_invoice(&self, invoice_id: &str) -> Result<InvoicePaymentResult, BillingError> {
+        self.stripe.pay_invoice(invoice_id).await
+    }
+
+    async fn pay_invoice_with_options(
+        &self,
+        customer_id: &str,
+        invoice_id: &str,
+        can_surface_authentication_prompt: bool,
+    ) -> Result<InvoicePaymentResult, BillingError> {
+        self.stripe
+            .pay_invoice_with_options(customer_id, invoice_id, can_surface_authentication_prompt)
+            .await
+    }
+
+    async fn extend_trial(
+        &self,
+        subscription_id: &str,
+        trial_days: u32,
+        now_unix_secs: i64,
+    ) -> Result<i64, BillingError> {
+        self.stripe
+            .extend_trial(subscription_id, trial_days, now_unix_secs)
+            .await
+    }
+
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
+        self.stripe.cancel_subscription(subscription_id).await
+    }
+
+    async fn get_customer_balance(&self, customer_id: &str) -> Result<i64, BillingError> {
+        self.stripe.get_customer_balance(customer_id).await
+    }
+
+    async fn get_subscription_items(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        self.stripe.get_subscription_items(subscription_id).await
+    }
+
+    async fn get_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        self.stripe.get_subscription(subscription_id).await
+    }
+
+    async fn get_subscription_status(
+        &self,
+        subscription_id: &str,
+    ) -> Result<SubscriptionStatus, BillingError> {
+        self.stripe.get_subscription_status(subscription_id).await
+    }
+
+    async fn list_subscription_statuses(
+        &self,
+        starting_after: Option<&str>,
+        limit: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        self.stripe
+            .list_subscription_statuses(starting_after, limit)
+            .await
+    }
+
+    async fn get_payment_methods(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<PaymentMethod>, BillingError> {
+        self.stripe.get_payment_methods(customer_id).await
+    }
+
+    async fn has_payment_methods(&self, customer_id: &str) -> Result<bool, BillingError> {
+        self.stripe.has_payment_methods(customer_id).await
+    }
+
+    async fn set_default_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.stripe
+            .set_default_payment_method(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn make_payment_method_default(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.stripe
+            .make_payment_method_default(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        self.stripe
+            .sync_subscription_payment_methods_with_customer_default(customer_id)
+            .await
+    }
+
+    async fn delete_payment_method(
+        &self,
+        customer_id: &str,
+        payment_method_id: &str,
+    ) -> Result<(), BillingError> {
+        self.stripe
+            .delete_payment_method(customer_id, payment_method_id)
+            .await
+    }
+
+    async fn get_setup_intent_secret(&self, customer_id: &str) -> Result<String, BillingError> {
+        self.stripe.get_setup_intent_secret(customer_id).await
+    }
+
+    async fn get_invoices(&self, customer_id: &str) -> Result<Vec<Invoice>, BillingError> {
+        self.stripe.get_invoices(customer_id).await
+    }
+
+    async fn get_invoice(
+        &self,
+        customer_id: &str,
+        invoice_id: &str,
+    ) -> Result<Invoice, BillingError> {
+        self.stripe.get_invoice(customer_id, invoice_id).await
+    }
+
+    async fn get_payment_intent(
+        &self,
+        payment_intent_id: &str,
+    ) -> Result<PaymentIntentState, BillingError> {
+        self.stripe.get_payment_intent(payment_intent_id).await
+    }
+
+    async fn should_send_invoices_by_email(&self, customer_id: &str) -> Result<bool, BillingError> {
+        self.stripe.should_send_invoices_by_email(customer_id).await
+    }
+
+    async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError> {
+        self.stripe.void_invoice(invoice_id).await
+    }
+
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        self.stripe
+            .generate_invoice_and_charge_customer(charge)
+            .await
+    }
+
+    async fn generate_invoice_and_charge_customer_with_email(
+        &self,
+        charge: InvoiceCharge<'_>,
+        email: Option<InvoiceEmailOptions<'_>>,
+    ) -> Result<(), BillingError> {
+        let invoice_id = self.stripe.create_and_pay_prepaid_invoice(charge).await?;
+        if let (Some(opts), Some(mailer)) = (email, self.mailer.as_deref()) {
+            if opts.send_invoice_by_email {
+                match self.stripe.get_invoice_email_details(&invoice_id).await {
+                    Ok(details) => {
+                        let pid = opts.project_id.and_then(|s| Uuid::parse_str(s).ok());
+                        let recipients: Vec<String> = opts
+                            .recipient_emails
+                            .iter()
+                            .map(|s| (*s).to_string())
+                            .collect();
+                        let _ = send_invoice_email(
+                            mailer,
+                            &details,
+                            &recipients,
+                            pid,
+                            &self.dashboard_url,
+                            Utc::now(),
+                        )
+                        .await;
+                    }
+                    Err(err) => tracing::error!("Paid prepaid invoice {invoice_id} could not be fetched for emailing: {err}"),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn record_marketplace_balance_recharge(
+        &self,
+        recharge: MarketplaceBalanceRecharge<'_>,
+    ) -> Result<String, BillingError> {
+        if !recharge.amount_in_usd.is_finite() || recharge.amount_in_usd <= 0.0 {
+            return Err(BillingError::BadData("Invalid amount".to_string()));
+        }
+        let project_id = Uuid::parse_str(recharge.project_id)
+            .map_err(|_| BillingError::BadData("Invalid project ID".to_string()))?;
+        let row: Option<(Uuid, String, String)> = sqlx::query_as(
+            r#"SELECT "_id", "marketplace", "status"
+               FROM "MarketplaceSubscription"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| BillingError::Api(e.to_string()))?;
+
+        let Some((sub_id, marketplace_raw, status)) = row else {
+            return Err(BillingError::BadData(
+                inactive_marketplace_purchase_message(None),
+            ));
+        };
+        if status != "active" {
+            return Err(BillingError::BadData(
+                inactive_marketplace_purchase_message(Some(&marketplace_raw)),
+            ));
+        }
+        let Some(kind) = parse_marketplace_kind(&marketplace_raw) else {
+            return Err(BillingError::BadData(
+                inactive_marketplace_purchase_message(Some(&marketplace_raw)),
+            ));
+        };
+        let charge_id = self
+            .marketplace
+            .record_charge(
+                sub_id,
+                project_id,
+                kind,
+                recharge.balance_type.as_str(),
+                recharge.amount_in_usd,
+                recharge.is_automatic,
+            )
+            .await
+            .map_err(BillingError::Api)?;
+        Ok(charge_id.to_string())
+    }
+}
+
+// ============================================================================
+// Pay-As-You-Go Service (Shared Valkey `billing-admission` Verdicts + CAS)
+// ============================================================================
+
+/// Pay-as-you-go authorization verdict stored in Valkey `billing-admission-{projectId}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaygVerdict {
+    /// Free plan with a payment method on file.
+    PaymentMethod,
+    /// Paid subscription plan.
+    PaidPlan,
+    /// Redeemed reseller promo license.
+    Reseller,
+    /// Cloud marketplace billed project.
+    Marketplace,
+    /// Not authorized for pay-as-you-go usage.
+    None,
+}
+
+impl PaygVerdict {
+    /// Wire value stored in Valkey (`PayAsYouGoBillingService.ts`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PaymentMethod => "payment-method",
+            Self::PaidPlan => "paid-plan",
+            Self::Reseller => "reseller",
+            Self::Marketplace => "marketplace",
+            Self::None => "none",
+        }
+    }
+
+    /// Parses a stored Valkey verdict word.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "payment-method" => Some(Self::PaymentMethod),
+            "paid-plan" => Some(Self::PaidPlan),
+            "reseller" => Some(Self::Reseller),
+            "marketplace" => Some(Self::Marketplace),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    /// Whether the verdict authorizes usage charges.
+    pub fn is_allowed(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+/// Shared PostgreSQL + Valkey pay-as-you-go eligibility service (`PayAsYouGoBillingService.ts`).
+#[derive(Clone)]
+pub struct PgPayAsYouGoService {
+    store: Arc<PgBillingStore>,
+    cache: Option<Arc<dyn CacheBackend>>,
+    plans: SubscriptionPlans,
+}
+
+impl fmt::Debug for PgPayAsYouGoService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgPayAsYouGoService")
+            .field("has_cache", &self.cache.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgPayAsYouGoService {
+    /// Creates a new [`PgPayAsYouGoService`].
+    pub fn new(
+        store: Arc<PgBillingStore>,
+        cache: Option<Arc<dyn CacheBackend>>,
+        plans: SubscriptionPlans,
+    ) -> Self {
+        Self {
+            store,
+            cache,
+            plans,
+        }
+    }
+
+    /// Node's GlobalCache key for a project's verdict (`billing-admission-<projectId>`).
+    pub fn verdict_key(project_id: Uuid) -> String {
+        format!("{BILLING_ADMISSION_NAMESPACE}-{project_id}")
+    }
+
+    /// Node's GlobalCache key for a project's generation (`billing-admission-<projectId>-generation`).
+    pub fn generation_key(project_id: Uuid) -> String {
+        format!("{BILLING_ADMISSION_NAMESPACE}-{project_id}-generation")
+    }
+
+    async fn read_generation(&self, project_id: Uuid) -> u64 {
+        let Some(cache) = self.cache.as_ref() else {
+            return 0;
+        };
+        cache
+            .get(&Self::generation_key(project_id))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
+    /// Invalidates cached pay-as-you-go answers for `project_id` by bumping the generation
+    /// counter and deleting the verdict key (never throws).
+    pub async fn invalidate(&self, project_id: Uuid) {
+        let Some(cache) = self.cache.as_ref() else {
+            return;
+        };
+        let gen_key = Self::generation_key(project_id);
+        let ttl = Duration::from_secs(ADMISSION_GENERATION_TTL_SECS);
+        if let Some(valkey) = cache.as_valkey() {
+            let _ = valkey.increment_by_with_expiry(&gen_key, 1, ttl).await;
+        } else {
+            let next = self.read_generation(project_id).await.saturating_add(1);
+            let _ = cache.set(&gen_key, next.to_string(), ttl).await;
+        }
+        let _ = cache.delete(&Self::verdict_key(project_id)).await;
+    }
+
+    /// Compare-and-sets `Project.paymentProviderHasPaymentMethod` and
+    /// `Project.paymentProviderPaymentMethodReadAt` only when no newer read was recorded.
+    pub async fn keep_payment_method(
+        &self,
+        project_id: Uuid,
+        has_payment_method: bool,
+        read_started_at: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderHasPaymentMethod" = $2,
+                   "paymentProviderPaymentMethodReadAt" = $3
+               WHERE _id = $1
+                 AND "deletedAt" IS NULL
+                 AND (
+                     "paymentProviderPaymentMethodReadAt" IS NULL
+                     OR "paymentProviderPaymentMethodReadAt" < $3
+                 )"#,
+        )
+        .bind(project_id)
+        .bind(has_payment_method)
+        .bind(read_started_at)
+        .execute(&self.store.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Re-reads whether `customer_id` has a payment method at `provider`, CAS-stores it on
+    /// the project, and invalidates Valkey `billing-admission` (`refreshKeptPaymentMethod`).
+    pub async fn refresh_kept_payment_method(
+        &self,
+        customer_id: &str,
+        provider: &dyn BillingProvider,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let Some(project_id) = self
+            .store
+            .find_project_by_customer_id(customer_id)
+            .await
+            .map_err(billing_err_str)?
+        else {
+            return Ok(false);
+        };
+        let has_pm = provider
+            .has_payment_methods(customer_id)
+            .await
+            .map_err(billing_err_str)?;
+        self.keep_payment_method(project_id, has_pm, now)
+            .await
+            .map_err(billing_err_str)?;
+        self.invalidate(project_id).await;
+        Ok(true)
+    }
+
+    /// Evaluates the pay-as-you-go verdict for `project_id`, reading/writing the shared
+    /// Valkey `billing-admission` cache under generation-guarded semantics.
+    pub async fn evaluate_verdict(
+        &self,
+        project_id: Uuid,
+        is_billing_enabled: bool,
+        provider: Option<&dyn BillingProvider>,
+        use_cache: bool,
+        now: DateTime<Utc>,
+    ) -> Result<PaygVerdict, String> {
+        if !is_billing_enabled {
+            return Ok(PaygVerdict::PaidPlan);
+        }
+        let gen_before = self.read_generation(project_id).await;
+        if use_cache {
+            if let Some(cache) = self.cache.as_ref() {
+                if let Ok(Some(raw)) = cache.get(&Self::verdict_key(project_id)).await {
+                    if let Some(verdict) = parse_cached_verdict(&raw, gen_before) {
+                        return Ok(verdict);
+                    }
+                }
+            }
+        }
+
+        let verdict = self
+            .compute_verdict(project_id, provider, use_cache, now)
+            .await?;
+
+        if let Some(cache) = self.cache.as_ref() {
+            let gen_after = self.read_generation(project_id).await;
+            if gen_after == gen_before {
+                let ttl = if verdict.is_allowed() {
+                    Duration::from_secs(ADMISSION_APPROVAL_TTL_SECS)
+                } else {
+                    Duration::from_secs(ADMISSION_DENIAL_TTL_SECS)
+                };
+                let encoded = format!("{}|{gen_before}", verdict.as_str());
+                let _ = cache
+                    .set(&Self::verdict_key(project_id), encoded, ttl)
+                    .await;
+            }
+        }
+        Ok(verdict)
+    }
+
+    async fn compute_verdict(
+        &self,
+        project_id: Uuid,
+        provider: Option<&dyn BillingProvider>,
+        trust_kept_payment_method: bool,
+        now: DateTime<Utc>,
+    ) -> Result<PaygVerdict, String> {
+        type SetupRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<bool>,
+            Option<DateTime<Utc>>,
+            Option<String>,
+            Option<Uuid>,
+            Option<Uuid>,
+        );
+        let row: Option<SetupRow> = sqlx::query_as(
+            r#"SELECT "paymentProviderPlanId", "paymentProviderCustomerId",
+                      "paymentProviderSubscriptionStatus", "paymentProviderHasPaymentMethod",
+                      "paymentProviderPaymentMethodReadAt", "billingMarketplace",
+                      "resellerId", "resellerPlanId"
+               FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.store.pool)
+        .await
+        .map_err(billing_err_str)?;
+
+        let Some((
+            plan_id,
+            customer_id,
+            _sub_status,
+            kept_has_pm,
+            kept_read_at,
+            billing_marketplace,
+            reseller_id,
+            reseller_plan_id,
+        )) = row
+        else {
+            return Ok(PaygVerdict::None);
+        };
+
+        if billing_marketplace.is_some() {
+            return Ok(PaygVerdict::Marketplace);
+        }
+
+        if let (Some(rid), Some(_)) = (reseller_id, reseller_plan_id) {
+            let redeemed: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT _id FROM "PromoCode"
+                   WHERE "projectId" = $1 AND "resellerId" = $2
+                     AND "isPromoCodeUsed" = true AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(project_id)
+            .bind(rid)
+            .fetch_optional(&self.store.pool)
+            .await
+            .map_err(billing_err_str)?;
+            if redeemed.is_some() {
+                return Ok(PaygVerdict::Reseller);
+            }
+        }
+
+        if let Some(pid_str) = plan_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(plan) = self.plans.by_id(pid_str) {
+                if !self.plans.is_free_plan(pid_str) && plan.name() != "Free" {
+                    return Ok(PaygVerdict::PaidPlan);
+                }
+            }
+        }
+
+        if trust_kept_payment_method {
+            if let (Some(has_pm), Some(read_at)) = (kept_has_pm, kept_read_at) {
+                if now.signed_duration_since(read_at).num_seconds()
+                    <= KEPT_PAYMENT_METHOD_MAX_AGE_SECS
+                {
+                    return Ok(if has_pm {
+                        PaygVerdict::PaymentMethod
+                    } else {
+                        PaygVerdict::None
+                    });
+                }
+            }
+        }
+
+        if let (Some(cid), Some(prov)) = (customer_id.as_deref(), provider) {
+            let has_pm = prov
+                .has_payment_methods(cid)
+                .await
+                .map_err(billing_err_str)?;
+            let _ = self.keep_payment_method(project_id, has_pm, now).await;
+            return Ok(if has_pm {
+                PaygVerdict::PaymentMethod
+            } else {
+                PaygVerdict::None
+            });
+        }
+
+        if kept_has_pm == Some(true) {
+            return Ok(PaygVerdict::PaymentMethod);
+        }
+        let method_count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "BillingPaymentMethod"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_one(&self.store.pool)
+        .await
+        .map_err(billing_err_str)?;
+        Ok(if method_count > 0 {
+            PaygVerdict::PaymentMethod
+        } else {
+            PaygVerdict::None
+        })
+    }
+
+    /// User-facing pay-as-you-go check (`PayAsYouGoBillingService.canUsePayAsYouGo`).
+    pub async fn can_use_pay_as_you_go(
+        &self,
+        project_id: Uuid,
+        is_billing_enabled: bool,
+        provider: Option<&dyn BillingProvider>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let verdict = self
+            .evaluate_verdict(project_id, is_billing_enabled, provider, false, now)
+            .await?;
+        Ok(verdict.is_allowed())
+    }
+
+    /// Live pay-as-you-go check minting a [`LiveUsageAuthorization`] token when allowed.
+    pub async fn authorize_usage_now(
+        &self,
+        project_id: Uuid,
+        is_billing_enabled: bool,
+        provider: Option<&dyn BillingProvider>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<LiveUsageAuthorization>, String> {
+        let allowed = self
+            .can_use_pay_as_you_go(project_id, is_billing_enabled, provider, now)
+            .await?;
+        Ok(allowed
+            .then(|| LiveUsageAuthorization::new(project_id.to_string(), now.timestamp_millis())))
+    }
+}
+
+/// [`MeteredPaymentCheck`] implementation backed by [`PgPayAsYouGoService`].
+#[derive(Debug)]
+pub struct PgMeteredPaymentCheck<'a> {
+    payg: &'a PgPayAsYouGoService,
+    provider: &'a dyn BillingProvider,
+    now: DateTime<Utc>,
+}
+
+impl<'a> PgMeteredPaymentCheck<'a> {
+    /// Creates a new metered payment check.
+    pub fn new(
+        payg: &'a PgPayAsYouGoService,
+        provider: &'a dyn BillingProvider,
+        now: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            payg,
+            provider,
+            now,
+        }
+    }
+}
+
+#[async_trait]
+impl MeteredPaymentCheck for PgMeteredPaymentCheck<'_> {
+    async fn require_metered_subscription_payment(
+        &self,
+        customer_id: &str,
+        live_authorization: Option<&LiveUsageAuthorization>,
+    ) -> Result<(), BillingError> {
+        let Some(project_id) = self
+            .payg
+            .store
+            .find_project_by_customer_id(customer_id)
+            .await
+            .map_err(|e| BillingError::Api(e.to_string()))?
+        else {
+            return Err(BillingError::PaymentRequired(
+                PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string(),
+            ));
+        };
+        if let Some(auth) = live_authorization {
+            if auth.project_id() == project_id.to_string()
+                && self
+                    .now
+                    .timestamp_millis()
+                    .saturating_sub(auth.decided_at_ms())
+                    <= 60_000
+            {
+                return Ok(());
+            }
+        }
+        let allowed = self
+            .payg
+            .can_use_pay_as_you_go(project_id, true, Some(self.provider), self.now)
+            .await
+            .map_err(BillingError::Api)?;
+        if allowed {
+            Ok(())
+        } else {
+            Err(BillingError::PaymentRequired(
+                PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE.to_string(),
+            ))
+        }
+    }
+}
+
+// ============================================================================
+// Core Store DTOs & Pass Cursors
+// ============================================================================
 
 /// Billing columns read from `"Project"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +1387,7 @@ pub struct BillingInvoiceRecord {
     pub id: Uuid,
     /// `"projectId"`.
     pub project_id: Uuid,
-    /// `amount` (USD).
+    /// `amount`.
     pub amount: f64,
     /// `"currencyCode"`.
     pub currency_code: String,
@@ -110,8 +1443,85 @@ pub struct PromoCodeRecord {
     pub project_id: Option<Uuid>,
 }
 
+/// Which subscription column on `"Project"` a sync targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectSubscriptionKind {
+    /// Flat-fee plan subscription (`paymentProviderSubscriptionId`).
+    Plan,
+    /// Metered usage subscription (`paymentProviderMeteredSubscriptionId`).
+    Metered,
+}
+
+/// Summary of one [`PgBillingStore::sync_from_webhook_event`] run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SubscriptionSyncResult {
+    /// Matching project subscriptions inspected.
+    pub subscriptions_found: u64,
+    /// Subscription status rows updated via CAS.
+    pub statuses_written: u64,
+}
+
+/// Summary of a diff-based [`PgBillingStore::keep_invoices`] pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeepInvoicesSummary {
+    /// New invoice rows inserted.
+    pub inserted: u64,
+    /// Existing invoice rows updated (columns differed).
+    pub updated: u64,
+    /// Stale or duplicate invoice rows soft-deleted.
+    pub deleted: u64,
+}
+
+/// Persisted cursor state for `PaymentProvider:CheckSubscriptionStatus` in Valkey.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionStatusPassState {
+    /// When the current pass began.
+    pub started_at: DateTime<Utc>,
+    /// Last Stripe subscription ID read (`starting_after` cursor).
+    pub starting_after: Option<String>,
+    /// When the pass finished (`None` while in progress).
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Total subscriptions read across runs of this pass.
+    pub subscriptions_read: u64,
+    /// Total statuses written across runs of this pass.
+    pub statuses_written: u64,
+}
+
+/// Persisted cursor state for `MeteredPlan:ReportTelemetryMeteredPlan` in Valkey.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeteredReportPassState {
+    /// When the current pass began.
+    pub started_at: DateTime<Utc>,
+    /// Last project `_id` completed in order (`None` before the first page).
+    pub after_project_id: Option<Uuid>,
+    /// When the pass finished (`None` while in progress).
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Projects processed across runs of this pass.
+    pub projects_reported: u64,
+}
+
 fn billing_err_str(err: impl fmt::Display) -> String {
     err.to_string()
+}
+
+fn pg_billing_err(err: sqlx::Error) -> BillingError {
+    BillingError::Api(err.to_string())
+}
+
+async fn release_optional_lock(semaphore: &Semaphore, held: Option<HeldLock>) {
+    if let Some(lock) = held {
+        let _ = semaphore.release(&lock).await;
+    }
+}
+
+fn parse_cached_verdict(raw: &str, expected_gen: u64) -> Option<PaygVerdict> {
+    let (verdict_str, gen_str) = raw.split_once('|')?;
+    if gen_str.parse::<u64>().ok() != Some(expected_gen) {
+        return None;
+    }
+    PaygVerdict::parse(verdict_str)
 }
 
 /// PostgreSQL store for Enterprise Billing tables.
@@ -155,6 +1565,15 @@ type InvoiceRow = (
 
 type PaymentMethodRow = (Uuid, Uuid, String, String, String, String, Option<bool>);
 
+#[derive(Debug, Clone)]
+struct MatchedProjectSubscription {
+    project_id: Uuid,
+    kind: ProjectSubscriptionKind,
+    subscription_id: String,
+    stored_status: Option<String>,
+    customer_id: Option<String>,
+}
+
 impl PgBillingStore {
     /// Creates a new store over `pool`.
     pub fn new(pool: PgPool) -> Self {
@@ -196,7 +1615,23 @@ impl PgBillingStore {
         .await
     }
 
-    /// Returns whether `project_id` may run pay-as-you-go work.
+    /// Reads `(project_id, financeAccountingEmail)` for a Stripe customer ID.
+    pub async fn find_project_finance_email_by_customer_id(
+        &self,
+        customer_id: &str,
+    ) -> Result<Option<(Uuid, Option<String>)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT _id, "financeAccountingEmail"
+               FROM "Project"
+               WHERE "paymentProviderCustomerId" = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(customer_id)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Returns whether `project_id` may run pay-as-you-go work (DB-only fallback).
     pub async fn can_use_pay_as_you_go(&self, project_id: Uuid) -> Result<bool, sqlx::Error> {
         let Some(project) = self.get_project_billing(project_id).await? else {
             return Ok(false);
@@ -212,6 +1647,73 @@ impl PgBillingStore {
         .fetch_one(&self.pool)
         .await?;
         Ok(method_count > 0)
+    }
+
+    /// Returns the subset of `project_ids` currently served (`ProjectsServedAgain.readServed`).
+    pub async fn read_served_projects(
+        &self,
+        project_ids: &[Uuid],
+    ) -> Result<HashSet<Uuid>, sqlx::Error> {
+        if project_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT _id
+               FROM "Project"
+               WHERE _id = ANY($1::uuid[])
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("isBlocked", false) = false
+                 AND (
+                     "paymentProviderSubscriptionStatus" IS NULL
+                     OR "paymentProviderSubscriptionStatus" = ANY($2::text[])
+                 )
+                 AND (
+                     "paymentProviderMeteredSubscriptionStatus" IS NULL
+                     OR "paymentProviderMeteredSubscriptionStatus" = ANY($2::text[])
+                 )"#,
+        )
+        .bind(project_ids)
+        .bind(ACTIVE_SUBSCRIPTION_STATUSES)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(ids.into_iter().collect())
+    }
+
+    /// Makes `"MonitorProbe"."nextPingAt"` due immediately for any project in `project_ids`
+    /// that transitioned from unserved to served (`ProjectsServedAgain.resume`).
+    pub async fn resume_served_projects(
+        &self,
+        project_ids: &[Uuid],
+        served_before: &HashSet<Uuid>,
+        now: DateTime<Utc>,
+    ) -> Result<u64, sqlx::Error> {
+        let candidates: Vec<Uuid> = project_ids
+            .iter()
+            .copied()
+            .filter(|pid| !served_before.contains(pid))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let served_now = self.read_served_projects(&candidates).await?;
+        if served_now.is_empty() {
+            return Ok(0);
+        }
+        let resumed_ids: Vec<Uuid> = served_now.into_iter().collect();
+        let due_cutoff = now + ChronoDuration::minutes(2);
+        let res = sqlx::query(
+            r#"UPDATE "MonitorProbe"
+               SET "nextPingAt" = $2, "updatedAt" = NOW()
+               WHERE "projectId" = ANY($1::uuid[])
+                 AND "deletedAt" IS NULL
+                 AND ("nextPingAt" IS NULL OR "nextPingAt" > $3)"#,
+        )
+        .bind(&resumed_ids)
+        .bind(now)
+        .bind(due_cutoff)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
     }
 
     /// Upserts a `"BillingPaymentMethod"` row and marks `"Project"."paymentProviderHasPaymentMethod"`.
@@ -285,6 +1787,43 @@ impl PgBillingStore {
         .execute(&self.pool)
         .await?;
         Ok(id)
+    }
+
+    /// Replaces all stored `"BillingPaymentMethod"` rows for `project_id` with `methods`.
+    pub async fn replace_payment_methods(
+        &self,
+        project_id: Uuid,
+        customer_id: &str,
+        methods: &[PaymentMethod],
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"UPDATE "BillingPaymentMethod"
+               SET "deletedAt" = NOW(), "updatedAt" = NOW()
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .execute(&self.pool)
+        .await?;
+
+        for method in methods {
+            sqlx::query(
+                r#"INSERT INTO "BillingPaymentMethod"
+                   (_id, version, "projectId", "paymentMethodType",
+                    "paymentProviderPaymentMethodId", "paymentProviderCustomerId",
+                    "last4Digits", "isDefault")
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, $7)"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(project_id)
+            .bind(&method.payment_method_type)
+            .bind(&method.id)
+            .bind(customer_id)
+            .bind(&method.last4_digits)
+            .bind(method.is_default)
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
     }
 
     /// Soft-deletes a `"BillingPaymentMethod"` by Stripe payment method ID and updates the project's flag.
@@ -426,6 +1965,298 @@ impl PgBillingStore {
         Ok(id)
     }
 
+    /// Diff-based invoice synchronization (`BillingInvoiceService.keepInvoices`):
+    /// inserts missing invoices, updates only rows whose columns changed, and soft-deletes
+    /// duplicates and invoices no longer listed by the provider.
+    pub async fn keep_invoices(
+        &self,
+        project_id: Uuid,
+        invoices: &[Invoice],
+    ) -> Result<KeepInvoicesSummary, sqlx::Error> {
+        let stored = self.list_invoices(project_id).await?;
+        let mut stored_by_id: HashMap<String, BillingInvoiceRecord> = HashMap::new();
+        let mut to_remove: Vec<Uuid> = Vec::new();
+        for row in stored {
+            if stored_by_id.contains_key(&row.invoice_id) {
+                to_remove.push(row.id);
+            } else {
+                stored_by_id.insert(row.invoice_id.clone(), row);
+            }
+        }
+
+        let mut summary = KeepInvoicesSummary::default();
+        let mut listed: HashSet<&str> = HashSet::new();
+
+        for inv in invoices {
+            listed.insert(inv.id.as_str());
+            let wanted_amount = inv.amount as f64;
+            let wanted_sub = inv.subscription_id.as_deref().unwrap_or("");
+            let wanted_number = inv.invoice_number.as_deref().unwrap_or("Unknown");
+            match stored_by_id.get(&inv.id) {
+                None => {
+                    sqlx::query(
+                        r#"INSERT INTO "BillingInvoice"
+                           (_id, version, "projectId", amount, "currencyCode", "downloadableLink",
+                            status, "paymentProviderCustomerId", "paymentProviderSubscriptionId",
+                            "paymentProviderInvoiceId", "invoiceDate", "invoiceNumber")
+                           VALUES ($1, 1, $2, ($3::float8)::numeric, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(project_id)
+                    .bind(wanted_amount)
+                    .bind(&inv.currency_code)
+                    .bind(&inv.downloadable_link)
+                    .bind(&inv.status)
+                    .bind(&inv.customer_id)
+                    .bind(wanted_sub)
+                    .bind(&inv.id)
+                    .bind(inv.invoice_date)
+                    .bind(wanted_number)
+                    .execute(&self.pool)
+                    .await?;
+                    summary.inserted += 1;
+                }
+                Some(existing) => {
+                    let stored_sub = existing.subscription_id.as_deref().unwrap_or("");
+                    let stored_number = existing.invoice_number.as_deref().unwrap_or("");
+                    let date_changed = existing.invoice_date.map(|d| d.timestamp_millis())
+                        != Some(inv.invoice_date.timestamp_millis());
+                    let changed = (existing.amount - wanted_amount).abs() > f64::EPSILON
+                        || existing.currency_code != inv.currency_code
+                        || existing.downloadable_link != inv.downloadable_link
+                        || existing.status != inv.status
+                        || existing.customer_id != inv.customer_id
+                        || stored_sub != wanted_sub
+                        || date_changed
+                        || stored_number != wanted_number;
+                    if changed {
+                        sqlx::query(
+                            r#"UPDATE "BillingInvoice"
+                               SET amount = ($2::float8)::numeric,
+                                   "currencyCode" = $3,
+                                   "downloadableLink" = $4,
+                                   status = $5,
+                                   "paymentProviderCustomerId" = $6,
+                                   "paymentProviderSubscriptionId" = $7,
+                                   "invoiceDate" = $8,
+                                   "invoiceNumber" = $9,
+                                   "updatedAt" = NOW()
+                               WHERE _id = $1"#,
+                        )
+                        .bind(existing.id)
+                        .bind(wanted_amount)
+                        .bind(&inv.currency_code)
+                        .bind(&inv.downloadable_link)
+                        .bind(&inv.status)
+                        .bind(&inv.customer_id)
+                        .bind(wanted_sub)
+                        .bind(inv.invoice_date)
+                        .bind(wanted_number)
+                        .execute(&self.pool)
+                        .await?;
+                        summary.updated += 1;
+                    }
+                }
+            }
+        }
+
+        for (inv_id, row) in &stored_by_id {
+            if !listed.contains(inv_id.as_str()) {
+                to_remove.push(row.id);
+            }
+        }
+        if !to_remove.is_empty() {
+            let res = sqlx::query(
+                r#"UPDATE "BillingInvoice"
+                   SET "deletedAt" = NOW(), "updatedAt" = NOW()
+                   WHERE "projectId" = $1 AND _id = ANY($2::uuid[]) AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .bind(&to_remove)
+            .execute(&self.pool)
+            .await?;
+            summary.deleted = res.rows_affected();
+        }
+        Ok(summary)
+    }
+
+    /// GlobalCache key for `billing-invoice-list-read-{projectId}`.
+    pub fn invoice_list_read_key(project_id: Uuid) -> String {
+        format!("{INVOICE_LIST_READ_NAMESPACE}-{project_id}")
+    }
+
+    /// Whether `project_id`'s invoice list was read within the last 5 minutes.
+    pub async fn was_invoice_list_read_recently(
+        cache: Option<&dyn CacheBackend>,
+        project_id: Uuid,
+    ) -> bool {
+        let Some(cache) = cache else {
+            return false;
+        };
+        cache
+            .get(&Self::invoice_list_read_key(project_id))
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    /// Marks `project_id`'s invoice list as freshly read for 5 minutes (never throws).
+    pub async fn remember_invoice_list_read(
+        cache: Option<&dyn CacheBackend>,
+        project_id: Uuid,
+        now: DateTime<Utc>,
+    ) {
+        if let Some(cache) = cache {
+            let _ = cache
+                .set(
+                    &Self::invoice_list_read_key(project_id),
+                    now.to_rfc3339(),
+                    Duration::from_secs(INVOICE_LIST_FRESH_FOR_SECS),
+                )
+                .await;
+        }
+    }
+
+    /// Forgets the 5-minute invoice list freshness marker (never throws).
+    pub async fn forget_invoice_list_read(cache: Option<&dyn CacheBackend>, project_id: Uuid) {
+        if let Some(cache) = cache {
+            let _ = cache.delete(&Self::invoice_list_read_key(project_id)).await;
+        }
+    }
+
+    /// Node's `BillingInvoiceService.refreshSubscriptionStatus`: locks under
+    /// `mutex:BillingInoviceService.refreshSubscriptionStatus-{projectId}`, skips
+    /// marketplace-billed projects, refreshes both subscription statuses, runs
+    /// `ProjectsServedAgain`, and reactivates inactive subscriptions once all invoices are paid.
+    pub async fn refresh_subscription_status(
+        &self,
+        project_id: Uuid,
+        provider: &dyn BillingProvider,
+        semaphore: &Semaphore,
+        now: DateTime<Utc>,
+    ) -> Result<(), BillingError> {
+        let lock_req = LockRequest {
+            namespace: REFRESH_SUBSCRIPTION_LOCK_NAMESPACE.to_string(),
+            key: project_id.to_string(),
+            lock_timeout: Some(Duration::from_millis(15_000)),
+            acquire_timeout: Some(Duration::from_millis(20_000)),
+            ..LockRequest::default()
+        };
+        let held = semaphore.lock(lock_req).await.ok();
+
+        let result = self
+            .refresh_subscription_status_inner(project_id, provider, now)
+            .await;
+
+        release_optional_lock(semaphore, held).await;
+        result
+    }
+
+    async fn refresh_subscription_status_inner(
+        &self,
+        project_id: Uuid,
+        provider: &dyn BillingProvider,
+        now: DateTime<Utc>,
+    ) -> Result<(), BillingError> {
+        type RefreshRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<RefreshRow> = sqlx::query_as(
+            r#"SELECT "paymentProviderCustomerId", "paymentProviderSubscriptionId",
+                      "paymentProviderMeteredSubscriptionId", "billingMarketplace"
+               FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(pg_billing_err)?;
+
+        let Some((customer_id, plan_sub_id, metered_sub_id, billing_marketplace)) = row else {
+            return Err(BillingError::BadData("Project not found".to_string()));
+        };
+        if billing_marketplace.is_some() {
+            return Ok(());
+        }
+        let Some(cid) = customer_id.filter(|s| !s.is_empty()) else {
+            return Err(BillingError::BadData(
+                "Payment provider customer id not found.".to_string(),
+            ));
+        };
+
+        let plan_status = match plan_sub_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(sub_id) => Some(provider.get_subscription_status(sub_id).await?),
+            None => None,
+        };
+        let metered_status = match metered_sub_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(sub_id) => Some(provider.get_subscription_status(sub_id).await?),
+            None => None,
+        };
+
+        let served_before = self
+            .read_served_projects(&[project_id])
+            .await
+            .unwrap_or_default();
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "paymentProviderSubscriptionStatus" = COALESCE($2, "paymentProviderSubscriptionStatus"),
+                   "paymentProviderMeteredSubscriptionStatus" = COALESCE($3, "paymentProviderMeteredSubscriptionStatus"),
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(plan_status.as_ref().map(SubscriptionStatus::as_str))
+        .bind(metered_status.as_ref().map(SubscriptionStatus::as_str))
+        .execute(&self.pool)
+        .await
+        .map_err(pg_billing_err)?;
+        let _ = self
+            .resume_served_projects(&[project_id], &served_before, now)
+            .await;
+
+        let any_inactive = plan_status
+            .as_ref()
+            .is_some_and(|s| !is_subscription_status_active(s.as_str()))
+            || metered_status
+                .as_ref()
+                .is_some_and(|s| !is_subscription_status_active(s.as_str()));
+        if any_inactive {
+            let invoices = provider.get_invoices(&cid).await?;
+            let has_unpaid = invoices
+                .iter()
+                .any(|inv| matches!(inv.status.as_str(), "open" | "uncollectible"));
+            if !has_unpaid {
+                let served_before_reactivate = self
+                    .read_served_projects(&[project_id])
+                    .await
+                    .unwrap_or_default();
+                sqlx::query(
+                    r#"UPDATE "Project"
+                       SET "paymentProviderSubscriptionStatus" = CASE WHEN "paymentProviderSubscriptionId" IS NOT NULL THEN 'active' ELSE "paymentProviderSubscriptionStatus" END,
+                           "paymentProviderMeteredSubscriptionStatus" = CASE WHEN "paymentProviderMeteredSubscriptionId" IS NOT NULL THEN 'active' ELSE "paymentProviderMeteredSubscriptionStatus" END,
+                           "paymentFailedDate" = NULL,
+                           "paymentSuccessDate" = $2,
+                           "updatedAt" = NOW()
+                       WHERE _id = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_id)
+                .bind(now)
+                .execute(&self.pool)
+                .await
+                .map_err(pg_billing_err)?;
+                let _ = self
+                    .resume_served_projects(&[project_id], &served_before_reactivate, now)
+                    .await;
+            }
+        }
+        Ok(())
+    }
+
     /// Lists `"BillingInvoice"` rows for `project_id`.
     pub async fn list_invoices(
         &self,
@@ -538,7 +2369,8 @@ impl PgBillingStore {
                    "paymentFailedDate" = CASE WHEN $2 IN ('past_due', 'unpaid', 'incomplete_expired') THEN COALESCE("paymentFailedDate", $3) ELSE NULL END,
                    "paymentSuccessDate" = CASE WHEN $2 IN ('active', 'trialing') THEN $3 ELSE "paymentSuccessDate" END,
                    "updatedAt" = NOW()
-               WHERE "paymentProviderSubscriptionId" = $1 AND "deletedAt" IS NULL"#,
+               WHERE "paymentProviderSubscriptionId" = $1
+                 AND "deletedAt" IS NULL"#,
         )
         .bind(subscription_id)
         .bind(status)
@@ -549,13 +2381,278 @@ impl PgBillingStore {
             r#"UPDATE "Project"
                SET "paymentProviderMeteredSubscriptionStatus" = $2,
                    "updatedAt" = NOW()
-               WHERE "paymentProviderMeteredSubscriptionId" = $1 AND "deletedAt" IS NULL"#,
+               WHERE "paymentProviderMeteredSubscriptionId" = $1
+                 AND "deletedAt" IS NULL"#,
         )
         .bind(subscription_id)
         .bind(status)
         .execute(&self.pool)
         .await?;
         Ok(primary.rows_affected() + metered.rows_affected())
+    }
+
+    async fn find_project_subscriptions_by_sub_id(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Vec<MatchedProjectSubscription>, sqlx::Error> {
+        type SubRow = (Uuid, Option<String>, Option<String>);
+        let plan_rows: Vec<SubRow> = sqlx::query_as(
+            r#"SELECT _id, "paymentProviderSubscriptionStatus", "paymentProviderCustomerId"
+               FROM "Project"
+               WHERE "paymentProviderSubscriptionId" = $1
+                 AND "billingMarketplace" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(subscription_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let metered_rows: Vec<SubRow> = sqlx::query_as(
+            r#"SELECT _id, "paymentProviderMeteredSubscriptionStatus", "paymentProviderCustomerId"
+               FROM "Project"
+               WHERE "paymentProviderMeteredSubscriptionId" = $1
+                 AND "billingMarketplace" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(subscription_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut out = Vec::with_capacity(plan_rows.len() + metered_rows.len());
+        for (project_id, stored_status, customer_id) in plan_rows {
+            out.push(MatchedProjectSubscription {
+                project_id,
+                kind: ProjectSubscriptionKind::Plan,
+                subscription_id: subscription_id.to_string(),
+                stored_status,
+                customer_id,
+            });
+        }
+        for (project_id, stored_status, customer_id) in metered_rows {
+            out.push(MatchedProjectSubscription {
+                project_id,
+                kind: ProjectSubscriptionKind::Metered,
+                subscription_id: subscription_id.to_string(),
+                stored_status,
+                customer_id,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn find_project_subscriptions_by_customer_id(
+        &self,
+        customer_id: &str,
+    ) -> Result<Vec<MatchedProjectSubscription>, sqlx::Error> {
+        type CustRow = (
+            Uuid,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<CustRow> = sqlx::query_as(
+            r#"SELECT _id,
+                      "paymentProviderSubscriptionId", "paymentProviderSubscriptionStatus",
+                      "paymentProviderMeteredSubscriptionId", "paymentProviderMeteredSubscriptionStatus"
+               FROM "Project"
+               WHERE "paymentProviderCustomerId" = $1
+                 AND "billingMarketplace" IS NULL
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(customer_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut out = Vec::new();
+        for (pid, plan_id, plan_status, metered_id, metered_status) in rows {
+            if let Some(sub_id) = plan_id.filter(|s| !s.is_empty()) {
+                out.push(MatchedProjectSubscription {
+                    project_id: pid,
+                    kind: ProjectSubscriptionKind::Plan,
+                    subscription_id: sub_id,
+                    stored_status: plan_status,
+                    customer_id: Some(customer_id.to_string()),
+                });
+            }
+            if let Some(sub_id) = metered_id.filter(|s| !s.is_empty()) {
+                out.push(MatchedProjectSubscription {
+                    project_id: pid,
+                    kind: ProjectSubscriptionKind::Metered,
+                    subscription_id: sub_id,
+                    stored_status: metered_status,
+                    customer_id: Some(customer_id.to_string()),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn write_subscription_status_cas(
+        &self,
+        sub: &MatchedProjectSubscription,
+        new_status: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, sqlx::Error> {
+        let served_before = if is_subscription_status_active(new_status) {
+            Some(self.read_served_projects(&[sub.project_id]).await?)
+        } else {
+            None
+        };
+        let res = match sub.kind {
+            ProjectSubscriptionKind::Plan => sqlx::query(
+                r#"UPDATE "Project"
+                   SET "paymentProviderSubscriptionStatus" = $4,
+                       "paymentFailedDate" = CASE WHEN $4 IN ('past_due', 'unpaid', 'incomplete_expired') THEN COALESCE("paymentFailedDate", $5) ELSE NULL END,
+                       "paymentSuccessDate" = CASE WHEN $4 IN ('active', 'trialing') THEN $5 ELSE "paymentSuccessDate" END,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1
+                     AND "paymentProviderSubscriptionId" = $2
+                     AND "paymentProviderSubscriptionStatus" IS NOT DISTINCT FROM $3
+                     AND "billingMarketplace" IS NULL
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(sub.project_id)
+            .bind(&sub.subscription_id)
+            .bind(sub.stored_status.as_deref())
+            .bind(new_status)
+            .bind(now)
+            .execute(&self.pool)
+            .await?,
+            ProjectSubscriptionKind::Metered => sqlx::query(
+                r#"UPDATE "Project"
+                   SET "paymentProviderMeteredSubscriptionStatus" = $4,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1
+                     AND "paymentProviderMeteredSubscriptionId" = $2
+                     AND "paymentProviderMeteredSubscriptionStatus" IS NOT DISTINCT FROM $3
+                     AND "billingMarketplace" IS NULL
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(sub.project_id)
+            .bind(&sub.subscription_id)
+            .bind(sub.stored_status.as_deref())
+            .bind(new_status)
+            .execute(&self.pool)
+            .await?,
+        };
+        let written = res.rows_affected() > 0;
+        if written {
+            if let Some(before) = served_before.as_ref() {
+                let _ = self
+                    .resume_served_projects(&[sub.project_id], before, now)
+                    .await;
+            }
+        }
+        Ok(written)
+    }
+
+    async fn sync_matched_subscriptions(
+        &self,
+        subs: &[MatchedProjectSubscription],
+        provider: &dyn BillingProvider,
+        now: DateTime<Utc>,
+    ) -> Result<SubscriptionSyncResult, String> {
+        let mut status_cache: HashMap<String, SubscriptionStatus> = HashMap::new();
+        let mut unpaid_cache: HashMap<String, bool> = HashMap::new();
+        let mut written = 0u64;
+
+        for sub in subs {
+            let live_status = match status_cache.get(&sub.subscription_id) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = provider
+                        .get_subscription_status(&sub.subscription_id)
+                        .await
+                        .map_err(billing_err_str)?;
+                    status_cache.insert(sub.subscription_id.clone(), s.clone());
+                    s
+                }
+            };
+            let has_unpaid = if is_subscription_status_active(live_status.as_str()) {
+                false
+            } else if let Some(cid) = sub.customer_id.as_deref() {
+                match unpaid_cache.get(cid) {
+                    Some(&u) => u,
+                    None => {
+                        let invoices = provider.get_invoices(cid).await.map_err(billing_err_str)?;
+                        let unpaid = invoices
+                            .iter()
+                            .any(|i| matches!(i.status.as_str(), "open" | "uncollectible"));
+                        unpaid_cache.insert(cid.to_string(), unpaid);
+                        unpaid
+                    }
+                }
+            } else {
+                false
+            };
+            let target = status_to_store(live_status, has_unpaid);
+            if sub.stored_status.as_deref() == Some(target.as_str()) {
+                continue;
+            }
+            if self
+                .write_subscription_status_cas(sub, target.as_str(), now)
+                .await
+                .map_err(billing_err_str)?
+            {
+                written += 1;
+            }
+        }
+        Ok(SubscriptionSyncResult {
+            subscriptions_found: subs.len() as u64,
+            statuses_written: written,
+        })
+    }
+
+    /// Node's `SubscriptionStatusSync.syncFromWebhookEvent`: re-reads live status from Stripe,
+    /// checks unpaid invoices for inactive statuses, and CAS-updates matching non-marketplace rows.
+    /// Provider read errors are logged without failing the webhook; PostgreSQL errors propagate.
+    pub async fn sync_from_webhook_event(
+        &self,
+        event: &StripeWebhookEvent,
+        provider: &dyn BillingProvider,
+        now: DateTime<Utc>,
+    ) -> Result<SubscriptionSyncResult, sqlx::Error> {
+        let obj = &event.data["object"];
+        let subs = match event.event_type.as_str() {
+            "customer.subscription.created"
+            | "customer.subscription.updated"
+            | "customer.subscription.deleted" => {
+                let Some(sub_id) = obj["id"].as_str().filter(|s| !s.is_empty()) else {
+                    return Ok(SubscriptionSyncResult::default());
+                };
+                self.find_project_subscriptions_by_sub_id(sub_id).await?
+            }
+            "invoice.paid" | "invoice.payment_failed" => {
+                let Some(cid) = obj["customer"].as_str().filter(|s| !s.is_empty()) else {
+                    return Ok(SubscriptionSyncResult::default());
+                };
+                let subs = self.find_project_subscriptions_by_customer_id(cid).await?;
+                if event.event_type == "invoice.paid"
+                    && subs.iter().all(|s| {
+                        s.stored_status
+                            .as_deref()
+                            .is_some_and(is_subscription_status_active)
+                    })
+                {
+                    return Ok(SubscriptionSyncResult {
+                        subscriptions_found: subs.len() as u64,
+                        statuses_written: 0,
+                    });
+                }
+                subs
+            }
+            _ => return Ok(SubscriptionSyncResult::default()),
+        };
+        match self.sync_matched_subscriptions(&subs, provider, now).await {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                tracing::error!(%err, event_id = %event.id, "SubscriptionStatusSync provider error");
+                Ok(SubscriptionSyncResult {
+                    subscriptions_found: subs.len() as u64,
+                    statuses_written: 0,
+                })
+            }
+        }
     }
 
     /// Marks trials whose `"trialEndsAt" <= now` and status is still `'trialing'` as `'past_due'`.
@@ -566,6 +2663,7 @@ impl PgBillingStore {
                    "paymentFailedDate" = COALESCE("paymentFailedDate", $1),
                    "updatedAt" = NOW()
                WHERE "deletedAt" IS NULL
+                 AND "billingMarketplace" IS NULL
                  AND "paymentProviderSubscriptionStatus" = 'trialing'
                  AND "trialEndsAt" IS NOT NULL
                  AND "trialEndsAt" <= $1"#,
@@ -610,20 +2708,207 @@ impl PgBillingStore {
         Ok(updated)
     }
 
-    /// Fills NULL `"Project"."planName"` rows from `"paymentProviderPlanId"` (or `"Free"`).
-    pub async fn populate_missing_plan_names(&self) -> Result<u64, sqlx::Error> {
-        let res = sqlx::query(
-            r#"UPDATE "Project"
-               SET "planName" = COALESCE(NULLIF(TRIM("paymentProviderPlanId"), ''), 'Free'),
-                   "updatedAt" = NOW()
-               WHERE "planName" IS NULL AND "deletedAt" IS NULL"#,
-        )
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected())
+    /// Node's `SubscriptionStatusReconciliation`: daily cursor pass backed by Valkey
+    /// `billing-subscription-status-pass-v1`, skipping marketplace projects, applying
+    /// `status_to_store` + CAS writes + `ProjectsServedAgain`, and resetting the cursor
+    /// if Stripe returns [`BillingError::SubscriptionStatusCursorMissing`].
+    pub async fn check_subscription_statuses_with_pass(
+        &self,
+        provider: Option<&dyn BillingProvider>,
+        cache: Option<&dyn CacheBackend>,
+        now: DateTime<Utc>,
+        start_pass_when_done: bool,
+    ) -> Result<u64, String> {
+        let trial_updates = self
+            .check_trial_expiry(now)
+            .await
+            .map_err(billing_err_str)?;
+        let Some(provider) = provider else {
+            return Ok(trial_updates);
+        };
+
+        let existing: Option<SubscriptionStatusPassState> = match cache {
+            Some(c) => c
+                .get(SUBSCRIPTION_STATUS_PASS_KEY)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok()),
+            None => None,
+        };
+
+        let mut state = match existing {
+            Some(prev) if prev.completed_at.is_some() => {
+                if !start_pass_when_done && prev.started_at.date_naive() == now.date_naive() {
+                    return Ok(trial_updates);
+                }
+                SubscriptionStatusPassState {
+                    started_at: now,
+                    starting_after: None,
+                    completed_at: None,
+                    subscriptions_read: 0,
+                    statuses_written: 0,
+                }
+            }
+            Some(prev) => prev,
+            None => SubscriptionStatusPassState {
+                started_at: now,
+                starting_after: None,
+                completed_at: None,
+                subscriptions_read: 0,
+                statuses_written: 0,
+            },
+        };
+
+        let mut run_written = trial_updates;
+        let mut unpaid_cache: HashMap<String, bool> = HashMap::new();
+
+        loop {
+            let page = match provider
+                .list_subscription_statuses(state.starting_after.as_deref(), 100)
+                .await
+            {
+                Ok(page) => page,
+                Err(BillingError::SubscriptionStatusCursorMissing { .. }) => {
+                    state.starting_after = None;
+                    state.started_at = now;
+                    state.subscriptions_read = 0;
+                    state.statuses_written = 0;
+                    self.save_subscription_pass(cache, &state).await;
+                    provider
+                        .list_subscription_statuses(None, 100)
+                        .await
+                        .map_err(billing_err_str)?
+                }
+                Err(err) => return Err(err.to_string()),
+            };
+
+            state.subscriptions_read += page.subscriptions.len() as u64;
+            for entry in &page.subscriptions {
+                let subs = self
+                    .find_project_subscriptions_by_sub_id(&entry.id)
+                    .await
+                    .map_err(billing_err_str)?;
+                for sub in &subs {
+                    let has_unpaid = if is_subscription_status_active(entry.status.as_str()) {
+                        false
+                    } else if let Some(cid) = sub.customer_id.as_deref() {
+                        match unpaid_cache.get(cid) {
+                            Some(&u) => u,
+                            None => {
+                                let invs =
+                                    provider.get_invoices(cid).await.map_err(billing_err_str)?;
+                                let unpaid = invs
+                                    .iter()
+                                    .any(|i| matches!(i.status.as_str(), "open" | "uncollectible"));
+                                unpaid_cache.insert(cid.to_string(), unpaid);
+                                unpaid
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    let target = status_to_store(entry.status.clone(), has_unpaid);
+                    if sub.stored_status.as_deref() == Some(target.as_str()) {
+                        continue;
+                    }
+                    // Re-read fresh status before writing so a concurrent webhook is never overwritten.
+                    let fresh = provider
+                        .get_subscription_status(&sub.subscription_id)
+                        .await
+                        .map_err(billing_err_str)?;
+                    let fresh_target = status_to_store(fresh, has_unpaid);
+                    if sub.stored_status.as_deref() == Some(fresh_target.as_str()) {
+                        continue;
+                    }
+                    if self
+                        .write_subscription_status_cas(sub, fresh_target.as_str(), now)
+                        .await
+                        .map_err(billing_err_str)?
+                    {
+                        state.statuses_written += 1;
+                        run_written += 1;
+                    }
+                }
+            }
+
+            let last_id = page.subscriptions.last().map(|s| s.id.clone());
+            state.starting_after = last_id.clone();
+            if !page.has_more || last_id.is_none() {
+                state.completed_at = Some(now);
+                self.save_subscription_pass(cache, &state).await;
+                break;
+            }
+            self.save_subscription_pass(cache, &state).await;
+        }
+        Ok(run_written)
     }
 
-    /// Fills NULL `"Project"."paymentProviderSubscriptionSeats"` from distinct accepted `"TeamMember"` count.
+    async fn save_subscription_pass(
+        &self,
+        cache: Option<&dyn CacheBackend>,
+        state: &SubscriptionStatusPassState,
+    ) {
+        if let (Some(cache), Ok(encoded)) = (cache, serde_json::to_string(state)) {
+            let _ = cache
+                .set(
+                    SUBSCRIPTION_STATUS_PASS_KEY,
+                    encoded,
+                    Duration::from_secs(PASS_CURSOR_TTL_SECS),
+                )
+                .await;
+        }
+    }
+
+    /// Fills NULL `"Project"."planName"` rows from `"paymentProviderPlanId"` (or `"Free"`).
+    pub async fn populate_missing_plan_names(&self) -> Result<u64, sqlx::Error> {
+        self.populate_missing_plan_names_with_plans(&SubscriptionPlans::default())
+            .await
+    }
+
+    /// Fills NULL `"Project"."planName"` rows using [`SubscriptionPlans`] (mapping Stripe
+    /// price IDs to plan names like `"Growth"`, `"Scale"`, `"Free"`), falling back to
+    /// raw/Free only when `plans` has no configured plans.
+    pub async fn populate_missing_plan_names_with_plans(
+        &self,
+        plans: &SubscriptionPlans,
+    ) -> Result<u64, sqlx::Error> {
+        let rows: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+            r#"SELECT _id, "paymentProviderPlanId"
+               FROM "Project"
+               WHERE "planName" IS NULL AND "deletedAt" IS NULL"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut updated = 0u64;
+        let has_configured_plans = !plans.plans().is_empty();
+        for (pid, plan_id) in rows {
+            let trimmed = plan_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let resolved_name: Option<&str> = match trimmed {
+                None => Some("Free"),
+                Some(id) if has_configured_plans => plans.by_id(id).map(|p| p.name()),
+                Some(id) => Some(id),
+            };
+            let Some(name) = resolved_name else {
+                tracing::warn!(project_id = %pid, "Skipping unknown paymentProviderPlanId during PopulatePlanNameInProject");
+                continue;
+            };
+            let res = sqlx::query(
+                r#"UPDATE "Project"
+                   SET "planName" = $2, "updatedAt" = NOW()
+                   WHERE _id = $1 AND "planName" IS NULL AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
+            updated += res.rows_affected();
+        }
+        Ok(updated)
+    }
+
+    /// Fills NULL `"Project"."paymentProviderSubscriptionSeats"` from distinct `"TeamMember"` count.
     pub async fn update_team_members_if_null(&self) -> Result<u64, sqlx::Error> {
         let res = sqlx::query(
             r#"UPDATE "Project" p
@@ -645,6 +2930,75 @@ impl PgBillingStore {
         Ok(res.rows_affected())
     }
 
+    /// Node's `SeatReconciliation`: finds subscribed projects whose stored
+    /// `paymentProviderSubscriptionSeats` `IS DISTINCT FROM` distinct `TeamMember.userId`
+    /// count (paged by `_id`, filtered to known `SubscriptionPlans` when configured) and
+    /// syncs each through `sync_project_seats_locked`.
+    pub async fn reconcile_drifted_seats(
+        &self,
+        provider: Option<&dyn BillingProvider>,
+        plans: &SubscriptionPlans,
+        semaphore: &Semaphore,
+    ) -> Result<u64, String> {
+        let plan_ids: Vec<String> = plans
+            .plans()
+            .iter()
+            .flat_map(|p| {
+                [p.monthly_plan_id(), p.yearly_plan_id()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .collect();
+
+        if plan_ids.is_empty() && provider.is_none() {
+            return self
+                .update_team_members_if_null()
+                .await
+                .map_err(billing_err_str);
+        }
+
+        let mut after = Uuid::nil();
+        let mut synced = 0u64;
+        let plan_filter: Option<&[String]> = (!plan_ids.is_empty()).then_some(plan_ids.as_slice());
+        loop {
+            let drifted: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT p._id
+                   FROM "Project" p
+                   WHERE p."deletedAt" IS NULL
+                     AND p."billingMarketplace" IS NULL
+                     AND p."paymentProviderSubscriptionId" IS NOT NULL
+                     AND ($1::text[] IS NULL OR p."paymentProviderPlanId" = ANY($1::text[]))
+                     AND p._id > $2
+                     AND p."paymentProviderSubscriptionSeats" IS DISTINCT FROM GREATEST(
+                         1,
+                         (SELECT COUNT(DISTINCT tm."userId")::int
+                          FROM "TeamMember" tm
+                          WHERE tm."projectId" = p._id AND tm."deletedAt" IS NULL)
+                     )
+                   ORDER BY p._id ASC
+                   LIMIT 500"#,
+            )
+            .bind(plan_filter)
+            .bind(after)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(billing_err_str)?;
+
+            if drifted.is_empty() {
+                break;
+            }
+            for pid in &drifted {
+                self.sync_project_seats_locked(*pid, provider, semaphore)
+                    .await?;
+                synced += 1;
+                after = *pid;
+            }
+        }
+        Ok(synced)
+    }
+
     /// Increments `"unpaidSubscriptionNotificationCount"` on overdue projects.
     pub async fn process_overdue_subscriptions(&self) -> Result<u64, sqlx::Error> {
         let res = sqlx::query(
@@ -657,6 +3011,101 @@ impl PgBillingStore {
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected())
+    }
+
+    /// Queries accepted project owners `(user_id, email)` via `"TeamMember"` + `"TeamPermission"`.
+    pub async fn find_project_owners(
+        &self,
+        project_id: Uuid,
+    ) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+        sqlx::query_as(
+            r#"SELECT DISTINCT u._id, u.email
+               FROM "User" u
+               INNER JOIN "TeamMember" tm ON tm."userId" = u._id
+               INNER JOIN "TeamPermission" tp ON tp."teamId" = tm."teamId"
+               WHERE tm."projectId" = $1
+                 AND tm."deletedAt" IS NULL
+                 AND COALESCE(tm."hasAcceptedInvitation", false) = true
+                 AND tp."projectId" = $1
+                 AND tp."deletedAt" IS NULL
+                 AND tp."permission" = 'ProjectOwner'
+                 AND COALESCE(tp."isBlockPermission", false) = false
+                 AND u."deletedAt" IS NULL
+                 AND u.email IS NOT NULL
+                 AND TRIM(u.email) <> ''"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Node's `PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue`:
+    /// emails every project owner of overdue (plan or metered) projects using
+    /// `"ProjectSubscriptionOverdue.hbs"` and increments `unpaidSubscriptionNotificationCount`.
+    pub async fn send_overdue_subscription_emails(
+        &self,
+        mailer: Option<&dyn BillingMailer>,
+        dashboard_url: &str,
+    ) -> Result<u64, sqlx::Error> {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT _id, name
+               FROM "Project"
+               WHERE "deletedAt" IS NULL
+                 AND (
+                     "paymentProviderSubscriptionStatus" IN ('past_due', 'unpaid', 'incomplete_expired')
+                     OR "paymentProviderMeteredSubscriptionStatus" = 'past_due'
+                 )"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let trimmed_base = dashboard_url.trim_end_matches('/');
+        let mut notified_projects = 0u64;
+        for (project_id, project_name) in rows {
+            if let Some(mailer) = mailer {
+                let owners = self.find_project_owners(project_id).await?;
+                let dashboard_link = format!("{trimmed_base}/dashboard/{project_id}");
+                for (_owner_id, email) in owners {
+                    let mut vars = Map::new();
+                    vars.insert(
+                        "projectName".to_string(),
+                        Value::String(project_name.clone()),
+                    );
+                    vars.insert(
+                        "projectId".to_string(),
+                        Value::String(project_id.to_string()),
+                    );
+                    vars.insert(
+                        "dashboardLink".to_string(),
+                        Value::String(dashboard_link.clone()),
+                    );
+                    if let Err(err) = mailer
+                        .send_template(
+                            &email,
+                            "[Action Required] OneUptime subscription is past due.",
+                            "ProjectSubscriptionOverdue.hbs",
+                            vars,
+                            Some(project_id),
+                        )
+                        .await
+                    {
+                        let msg = format!("Overdue email failed for {project_id} ({email}): {err}");
+                        tracing::error!("{msg}");
+                    }
+                }
+            }
+            sqlx::query(
+                r#"UPDATE "Project"
+                   SET "unpaidSubscriptionNotificationCount" = COALESCE("unpaidSubscriptionNotificationCount", 0) + 1,
+                       "updatedAt" = NOW()
+                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .execute(&self.pool)
+            .await?;
+            notified_projects += 1;
+        }
+        Ok(notified_projects)
     }
 
     /// Syncs one project's seat count from `"TeamMember"` to `"Project"` and optionally Stripe.
@@ -674,6 +3123,30 @@ impl PgBillingStore {
         .await
         .map_err(billing_err_str)?;
         let seats_u64 = u64::try_from(seats.max(1)).unwrap_or(1);
+
+        if let (Some(prov), Some(proj)) = (
+            provider,
+            self.get_project_billing(project_id)
+                .await
+                .map_err(billing_err_str)?,
+        ) {
+            if let (Some(sub_id), Some(plan_id)) = (proj.subscription_id, proj.plan_id) {
+                // Mark seats unknown before calling Stripe so a mid-call failure is reconciled later.
+                sqlx::query(
+                    r#"UPDATE "Project"
+                       SET "paymentProviderSubscriptionSeats" = NULL
+                       WHERE _id = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(project_id)
+                .execute(&self.pool)
+                .await
+                .map_err(billing_err_str)?;
+                prov.change_quantity(&sub_id, seats_u64, &plan_id)
+                    .await
+                    .map_err(billing_err_str)?;
+            }
+        }
+
         sqlx::query(
             r#"UPDATE "Project"
                SET "paymentProviderSubscriptionSeats" = $2, "updatedAt" = NOW()
@@ -685,19 +3158,29 @@ impl PgBillingStore {
         .await
         .map_err(billing_err_str)?;
 
-        if let (Some(prov), Some(proj)) = (
-            provider,
-            self.get_project_billing(project_id)
-                .await
-                .map_err(billing_err_str)?,
-        ) {
-            if let (Some(sub_id), Some(plan_id)) = (proj.subscription_id, proj.plan_id) {
-                prov.change_quantity(&sub_id, seats_u64, &plan_id)
-                    .await
-                    .map_err(billing_err_str)?;
-            }
-        }
         Ok(seats_u64)
+    }
+
+    /// Syncs one project's seat count under a per-project distributed lock.
+    pub async fn sync_project_seats_locked(
+        &self,
+        project_id: Uuid,
+        provider: Option<&dyn BillingProvider>,
+        semaphore: &Semaphore,
+    ) -> Result<u64, String> {
+        let held = semaphore
+            .lock(LockRequest {
+                namespace: TEAM_MEMBER_SEAT_SYNC_LOCK_NAMESPACE.to_string(),
+                key: project_id.to_string(),
+                lock_timeout: Some(Duration::from_secs(30)),
+                acquire_timeout: Some(Duration::from_secs(15)),
+                ..LockRequest::default()
+            })
+            .await
+            .ok();
+        let res = self.sync_project_seats(project_id, provider).await;
+        release_optional_lock(semaphore, held).await;
+        res
     }
 
     /// Updates active monitor count meters on `"Project"` for `project_id` (or all projects when `None`).
@@ -742,7 +3225,105 @@ impl PgBillingStore {
         Ok(updated)
     }
 
-    /// Marks unreported `"TelemetryUsageBilling"` rows as reported and returns count processed.
+    /// Node's `ActiveMonitoringMeteredPlan.reportQuantityToBillingProvider`: counts active monitors,
+    /// updates `currentActiveMonitorsCount`, reports quantity to Stripe metered subscription
+    /// (for non-marketplace projects authorized for PAYG), and records `paymentProviderActiveMonitorsCount`.
+    pub async fn report_active_monitor_usage_with_provider(
+        &self,
+        project_id: Option<Uuid>,
+        billing_service: &BillingService,
+        payg: &PgPayAsYouGoService,
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
+        let Some(provider) = billing_service.provider_if_enabled() else {
+            return self
+                .report_active_monitor_usage(project_id)
+                .await
+                .map_err(billing_err_str);
+        };
+        let project_ids: Vec<Uuid> = match project_id {
+            Some(pid) => vec![pid],
+            None => sqlx::query_scalar(
+                r#"SELECT _id FROM "Project" WHERE "deletedAt" IS NULL ORDER BY _id ASC"#,
+            )
+            .fetch_all(&self.pool)
+            .await
+            .map_err(billing_err_str)?,
+        };
+        let plan = billing_service.metered_plan(ProductType::ActiveMonitoring);
+        let payment_check = PgMeteredPaymentCheck::new(payg, provider.as_ref(), now);
+        let mut updated = 0u64;
+
+        for pid in project_ids {
+            let count: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*) FROM "Monitor"
+                   WHERE "projectId" = $1
+                     AND "deletedAt" IS NULL
+                     AND "disableActiveMonitoring" = false
+                     AND "isArchived" = false"#,
+            )
+            .bind(pid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(billing_err_str)?;
+            let count_u64 = u64::try_from(count.max(0)).unwrap_or(0);
+            let count_i32 = i32::try_from(count_u64).unwrap_or(i32::MAX);
+
+            sqlx::query(
+                r#"UPDATE "Project"
+                   SET "currentActiveMonitorsCount" = $2, "updatedAt" = NOW()
+                   WHERE _id = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .bind(count_i32)
+            .execute(&self.pool)
+            .await
+            .map_err(billing_err_str)?;
+
+            let metered_row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                r#"SELECT "paymentProviderMeteredSubscriptionId", "billingMarketplace"
+                   FROM "Project"
+                   WHERE _id = $1 AND "deletedAt" IS NULL
+                   LIMIT 1"#,
+            )
+            .bind(pid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(billing_err_str)?;
+
+            let metered_sub = metered_row
+                .and_then(|(sub_id, marketplace)| marketplace.is_none().then_some(sub_id).flatten())
+                .filter(|s| !s.is_empty());
+            if let Some(metered_sub_id) = metered_sub {
+                if let Some(auth) = payg
+                    .authorize_usage_now(pid, true, Some(provider.as_ref()), now)
+                    .await?
+                {
+                    let mut opts = MeteredUsageWriteOptions::new(&payment_check);
+                    opts.live_authorization = Some(&auth);
+                    provider
+                        .add_or_update_metered_pricing(&metered_sub_id, &plan, count_u64, opts)
+                        .await
+                        .map_err(billing_err_str)?;
+                    sqlx::query(
+                        r#"UPDATE "Project"
+                           SET "paymentProviderActiveMonitorsCount" = $2, "updatedAt" = NOW()
+                           WHERE _id = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(pid)
+                    .bind(count_i32)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(billing_err_str)?;
+                }
+            }
+            updated += 1;
+        }
+        Ok(updated)
+    }
+
+    /// Marks unreported `"TelemetryUsageBilling"` rows as reported and returns count processed
+    /// (used when no Stripe provider is configured).
     pub async fn report_telemetry_metered_plan(
         &self,
         now: DateTime<Utc>,
@@ -761,7 +3342,270 @@ impl PgBillingStore {
         Ok(res.rows_affected())
     }
 
-    /// Dispatches a verified Stripe webhook event to PostgreSQL billing tables.
+    /// Node's `MeteredPlan:ReportTelemetryMeteredPlan`: Valkey pass cursor
+    /// (`billing-metered-report-pass-v1`), distributed lock, claim -> Stripe
+    /// `add_or_update_metered_pricing` (idempotency key = `billingReportId`) -> release on
+    /// non-unknown failure (keep claim on `UsageWriteOutcomeUnknown`), plus active monitors.
+    pub async fn report_telemetry_metered_plan_with_provider(
+        &self,
+        billing_service: &BillingService,
+        payg: &PgPayAsYouGoService,
+        cache: Option<&dyn CacheBackend>,
+        semaphore: &Semaphore,
+        now: DateTime<Utc>,
+        start_pass_when_done: bool,
+    ) -> Result<u64, String> {
+        let Some(provider) = billing_service.provider_if_enabled() else {
+            return self
+                .report_telemetry_metered_plan(now)
+                .await
+                .map_err(billing_err_str);
+        };
+        let held = semaphore
+            .lock(LockRequest {
+                namespace: METERED_REPORT_LOCK_NAMESPACE.to_string(),
+                key: METERED_REPORT_LOCK_KEY.to_string(),
+                lock_timeout: Some(Duration::from_secs(300)),
+                acquire_timeout: Some(Duration::from_secs(5)),
+                ..LockRequest::default()
+            })
+            .await
+            .ok();
+
+        let res = self
+            .run_metered_report_pass(
+                billing_service,
+                provider.as_ref(),
+                payg,
+                cache,
+                now,
+                start_pass_when_done,
+            )
+            .await;
+
+        release_optional_lock(semaphore, held).await;
+        res
+    }
+
+    async fn run_metered_report_pass(
+        &self,
+        billing_service: &BillingService,
+        provider: &dyn BillingProvider,
+        payg: &PgPayAsYouGoService,
+        cache: Option<&dyn CacheBackend>,
+        now: DateTime<Utc>,
+        start_pass_when_done: bool,
+    ) -> Result<u64, String> {
+        let existing: Option<MeteredReportPassState> = match cache {
+            Some(c) => c
+                .get(METERED_REPORT_PASS_KEY)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok()),
+            None => None,
+        };
+        let mut state = match existing {
+            Some(prev) if prev.completed_at.is_some() => {
+                if !start_pass_when_done && prev.started_at.date_naive() == now.date_naive() {
+                    return Ok(0);
+                }
+                MeteredReportPassState {
+                    started_at: now,
+                    after_project_id: None,
+                    completed_at: None,
+                    projects_reported: 0,
+                }
+            }
+            Some(prev) => prev,
+            None => MeteredReportPassState {
+                started_at: now,
+                after_project_id: None,
+                completed_at: None,
+                projects_reported: 0,
+            },
+        };
+
+        let mut rows_reported = 0u64;
+        let payment_check = PgMeteredPaymentCheck::new(payg, provider, now);
+
+        loop {
+            let after = state.after_project_id.unwrap_or_else(Uuid::nil);
+            let page: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
+                r#"SELECT _id, "paymentProviderMeteredSubscriptionId", "billingMarketplace"
+                   FROM "Project"
+                   WHERE "deletedAt" IS NULL AND _id > $1
+                   ORDER BY _id ASC
+                   LIMIT 500"#,
+            )
+            .bind(after)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(billing_err_str)?;
+
+            if page.is_empty() {
+                state.completed_at = Some(now);
+                self.save_metered_pass(cache, &state).await;
+                break;
+            }
+
+            for (pid, metered_sub_id, marketplace) in &page {
+                if marketplace.is_none() {
+                    if let Some(sub_id) = metered_sub_id.as_deref().filter(|s| !s.is_empty()) {
+                        let reported_for_project = self
+                            .report_project_telemetry_usage(
+                                *pid,
+                                sub_id,
+                                billing_service,
+                                provider,
+                                payg,
+                                &payment_check,
+                                now,
+                            )
+                            .await?;
+                        rows_reported += reported_for_project;
+                    }
+                }
+                state.after_project_id = Some(*pid);
+                state.projects_reported += 1;
+            }
+            self.save_metered_pass(cache, &state).await;
+        }
+        Ok(rows_reported)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn report_project_telemetry_usage(
+        &self,
+        project_id: Uuid,
+        metered_sub_id: &str,
+        billing_service: &BillingService,
+        provider: &dyn BillingProvider,
+        payg: &PgPayAsYouGoService,
+        payment_check: &PgMeteredPaymentCheck<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<u64, String> {
+        let rows: Vec<(Uuid, String, f64)> = sqlx::query_as(
+            r#"SELECT _id, "productType", COALESCE("totalCostInUSD"::float8, 0.0)
+               FROM "TelemetryUsageBilling"
+               WHERE "projectId" = $1
+                 AND "isReportedToBillingProvider" = false
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(billing_err_str)?;
+
+        if rows.is_empty() {
+            return Ok(0);
+        }
+
+        let Some(auth) = payg
+            .authorize_usage_now(project_id, true, Some(provider), now)
+            .await?
+        else {
+            return Ok(0);
+        };
+
+        let mut by_product: HashMap<ProductType, (Vec<Uuid>, f64)> = HashMap::new();
+        for (id, raw_product, cost) in rows {
+            if let Some(product) = ProductType::parse(&raw_product) {
+                let entry = by_product
+                    .entry(product)
+                    .or_insert_with(|| (Vec::new(), 0.0));
+                entry.0.push(id);
+                entry.1 += cost;
+            }
+        }
+
+        let mut total_rows_reported = 0u64;
+        for (product, (ids, total_usd)) in by_product {
+            if total_usd < 1.0 || !billing_service.has_metered_plan_price_id(product) {
+                continue;
+            }
+            let total_cents = (total_usd * 100.0).round() as u64;
+            let report_id = Uuid::new_v4();
+            let claimed: Vec<Uuid> = sqlx::query_scalar(
+                r#"UPDATE "TelemetryUsageBilling"
+                   SET "isReportedToBillingProvider" = true,
+                       "reportedToBillingProviderAt" = $2,
+                       "billingReportId" = $3,
+                       "updatedAt" = NOW()
+                   WHERE "projectId" = $1
+                     AND _id = ANY($4::uuid[])
+                     AND "isReportedToBillingProvider" = false
+                     AND "deletedAt" IS NULL
+                   RETURNING _id"#,
+            )
+            .bind(project_id)
+            .bind(now)
+            .bind(report_id)
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(billing_err_str)?;
+            if claimed.is_empty() {
+                continue;
+            }
+
+            let report_id_str = report_id.to_string();
+            let mut opts = MeteredUsageWriteOptions::new(payment_check);
+            opts.live_authorization = Some(&auth);
+            opts.idempotency_key = Some(&report_id_str);
+            let plan = billing_service.metered_plan(product);
+            match provider
+                .add_or_update_metered_pricing(metered_sub_id, &plan, total_cents, opts)
+                .await
+            {
+                Ok(()) => {
+                    total_rows_reported += claimed.len() as u64;
+                }
+                Err(BillingError::UsageWriteOutcomeUnknown(msg)) => {
+                    tracing::error!("Telemetry usage outcome unknown for {project_id}/{report_id}; keeping claimed: {msg}");
+                    return Err(msg);
+                }
+                Err(err) => {
+                    let _ = sqlx::query(
+                        r#"UPDATE "TelemetryUsageBilling"
+                           SET "isReportedToBillingProvider" = false,
+                               "reportedToBillingProviderAt" = NULL,
+                               "billingReportId" = NULL,
+                               "updatedAt" = NOW()
+                           WHERE "projectId" = $1
+                             AND _id = ANY($2::uuid[])
+                             AND "billingReportId" = $3"#,
+                    )
+                    .bind(project_id)
+                    .bind(&claimed)
+                    .bind(report_id)
+                    .execute(&self.pool)
+                    .await;
+                    return Err(err.to_string());
+                }
+            }
+        }
+        Ok(total_rows_reported)
+    }
+
+    async fn save_metered_pass(
+        &self,
+        cache: Option<&dyn CacheBackend>,
+        state: &MeteredReportPassState,
+    ) {
+        if let (Some(cache), Ok(encoded)) = (cache, serde_json::to_string(state)) {
+            let _ = cache
+                .set(
+                    METERED_REPORT_PASS_KEY,
+                    encoded,
+                    Duration::from_secs(PASS_CURSOR_TTL_SECS),
+                )
+                .await;
+        }
+    }
+
+    /// Dispatches a verified Stripe webhook event to PostgreSQL billing tables (legacy direct path).
     pub async fn apply_webhook_event(
         &self,
         event: &StripeWebhookEvent,
@@ -784,14 +3628,16 @@ impl PgBillingStore {
                     self.detach_payment_method(pm_id, now).await?;
                 }
             }
-            "customer.subscription.updated" | "customer.subscription.deleted" => {
+            "customer.subscription.created"
+            | "customer.subscription.updated"
+            | "customer.subscription.deleted" => {
                 if let Some(sub_id) = obj["id"].as_str() {
                     let status = obj["status"].as_str().unwrap_or("canceled");
                     self.update_subscription_status_by_id(sub_id, status, now)
                         .await?;
                 }
             }
-            "invoice.payment_succeeded" | "invoice.payment_failed" => {
+            "invoice.payment_succeeded" | "invoice.paid" | "invoice.payment_failed" => {
                 if let (Some(cid), Some(inv_id)) = (obj["customer"].as_str(), obj["id"].as_str()) {
                     if let Some(pid) = self.find_project_by_customer_id(cid).await? {
                         let amount_cents = obj["amount_paid"]
@@ -802,10 +3648,10 @@ impl PgBillingStore {
                         let link = obj["hosted_invoice_url"]
                             .as_str()
                             .unwrap_or("https://billing.stripe.com");
-                        let status = if event.event_type == "invoice.payment_succeeded" {
-                            "paid"
-                        } else {
+                        let status = if event.event_type == "invoice.payment_failed" {
                             "open"
+                        } else {
+                            "paid"
                         };
                         self.upsert_invoice(
                             pid,
@@ -844,16 +3690,339 @@ fn row_to_project_billing(row: ProjectBillingRow) -> ProjectBillingRecord {
     }
 }
 
-/// Shared PostgreSQL-backed state for the `/api/billing/*` router.
+// ============================================================================
+// SMS / Call Notification Balance Recharge Service (#13892)
+// ============================================================================
+
+/// Parameters for [`PgNotificationRechargeService::recharge_balance`].
+#[derive(Debug, Clone, Copy)]
+pub struct NotificationRechargeRequest {
+    /// Project being recharged.
+    pub project_id: Uuid,
+    /// Amount in USD (`20.0..=1000.0`).
+    pub amount_in_usd: f64,
+    /// `true` for Auto Recharge, `false` for manual recharge.
+    pub is_automatic: bool,
+    /// Whether to email project owners confirming the recharge.
+    pub send_owner_confirmation_email: bool,
+}
+
+/// PostgreSQL + Semaphore + BillingProvider SMS/Call balance recharge service
+/// (`NotificationService.rechargeBalance` / `chargeAndCredit`).
+#[derive(Clone)]
+pub struct PgNotificationRechargeService {
+    store: Arc<PgBillingStore>,
+    semaphore: Arc<Semaphore>,
+    mailer: Option<Arc<dyn BillingMailer>>,
+    dashboard_url: String,
+    lock_acquire_timeout: Duration,
+}
+
+impl fmt::Debug for PgNotificationRechargeService {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgNotificationRechargeService")
+            .field("has_mailer", &self.mailer.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgNotificationRechargeService {
+    /// Creates a new [`PgNotificationRechargeService`].
+    pub fn new(
+        store: Arc<PgBillingStore>,
+        semaphore: Arc<Semaphore>,
+        mailer: Option<Arc<dyn BillingMailer>>,
+        dashboard_url: impl Into<String>,
+    ) -> Self {
+        Self {
+            store,
+            semaphore,
+            mailer,
+            dashboard_url: dashboard_url.into(),
+            lock_acquire_timeout: Duration::from_secs(15),
+        }
+    }
+
+    /// Overrides how long recharge waits for the per-project distributed lock.
+    pub fn with_lock_acquire_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_acquire_timeout = timeout;
+        self
+    }
+
+    /// Charges the project's cloud marketplace or Stripe card under a distributed lock,
+    /// atomically increments `"Project"."smsOrCallCurrentBalanceInUSDCents"`, optionally
+    /// sends owner confirmation emails, and returns the updated balance in USD cents.
+    pub async fn recharge_balance(
+        &self,
+        req: NotificationRechargeRequest,
+        is_billing_enabled: bool,
+        provider: Option<&dyn BillingProvider>,
+    ) -> Result<i64, BillingError> {
+        if !is_billing_enabled {
+            return Err(BillingError::BadData("Billing is not enabled".to_string()));
+        }
+        if !req.amount_in_usd.is_finite()
+            || !(MIN_NOTIFICATION_RECHARGE_USD..=MAX_NOTIFICATION_RECHARGE_USD)
+                .contains(&req.amount_in_usd)
+        {
+            return Err(BillingError::BadData(
+                "Amount should be between $20 and $1000.".to_string(),
+            ));
+        }
+        let Some(provider) = provider else {
+            return Err(BillingError::NotEnabled);
+        };
+
+        let held = self
+            .semaphore
+            .lock(LockRequest {
+                namespace: NOTIFICATION_RECHARGE_LOCK_NAMESPACE.to_string(),
+                key: req.project_id.to_string(),
+                lock_timeout: Some(Duration::from_secs(30)),
+                acquire_timeout: Some(self.lock_acquire_timeout),
+                ..LockRequest::default()
+            })
+            .await
+            .map_err(|e| BillingError::ServiceUnavailable(e.to_string()))?;
+
+        let result = self.charge_and_credit(req, provider).await;
+        let _ = self.semaphore.release(&held).await;
+        result
+    }
+
+    async fn charge_and_credit(
+        &self,
+        req: NotificationRechargeRequest,
+        provider: &dyn BillingProvider,
+    ) -> Result<i64, BillingError> {
+        type RechargeProjectRow = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<bool>,
+            Option<String>,
+        );
+        let row: Option<RechargeProjectRow> = sqlx::query_as(
+            r#"SELECT name, "paymentProviderCustomerId", "billingMarketplace",
+                      "sendInvoicesByEmail", "financeAccountingEmail"
+               FROM "Project"
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(req.project_id)
+        .fetch_optional(&self.store.pool)
+        .await
+        .map_err(pg_billing_err)?;
+
+        let Some((project_name, customer_id, billing_marketplace, send_invoices, finance_email)) =
+            row
+        else {
+            return Err(BillingError::BadData("Project not found".to_string()));
+        };
+
+        if billing_marketplace.is_some() {
+            let pid_str = req.project_id.to_string();
+            provider
+                .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
+                    project_id: &pid_str,
+                    balance_type: MarketplaceBalanceType::SmsOrCall,
+                    amount_in_usd: req.amount_in_usd,
+                    is_automatic: req.is_automatic,
+                })
+                .await?;
+        } else {
+            let Some(cid) = customer_id.filter(|s| !s.is_empty()) else {
+                return Err(BillingError::BadData(
+                    "Payment Provider customer not found".to_string(),
+                ));
+            };
+            if !provider.has_payment_methods(&cid).await? {
+                return Err(BillingError::BadData(
+                    NO_PAYMENT_METHODS_MESSAGE.to_string(),
+                ));
+            }
+            let finance_emails = finance_email
+                .as_deref()
+                .map(parse_email_list)
+                .unwrap_or_default();
+            let finance_email_refs: Vec<&str> = finance_emails.iter().map(String::as_str).collect();
+            let pid_str = req.project_id.to_string();
+            provider
+                .generate_invoice_and_charge_customer_with_email(
+                    InvoiceCharge {
+                        customer_id: &cid,
+                        item_text: "SMS and Call Balance Recharge",
+                        amount_in_usd: req.amount_in_usd,
+                    },
+                    Some(InvoiceEmailOptions {
+                        send_invoice_by_email: send_invoices.unwrap_or(false),
+                        recipient_emails: &finance_email_refs,
+                        project_id: Some(&pid_str),
+                    }),
+                )
+                .await
+                .map_err(|err| match err {
+                    BillingError::StripeApi { message, .. } => {
+                        BillingError::BadData(format_payment_not_completed_message(&message))
+                    }
+                    other => other,
+                })?;
+        }
+
+        let added_cents = (req.amount_in_usd * 100.0).round() as i64;
+        let new_balance_row = sqlx::query(
+            r#"UPDATE "Project"
+               SET "smsOrCallCurrentBalanceInUSDCents" = COALESCE("smsOrCallCurrentBalanceInUSDCents", 0) + $2,
+                   "updatedAt" = NOW()
+               WHERE _id = $1 AND "deletedAt" IS NULL
+               RETURNING "smsOrCallCurrentBalanceInUSDCents"::bigint AS balance"#,
+        )
+        .bind(req.project_id)
+        .bind(added_cents)
+        .fetch_one(&self.store.pool)
+        .await
+        .map_err(pg_billing_err)?;
+        let new_balance_cents: i64 = new_balance_row.get("balance");
+
+        if req.send_owner_confirmation_email {
+            if let Some(mailer) = self.mailer.as_deref() {
+                let owners = self
+                    .store
+                    .find_project_owners(req.project_id)
+                    .await
+                    .unwrap_or_default();
+                let trimmed_base = self.dashboard_url.trim_end_matches('/');
+                let subject =
+                    format!("SMS and Call balance recharged for project - {project_name}");
+                for (_owner_id, email) in owners {
+                    let mut vars = Map::new();
+                    vars.insert("title".to_string(), Value::String(subject.clone()));
+                    vars.insert(
+                        "message".to_string(),
+                        Value::String(format!(
+                            "Your SMS and Call balance for project {project_name} was recharged by ${:.2}. Current balance: ${:.2}.",
+                            req.amount_in_usd,
+                            new_balance_cents as f64 / 100.0
+                        )),
+                    );
+                    vars.insert(
+                        "dashboardLink".to_string(),
+                        Value::String(format!(
+                            "{trimmed_base}/dashboard/{}/settings/notification-settings",
+                            req.project_id
+                        )),
+                    );
+                    let _ = mailer
+                        .send_template(
+                            &email,
+                            &subject,
+                            "SimpleMessage.hbs",
+                            vars,
+                            Some(req.project_id),
+                        )
+                        .await;
+                }
+            }
+        }
+
+        Ok(new_balance_cents)
+    }
+}
+
+// ============================================================================
+// PostgreSQL-backed `/api/billing/*` and Custom Billing POST Router (#14239)
+// ============================================================================
+
+/// Shared PostgreSQL-backed state for the billing routes mounted under `/api`.
 pub struct PgBillingApiState {
     /// Whether SaaS billing is enabled (`BILLING_ENABLED=true`).
     pub is_billing_enabled: bool,
     /// Stripe webhook signing secret (`BILLING_WEBHOOK_SECRET`).
     pub webhook_secret: String,
-    /// Stripe billing provider (optional when client initialization failed).
+    /// Stripe / Enterprise billing provider (optional when client initialization failed).
     pub provider: Option<Arc<dyn BillingProvider>>,
     /// PostgreSQL billing store.
     pub store: Arc<PgBillingStore>,
+    /// Shared Valkey/local cache backend for `billing-admission` and `billing-invoice-list-read`.
+    pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Distributed mutex backend matching Node's `Semaphore`.
+    pub semaphore: Arc<Semaphore>,
+    /// Configured subscription plans from `SUBSCRIPTION_PLAN_*`.
+    pub plans: SubscriptionPlans,
+    /// Transactional billing mailer (`Invoice.hbs`).
+    pub mailer: Option<Arc<dyn BillingMailer>>,
+    /// Background marketing event sink (`BillingMarketingEvents`).
+    pub marketing_events: Arc<dyn MarketingEventSink>,
+    /// Base dashboard URL for invoice/billing links.
+    pub dashboard_url: String,
+}
+
+impl PgBillingApiState {
+    /// Constructs a [`PgBillingApiState`] with default local semaphore, empty plans,
+    /// no cache/mailer, and [`LoggingMarketingEventSink`].
+    pub fn new(
+        is_billing_enabled: bool,
+        webhook_secret: impl Into<String>,
+        provider: Option<Arc<dyn BillingProvider>>,
+        store: Arc<PgBillingStore>,
+    ) -> Self {
+        Self {
+            is_billing_enabled,
+            webhook_secret: webhook_secret.into(),
+            provider,
+            store,
+            cache: None,
+            semaphore: Arc::new(Semaphore::in_process()),
+            plans: SubscriptionPlans::default(),
+            mailer: None,
+            marketing_events: Arc::new(LoggingMarketingEventSink),
+            dashboard_url: String::new(),
+        }
+    }
+
+    /// Attaches a shared cache backend (`ValkeyCacheBackend` or `LocalCacheBackend`).
+    pub fn with_cache(mut self, cache: Option<Arc<dyn CacheBackend>>) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    /// Attaches a [`Semaphore`] mutex backend.
+    pub fn with_semaphore(mut self, semaphore: Arc<Semaphore>) -> Self {
+        self.semaphore = semaphore;
+        self
+    }
+
+    /// Attaches configured [`SubscriptionPlans`].
+    pub fn with_plans(mut self, plans: SubscriptionPlans) -> Self {
+        self.plans = plans;
+        self
+    }
+
+    /// Attaches a [`BillingMailer`] for `invoice.finalized` email delivery.
+    pub fn with_mailer(mut self, mailer: Option<Arc<dyn BillingMailer>>) -> Self {
+        self.mailer = mailer;
+        self
+    }
+
+    /// Attaches a custom [`MarketingEventSink`].
+    pub fn with_marketing_events(mut self, sink: Arc<dyn MarketingEventSink>) -> Self {
+        self.marketing_events = sink;
+        self
+    }
+
+    /// Sets the base dashboard URL used in invoice emails.
+    pub fn with_dashboard_url(mut self, url: impl Into<String>) -> Self {
+        self.dashboard_url = url.into();
+        self
+    }
+
+    fn payg(&self) -> PgPayAsYouGoService {
+        PgPayAsYouGoService::new(
+            Arc::clone(&self.store),
+            self.cache.clone(),
+            self.plans.clone(),
+        )
+    }
 }
 
 impl fmt::Debug for PgBillingApiState {
@@ -864,7 +4033,13 @@ impl fmt::Debug for PgBillingApiState {
     }
 }
 
-/// Builds the PostgreSQL-backed Billing router (mounted under `/api`).
+/// Builds the PostgreSQL-backed Billing router mounted under `/api`:
+/// - `POST /billing-payment-methods/setup`
+/// - `POST /billing-payment-methods/set-default`
+/// - `POST /billing-invoices/pay`
+/// - `GET /billing/pay-as-you-go-status`
+/// - `GET /billing/customer-balance`
+/// - `POST /billing/webhook`
 pub fn build_pg_billing_router(state: Arc<PgBillingApiState>, auth: EeAuth) -> Router {
     let router = Router::new()
         .route("/billing/webhook", post(pg_billing_webhook))
@@ -873,8 +4048,395 @@ pub fn build_pg_billing_router(state: Arc<PgBillingApiState>, auth: EeAuth) -> R
             get(pg_pay_as_you_go_status),
         )
         .route("/billing/customer-balance", get(pg_customer_balance))
+        .route(
+            "/billing-payment-methods/setup",
+            post(pg_payment_method_setup),
+        )
+        .route(
+            "/billing-payment-methods/set-default",
+            post(pg_payment_method_set_default),
+        )
+        .route("/billing-invoices/pay", post(pg_invoice_pay))
         .with_state(state);
     with_callers(router, auth)
+}
+
+fn parse_optional_json_object(body: &Bytes) -> Map<String, Value> {
+    if body.is_empty() {
+        return Map::new();
+    }
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn body_contains_project_id(body: &Map<String, Value>) -> bool {
+    body.get("projectId").is_some_and(|v| !v.is_null())
+}
+
+fn billing_error_response(err: BillingError, headers: &HeaderMap) -> Response {
+    let (status, message) = err.node_answer();
+    match message {
+        Some(text) => thrown(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
+            text,
+        ),
+        None => unexplained(headers),
+    }
+}
+
+async fn load_project_customer_id(
+    state: &PgBillingApiState,
+    pid_raw: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<(Uuid, String), Response> {
+    let Some(project_id) = pid_raw.and_then(|s| Uuid::parse_str(s).ok()) else {
+        return Err(thrown(StatusCode::BAD_REQUEST, "Project not found"));
+    };
+    let project = match state.store.get_project_billing(project_id).await {
+        Ok(Some(rec)) => rec,
+        Ok(None) => return Err(thrown(StatusCode::BAD_REQUEST, "Project not found")),
+        Err(err) => {
+            tracing::error!(%err, "Reading project billing row failed");
+            return Err(unexplained(headers));
+        }
+    };
+    let Some(cid) = project.customer_id.filter(|s| !s.is_empty()) else {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            "Payment Provider customer not found",
+        ));
+    };
+    Ok((project_id, cid))
+}
+
+async fn prepare_billing_post_request(
+    state: &PgBillingApiState,
+    caller: Caller,
+    headers: &HeaderMap,
+    raw_body: &Bytes,
+    permissions: &[&str],
+    perm_refusal: &str,
+) -> Result<(Uuid, String, Map<String, Value>, Arc<dyn BillingProvider>), Response> {
+    let session = caller.signed_in().await?;
+    if !state.is_billing_enabled {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            "Billing is not enabled for this server",
+        ));
+    }
+    let body = parse_optional_json_object(raw_body);
+    if body_contains_project_id(&body) {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            "projectId should not be passed in the request body. The project is resolved from the tenantid header.",
+        ));
+    }
+    if !session.holds_any_of(permissions) && !session.is_master_admin() {
+        return Err(thrown(StatusCode::BAD_REQUEST, perm_refusal));
+    }
+    let (project_id, cid) = load_project_customer_id(state, session.project_id(), headers).await?;
+    let Some(provider) = state.provider.clone() else {
+        return Err(unexplained(headers));
+    };
+    Ok((project_id, cid, body, provider))
+}
+
+async fn pg_payment_method_setup(
+    State(state): State<Arc<PgBillingApiState>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    let (_project_id, cid, _body, provider) = match prepare_billing_post_request(
+        &state,
+        caller,
+        &headers,
+        &raw_body,
+        PAYMENT_METHOD_ADD_PERMISSIONS,
+        "Only Project Owners or members with Manage Billing access can add payment methods.",
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
+    match provider.get_setup_intent_secret(&cid).await {
+        Ok(secret) => (StatusCode::OK, Json(json!({ "setupIntent": secret }))).into_response(),
+        Err(err) => billing_error_response(err, &headers),
+    }
+}
+
+async fn pg_payment_method_set_default(
+    State(state): State<Arc<PgBillingApiState>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    let (project_id, cid, body, provider) = match prepare_billing_post_request(
+        &state,
+        caller,
+        &headers,
+        &raw_body,
+        PAYMENT_METHOD_SET_DEFAULT_PERMISSIONS,
+        "Only Project Owners or members with Manage Billing access can change the default payment method.",
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
+    let pm_id = body
+        .get("data")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("paymentProviderPaymentMethodId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(pm_id) = pm_id else {
+        return thrown(StatusCode::BAD_REQUEST, "Payment method ID not found");
+    };
+    if let Err(err) = provider.make_payment_method_default(&cid, pm_id).await {
+        return billing_error_response(err, &headers);
+    }
+    state.payg().invalidate(project_id).await;
+    (StatusCode::OK, Json(json!({}))).into_response()
+}
+
+fn is_pending_payment_refusal(err: &BillingError) -> bool {
+    let msg = err.to_string().to_ascii_lowercase();
+    msg.contains("payment is already")
+        || msg.contains("pending payment")
+        || msg.contains("already being processed")
+}
+
+async fn finish_settled_invoice_payment(
+    state: &PgBillingApiState,
+    provider: &dyn BillingProvider,
+    project_id: Uuid,
+    customer_id: &str,
+    invoice_id: &str,
+    status: &str,
+    now: DateTime<Utc>,
+) {
+    PgBillingStore::forget_invoice_list_read(state.cache.as_deref(), project_id).await;
+    let _ = sqlx::query(
+        r#"UPDATE "BillingInvoice"
+           SET status = $2, "updatedAt" = NOW()
+           WHERE "projectId" = $1 AND "paymentProviderInvoiceId" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(status)
+    .bind(invoice_id)
+    .execute(&state.store.pool)
+    .await;
+    if let Err(err) = provider
+        .sync_subscription_payment_methods_with_customer_default(customer_id)
+        .await
+    {
+        tracing::error!("Best-effort subscription pin sync failed for {project_id}: {err}");
+    }
+    let _ = state
+        .store
+        .refresh_subscription_status(project_id, provider, &state.semaphore, now)
+        .await;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resolve_open_invoice_payment_intent(
+    state: &PgBillingApiState,
+    provider: &dyn BillingProvider,
+    project_id: Uuid,
+    customer_id: &str,
+    invoice_id: &str,
+    pi_id: &str,
+    now: DateTime<Utc>,
+    require_client_secret_error: bool,
+) -> Option<Response> {
+    let pi = provider.get_payment_intent(pi_id).await.ok()?;
+    if pi.status == "processing" {
+        finish_settled_invoice_payment(
+            state,
+            provider,
+            project_id,
+            customer_id,
+            invoice_id,
+            "open",
+            now,
+        )
+        .await;
+        return Some((StatusCode::OK, Json(json!({ "paymentProcessing": true }))).into_response());
+    }
+    if matches!(
+        pi.status.as_str(),
+        "requires_action" | "requires_confirmation"
+    ) {
+        if let Some(secret) = pi.client_secret {
+            return Some((StatusCode::OK, Json(json!({ "clientSecret": secret }))).into_response());
+        }
+        if require_client_secret_error {
+            return Some(thrown(
+                StatusCode::BAD_REQUEST,
+                "This payment needs to be confirmed with your bank, but the payment provider did not return the details needed to do that. Please try again later.",
+            ));
+        }
+    }
+    if pi.status == "succeeded" {
+        finish_settled_invoice_payment(
+            state,
+            provider,
+            project_id,
+            customer_id,
+            invoice_id,
+            "paid",
+            now,
+        )
+        .await;
+        return Some((StatusCode::OK, Json(json!({ "status": "paid" }))).into_response());
+    }
+    None
+}
+
+async fn pg_invoice_pay(
+    State(state): State<Arc<PgBillingApiState>>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+    raw_body: Bytes,
+) -> Response {
+    let (project_id, cid, body, provider) = match prepare_billing_post_request(
+        &state,
+        caller,
+        &headers,
+        &raw_body,
+        PROJECT_INVOICE_PAY_PERMISSIONS,
+        "Only Project Owners or members with Manage Billing or Edit Invoices access can pay invoices.",
+    )
+    .await
+    {
+        Ok(parts) => parts,
+        Err(resp) => return resp,
+    };
+    let invoice_id = body
+        .get("data")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("paymentProviderInvoiceId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(invoice_id) = invoice_id else {
+        return thrown(StatusCode::BAD_REQUEST, "Invoice ID not found");
+    };
+
+    let existing = match provider.get_invoice(&cid, invoice_id).await {
+        Ok(inv) => inv,
+        Err(err) => return billing_error_response(err, &headers),
+    };
+    if existing.customer_id != cid {
+        return thrown(
+            StatusCode::BAD_REQUEST,
+            "Invoice does not belong to this project.",
+        );
+    }
+
+    let now = Utc::now();
+    match provider
+        .pay_invoice_with_options(&cid, invoice_id, true)
+        .await
+    {
+        Ok(paid) => {
+            if paid.status == "open" {
+                if let Some(pi_id) = provider
+                    .get_invoice(&cid, invoice_id)
+                    .await
+                    .ok()
+                    .and_then(|i| i.payment_intent_id)
+                {
+                    if let Some(resp) = resolve_open_invoice_payment_intent(
+                        &state,
+                        provider.as_ref(),
+                        project_id,
+                        &cid,
+                        invoice_id,
+                        &pi_id,
+                        now,
+                        false,
+                    )
+                    .await
+                    {
+                        return resp;
+                    }
+                }
+            }
+            finish_settled_invoice_payment(
+                &state,
+                provider.as_ref(),
+                project_id,
+                &cid,
+                invoice_id,
+                &paid.status,
+                now,
+            )
+            .await;
+            (StatusCode::OK, Json(json!({ "status": paid.status }))).into_response()
+        }
+        Err(payment_err) => {
+            if let Ok(inv) = provider.get_invoice(&cid, invoice_id).await {
+                if inv.status == "paid" {
+                    finish_settled_invoice_payment(
+                        &state,
+                        provider.as_ref(),
+                        project_id,
+                        &cid,
+                        invoice_id,
+                        "paid",
+                        now,
+                    )
+                    .await;
+                    return (StatusCode::OK, Json(json!({ "status": "paid" }))).into_response();
+                }
+                if inv.status == "open" {
+                    if let Some(pi_id) = inv.payment_intent_id.as_deref() {
+                        if let Some(resp) = resolve_open_invoice_payment_intent(
+                            &state,
+                            provider.as_ref(),
+                            project_id,
+                            &cid,
+                            invoice_id,
+                            pi_id,
+                            now,
+                            true,
+                        )
+                        .await
+                        {
+                            return resp;
+                        }
+                    }
+                    if is_pending_payment_refusal(&payment_err) {
+                        finish_settled_invoice_payment(
+                            &state,
+                            provider.as_ref(),
+                            project_id,
+                            &cid,
+                            invoice_id,
+                            "open",
+                            now,
+                        )
+                        .await;
+                        return (StatusCode::OK, Json(json!({ "paymentProcessing": true })))
+                            .into_response();
+                    }
+                }
+            }
+            match payment_err {
+                BillingError::StripeApi { message, .. } => thrown(
+                    StatusCode::BAD_REQUEST,
+                    &format_payment_not_completed_message(&message),
+                ),
+                other => billing_error_response(other, &headers),
+            }
+        }
+    }
 }
 
 async fn pg_billing_webhook(
@@ -885,7 +4447,7 @@ async fn pg_billing_webhook(
     if !state.is_billing_enabled {
         return (
             StatusCode::OK,
-            Json(serde_json::json!({ "message": "Billing is not enabled" })),
+            Json(json!({ "message": "Billing is not enabled" })),
         )
             .into_response();
     }
@@ -921,15 +4483,145 @@ async fn pg_billing_webhook(
         tracing::error!("A Stripe webhook was refused: not signed by Stripe, or not an event.");
         return unexplained(&headers);
     };
-    if let Err(err) = state.store.apply_webhook_event(&event, now).await {
-        tracing::error!(%err, "Applying Stripe webhook event to PostgreSQL failed");
-        return unexplained(&headers);
+
+    let obj = &event.data["object"];
+    let webhook_customer_id = obj["customer"]
+        .as_str()
+        .or_else(|| event.data["previous_attributes"]["customer"].as_str());
+    let project_id_for_event = match webhook_customer_id {
+        Some(cid) => state
+            .store
+            .find_project_by_customer_id(cid)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
+
+    // Report marketing events without ever failing the webhook.
+    if let Some(marketing_event) = derive_marketing_event(&event, project_id_for_event) {
+        state.marketing_events.record(marketing_event).await;
     }
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({ "received": true })),
+
+    match event.event_type.as_str() {
+        t if SUBSCRIPTION_STATUS_WEBHOOK_EVENTS.contains(&t) => {
+            if let Some(provider) = state.provider.as_deref() {
+                if let Err(err) = state
+                    .store
+                    .sync_from_webhook_event(&event, provider, now)
+                    .await
+                {
+                    let event_id = &event.id;
+                    tracing::error!("SubscriptionStatusSync database error for {event_id}: {err}");
+                    return unexplained(&headers);
+                }
+                if matches!(t, "invoice.paid" | "invoice.payment_failed") {
+                    if let Err(err) = state.store.apply_webhook_event(&event, now).await {
+                        tracing::error!("Applying invoice row from webhook failed: {err}");
+                        return unexplained(&headers);
+                    }
+                }
+            } else if let Err(err) = state.store.apply_webhook_event(&event, now).await {
+                tracing::error!("Applying Stripe webhook event to PostgreSQL failed: {err}");
+                return unexplained(&headers);
+            }
+        }
+        "payment_method.attached" | "payment_method.detached" => {
+            if let Err(err) = state.store.apply_webhook_event(&event, now).await {
+                tracing::error!("Applying payment method webhook event failed: {err}");
+                return unexplained(&headers);
+            }
+            if let Some(cid) = webhook_customer_id {
+                if let Some(provider) = state.provider.as_deref() {
+                    if let Err(err) = state
+                        .payg()
+                        .refresh_kept_payment_method(cid, provider, now)
+                        .await
+                    {
+                        tracing::error!("Refreshing kept payment method failed for {cid}: {err}");
+                    }
+                } else if let Some(pid) = project_id_for_event {
+                    state.payg().invalidate(pid).await;
+                }
+            }
+        }
+        "invoice.finalized" => {
+            handle_invoice_finalized_webhook(&state, &event, now).await;
+        }
+        _ => {
+            if let Err(err) = state.store.apply_webhook_event(&event, now).await {
+                tracing::error!("Applying Stripe webhook event to PostgreSQL failed: {err}");
+                return unexplained(&headers);
+            }
+        }
+    }
+
+    (StatusCode::OK, Json(json!({ "received": true }))).into_response()
+}
+
+async fn handle_invoice_finalized_webhook(
+    state: &PgBillingApiState,
+    event: &StripeWebhookEvent,
+    now: DateTime<Utc>,
+) {
+    let obj = &event.data["object"];
+    let Some(customer_id) = obj["customer"].as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let Some(invoice_id) = obj["id"].as_str().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let (Some(provider), Some(mailer)) = (state.provider.as_deref(), state.mailer.as_deref())
+    else {
+        return;
+    };
+    let should_send = match provider.should_send_invoices_by_email(customer_id).await {
+        Ok(flag) => flag,
+        Err(err) => {
+            let msg = format!("should_send_invoices_by_email failed for {customer_id}: {err}");
+            tracing::error!("{msg}");
+            return;
+        }
+    };
+    if !should_send {
+        return;
+    }
+
+    let (project_id, finance_emails) = match state
+        .store
+        .find_project_finance_email_by_customer_id(customer_id)
+        .await
+    {
+        Ok(Some((pid, raw_email))) => (
+            Some(pid),
+            raw_email
+                .as_deref()
+                .map(parse_email_list)
+                .unwrap_or_default(),
+        ),
+        _ => (None, Vec::new()),
+    };
+
+    let details = StripeInvoiceEmailDetails {
+        id: invoice_id.to_string(),
+        number: obj["number"].as_str().map(str::to_string),
+        created: obj["created"].as_i64().filter(|ts| *ts != 0),
+        amount_due: obj["amount_due"].as_i64().unwrap_or(0),
+        currency: obj["currency"].as_str().unwrap_or("usd").to_string(),
+        invoice_pdf: obj["invoice_pdf"].as_str().map(str::to_string),
+        description: obj["description"].as_str().map(str::to_string),
+        customer_email: obj["customer_email"].as_str().map(str::to_string),
+        customer_id: Some(customer_id.to_string()),
+    };
+    let _ = send_invoice_email(
+        mailer,
+        &details,
+        &finance_emails,
+        project_id,
+        &state.dashboard_url,
+        now,
     )
-        .into_response()
+    .await;
 }
 
 async fn pg_pay_as_you_go_status(
@@ -950,19 +4642,17 @@ async fn pg_pay_as_you_go_status(
         );
     }
     if !state.is_billing_enabled {
-        return (
-            StatusCode::OK,
-            Json(serde_json::json!({ "isAllowed": true })),
-        )
-            .into_response();
+        return (StatusCode::OK, Json(json!({ "isAllowed": true }))).into_response();
     }
     let project_id = Uuid::parse_str(pid_raw).unwrap_or_default();
-    match state.store.can_use_pay_as_you_go(project_id).await {
-        Ok(is_allowed) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "isAllowed": is_allowed })),
-        )
-            .into_response(),
+    match state
+        .payg()
+        .can_use_pay_as_you_go(project_id, true, state.provider.as_deref(), Utc::now())
+        .await
+    {
+        Ok(is_allowed) => {
+            (StatusCode::OK, Json(json!({ "isAllowed": is_allowed }))).into_response()
+        }
         Err(err) => {
             tracing::error!(%err, "Reading pay-as-you-go status failed");
             thrown(
@@ -1020,7 +4710,7 @@ async fn pg_customer_balance(
     match provider.get_customer_balance(&cid).await {
         Ok(balance_in_cents) => (
             StatusCode::OK,
-            Json(serde_json::json!({ "balance": balance_in_cents as f64 / 100.0 })),
+            Json(json!({ "balance": balance_in_cents as f64 / 100.0 })),
         )
             .into_response(),
         Err(BillingError::InvalidInput(message)) => thrown(StatusCode::BAD_REQUEST, &message),

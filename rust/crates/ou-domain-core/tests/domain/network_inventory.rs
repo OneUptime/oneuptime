@@ -29,8 +29,6 @@ const IMPORT_NOT_SERVED: &str =
     "Starting a discovery import is not served by this OneUptime server yet.";
 const ADD_DEVICES_NOT_SERVED: &str =
     "Adding a Meraki organization's devices is not served by this OneUptime server yet.";
-const STREAM_KEY_NOT_SERVED: &str =
-    "Making a cloud connection's stream key is not served by this OneUptime server yet.";
 const AGENT_KEY_NOT_SERVED: &str =
     "Issuing an AI agent key is not served by this OneUptime server yet.";
 
@@ -85,6 +83,7 @@ fn device(id: &str, project: &str, name: &str, ip: &str) -> NetworkDeviceRecord 
         status: "Up".to_string(),
         latency_ms: 0.5,
         neighbor_device_ids: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -211,6 +210,7 @@ fn import(id: &str, project: &str, status: &str) -> NetworkDiscoveryImportRecord
         imported_count: 3,
         retry_count: 0,
         created_at_ms: SEEDED_AT,
+        ..Default::default()
     }
 }
 
@@ -252,15 +252,17 @@ fn seed_hosts(fx: &Fixture) {
     for record in [web, host(HOST_DB, PROJECT, "db-1"), other] {
         fx.store.insert_host(record);
     }
-    for (id, project, host_id) in [
-        (HOST_LOG, PROJECT, HOST_WEB),
-        (HOST_LOG_ELSEWHERE, OTHER_PROJECT, HOST_ELSEWHERE),
+    for (id, project, host_id, host_name) in [
+        (HOST_LOG, PROJECT, HOST_WEB, "web-1"),
+        (HOST_LOG_ELSEWHERE, OTHER_PROJECT, HOST_ELSEWHERE, "other-1"),
     ] {
         fx.store.insert_host_log_session(HostLogSessionRecord {
             id: id.to_string(),
             project_id: project.to_string(),
             host_id: host_id.to_string(),
+            host_identifier: Some(host_name.to_string()),
             lines: vec!["collector started".to_string(), "disk at 95%".to_string()],
+            ..Default::default()
         });
     }
 }
@@ -286,6 +288,7 @@ fn seed_clouds(fx: &Fixture) {
             is_streaming: false,
             stream_key_hash: None,
             stream_key_hint: None,
+            ..Default::default()
         });
     }
 }
@@ -310,6 +313,9 @@ async fn seed_everything(fx: &Fixture) -> TestResult {
     seed_hosts(fx);
     seed_notices(fx);
     seed_clouds(fx);
+    fx.store
+        .set_cloud_resource_metrics(PROJECT, VM, Vec::new())
+        .await?;
     Ok(())
 }
 
@@ -1136,14 +1142,17 @@ async fn the_device_views_draw_and_count_the_projects_devices_only() -> TestResu
         .by_member()
         .send()
         .await?;
+    matrix.assert_ok();
     assert_eq!(
-        by("deviceId", &matrix.json["matrix"]),
+        by("id", &matrix.json["monitors"]),
         [
-            json!({ "deviceId": DEVICE_CORE, "name": "core-sw-1", "latencyMs": 1.5 }),
-            json!({ "deviceId": DEVICE_EDGE, "name": "edge-rtr-1", "latencyMs": 12.25 }),
-            json!({ "deviceId": DEVICE_LOBBY, "name": "ap-lobby", "latencyMs": 3.75 }),
+            json!({ "id": DEVICE_CORE, "name": "core-sw-1", "latencyMs": 1.5 }),
+            json!({ "id": DEVICE_EDGE, "name": "edge-rtr-1", "latencyMs": 12.25 }),
+            json!({ "id": DEVICE_LOBBY, "name": "ap-lobby", "latencyMs": 3.75 }),
         ]
     );
+    assert_eq!(matrix.json["probes"], json!([]));
+    assert_eq!(matrix.json["cells"], json!([]));
 
     let summary = fx
         .post("/api/network-device/summary")
@@ -1170,7 +1179,7 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
         ),
         (
             "/api/network-device/latency-matrix",
-            json!({ "matrix": [] }),
+            json!({ "monitors": [], "probes": [], "cells": [] }),
         ),
         (
             "/api/network-device/summary",
@@ -1185,7 +1194,7 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
             json!({ "siteCount": 0, "deviceCount": 0 }),
         ),
         ("/api/network-site/device-counts", json!({ "counts": {} })),
-        ("/api/network-site/empty-sites", json!({ "emptySites": [] })),
+        ("/api/network-site/empty-sites", json!({ "sites": [] })),
         ("/api/network-site/map", json!({ "sites": [] })),
     ] {
         let reply = fx.post(uri).by_owner().send().await?;
@@ -1362,14 +1371,14 @@ async fn the_empty_sites_are_the_ones_no_device_is_in() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "emptySites": [{ "id": SITE_CLOSET, "name": "Empty Closet" }] })
+        json!({ "sites": [{ "id": SITE_CLOSET, "name": "Empty Closet" }] })
     );
     Ok(())
 }
 
-/// Deleting empty sites deletes the ones named that no device is in, and
-/// counts them; a site a device is in is kept, and an entry that is no
-/// site's id is passed over.
+/// Deleting empty sites deletes the ones named that are unused, counts both
+/// deleted and kept sites, and refuses missing/empty/non-UUID `siteIds` as
+/// Node's `NetworkEmptySitesAPI` does (`#14160`).
 #[tokio::test]
 async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
     let fx = Fixture::new()?;
@@ -1377,22 +1386,26 @@ async fn deleting_empty_sites_keeps_the_ones_in_use() -> TestResult {
     let reply = fx
         .post("/api/network-site/delete-empty-sites")
         .by_owner()
-        .json(
-            json!({ "siteIds": [format!(" {} ", SITE_CLOSET.to_uppercase()), SITE_HQ, 7, "nope"] }),
-        )
+        .json(json!({ "siteIds": [format!(" {} ", SITE_CLOSET.to_uppercase()), SITE_HQ] }))
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "deletedCount": 1 }));
+    assert_eq!(reply.json, json!({ "deletedCount": 1, "keptCount": 1 }));
     assert_eq!(site_ids(&fx, PROJECT).await?, [SITE_HQ, SITE_BRANCH]);
 
-    for body in [json!({}), json!({ "siteIds": SITE_HQ })] {
+    for body in [
+        json!({}),
+        json!({ "siteIds": SITE_HQ }),
+        json!({ "siteIds": [] }),
+        json!({ "siteIds": [7] }),
+        json!({ "siteIds": ["nope"] }),
+    ] {
         fx.post("/api/network-site/delete-empty-sites")
             .by_owner()
             .json(body)
             .send()
             .await?
-            .assert_error(StatusCode::BAD_REQUEST, "siteIds array is required.");
+            .assert_error(StatusCode::BAD_REQUEST, "Pick the empty sites to delete.");
     }
     Ok(())
 }
@@ -1426,7 +1439,7 @@ async fn deleting_empty_sites_never_reaches_another_projects_site() -> TestResul
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "deletedCount": 1 }));
+    assert_eq!(reply.json, json!({ "deletedCount": 1, "keptCount": 2 }));
     assert_eq!(
         site_ids(&fx, OTHER_PROJECT).await?,
         [SITE_ELSEWHERE, OTHER_CLOSET]
@@ -1448,6 +1461,7 @@ fn import_json(id: &str, status: &str, retry_count: u32) -> Value {
         "status": status,
         "importedCount": 3,
         "retryCount": retry_count,
+        "resumeCount": 0,
         "createdAtMs": SEEDED_AT,
     })
 }
@@ -1574,7 +1588,8 @@ async fn stopping_an_import_marks_it_stopped() -> TestResult {
     Ok(())
 }
 
-/// Retrying a finished import runs it again and counts the retry.
+/// Retrying a finished import creates a NEW `Queued` import row pointing to
+/// the earlier import via `retryOfImportId` while leaving the original row untouched.
 #[tokio::test]
 async fn retrying_a_finished_import_runs_it_again() -> TestResult {
     let fx = Fixture::new()?;
@@ -1587,12 +1602,25 @@ async fn retrying_a_finished_import_runs_it_again() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
+    let created = &reply.json["import"];
+    let new_id = created["id"].as_str().ok_or("no new import id")?;
+    assert_ne!(new_id, IMPORT_DONE);
+    assert_eq!(created["projectId"], PROJECT);
+    assert_eq!(created["scanId"], SCAN);
+    assert_eq!(created["status"], "Queued");
+    assert_eq!(created["retryOfImportId"], IMPORT_DONE);
+    assert_eq!(created["retryCount"], 1);
+    assert_eq!(created["resumeCount"], 0);
+    let stored_original = stored_import(&fx, IMPORT_DONE).await?;
+    assert_eq!(stored_original.status, "Completed");
+    let stored_retry = stored_import(&fx, new_id).await?;
     assert_eq!(
-        reply.json,
-        json!({ "import": import_json(IMPORT_DONE, "Running", 1) })
+        (
+            stored_retry.status.as_str(),
+            stored_retry.retry_of_import_id.as_deref()
+        ),
+        ("Queued", Some(IMPORT_DONE))
     );
-    let stored = stored_import(&fx, IMPORT_DONE).await?;
-    assert_eq!((stored.status.as_str(), stored.retry_count), ("Running", 1));
     fx.post(&format!(
         "/api/network-device-discovery-import/import/{IMPORT_ELSEWHERE}/retry"
     ))
@@ -1647,6 +1675,7 @@ async fn a_scans_latest_import_is_the_one_started_last() -> TestResult {
                 "status": "Running",
                 "importedCount": 0,
                 "retryCount": 0,
+                "resumeCount": 0,
                 "createdAtMs": at,
             } })
         );
@@ -1696,10 +1725,11 @@ async fn an_import_that_has_not_finished_is_not_retried() -> TestResult {
     .assert_ok();
     let reply = fx.post(&retry(IMPORT_RUNNING)).by_owner().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "import": import_json(IMPORT_RUNNING, "Running", 1) })
-    );
+    let created = &reply.json["import"];
+    assert_ne!(created["id"].as_str(), Some(IMPORT_RUNNING));
+    assert_eq!(created["status"], "Queued");
+    assert_eq!(created["retryOfImportId"], IMPORT_RUNNING);
+    assert_eq!(created["retryCount"], 1);
     Ok(())
 }
 
@@ -1732,13 +1762,14 @@ async fn device_names(fx: &Fixture, project: &str) -> Res<Vec<String>> {
     Ok(names)
 }
 
-/// A preview or a plan shows each device's name before and after the
-/// template - its own name when none is given - and renames nothing.
+/// A preview shows `{ hasRules, items }` (redacting `ruleId`/`ruleName` when
+/// the caller lacks `NetworkDeviceNamingRule` Read) and `plan` shows each
+/// device's name before and after the template without renaming anything.
 #[tokio::test]
 async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
     let fx = Fixture::new()?;
     seed_network(&fx);
-    for route in ["preview-scan", "preview-discovered-devices", "plan"] {
+    for route in ["preview-scan", "preview-discovered-devices"] {
         let reply = fx
             .post(&format!("/api/network-device-naming/{route}"))
             .by_member()
@@ -1746,21 +1777,68 @@ async fn a_naming_preview_shows_each_devices_new_name() -> TestResult {
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json["action"], route);
-        assert_eq!(
-            by("deviceId", &reply.json["changes"]),
-            renamed("acme-{hostname}")
-        );
+        assert_eq!(reply.json["hasRules"], true);
+        let items = by("key", &reply.json["items"]);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0]["discoveredName"], "core-sw-1");
+        assert_eq!(items[0]["name"], "acme-core-sw-1");
+        assert_eq!(items[0]["outcome"], "renamed");
+        assert_eq!(items[0]["ruleName"], "Naming Rule");
+
+        // A caller who can read discovery scans / discovered devices but NOT
+        // naming rules gets proposed names with `ruleId` and `ruleName` redacted (`#13942`).
+        let perm = if route == "preview-scan" {
+            "ReadNetworkDeviceDiscoveryScan"
+        } else {
+            "ReadNetworkEndpoint"
+        };
+        fx.make_member(&[perm]);
+        let redacted_reply = fx
+            .post(&format!("/api/network-device-naming/{route}"))
+            .by_member()
+            .json(json!({ "template": "acme-{hostname}" }))
+            .send()
+            .await?;
+        redacted_reply.assert_ok();
+        let redacted_items = by("key", &redacted_reply.json["items"]);
+        assert_eq!(redacted_items[0]["name"], "acme-core-sw-1");
+        assert!(redacted_items[0].get("ruleId").is_none());
+        assert!(redacted_items[0].get("ruleName").is_none());
+        fx.make_member(&["ProjectMember"]);
+
         let plain = fx
             .post(&format!("/api/network-device-naming/{route}"))
             .by_member()
             .send()
             .await?;
-        assert_eq!(
-            by("deviceId", &plain.json["changes"]),
-            renamed("{hostname}")
-        );
+        plain.assert_ok();
+        assert_eq!(plain.json["hasRules"], false);
+        let plain_items = by("key", &plain.json["items"]);
+        assert_eq!(plain_items[0]["name"], "core-sw-1");
+        assert_eq!(plain_items[0]["outcome"], "unchanged");
     }
+
+    let plan = fx
+        .post("/api/network-device-naming/plan")
+        .by_member()
+        .json(json!({ "template": "acme-{hostname}" }))
+        .send()
+        .await?;
+    plan.assert_ok();
+    assert_eq!(plan.json["action"], "plan");
+    assert_eq!(
+        by("deviceId", &plan.json["changes"]),
+        renamed("acme-{hostname}")
+    );
+    let plain_plan = fx
+        .post("/api/network-device-naming/plan")
+        .by_member()
+        .send()
+        .await?;
+    assert_eq!(
+        by("deviceId", &plain_plan.json["changes"]),
+        renamed("{hostname}")
+    );
     assert_eq!(
         device_names(&fx, PROJECT).await?,
         ["ap-lobby", "core-sw-1", "edge-rtr-1"]
@@ -2153,6 +2231,7 @@ async fn the_traffic_read_from_clickhouse_is_not_answered_here() -> TestResult {
 #[tokio::test]
 async fn the_linked_appliances_are_the_projects_own() -> TestResult {
     let fx = Fixture::new()?;
+    seed_network(&fx);
     for (project, appliance, linked) in [
         (PROJECT, "Q2XX-0001", DEVICE_CORE),
         (PROJECT, "Q2XX-0002", DEVICE_EDGE),
@@ -2162,16 +2241,22 @@ async fn the_linked_appliances_are_the_projects_own() -> TestResult {
             .set_linked_appliance(project, appliance, Some(linked.to_string()))
             .await?;
     }
-    let expected = [
-        json!({ "applianceId": "q2xx-0001", "networkDeviceId": DEVICE_CORE }),
-        json!({ "applianceId": "q2xx-0002", "networkDeviceId": DEVICE_EDGE }),
-    ];
     let appliances = fx
         .post("/api/network-traffic/usage-appliances")
         .by_member()
         .send()
         .await?;
-    assert_eq!(by("applianceId", &appliances.json["appliances"]), expected);
+    appliances.assert_ok();
+    let serials: Vec<String> = by("serial", &appliances.json["appliances"])
+        .into_iter()
+        .filter_map(|v| v["serial"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(
+        serials,
+        vec!["Q2XX-0001".to_string(), "Q2XX-0002".to_string()]
+    );
+    assert_eq!(appliances.json["total"], 2);
+    assert_eq!(appliances.json["matching"], 2);
     Ok(())
 }
 
@@ -2190,47 +2275,56 @@ async fn an_appliance_is_linked_to_a_device_and_unlinked() -> TestResult {
     link.assert_ok();
     assert_eq!(
         link.json,
-        json!({ "linked": true, "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE })
+        json!({ "deviceSerial": "Q2XX-0001", "isRefiled": true })
     );
     assert_eq!(
         fx.store.list_linked_appliances(PROJECT).await?,
-        [json!({ "applianceId": "q2xx-0001", "networkDeviceId": DEVICE_CORE })]
+        [json!({ "applianceId": "Q2XX-0001", "networkDeviceId": DEVICE_CORE })]
     );
     let unlink = fx
         .post("/api/network-traffic/unlink-appliance")
         .by_owner()
-        .json(json!({ "applianceId": "q2xx-0001" }))
+        .json(json!({ "networkDeviceId": DEVICE_CORE }))
         .send()
         .await?;
     unlink.assert_ok();
     assert_eq!(
         unlink.json,
-        json!({ "unlinked": true, "applianceId": "q2xx-0001" })
+        json!({ "deviceSerial": "Q2XX-0001", "isRefiled": true })
     );
     assert!(fx.store.list_linked_appliances(PROJECT).await?.is_empty());
 
     for (route, body, message) in [
-        ("link-appliance", json!({}), "applianceId is required."),
+        ("link-appliance", json!({}), "networkDeviceId is required."),
         (
             "link-appliance",
-            json!({ "applianceId": "  " }),
-            "applianceId is required.",
-        ),
-        (
-            "link-appliance",
-            json!({ "applianceId": "Q2XX-0001" }),
+            json!({ "deviceSerial": "Q2XX-0001" }),
             "networkDeviceId is required.",
         ),
         (
             "link-appliance",
-            json!({ "applianceId": "Q2XX-0001", "networkDeviceId": "x" }),
+            json!({ "deviceSerial": "Q2XX-0001", "networkDeviceId": "x" }),
             "Invalid networkDeviceId.",
         ),
-        ("unlink-appliance", json!({}), "applianceId is required."),
+        (
+            "link-appliance",
+            json!({ "deviceSerial": "  ", "networkDeviceId": DEVICE_CORE }),
+            "deviceSerial is not a serial number",
+        ),
+        (
+            "link-appliance",
+            json!({ "deviceSerial": "bad serial!", "networkDeviceId": DEVICE_CORE }),
+            "deviceSerial is not a serial number",
+        ),
         (
             "unlink-appliance",
-            json!({ "applianceId": "" }),
-            "applianceId is required.",
+            json!({}),
+            "networkDeviceId is required.",
+        ),
+        (
+            "unlink-appliance",
+            json!({ "networkDeviceId": "x" }),
+            "Invalid networkDeviceId.",
         ),
     ] {
         fx.post(&format!("/api/network-traffic/{route}"))
@@ -2374,7 +2468,7 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
         reply.json,
         json!({
             "hosts": [{ "id": HOST_WEB, "hostname": "web-1", "reason": "Disk 95% full" }],
-            "count": 1,
+            "isTruncated": false,
         })
     );
     Ok(())
@@ -2386,17 +2480,17 @@ async fn the_hosts_needing_attention_say_why() -> TestResult {
 async fn a_hosts_cloud_machine_is_the_resource_it_is() -> TestResult {
     let fx = Fixture::new()?;
     seed_hosts(&fx);
-    for (id, machine) in [(HOST_WEB, json!(VM)), (HOST_DB, Value::Null)] {
+    for (id, machine) in [
+        (HOST_WEB, json!({ "_id": VM, "cloudResourceId": VM })),
+        (HOST_DB, Value::Null),
+    ] {
         let reply = fx
             .post(&format!("/api/host/{}/cloud-machine", id.to_uppercase()))
             .by_member()
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "hostId": id, "cloudResourceId": machine })
-        );
+        assert_eq!(reply.json, json!({ "machine": machine }));
     }
     fx.post(&format!("/api/host/{HOST_ELSEWHERE}/cloud-machine"))
         .by_owner()
@@ -2453,13 +2547,10 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "cloudResourceId": VM, "host": {
+        json!({ "host": {
             "id": HOST_WEB,
-            "projectId": PROJECT,
             "hostname": "web-1",
             "cloudResourceId": VM,
-            "needsAttention": true,
-            "attentionReason": "Disk 95% full",
         } })
     );
     let none = fx
@@ -2467,10 +2558,7 @@ async fn the_host_of_a_cloud_resource_is_the_one_naming_it() -> TestResult {
         .by_member()
         .send()
         .await?;
-    assert_eq!(
-        none.json,
-        json!({ "cloudResourceId": VM_ELSEWHERE, "host": null })
-    );
+    assert_eq!(none.json, json!({ "host": null }));
     Ok(())
 }
 
@@ -2486,7 +2574,12 @@ async fn a_host_log_sessions_lines_are_read_in_its_own_project() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "sessionId": HOST_LOG, "hostId": HOST_WEB, "lines": ["collector started", "disk at 95%"] })
+        json!({
+            "fileName": format!("web-1-logs-{}.log", &HOST_LOG[..8]),
+            "content": "collector started\ndisk at 95%",
+            "lineCount": 2,
+            "isTruncated": false,
+        })
     );
     fx.get(&format!("/api/host-log-session/{HOST_LOG_ELSEWHERE}/lines"))
         .by_owner()
@@ -3056,29 +3149,94 @@ fn hint_of(secret: &str) -> String {
     chars[chars.len().saturating_sub(4)..].iter().collect()
 }
 
-/// Making a stream key is not served yet: the project's AWS and Google
-/// Cloud connections are told so and keep no key. Node's refusals come
-/// first: an Azure connection streams without one, and another project's
-/// connection is not found.
+/// Stream keys are generated and rotated for AWS and GCP connections only (`#14158`):
+/// only the SHA-256 hash is persisted, rotating keeps the previous key working for 24h,
+/// GCP derives `pushServiceAccount` from `config.keyProjectId`, Azure refuses stream keys,
+/// and another project's connection is not found.
 #[tokio::test]
-async fn a_stream_key_is_not_served_yet() -> TestResult {
+async fn stream_keys_are_issued_and_rotated_for_aws_and_gcp_only() -> TestResult {
     const GCP: &str = "44000000-0000-4000-8000-000000000002";
+    const GCP_NO_PROJECT: &str = "44000000-0000-4000-8000-000000000004";
     const AZURE: &str = "44000000-0000-4000-8000-000000000003";
     let fx = Fixture::new()?;
     seed_clouds(&fx);
-    for (id, provider) in [(GCP, "gcp"), (AZURE, "azure")] {
-        fx.store.insert_cloud_connection(CloudConnectionRecord {
-            id: id.to_string(),
-            project_id: PROJECT.to_string(),
-            provider: provider.to_string(),
-            is_streaming: false,
-            stream_key_hash: None,
-            stream_key_hint: None,
-        });
-    }
+    fx.store.insert_cloud_connection(CloudConnectionRecord {
+        id: GCP.to_string(),
+        project_id: PROJECT.to_string(),
+        provider: "gcp".to_string(),
+        config: Some(json!({ "keyProjectId": "acme-prod-123" })),
+        ..Default::default()
+    });
+    fx.store.insert_cloud_connection(CloudConnectionRecord {
+        id: GCP_NO_PROJECT.to_string(),
+        project_id: PROJECT.to_string(),
+        provider: "gcp".to_string(),
+        ..Default::default()
+    });
+    fx.store.insert_cloud_connection(CloudConnectionRecord {
+        id: AZURE.to_string(),
+        project_id: PROJECT.to_string(),
+        provider: "azure".to_string(),
+        ..Default::default()
+    });
+
+    // AWS: first key issued -> no previousKeyWorksUntil, hash stored (never plaintext).
+    let first = fx
+        .post(&format!("/api/cloud-connection/{CLOUD}/stream-key"))
+        .by_owner()
+        .send()
+        .await?;
+    first.assert_ok();
+    assert_eq!(
+        first
+            .headers
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let key1 = first.json["streamKey"].as_str().ok_or("no streamKey")?;
+    assert!(key1.starts_with(&format!("oucs_{CLOUD}_")));
+    assert_eq!(first.json["previousKeyWorksUntil"], Value::Null);
+    assert_eq!(first.json["pushServiceAccount"], Value::Null);
+    let stored1 = fx
+        .store
+        .get_cloud_connection(PROJECT, CLOUD)
+        .await?
+        .ok_or("missing aws")?;
+    assert!(stored1.is_streaming);
+    assert_eq!(
+        stored1.stream_key_hash.as_deref(),
+        Some(ou_domain_core::cloud_parity::sha256_hex(key1).as_str())
+    );
+
+    // AWS rotation: second key sets 24h previousKeyWorksUntil.
+    let second = fx
+        .post(&format!("/api/cloud-connection/{CLOUD}/stream-key"))
+        .by_owner()
+        .send()
+        .await?;
+    second.assert_ok();
+    assert!(second.json["previousKeyWorksUntil"].is_string());
+
+    // GCP with keyProjectId returns derived pushServiceAccount.
+    let gcp_reply = fx
+        .post(&format!("/api/cloud-connection/{GCP}/stream-key"))
+        .by_owner()
+        .send()
+        .await?;
+    gcp_reply.assert_ok();
+    assert_eq!(
+        gcp_reply.json["pushServiceAccount"],
+        "oneuptime-push-44000000@acme-prod-123.iam.gserviceaccount.com"
+    );
+
+    // GCP without keyProjectId, Azure, and other project's connection are refused.
     for (id, status, message) in [
-        (CLOUD, StatusCode::BAD_REQUEST, STREAM_KEY_NOT_SERVED),
-        (GCP, StatusCode::BAD_REQUEST, STREAM_KEY_NOT_SERVED),
+        (
+            GCP_NO_PROJECT,
+            StatusCode::BAD_REQUEST,
+            "This connection does not say which project its service account is from. Save the connection again with its key to stream.",
+        ),
         (
             AZURE,
             StatusCode::BAD_REQUEST,
@@ -3096,53 +3254,82 @@ async fn a_stream_key_is_not_served_yet() -> TestResult {
             .await?
             .assert_error(status, message);
     }
-    for (project, id) in [
-        (PROJECT, CLOUD),
-        (PROJECT, GCP),
-        (PROJECT, AZURE),
-        (OTHER_PROJECT, CLOUD_ELSEWHERE),
-    ] {
-        let stored = fx
-            .store
-            .get_cloud_connection(project, id)
-            .await?
-            .ok_or("the connection is gone")?;
-        assert_eq!(
-            (
-                stored.stream_key_hash,
-                stored.stream_key_hint,
-                stored.is_streaming
-            ),
-            (None, None, false),
-            "{id}"
-        );
-    }
     Ok(())
 }
 
 #[tokio::test]
 async fn streaming_is_turned_on_and_off_on_the_projects_own_connection() -> TestResult {
+    const AZURE: &str = "44000000-0000-4000-8000-000000000003";
+    const SUB_ID: &str = "77000000-0000-4000-8000-000000000001";
     let fx = Fixture::new()?;
     seed_clouds(&fx);
-    for (action, streaming) in [("start-streaming", true), ("stop-streaming", false)] {
-        let reply = fx
-            .post(&format!("/api/cloud-connection/{CLOUD}/{action}"))
-            .by_owner()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "connectionId": CLOUD, "isStreaming": streaming })
+    fx.store.insert_cloud_connection(CloudConnectionRecord {
+        id: AZURE.to_string(),
+        project_id: PROJECT.to_string(),
+        provider: "azure".to_string(),
+        stream_state: Some(json!({ "hostSubscriptionId": SUB_ID, "offsets": { "hub/0": "10" } })),
+        ..Default::default()
+    });
+
+    // start-streaming is Azure-only and requires a UUID hostSubscriptionId.
+    fx.post(&format!("/api/cloud-connection/{CLOUD}/start-streaming"))
+        .by_owner()
+        .json(json!({ "hostSubscriptionId": SUB_ID }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Only Azure connections are read from their event hubs.",
         );
-        let stored = fx
-            .store
-            .get_cloud_connection(PROJECT, CLOUD)
-            .await?
-            .ok_or("the connection is gone")?;
-        assert_eq!(stored.is_streaming, streaming);
+    fx.post(&format!("/api/cloud-connection/{AZURE}/start-streaming"))
+        .by_owner()
+        .json(json!({ "hostSubscriptionId": "not-a-uuid" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Give the subscription the event hubs are in, as its ID.",
+        );
+
+    let start = fx
+        .post(&format!("/api/cloud-connection/{AZURE}/start-streaming"))
+        .by_owner()
+        .json(json!({ "hostSubscriptionId": SUB_ID }))
+        .send()
+        .await?;
+    start.assert_ok();
+    assert!(start.json["startedAt"].is_string());
+    let stored = fx
+        .store
+        .get_cloud_connection(PROJECT, AZURE)
+        .await?
+        .ok_or("missing azure")?;
+    assert!(stored.is_streaming);
+    assert_eq!(
+        stored.stream_state,
+        Some(json!({ "hostSubscriptionId": SUB_ID, "offsets": { "hub/0": "10" } }))
+    );
+
+    // stop-streaming clears keys/createdAt while keeping Azure streamState intact.
+    let stop = fx
+        .post(&format!("/api/cloud-connection/{AZURE}/stop-streaming"))
+        .by_owner()
+        .send()
+        .await?;
+    stop.assert_ok();
+    assert_eq!(stop.json, json!({ "stopped": true }));
+    let stopped = fx
+        .store
+        .get_cloud_connection(PROJECT, AZURE)
+        .await?
+        .ok_or("missing azure")?;
+    assert!(!stopped.is_streaming);
+    assert!(stopped.stream_state.is_some());
+
+    for action in ["start-streaming", "stop-streaming"] {
         fx.post(&format!("/api/cloud-connection/{CLOUD_ELSEWHERE}/{action}"))
             .by_owner()
+            .json(json!({ "hostSubscriptionId": SUB_ID }))
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
@@ -3150,74 +3337,143 @@ async fn streaming_is_turned_on_and_off_on_the_projects_own_connection() -> Test
     Ok(())
 }
 
-/// A resource's published metrics are added once each and removed, in the
-/// caller's project only.
+/// A resource's added metrics enforce Node's full `CloudAddedMetric` schema,
+/// `canEdit`, type-wide promotion, `keep-for`, and `remove`, isolated by project (`#14159`).
 #[tokio::test]
 async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
     let fx = Fixture::new()?;
     fx.store
-        .set_cloud_resource_metrics(OTHER_PROJECT, VM, vec!["DiskReadOps".to_string()])
+        .set_cloud_resource_metrics(PROJECT, VM, Vec::new())
+        .await?;
+    fx.store
+        .set_cloud_resource_metrics(OTHER_PROJECT, VM_ELSEWHERE, vec!["DiskReadOps".to_string()])
         .await?;
     let metrics_uri =
         |action: &str| format!("/api/cloud-connection/resource-metrics/{VM}/{action}");
-    let published = fx
+
+    // Member can read published listing (`canEdit: false`), owner gets `canEdit: true`.
+    let published_member = fx
         .post(&metrics_uri("published"))
         .by_member()
         .send()
         .await?;
-    published.assert_ok();
+    published_member.assert_ok();
+    assert_eq!(published_member.json["canEdit"], false);
+    assert_eq!(published_member.json["addedForResource"], json!([]));
+
+    let published_owner = fx.post(&metrics_uri("published")).by_owner().send().await?;
+    published_owner.assert_ok();
+    assert_eq!(published_owner.json["canEdit"], true);
+
+    // Add resource-scoped CPUUtilization.
+    let added1 = fx
+        .post(&metrics_uri("add"))
+        .by_owner()
+        .json(json!({ "name": "CPUUtilization", "scope": "resource", "namespace": "AWS/EC2" }))
+        .send()
+        .await?;
+    added1.assert_ok();
+    let cpu_key = added1.json["added"]["key"]
+        .as_str()
+        .ok_or("no key")?
+        .to_string();
     assert_eq!(
-        published.json,
-        json!({ "cloudResourceId": VM, "metrics": [] })
+        cpu_key,
+        format!("resource|aws::ec2::instance|{VM}|aws/ec2|cpuutilization")
     );
-    for (action, metric, expected) in [
-        ("add", "CPUUtilization", json!(["CPUUtilization"])),
-        ("add", "CPUUtilization", json!(["CPUUtilization"])),
-        ("add", "NetworkIn", json!(["CPUUtilization", "NetworkIn"])),
-        ("remove", "CPUUtilization", json!(["NetworkIn"])),
-        ("remove", "Unknown", json!(["NetworkIn"])),
-    ] {
-        let reply = fx
-            .post(&metrics_uri(action))
-            .by_owner()
-            .json(json!({ "metricName": metric }))
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "cloudResourceId": VM, "metrics": expected })
-        );
-    }
-    for action in ["keep-for", "readers", "unreported", "collection"] {
-        let reply = fx.post(&metrics_uri(action)).by_owner().send().await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "cloudResourceId": VM, "action": action, "metrics": ["NetworkIn"] })
-        );
-    }
     assert_eq!(
-        fx.store.get_cloud_resource_metrics(PROJECT, VM).await?,
-        ["NetworkIn"]
+        added1.json["addedMetrics"].as_array().map(Vec::len),
+        Some(1)
     );
+
+    // Duplicate resource-scoped addition is refused.
+    fx.post(&metrics_uri("add"))
+        .by_owner()
+        .json(json!({ "name": "CPUUtilization", "scope": "resource", "namespace": "AWS/EC2" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Its cloud connection already reads this metric for this resource.",
+        );
+
+    // Type-wide addition promotes & replaces the resource-scoped entry.
+    let added_type = fx
+        .post(&metrics_uri("add"))
+        .by_owner()
+        .json(json!({ "name": "CPUUtilization", "scope": "type", "namespace": "AWS/EC2" }))
+        .send()
+        .await?;
+    added_type.assert_ok();
+    let type_key = added_type.json["added"]["key"]
+        .as_str()
+        .ok_or("no type key")?
+        .to_string();
+    assert_eq!(type_key, "type|aws::ec2::instance||aws/ec2|cpuutilization");
+    assert_eq!(
+        added_type.json["addedMetrics"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // keep-for converts type-wide back to resource-scoped for VM alone.
+    let kept = fx
+        .post(&metrics_uri("keep-for"))
+        .by_owner()
+        .json(json!({ "key": type_key, "cloudResourceIds": [VM] }))
+        .send()
+        .await?;
+    kept.assert_ok();
+    assert_eq!(kept.json["addedMetrics"][0]["scope"], "resource");
+    assert_eq!(kept.json["addedMetrics"][0]["key"], cpu_key);
+
+    // Remove by key.
+    let removed = fx
+        .post(&metrics_uri("remove"))
+        .by_owner()
+        .json(json!({ "key": cpu_key }))
+        .send()
+        .await?;
+    removed.assert_ok();
+    assert_eq!(removed.json["addedMetrics"], json!([]));
+
+    // Collection returns `{ collection: null }`; readers & unreported succeed.
+    let collection = fx
+        .post(&metrics_uri("collection"))
+        .by_owner()
+        .send()
+        .await?;
+    collection.assert_ok();
+    assert_eq!(collection.json, json!({ "collection": Value::Null }));
+
     assert_eq!(
         fx.store
-            .get_cloud_resource_metrics(OTHER_PROJECT, VM)
+            .get_cloud_resource_metrics(OTHER_PROJECT, VM_ELSEWHERE)
             .await?,
         ["DiskReadOps"]
     );
-    for (action, body) in [
-        ("add", json!({})),
-        ("add", json!({ "metricName": " " })),
-        ("remove", json!({})),
+
+    for (action, body, message) in [
+        ("add", json!({}), "Name the metric to add."),
+        ("add", json!({ "name": " " }), "Name the metric to add."),
+        (
+            "add",
+            json!({ "name": "CPUUtilization" }),
+            "Say whether to read the metric for this resource or for every resource of its type.",
+        ),
+        ("remove", json!({}), "Say which added metric to remove."),
+        ("keep-for", json!({}), "Say which added metric to keep."),
+        (
+            "keep-for",
+            json!({ "key": "x" }),
+            "Say which resources to keep the metric for.",
+        ),
     ] {
         fx.post(&metrics_uri(action))
             .by_owner()
             .json(body)
             .send()
             .await?
-            .assert_error(StatusCode::BAD_REQUEST, "metricName is required.");
+            .assert_error(StatusCode::BAD_REQUEST, message);
     }
     Ok(())
 }

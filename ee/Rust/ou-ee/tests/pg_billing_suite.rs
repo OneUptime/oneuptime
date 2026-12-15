@@ -490,12 +490,12 @@ async fn pg_billing_http_router_routes_and_error_paths() -> TestResult {
 
     let store = Arc::new(PgBillingStore::new(pool.clone()));
     let secret = "whsec_pg_billing_test";
-    let state = Arc::new(PgBillingApiState {
-        is_billing_enabled: true,
-        webhook_secret: secret.to_string(),
-        provider: Some(provider.clone()),
-        store: store.clone(),
-    });
+    let state = Arc::new(PgBillingApiState::new(
+        true,
+        secret,
+        Some(provider.clone()),
+        store.clone(),
+    ));
     assert!(!format!("{state:?}").contains(secret));
     let app = build_pg_billing_router(state.clone(), ids.auth());
 
@@ -716,12 +716,7 @@ async fn pg_billing_http_router_routes_and_error_paths() -> TestResult {
     );
 
     let no_prov_app = build_pg_billing_router(
-        Arc::new(PgBillingApiState {
-            is_billing_enabled: true,
-            webhook_secret: secret.to_string(),
-            provider: None,
-            store: store.clone(),
-        }),
+        Arc::new(PgBillingApiState::new(true, secret, None, store.clone())),
         ids.auth(),
     );
     assert_eq!(
@@ -739,12 +734,7 @@ async fn pg_billing_http_router_routes_and_error_paths() -> TestResult {
 
     // Billing disabled paths.
     let disabled_app = build_pg_billing_router(
-        Arc::new(PgBillingApiState {
-            is_billing_enabled: false,
-            webhook_secret: secret.to_string(),
-            provider: None,
-            store: store.clone(),
-        }),
+        Arc::new(PgBillingApiState::new(false, secret, None, store.clone())),
         ids.auth(),
     );
     assert_eq!(
@@ -761,12 +751,7 @@ async fn pg_billing_http_router_routes_and_error_paths() -> TestResult {
     );
     // Missing webhook secret -> 400.
     let no_secret_app = build_pg_billing_router(
-        Arc::new(PgBillingApiState {
-            is_billing_enabled: true,
-            webhook_secret: String::new(),
-            provider: None,
-            store: store.clone(),
-        }),
+        Arc::new(PgBillingApiState::new(true, "", None, store.clone())),
         ids.auth(),
     );
     assert_eq!(
@@ -808,12 +793,12 @@ async fn pg_billing_http_router_routes_and_error_paths() -> TestResult {
 
     // Closed pool DB error paths.
     let closed_app = build_pg_billing_router(
-        Arc::new(PgBillingApiState {
-            is_billing_enabled: true,
-            webhook_secret: secret.to_string(),
-            provider: Some(provider),
-            store: Arc::new(PgBillingStore::new(closed_pool().await)),
-        }),
+        Arc::new(PgBillingApiState::new(
+            true,
+            secret,
+            Some(provider),
+            Arc::new(PgBillingStore::new(closed_pool().await)),
+        )),
         ids.auth(),
     );
     let sig_closed = sign_stripe_webhook_payload(&good_body, secret, now_ts)?;

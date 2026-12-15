@@ -2011,6 +2011,13 @@ pub async fn send_signed_webhook(
         .validate_url_and_ips(raw_url, &resolved_ips)
         .map_err(|e| MessagingError::SsrfBlocked(e.to_string()))?;
 
+    if matches!(validated.host(), Some(Host::Domain(_))) && resolved_ips.is_empty() {
+        return Err(MessagingError::SsrfBlocked(
+            "outbound target blocked by SSRF policy: domain has no resolved IP addresses"
+                .to_owned(),
+        ));
+    }
+
     let body = payload.to_string();
     if utf16_len(&body) > MAX_WEBHOOK_BODY_LENGTH {
         return Err(MessagingError::Validation(format!(

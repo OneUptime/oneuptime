@@ -39,11 +39,16 @@ use crate::escalation::{
     SENDING_NOTIFICATION_TO_USER_MESSAGE,
 };
 use crate::fire_drill::{
-    read_fire_drill_event_key, read_object_id, ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE,
-    ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+    build_who_is_told_from_monitor, failure_to_preview, failure_to_start, fire_drill_event,
+    fire_drill_failures, fire_drill_policies, fire_drill_severity_id, read_fire_drill_event_key,
+    read_object_id, MonitorWhoIsToldContext, WhoIsToldResult,
+    ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE, ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
 };
 use crate::incidents_api::{is_uuid_text, TableAccess, MONITOR_READ};
-use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::link_pages::{
+    handle_acknowledge_post, handle_pass_on_post, render_acknowledge_page, render_pass_on_page,
+};
+use crate::page_links::PAGE_LINK_TOKEN_PARAM;
 use crate::schedule_layers_save::{
     parse_save_layers_request, plan_save_layers, unchanged_request, ScheduleLayersSavePlan,
 };
@@ -53,23 +58,28 @@ use crate::schedule_math::{
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
-    authenticate_http, holds_any_of, holds_any_permission, json_no_cache, parse_uuid,
-    schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
-    OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, StoredScheduleLayer,
-    StoredScheduleLayerUser, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of,
+    DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
+    OnCallScheduleRecord, PagingLadderStep, ProjectReadinessSettings, ReadinessCoverageCellRecord,
+    ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord,
+    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Timelike, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::rbac::{plan_required_message, PLAN_UNKNOWN_MESSAGE, SUBSCRIPTION_UNPAID_MESSAGE};
+use ou_db_pg::service::AuditEvent;
+use ou_db_pg::{DatabaseRequestType, InteractionProps, PermissionScope, PlanType};
+use ou_schema_ir::table_permissions as ir_table_permissions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 /// Who may read the project's on-call time logs: the read permissions of
@@ -198,7 +208,18 @@ const HOLIDAY_READ_TOO_SOON: &str =
 /// `HOLIDAY_CALENDAR_NO_LINK_MESSAGE`.
 const HOLIDAY_CALENDAR_NO_LINK: &str =
     "This calendar has no link to read. Add one, or type its holidays in.";
-const SETUP_REMINDER_COOLDOWN_SECS: i64 = 3600;
+/// Setup reminder quiet window: 24 hours (`OnCallSetupReminderService.REMINDER_WINDOW_IN_SECONDS`).
+const SETUP_REMINDER_COOLDOWN_SECS: i64 = 24 * 60 * 60;
+/// Valkey namespace for setup-reminder throttling (`REMINDER_THROTTLE_NAMESPACE`).
+const SETUP_REMINDER_THROTTLE_NAMESPACE: &str = "oncall-setup-reminder";
+/// Max recipients in one batch setup-reminder request (`SETUP_REMINDER_MAX_RECIPIENTS`).
+const SETUP_REMINDER_MAX_RECIPIENTS: usize = 250;
+/// Short TTL for cached on-call readiness answers (seconds).
+const READINESS_CACHE_TTL_SECS: i64 = 10;
+/// Default page size for paged readiness summaries (`READINESS_PAGE_SIZE_DEFAULT`).
+const READINESS_PAGE_SIZE_DEFAULT: usize = 100;
+/// Maximum page size for paged readiness summaries (`READINESS_PAGE_SIZE_MAX`).
+const READINESS_PAGE_SIZE_MAX: usize = 500;
 
 /// Mounts all Wave 4 On-Call custom routes.
 pub fn router() -> Router<Arc<IncidentsDomainState>> {
@@ -332,17 +353,6 @@ async fn resolve_auth(
     .await
 }
 
-fn html_response(status: StatusCode, body: String) -> Response {
-    let mut resp = (status, body).into_response();
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
-}
-
 // ============================================================================
 // 1. OnCallDutyPolicyAPI
 // ============================================================================
@@ -409,102 +419,53 @@ async fn current_on_duty_escalation_policies(
 // ============================================================================
 
 /// `OnCallDutyPolicySchedule` read permissions.
-const ONCALL_SCHEDULE_READ: TableAccess = TableAccess {
-    records: "on-call schedules",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        ("OnCallViewer", "On-Call Viewer"),
-        (
-            "ReadProjectOnCallDutyPolicySchedule",
-            "Read On-Call Schedule",
-        ),
-    ],
-};
+const ONCALL_POLICY_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY,
+    DatabaseRequestType::Read,
+);
+
+const ONCALL_SCHEDULE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE,
+    DatabaseRequestType::Read,
+);
 
 /// `OnCallDutyPolicyScheduleLayer` read permissions, which its people
 /// (`OnCallDutyPolicyScheduleLayerUser`) share.
-const ONCALL_SCHEDULE_LAYER_READ: TableAccess = TableAccess {
-    records: "on-call schedule layers",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        ("OnCallViewer", "On-Call Viewer"),
-        (
-            "ReadOnCallDutyPolicyScheduleLayer",
-            "Read On-Call Schedule Layer",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_LAYER_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER,
+    DatabaseRequestType::Read,
+);
 
 /// `OnCallDutyPolicyScheduleLayer` delete permissions.
-const ONCALL_SCHEDULE_LAYER_DELETE: TableAccess = TableAccess {
-    records: "on-call schedule layers",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        (
-            "DeleteOnCallDutyPolicyScheduleLayer",
-            "Delete On-Call Schedule Layer",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_LAYER_DELETE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER,
+    DatabaseRequestType::Delete,
+);
 
 /// `OnCallDutyPolicyScheduleLayer` update permissions, which its `order` column takes too.
-const ONCALL_SCHEDULE_LAYER_UPDATE: TableAccess = TableAccess {
-    records: "on-call schedule layers",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        (
-            "EditOnCallDutyPolicyScheduleLayer",
-            "Edit On-Call Schedule Layer",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_LAYER_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER,
+    DatabaseRequestType::Update,
+);
 
 /// `OnCallDutyPolicyScheduleLayerUser` delete permissions: a layer's.
-const ONCALL_SCHEDULE_LAYER_USER_DELETE: TableAccess = TableAccess {
-    records: "on-call schedule layer users",
-    permissions: ONCALL_SCHEDULE_LAYER_DELETE.permissions,
-};
+const ONCALL_SCHEDULE_LAYER_USER_DELETE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER_USER,
+    DatabaseRequestType::Delete,
+);
 
 /// `OnCallDutyPolicyScheduleLayerUser` update permissions: a layer's.
-const ONCALL_SCHEDULE_LAYER_USER_UPDATE: TableAccess = TableAccess {
-    records: "on-call schedule layer users",
-    permissions: ONCALL_SCHEDULE_LAYER_UPDATE.permissions,
-};
+const ONCALL_SCHEDULE_LAYER_USER_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER_USER,
+    DatabaseRequestType::Update,
+);
 
 /// `OnCallDutyPolicyScheduleLayerUser` create permissions, which each column it writes takes
 /// too.
-const ONCALL_SCHEDULE_LAYER_USER_CREATE: TableAccess = TableAccess {
-    records: "on-call schedule layer users",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("OnCallAdmin", "On-Call Admin"),
-        ("OnCallMember", "On-Call Member"),
-        (
-            "CreateOnCallDutyPolicyScheduleLayer",
-            "Create On-Call Schedule Layer",
-        ),
-    ],
-};
+const ONCALL_SCHEDULE_LAYER_USER_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE_LAYER_USER,
+    DatabaseRequestType::Create,
+);
 
 /// What a schedule that is not there, or not the caller's to read, is answered with
 /// (`${singularName} not found.`).
@@ -541,18 +502,135 @@ fn validate_route_id(id: &str) -> Result<String, DomainError> {
     )))
 }
 
-/// The schedule `id` of the caller's project, as the caller reads it.
+/// Resolves all team IDs the caller belongs to in `project_id` (combining session claims and
+/// stored team memberships, lowercased).
+async fn caller_team_ids_for_schedule(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+) -> HashSet<String> {
+    let mut teams: HashSet<String> = props
+        .user_team_ids
+        .iter()
+        .map(|t| t.to_lowercase())
+        .collect();
+    if let Some(uid) = props.user_id.as_deref() {
+        if let Ok(project_teams) = state.oncall_store.list_teams(project_id).await {
+            for team in project_teams {
+                if team
+                    .member_user_ids
+                    .iter()
+                    .any(|m| m.eq_ignore_ascii_case(uid))
+                {
+                    teams.insert(team.id.to_lowercase());
+                }
+            }
+        }
+    }
+    teams
+}
+
+/// Whether the caller owns `schedule` directly (`owner_user_ids`) or through one of `teams`
+/// (`owner_team_ids`).
+fn caller_owns_schedule(
+    schedule: &OnCallScheduleRecord,
+    props: &InteractionProps,
+    teams: &HashSet<String>,
+) -> bool {
+    let owns_by_user = props.user_id.as_deref().is_some_and(|uid| {
+        schedule
+            .owner_user_ids
+            .iter()
+            .any(|ou| ou.eq_ignore_ascii_case(uid))
+    });
+    let owns_by_team = schedule
+        .owner_team_ids
+        .iter()
+        .any(|ot| teams.contains(&ot.to_lowercase()));
+    owns_by_user || owns_by_team
+}
+
+/// Whether the caller's grants for `access` reach `schedule`, honouring project-wide grants,
+/// owner-scoped grants (`PermissionScope::Owned`), label-scoped grants (`label_ids`), and
+/// label-scoped or unlabelled block permissions (`#13928`).
+fn schedule_reached_by_access(
+    props: &InteractionProps,
+    project_id: &str,
+    access: &TableAccess,
+    schedule: &OnCallScheduleRecord,
+    teams: &HashSet<String>,
+) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let permissions = access.names();
+    let Some((_, tenant)) = props
+        .user_tenant_access_permission
+        .iter()
+        .find(|(t, _)| t.eq_ignore_ascii_case(project_id))
+    else {
+        return false;
+    };
+    if tenant.is_sso_sign_in_awaited {
+        return false;
+    }
+    let sched_labels: HashSet<String> = schedule
+        .label_ids
+        .iter()
+        .map(|l| l.to_lowercase())
+        .collect();
+    // Any matching block permission (unlabelled, or naming a label attached to this schedule) wins.
+    let blocked = tenant.permissions.iter().any(|row| {
+        row.is_block_permission
+            && permissions.contains(&row.permission.as_str())
+            && (row.label_ids.is_empty()
+                || row
+                    .label_ids
+                    .iter()
+                    .any(|l| sched_labels.contains(&l.to_lowercase())))
+    });
+    if blocked {
+        return false;
+    }
+    let owns = caller_owns_schedule(schedule, props, teams);
+    tenant.permissions.iter().any(|row| {
+        if row.is_block_permission || !permissions.contains(&row.permission.as_str()) {
+            return false;
+        }
+        let is_owned_only = row.scope == Some(PermissionScope::Owned);
+        let has_labels = !row.label_ids.is_empty();
+        if !is_owned_only && !has_labels {
+            return true;
+        }
+        let label_matches = !has_labels
+            || row
+                .label_ids
+                .iter()
+                .any(|l| sched_labels.contains(&l.to_lowercase()));
+        let owner_matches = !is_owned_only || owns;
+        label_matches && owner_matches
+    })
+}
+
+/// The schedule `id` of the caller's project, narrowed by the caller's owner and label read
+/// grants (`ScheduleLayersSave`: one they may not read is answered as missing).
 async fn read_schedule_of_project(
     state: &IncidentsDomainState,
+    props: &InteractionProps,
     sched_id: &str,
     project_id: &str,
+    teams: &HashSet<String>,
 ) -> Result<OnCallScheduleRecord, DomainError> {
-    state
+    let sched = state
         .oncall_store
         .get_schedule(sched_id)
         .await?
         .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
-        .ok_or_else(|| DomainError::NotFound(SCHEDULE_NOT_FOUND.to_string()))
+        .ok_or_else(|| DomainError::NotFound(SCHEDULE_NOT_FOUND.to_string()))?;
+    if !schedule_reached_by_access(props, project_id, &ONCALL_SCHEDULE_READ, &sched, teams) {
+        return Err(DomainError::NotFound(SCHEDULE_NOT_FOUND.to_string()));
+    }
+    Ok(sched)
 }
 
 /// `GET /on-call-duty-policy-schedule/:id/layers` (`ScheduleLayersSave.read`): the layers as
@@ -567,67 +645,148 @@ async fn get_schedule_layers(
     let project_id = assert_tenant_scoped(&props)?;
     let sched_id = validate_route_id(&id)?;
     // `ScheduleLayersSave.read`: the schedule, then its layers and their people, read with
-    // the caller's props.
+    // the caller's props (including owner & label scoping).
     ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
-    let sched = read_schedule_of_project(&state, &sched_id, &project_id).await?;
+    let teams = caller_team_ids_for_schedule(&state, &props, &project_id).await;
+    let sched = read_schedule_of_project(&state, &props, &sched_id, &project_id, &teams).await?;
     ONCALL_SCHEDULE_LAYER_READ.assert_held(&props, &project_id, "read")?;
     Ok(json_no_cache(&unchanged_request(
         &schedule_layers_state_of(&sched),
     )))
 }
 
+/// Checks `CallerPlan` / `@TableBillingAccessControl` for `OnCallDutyPolicyScheduleLayer` and
+/// `OnCallDutyPolicyScheduleLayerUser` (`PlanType::Growth`; deletes allowed below plan as
+/// downgrade leftovers, creates & order updates require Growth; unpaid subscription -> 402).
+fn check_schedule_layers_billing_plan(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    plan: &ScheduleLayersSavePlan,
+) -> Result<(), DomainError> {
+    if props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    if props.is_subscription_unpaid {
+        return Err(DomainError::PaymentRequired(
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    let has_create_or_update = !plan.layer_user_creates.is_empty()
+        || (plan.layer_order_updates_are_moves && !plan.layer_order_updates.is_empty())
+        || !plan.layer_user_moves.is_empty();
+    if !has_create_or_update {
+        return Ok(());
+    }
+    match props.current_plan {
+        Some(current) if current.satisfies(PlanType::Growth) => Ok(()),
+        Some(_) => Err(DomainError::PaymentRequired(plan_required_message(
+            PlanType::Growth,
+        ))),
+        None if state.is_billing_enabled() => {
+            Err(DomainError::NotAuthorized(PLAN_UNKNOWN_MESSAGE.to_string()))
+        }
+        None => Ok(()),
+    }
+}
+
+/// Builds Node's `CreateScopePermission` refusal sentence when a caller's `create` grant on
+/// `OnCallDutyPolicyScheduleLayerUser` does not reach `schedule` (honouring label-limited vs
+/// owner-limited vs combined grants).
+async fn format_layer_user_create_scope_refusal(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+) -> String {
+    let permissions = ONCALL_SCHEDULE_LAYER_USER_CREATE.names();
+    let mut granted_label_ids: Vec<String> = Vec::new();
+    let mut has_owned_grant = false;
+    if let Some((_, tenant)) = props
+        .user_tenant_access_permission
+        .iter()
+        .find(|(t, _)| t.eq_ignore_ascii_case(project_id))
+    {
+        for row in &tenant.permissions {
+            if row.is_block_permission || !permissions.contains(&row.permission.as_str()) {
+                continue;
+            }
+            if row.scope == Some(PermissionScope::Owned) {
+                has_owned_grant = true;
+            }
+            for lid in &row.label_ids {
+                let lower = lid.to_lowercase();
+                if !granted_label_ids.contains(&lower) {
+                    granted_label_ids.push(lower);
+                }
+            }
+        }
+    }
+    if !granted_label_ids.is_empty() {
+        let resolved = state
+            .oncall_store
+            .resolve_label_names(project_id, &granted_label_ids)
+            .await
+            .unwrap_or_default();
+        let mut names: Vec<String> = granted_label_ids
+            .iter()
+            .map(|id| resolved.get(id).cloned().unwrap_or_else(|| id.clone()))
+            .collect();
+        names.sort();
+        let labels = names.join(", ");
+        if has_owned_grant {
+            format!(
+                "Your access lets you create On-Call Schedule Layer Users only for records with one of these labels: {labels}, or for the On-Call Schedules you or your teams own."
+            )
+        } else {
+            format!(
+                "Your access lets you create On-Call Schedule Layer Users only for records with one of these labels: {labels}."
+            )
+        }
+    } else {
+        "Your access lets you create On-Call Schedule Layer Users only for the On-Call Schedules you or your teams own."
+            .to_string()
+    }
+}
+
 /// A change of a save, checked as it is when made on its own (`assertCallerReaches`): the
-/// caller holds a permission to make it (`access`, refused in its table's words), and one
-/// that reaches every record of the project (`refusal`).
-///
-/// Node narrows a grant limited to some records - the schedules its holder or their teams
-/// own, or records with some labels - to the records it reaches, and a block with labels
-/// refuses the records that carry them. This store keeps no schedule's owners or labels, so
-/// such a grant reaches no layer here, and such a block refuses every one: refused, as Node
-/// refuses a change it does not reach, rather than allowed where Node would refuse.
+/// caller holds a permission to make it (`access`, refused in its table's words) that reaches
+/// `schedule` under owner-scoped and label-scoped grants (`#13928`).
 fn assert_change_reached(
     props: &InteractionProps,
     project_id: &str,
     access: &TableAccess,
     operation: &str,
+    schedule: &OnCallScheduleRecord,
+    teams: &HashSet<String>,
     refusal: &str,
 ) -> Result<(), DomainError> {
     access.assert_held(props, project_id, operation)?;
-    if props.is_root || props.is_master_admin {
-        return Ok(());
-    }
-    let permissions: Vec<&str> = access.permissions.iter().map(|(name, _)| *name).collect();
-    let is_blocked_by_labels = props
-        .user_tenant_access_permission
-        .iter()
-        .find(|(tenant, _)| tenant.eq_ignore_ascii_case(project_id))
-        .is_some_and(|(_, held)| {
-            held.permissions.iter().any(|row| {
-                row.is_block_permission && permissions.contains(&row.permission.as_str())
-            })
-        });
-    if !is_blocked_by_labels && holds_any_of(props, project_id, &permissions, true) {
+    if schedule_reached_by_access(props, project_id, access, schedule, teams) {
         return Ok(());
     }
     Err(DomainError::NotAuthorized(refusal.to_string()))
 }
 
 /// The permission each change of a save takes, as `ScheduleLayersSave.checkPermissions`
-/// checks it - a caller refused any of them saves none of them - and that everyone added is
-/// a member of the project (`ProjectReferenceCheck.validateCreate`).
+/// checks it - a caller refused any of them saves none of them - plus `CallerPlan` billing
+/// checks and project-membership validation (`ProjectReferenceCheck.validateCreate`).
 async fn check_layers_save(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
+    schedule: &OnCallScheduleRecord,
+    teams: &HashSet<String>,
     plan: &ScheduleLayersSavePlan,
 ) -> Result<(), DomainError> {
     assert_credential_can_write(props)?;
+    check_schedule_layers_billing_plan(state, props, plan)?;
     if !plan.layer_deletes.is_empty() {
         assert_change_reached(
             props,
             project_id,
             &ONCALL_SCHEDULE_LAYER_DELETE,
             "delete",
+            schedule,
+            teams,
             "You do not have permission to delete the layers of this schedule.",
         )?;
     }
@@ -637,6 +796,8 @@ async fn check_layers_save(
             project_id,
             &ONCALL_SCHEDULE_LAYER_UPDATE,
             "update",
+            schedule,
+            teams,
             "You do not have permission to change the priority of this schedule's layers.",
         )?;
     }
@@ -646,6 +807,8 @@ async fn check_layers_save(
             project_id,
             &ONCALL_SCHEDULE_LAYER_USER_DELETE,
             "delete",
+            schedule,
+            teams,
             "You do not have permission to take people out of this schedule's layers.",
         )?;
     }
@@ -655,6 +818,8 @@ async fn check_layers_save(
             project_id,
             &ONCALL_SCHEDULE_LAYER_USER_UPDATE,
             "update",
+            schedule,
+            teams,
             "You do not have permission to change the turn order of this schedule's layers.",
         )?;
     }
@@ -665,13 +830,17 @@ async fn check_layers_save(
         if !asked.insert((&create.layer_id, &create.user_id)) {
             continue;
         }
-        assert_change_reached(
+        ONCALL_SCHEDULE_LAYER_USER_CREATE.assert_held(props, project_id, "create")?;
+        if !schedule_reached_by_access(
             props,
             project_id,
             &ONCALL_SCHEDULE_LAYER_USER_CREATE,
-            "create",
-            "Your access lets you create On-Call Schedule Layer Users only for the On-Call Schedules you or your teams own.",
-        )?;
+            schedule,
+            teams,
+        ) {
+            let msg = format_layer_user_create_scope_refusal(state, props, project_id).await;
+            return Err(DomainError::NotAuthorized(msg));
+        }
         let members = state
             .oncall_store
             .find_project_member_ids(project_id, std::slice::from_ref(&create.user_id))
@@ -749,6 +918,156 @@ fn layers_after_save(
     layers
 }
 
+/// Runs Node's post-save steps after `save_schedule_layers` commits (#13928):
+/// 1. Refreshes `currentUserIdOnRoster` / `nextUserIdOnRoster` / handoff times and bumps
+///    `shiftConfigVersion` on the schedule.
+/// 2. Propagates shift config change (purges Valkey calendar feed caches for schedule & named
+///    users and clears cached readiness summaries).
+/// 3. Emits `AuditEvent` entries for each deleted/updated layer and deleted/updated/created layer user.
+async fn run_after_save_schedule_layers(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    schedule_id: &str,
+    plan: &ScheduleLayersSavePlan,
+    created_layer_user_ids: &[String],
+) {
+    // 1. Refresh roster + bump shiftConfigVersion.
+    let now = state.clock.now();
+    if let Ok(Some(updated)) = state.oncall_store.get_schedule(schedule_id).await {
+        if let Ok(layers) = state.escalation_engine.build_layer_inputs(&updated).await {
+            let overrides: Vec<UserOverrideRecord> = state
+                .oncall_store
+                .list_overrides(project_id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|o| o.record)
+                .collect();
+            let resolved = ScheduleResolution::resolve(
+                &layers,
+                &overrides,
+                None,
+                now,
+                now + Duration::days(7),
+                SimulationCaps::default(),
+            );
+            let current = resolved
+                .events
+                .iter()
+                .find(|ev| ev.starts_at <= now && ev.ends_at > now);
+            let next = resolved.events.iter().find(|ev| {
+                ev.starts_at > now
+                    && current.is_none_or(|c| !c.user_id.eq_ignore_ascii_case(&ev.user_id))
+            });
+            let off_hours_until = if current.is_none() {
+                resolved.events.first().map(|ev| ev.starts_at)
+            } else {
+                None
+            };
+            let _ = state
+                .oncall_store
+                .refresh_schedule_roster_and_bump_version(
+                    schedule_id,
+                    current.map(|e| e.user_id.clone()),
+                    next.map(|e| e.user_id.clone()),
+                    current.map(|e| e.starts_at),
+                    current.map(|e| e.ends_at),
+                    off_hours_until,
+                )
+                .await;
+        }
+    }
+
+    // 2. propagateShiftConfigChange: purge calendar feed cache keys and clear readiness cache.
+    state.clear_readiness_cache(Some(project_id));
+    if let Some(cache) = state.cache_backend() {
+        let sched_key = format!(
+            "on-call-calendar-feed-schedule-{}",
+            schedule_id.to_lowercase()
+        );
+        let _ = cache.delete(&sched_key).await;
+        let mut user_ids: HashSet<String> = HashSet::new();
+        for del in &plan.layer_user_deletes {
+            user_ids.insert(del.user_id.to_lowercase());
+        }
+        for cr in &plan.layer_user_creates {
+            user_ids.insert(cr.user_id.to_lowercase());
+        }
+        for mv in &plan.layer_user_moves {
+            user_ids.insert(mv.layer_user.user_id.to_lowercase());
+        }
+        for uid in user_ids {
+            let user_key = format!(
+                "on-call-calendar-feed-user-{}:{}",
+                project_id.to_lowercase(),
+                uid
+            );
+            let _ = cache.delete(&user_key).await;
+        }
+    }
+
+    // 3. Record audit log events for every written row (`ScheduleLayersSave.recordInAuditLog`).
+    let (actor_type, actor_id) = props.actor_attribution();
+    let emit = |table: &str, op: &str, record_id: String| AuditEvent {
+        table_name: table.to_string(),
+        operation: op.to_string(),
+        record_id,
+        tenant_id: Some(project_id.to_string()),
+        user_id: props.user_id.clone(),
+        actor_type: actor_type.to_string(),
+        actor_id: actor_id.clone(),
+        api_key_name: None,
+        mcp_client_name: None,
+        workflow_name: None,
+    };
+    for del in &plan.layer_deletes {
+        state
+            .record_audit_event(emit(
+                "OnCallDutyPolicyScheduleLayer",
+                "delete",
+                del.id.clone(),
+            ))
+            .await;
+    }
+    for upd in &plan.layer_order_updates {
+        state
+            .record_audit_event(emit(
+                "OnCallDutyPolicyScheduleLayer",
+                "update",
+                upd.layer.id.clone(),
+            ))
+            .await;
+    }
+    for del in &plan.layer_user_deletes {
+        state
+            .record_audit_event(emit(
+                "OnCallDutyPolicyScheduleLayerUser",
+                "delete",
+                del.id.clone(),
+            ))
+            .await;
+    }
+    for upd in &plan.layer_user_order_updates {
+        state
+            .record_audit_event(emit(
+                "OnCallDutyPolicyScheduleLayerUser",
+                "update",
+                upd.layer_user.id.clone(),
+            ))
+            .await;
+    }
+    for created_id in created_layer_user_ids {
+        state
+            .record_audit_event(emit(
+                "OnCallDutyPolicyScheduleLayerUser",
+                "create",
+                created_id.clone(),
+            ))
+            .await;
+    }
+}
+
 /// `POST /on-call-duty-policy-schedule/:id/save-layers` (`ScheduleLayersSave.save`): the
 /// changes made on a schedule's Layers page - who takes turns in each layer and in what order,
 /// the layers' priority, the layers deleted - saved at once, to the version they were made
@@ -767,9 +1086,10 @@ async fn save_schedule_layers(
     let body = body.map_or_else(|| Value::Object(serde_json::Map::new()), |Json(body)| body);
     let request = parse_save_layers_request(&body).map_err(DomainError::BadData)?;
 
-    // 1. The schedule, as the caller reads it.
+    // 1. The schedule, as the caller reads it (narrowed by owner & label grants).
     ONCALL_SCHEDULE_READ.assert_held(&props, &project_id, "read")?;
-    let existing = read_schedule_of_project(&state, &sched_id, &project_id).await?;
+    let teams = caller_team_ids_for_schedule(&state, &props, &project_id).await;
+    let existing = read_schedule_of_project(&state, &props, &sched_id, &project_id, &teams).await?;
 
     // 2. The layers and their people as they are saved, at the version the save was made to:
     // a save made to layers that changed since is refused before what it changes is asked of
@@ -788,18 +1108,38 @@ async fn save_schedule_layers(
         return Ok(json_no_cache(&plan.result(version)));
     }
 
-    // 4. The permission each change takes.
-    check_layers_save(&state, &props, &project_id, &plan).await?;
+    // 4. The permission and plan each change takes.
+    check_layers_save(&state, &props, &project_id, &existing, &teams, &plan).await?;
 
     // 5. Written at once, held to the version.
+    let new_layers = layers_after_save(&existing, &plan);
+    let existing_lu_ids: HashSet<String> = existing
+        .layers
+        .iter()
+        .flat_map(|l| l.layer_users.iter().map(|u| u.id.to_lowercase()))
+        .collect();
+    let created_lu_ids: Vec<String> = new_layers
+        .iter()
+        .flat_map(|l| l.layer_users.iter())
+        .filter(|u| !existing_lu_ids.contains(&u.id.to_lowercase()))
+        .map(|u| u.id.clone())
+        .collect();
     let saved = state
         .oncall_store
-        .compare_and_save_schedule_layers(
-            &existing.id,
-            &request.based_on_version,
-            layers_after_save(&existing, &plan),
-        )
+        .compare_and_save_schedule_layers(&existing.id, &request.based_on_version, new_layers)
         .await?;
+
+    // 6. Refresh roster, propagate shift config change, and record audit events.
+    run_after_save_schedule_layers(
+        &state,
+        &props,
+        &project_id,
+        &existing.id,
+        &plan,
+        &created_lu_ids,
+    )
+    .await;
+
     let version = ScheduleLayersSaveUtil::get_version(&saved);
     Ok(json_no_cache(&plan.result(version)))
 }
@@ -1270,50 +1610,388 @@ async fn post_mark_seen(
 // refused. These routes answer one person, or every person in one page sorted by id, and
 // remind one person at most once an hour: a port left to do.
 
-#[derive(Debug, Serialize)]
+// ============================================================================
+// 6. OnCallReadinessAPI (`OnCallReadinessService` + `OnCallSetupReminderService`)
+// ============================================================================
+
+/// Wire team entry on a `UserReadinessWire` (`ReadinessTeam`).
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ReadinessUserSummary {
-    user_id: String,
-    user_name: String,
-    is_ready: bool,
-    verified_method_count: usize,
-    missing_coverage_count: usize,
-    undelivered_method_count: usize,
-    methods: Vec<crate::state::ReadinessMethodRecord>,
+struct ReadinessTeamWire {
+    #[serde(rename = "_id")]
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at: Option<DateTime<Utc>>,
 }
 
-fn summarize_readiness(profile: &crate::state::UserReadinessProfile) -> ReadinessUserSummary {
-    let verified_count = profile
+/// Full Dashboard `UserReadinessWire` shape (`ReadinessTypes.ts:412-455`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UserReadinessWire {
+    user_id: String,
+    user_name: String,
+    user_email: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_profile_picture_id: Option<String>,
+    status: &'static str,
+    methods: Vec<ReadinessMethodRecord>,
+    coverage: Vec<ReadinessCoverageCellRecord>,
+    reasons: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_missing_phone_method: Option<bool>,
+    reached_via: Vec<&'static str>,
+    teams: Vec<ReadinessTeamWire>,
+}
+
+/// Whole-scope readiness summary before paging (`ReadinessSummary`).
+#[derive(Debug, Clone)]
+struct ReadinessSummaryData {
+    project_id: String,
+    on_call_duty_policy_id: Option<String>,
+    ready_count: usize,
+    partially_ready_count: usize,
+    not_reachable_count: usize,
+    is_fallback_enabled: bool,
+    is_truncated: bool,
+    users: Vec<UserReadinessWire>,
+}
+
+fn readiness_status_rank(status: &str) -> u8 {
+    match status {
+        "NotReachable" => 0,
+        "PartiallyReady" => 1,
+        _ => 2,
+    }
+}
+
+fn is_phone_method_type(method_type: &str) -> bool {
+    matches!(method_type, "SMS" | "Call" | "WhatsApp")
+}
+
+fn build_user_readiness_wire(
+    profile: &UserReadinessProfile,
+    settings: ProjectReadinessSettings,
+    reached_via: Vec<&'static str>,
+    teams: Vec<ReadinessTeamWire>,
+) -> UserReadinessWire {
+    let usable_count = profile
         .methods
         .iter()
-        .filter(|m| m.is_verified || m.is_usable_unverified)
+        .filter(|m| (m.is_verified || m.is_usable_unverified) && !m.is_undelivered)
         .count();
-    let undelivered_count = profile.methods.iter().filter(|m| m.is_undelivered).count();
-    let missing_coverage = profile
+    let undelivered: Vec<&ReadinessMethodRecord> = profile
+        .methods
+        .iter()
+        .filter(|m| m.is_undelivered)
+        .collect();
+    let missing_coverage_count = profile
         .coverage
         .iter()
         .filter(|c| !c.has_rule && !c.is_opt_out)
         .count();
-    let is_ready = verified_count > 0 && undelivered_count == 0 && missing_coverage == 0;
-    ReadinessUserSummary {
+
+    let status: &'static str = if usable_count == 0 {
+        "NotReachable"
+    } else if !undelivered.is_empty() || missing_coverage_count > 0 {
+        "PartiallyReady"
+    } else {
+        "Ready"
+    };
+
+    let mut reasons: Vec<String> = Vec::new();
+    if usable_count == 0 {
+        if profile.methods.is_empty() {
+            reasons.push("No notification methods configured.".to_string());
+        } else if !undelivered.is_empty() {
+            reasons.push(
+                "No working notification methods: recent pages to configured methods were not delivered."
+                    .to_string(),
+            );
+        } else {
+            reasons.push("No verified notification methods.".to_string());
+        }
+    }
+    for m in &undelivered {
+        reasons.push(format!(
+            "Recent pages to {} ({}) were not delivered.",
+            m.method_type, m.masked_identifier
+        ));
+    }
+    if usable_count > 0 && missing_coverage_count > 0 {
+        if settings.is_fallback_enabled {
+            reasons.push(format!(
+                "Missing notification rules for {missing_coverage_count} severity combination(s); pages will use fallback."
+            ));
+        } else {
+            reasons.push(format!(
+                "Missing notification rules for {missing_coverage_count} severity combination(s), and fallback is disabled."
+            ));
+        }
+    }
+
+    let has_verified_phone = profile
+        .methods
+        .iter()
+        .any(|m| is_phone_method_type(&m.method_type) && (m.is_verified || m.is_usable_unverified));
+    let is_missing_phone_method =
+        (settings.require_phone_method_for_on_call && !has_verified_phone).then_some(true);
+    if is_missing_phone_method == Some(true) {
+        reasons.push(
+            "No verified phone notification method (SMS, Call, or WhatsApp) configured."
+                .to_string(),
+        );
+    }
+
+    UserReadinessWire {
         user_id: profile.user_id.clone(),
         user_name: profile.user_name.clone(),
-        is_ready,
-        verified_method_count: verified_count,
-        missing_coverage_count: missing_coverage,
-        undelivered_method_count: undelivered_count,
+        user_email: profile.user_email.clone(),
+        user_profile_picture_id: profile.user_profile_picture_id.clone(),
+        status,
         methods: profile.methods.clone(),
+        coverage: profile.coverage.clone(),
+        reasons,
+        is_missing_phone_method,
+        reached_via,
+        teams,
     }
+}
+
+fn parse_readiness_refresh(q: &HashMap<String, String>) -> bool {
+    q.get("refresh")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+}
+
+fn parse_whole_number_param(
+    q: &HashMap<String, String>,
+    name: &str,
+    default: usize,
+) -> Result<usize, DomainError> {
+    let Some(raw) = q.get(name).filter(|s| !s.is_empty()) else {
+        return Ok(default);
+    };
+    if !raw.chars().all(|c| c.is_ascii_digit()) {
+        return Err(DomainError::BadData(format!(
+            "{name} must be a whole number. Received: \"{raw}\"."
+        )));
+    }
+    raw.parse::<usize>().map_err(|_| {
+        DomainError::BadData(format!(
+            "{name} must be a whole number. Received: \"{raw}\"."
+        ))
+    })
+}
+
+fn parse_readiness_page_params(q: &HashMap<String, String>) -> Result<(usize, usize), DomainError> {
+    let limit = parse_whole_number_param(q, "limit", READINESS_PAGE_SIZE_DEFAULT)?;
+    if limit == 0 || limit > READINESS_PAGE_SIZE_MAX {
+        return Err(DomainError::BadData(format!(
+            "limit must be between 1 and {READINESS_PAGE_SIZE_MAX}. Received: {limit}."
+        )));
+    }
+    let skip = parse_whole_number_param(q, "skip", 0)?;
+    Ok((limit, skip))
+}
+
+fn serialize_readiness_page(summary: &ReadinessSummaryData, limit: usize, skip: usize) -> Value {
+    let total_count = summary.users.len();
+    let page_users: Vec<&UserReadinessWire> = summary.users.iter().skip(skip).take(limit).collect();
+    let has_more = skip + page_users.len() < total_count;
+    let mut obj = serde_json::Map::new();
+    obj.insert("projectId".to_string(), json!(summary.project_id));
+    if let Some(ref pid) = summary.on_call_duty_policy_id {
+        obj.insert("onCallDutyPolicyId".to_string(), json!(pid));
+    }
+    obj.insert("readyCount".to_string(), json!(summary.ready_count));
+    obj.insert(
+        "partiallyReadyCount".to_string(),
+        json!(summary.partially_ready_count),
+    );
+    obj.insert(
+        "notReachableCount".to_string(),
+        json!(summary.not_reachable_count),
+    );
+    obj.insert(
+        "isFallbackEnabled".to_string(),
+        json!(summary.is_fallback_enabled),
+    );
+    obj.insert("isTruncated".to_string(), json!(summary.is_truncated));
+    obj.insert("totalCount".to_string(), json!(total_count));
+    obj.insert("limit".to_string(), json!(limit));
+    obj.insert("skip".to_string(), json!(skip));
+    obj.insert("hasMore".to_string(), json!(has_more));
+    obj.insert("users".to_string(), json!(page_users));
+    Value::Object(obj)
+}
+
+/// Resolves responder reach sources (`Direct`, `Team`, `Schedule`, `Override`) and routing teams
+/// across a set of policies (one policy or all policies in a project).
+async fn collect_responder_sources(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    policy_ids: &[String],
+) -> Result<
+    (
+        BTreeMap<String, BTreeSet<&'static str>>,
+        HashMap<String, Vec<ReadinessTeamWire>>,
+    ),
+    DomainError,
+> {
+    let mut sources: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    let mut teams_by_user: HashMap<String, BTreeMap<String, ReadinessTeamWire>> = HashMap::new();
+    let mut teams_cache: HashMap<String, Option<TeamRecord>> = HashMap::new();
+    let mut schedules_cache: HashMap<String, Option<OnCallScheduleRecord>> = HashMap::new();
+
+    for policy_id in policy_ids {
+        let rules = state.oncall_store.list_escalation_rules(policy_id).await?;
+        for rule in rules {
+            for uid in rule.user_ids {
+                sources
+                    .entry(uid.to_lowercase())
+                    .or_default()
+                    .insert("Direct");
+            }
+            for tid in rule.team_ids {
+                let tid_l = tid.to_lowercase();
+                if !teams_cache.contains_key(&tid_l) {
+                    let loaded = state.oncall_store.get_team(&tid_l).await?;
+                    teams_cache.insert(tid_l.clone(), loaded);
+                }
+                if let Some(Some(team)) = teams_cache.get(&tid_l) {
+                    let wire = ReadinessTeamWire {
+                        id: team.id.clone(),
+                        name: team.name.clone(),
+                        created_at: Some(team.created_at),
+                    };
+                    for uid in &team.member_user_ids {
+                        let ul = uid.to_lowercase();
+                        sources.entry(ul.clone()).or_default().insert("Team");
+                        teams_by_user
+                            .entry(ul)
+                            .or_default()
+                            .insert(team.id.to_lowercase(), wire.clone());
+                    }
+                }
+            }
+            for sid in rule
+                .schedule_ids
+                .into_iter()
+                .chain(rule.next_in_rotation_schedule_ids)
+            {
+                let sid_l = sid.to_lowercase();
+                if !schedules_cache.contains_key(&sid_l) {
+                    let loaded = state.oncall_store.get_schedule(&sid_l).await?;
+                    schedules_cache.insert(sid_l.clone(), loaded);
+                }
+                if let Some(Some(sched)) = schedules_cache.get(&sid_l) {
+                    for layer in &sched.layers {
+                        for lu in &layer.layer_users {
+                            sources
+                                .entry(lu.user_id.to_lowercase())
+                                .or_default()
+                                .insert("Schedule");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Active / upcoming overrides that route pages to a responder for these policies.
+    let now = state.clock.now();
+    let policy_set: HashSet<String> = policy_ids.iter().map(|p| p.to_lowercase()).collect();
+    for ov in state.oncall_store.list_overrides(project_id).await? {
+        if ov.record.ends_at <= now {
+            continue;
+        }
+        let matches_scope = ov
+            .record
+            .on_call_duty_policy_id
+            .as_deref()
+            .is_none_or(|p| policy_set.is_empty() || policy_set.contains(&p.to_lowercase()));
+        if matches_scope {
+            if let Some(ref to_uid) = ov.record.route_alerts_to_user_id {
+                sources
+                    .entry(to_uid.to_lowercase())
+                    .or_default()
+                    .insert("Override");
+            }
+        }
+    }
+
+    let ordered_teams: HashMap<String, Vec<ReadinessTeamWire>> = teams_by_user
+        .into_iter()
+        .map(|(uid, map)| {
+            let mut list: Vec<ReadinessTeamWire> = map.into_values().collect();
+            list.sort_by(|a, b| {
+                a.name
+                    .to_lowercase()
+                    .cmp(&b.name.to_lowercase())
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            (uid, list)
+        })
+        .collect();
+
+    Ok((sources, ordered_teams))
+}
+
+fn ordered_reached_via(set: Option<&BTreeSet<&'static str>>) -> Vec<&'static str> {
+    const ORDER: [&str; 4] = ["Direct", "Team", "Schedule", "Override"];
+    let Some(s) = set else {
+        return Vec::new();
+    };
+    ORDER.iter().copied().filter(|k| s.contains(k)).collect()
+}
+
+fn sort_readiness_users(users: &mut [UserReadinessWire]) {
+    users.sort_by(|a, b| {
+        readiness_status_rank(a.status)
+            .cmp(&readiness_status_rank(b.status))
+            .then_with(|| a.user_name.to_lowercase().cmp(&b.user_name.to_lowercase()))
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+}
+
+fn get_cached_readiness(
+    state: &IncidentsDomainState,
+    cache_key: &str,
+    now: DateTime<Utc>,
+) -> Option<Value> {
+    let guard = state.readiness_cache.read();
+    guard.get(cache_key).and_then(|(cached_at, val)| {
+        ((now - *cached_at).num_seconds() < READINESS_CACHE_TTL_SECS).then(|| val.clone())
+    })
+}
+
+fn put_cached_readiness(
+    state: &IncidentsDomainState,
+    cache_key: String,
+    now: DateTime<Utc>,
+    val: Value,
+) {
+    let mut guard = state.readiness_cache.write();
+    if guard.len() > 2048 {
+        guard.retain(|_, (ts, _)| (now - *ts).num_seconds() < READINESS_CACHE_TTL_SECS);
+    }
+    guard.insert(cache_key, (now, val));
 }
 
 async fn readiness_policy(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(policy_id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let pid = parse_uuid(&policy_id, "Invalid policy ID.")?;
+    let (limit, skip) = parse_readiness_page_params(&q)?;
+    let refresh = parse_readiness_refresh(&q);
+    if refresh {
+        state.clear_readiness_cache(Some(&project_id));
+    }
     let pol = state
         .oncall_store
         .get_policy(&pid)
@@ -1321,98 +1999,252 @@ async fn readiness_policy(
         .filter(|p| p.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
 
-    let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-    let mut user_ids: HashSet<String> = HashSet::new();
-    for rule in rules {
-        for u in rule.user_ids {
-            user_ids.insert(u.to_lowercase());
-        }
-        for tid in rule.team_ids {
-            if let Some(team) = state.oncall_store.get_team(&tid).await? {
-                for u in team.member_user_ids {
-                    user_ids.insert(u.to_lowercase());
-                }
-            }
-        }
-        for sid in rule
-            .schedule_ids
-            .into_iter()
-            .chain(rule.next_in_rotation_schedule_ids)
-        {
-            if let Some(sched) = state.oncall_store.get_schedule(&sid).await? {
-                for layer in sched.layers {
-                    for lu in layer.layer_users {
-                        user_ids.insert(lu.user_id.to_lowercase());
-                    }
-                }
-            }
+    let now = state.clock.now();
+    let cache_key = format!(
+        "{}:policy:{}:{}:{}",
+        project_id.to_lowercase(),
+        pol.id.to_lowercase(),
+        limit,
+        skip
+    );
+    if !refresh {
+        if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
+            return Ok(json_no_cache(&cached));
         }
     }
+
+    let settings = state
+        .oncall_store
+        .get_project_readiness_settings(&project_id)
+        .await?;
+    let (sources, teams_by_user) =
+        collect_responder_sources(&state, &project_id, std::slice::from_ref(&pol.id)).await?;
 
     let mut users = Vec::new();
-    for uid in user_ids {
+    for (uid, src_set) in &sources {
         if let Some(prof) = state
             .oncall_store
-            .get_user_readiness(&project_id, &uid)
+            .get_user_readiness(&project_id, uid)
             .await?
         {
-            users.push(summarize_readiness(&prof));
+            let teams = teams_by_user.get(uid).cloned().unwrap_or_default();
+            users.push(build_user_readiness_wire(
+                &prof,
+                settings,
+                ordered_reached_via(Some(src_set)),
+                teams,
+            ));
         }
     }
-    users.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+    sort_readiness_users(&mut users);
 
-    let ready_count = users.iter().filter(|u| u.is_ready).count();
-    Ok(json_no_cache(&json!({
-        "policyId": pol.id,
-        "totalUsers": users.len(),
-        "readyUsers": ready_count,
-        "users": users,
-    })))
+    let summary = ReadinessSummaryData {
+        project_id: project_id.clone(),
+        on_call_duty_policy_id: Some(pol.id),
+        ready_count: users.iter().filter(|u| u.status == "Ready").count(),
+        partially_ready_count: users
+            .iter()
+            .filter(|u| u.status == "PartiallyReady")
+            .count(),
+        not_reachable_count: users.iter().filter(|u| u.status == "NotReachable").count(),
+        is_fallback_enabled: settings.is_fallback_enabled,
+        is_truncated: false,
+        users,
+    };
+    let page = serialize_readiness_page(&summary, limit, skip);
+    put_cached_readiness(&state, cache_key, now, page.clone());
+    Ok(json_no_cache(&page))
 }
 
 async fn readiness_project(
     State(state): State<Arc<IncidentsDomainState>>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
-    let mut users: Vec<ReadinessUserSummary> = state
+    let (limit, skip) = parse_readiness_page_params(&q)?;
+    let refresh = parse_readiness_refresh(&q);
+    if refresh {
+        state.clear_readiness_cache(Some(&project_id));
+    }
+
+    let now = state.clock.now();
+    let cache_key = format!("{}:project:{}:{}", project_id.to_lowercase(), limit, skip);
+    if !refresh {
+        if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
+            return Ok(json_no_cache(&cached));
+        }
+    }
+
+    let settings = state
         .oncall_store
-        .list_user_readiness(&project_id)
-        .await?
+        .get_project_readiness_settings(&project_id)
+        .await?;
+    let policies = state.oncall_store.list_policies(&project_id).await?;
+    let policy_ids: Vec<String> = policies.into_iter().map(|p| p.id).collect();
+    let (sources, teams_by_user) =
+        collect_responder_sources(&state, &project_id, &policy_ids).await?;
+
+    let profiles = state.oncall_store.list_user_readiness(&project_id).await?;
+    let mut users: Vec<UserReadinessWire> = profiles
         .iter()
-        .map(summarize_readiness)
+        .map(|prof| {
+            let uid_l = prof.user_id.to_lowercase();
+            let teams = teams_by_user.get(&uid_l).cloned().unwrap_or_default();
+            build_user_readiness_wire(
+                prof,
+                settings,
+                ordered_reached_via(sources.get(&uid_l)),
+                teams,
+            )
+        })
         .collect();
-    users.sort_by(|a, b| a.user_id.cmp(&b.user_id));
-    let ready_count = users.iter().filter(|u| u.is_ready).count();
-    Ok(json_no_cache(&json!({
-        "projectId": project_id,
-        "totalUsers": users.len(),
-        "readyUsers": ready_count,
-        "users": users,
-    })))
+    sort_readiness_users(&mut users);
+
+    let summary = ReadinessSummaryData {
+        project_id: project_id.clone(),
+        on_call_duty_policy_id: None,
+        ready_count: users.iter().filter(|u| u.status == "Ready").count(),
+        partially_ready_count: users
+            .iter()
+            .filter(|u| u.status == "PartiallyReady")
+            .count(),
+        not_reachable_count: users.iter().filter(|u| u.status == "NotReachable").count(),
+        is_fallback_enabled: settings.is_fallback_enabled,
+        is_truncated: false,
+        users,
+    };
+    let page = serialize_readiness_page(&summary, limit, skip);
+    put_cached_readiness(&state, cache_key, now, page.clone());
+    Ok(json_no_cache(&page))
 }
 
 async fn readiness_user(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(user_id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let refresh = parse_readiness_refresh(&q);
+    if refresh {
+        state.clear_readiness_cache(Some(&project_id));
+    }
+
+    let now = state.clock.now();
+    let cache_key = format!("{}:user:{}", project_id.to_lowercase(), uid.to_lowercase());
+    if !refresh {
+        if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
+            return Ok(json_no_cache(&cached));
+        }
+    }
+
     let prof = state
         .oncall_store
         .get_user_readiness(&project_id, &uid)
         .await?
         .ok_or_else(|| DomainError::NotFound("User readiness profile not found.".to_string()))?;
-    Ok(json_no_cache(&summarize_readiness(&prof)))
+    let settings = state
+        .oncall_store
+        .get_project_readiness_settings(&project_id)
+        .await?;
+    let policies = state.oncall_store.list_policies(&project_id).await?;
+    let policy_ids: Vec<String> = policies.into_iter().map(|p| p.id).collect();
+    let (sources, teams_by_user) =
+        collect_responder_sources(&state, &project_id, &policy_ids).await?;
+    let uid_l = prof.user_id.to_lowercase();
+    let teams = teams_by_user.get(&uid_l).cloned().unwrap_or_default();
+    let wire = build_user_readiness_wire(
+        &prof,
+        settings,
+        ordered_reached_via(sources.get(&uid_l)),
+        teams,
+    );
+    let val = json!(wire);
+    put_cached_readiness(&state, cache_key, now, val.clone());
+    Ok(json_no_cache(&val))
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendSetupReminderRequest {
-    user_id: String,
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    user_ids: Option<Vec<String>>,
+}
+
+fn setup_reminder_throttle_key(project_id: &str, user_id: &str) -> String {
+    format!(
+        "{SETUP_REMINDER_THROTTLE_NAMESPACE}-{}:{}",
+        project_id.to_lowercase(),
+        user_id.to_lowercase()
+    )
+}
+
+/// Atomically claims the 24-hour setup-reminder window for `(project_id, user_id)` in Valkey
+/// (falling back to the in-process throttle map). Returns `Some(token)` if claimed, `None` if
+/// already reminded within the window.
+async fn claim_setup_reminder_window(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    user_id: &str,
+    now: DateTime<Utc>,
+    last_sent_hint: Option<DateTime<Utc>>,
+) -> Option<String> {
+    let key = setup_reminder_throttle_key(project_id, user_id);
+    if last_sent_hint.is_some_and(|last| (now - last).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS)
+    {
+        return None;
+    }
+    let token = Uuid::new_v4().to_string();
+    {
+        let mut local = state.setup_reminder_throttle.write();
+        if let Some((claimed_at, _)) = local.get(&key) {
+            if (now - *claimed_at).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS {
+                return None;
+            }
+        }
+        local.insert(key.clone(), (now, token.clone()));
+    }
+    if let Some(atomic) = state.atomic_cache_backend() {
+        let ttl = StdDuration::from_secs(SETUP_REMINDER_COOLDOWN_SECS as u64);
+        match atomic.set_if_absent(&key, token.clone(), ttl).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return None;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, key = %key, "setup reminder Valkey claim failed; using local throttle");
+            }
+        }
+    }
+    Some(token)
+}
+
+/// Releases a previously claimed setup-reminder window after a failed delivery so the responder
+/// is not silenced for 24 hours over an SMTP error (`OnCallSetupReminderService.releaseReminderWindow`).
+async fn release_setup_reminder_window(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    user_id: &str,
+    token: &str,
+) {
+    let key = setup_reminder_throttle_key(project_id, user_id);
+    {
+        let mut local = state.setup_reminder_throttle.write();
+        if local.get(&key).is_some_and(|(_, t)| t == token) {
+            local.remove(&key);
+        }
+    }
+    if let Some(atomic) = state.atomic_cache_backend() {
+        if let Err(err) = atomic.delete_if_value(&key, token).await {
+            tracing::warn!(error = %err, key = %key, "could not release setup reminder Valkey claim");
+        }
+    }
 }
 
 async fn readiness_send_setup_reminder(
@@ -1427,30 +2259,132 @@ async fn readiness_send_setup_reminder(
     if !holds_any_permission(&props, &project_id, ACT_ON_MEMBER_PERMS) {
         return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
     }
-    let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
-    let mut prof = state
+    let now = state.clock.now();
+
+    // Node's batch contract: `{ userIds: [...] }` -> per-user outcomes without mutating readiness profiles.
+    if let Some(raw_ids) = body.user_ids {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut target_ids: Vec<String> = Vec::new();
+        for raw in raw_ids {
+            let parsed = parse_uuid(&raw, "Invalid user ID.")?;
+            if seen.insert(parsed.clone()) {
+                target_ids.push(parsed);
+            }
+        }
+        if target_ids.is_empty() {
+            return Err(DomainError::BadData(
+                "Select at least one responder to send a setup reminder to.".to_string(),
+            ));
+        }
+        if target_ids.len() > SETUP_REMINDER_MAX_RECIPIENTS {
+            return Err(DomainError::BadData(format!(
+                "A setup reminder can be sent to at most {SETUP_REMINDER_MAX_RECIPIENTS} responders at a time. Received {}. Send the rest in a second batch.",
+                target_ids.len()
+            )));
+        }
+
+        let mut results = Vec::with_capacity(target_ids.len());
+        let mut sent_count = 0usize;
+        let mut skipped_count = 0usize;
+        let mut failed_count = 0usize;
+
+        for target_uid in target_ids {
+            let Some(prof) = state
+                .oncall_store
+                .get_user_readiness(&project_id, &target_uid)
+                .await?
+            else {
+                skipped_count += 1;
+                results.push(json!({
+                    "userId": target_uid,
+                    "outcome": "SkippedNotAMember",
+                    "message": "Has not joined this project yet - no reminder was sent.",
+                }));
+                continue;
+            };
+            let Some(token) = claim_setup_reminder_window(
+                &state,
+                &project_id,
+                &target_uid,
+                now,
+                prof.last_setup_reminder_sent_at,
+            )
+            .await
+            else {
+                skipped_count += 1;
+                results.push(json!({
+                    "userId": target_uid,
+                    "outcome": "SkippedAlreadyReminded",
+                    "message": "A setup reminder was already sent to this user within the last 24 hours.",
+                }));
+                continue;
+            };
+            match state
+                .notification_dispatcher
+                .dispatch_setup_reminder(&project_id, &target_uid)
+                .await
+            {
+                Ok(()) => {
+                    sent_count += 1;
+                    results.push(json!({
+                        "userId": target_uid,
+                        "outcome": "Sent",
+                        "message": "Setup reminder sent.",
+                    }));
+                }
+                Err(err) => {
+                    release_setup_reminder_window(&state, &project_id, &target_uid, &token).await;
+                    failed_count += 1;
+                    results.push(json!({
+                        "userId": target_uid,
+                        "outcome": "Failed",
+                        "message": err.to_string(),
+                    }));
+                }
+            }
+        }
+
+        return Ok(json_no_cache(&json!({
+            "results": results,
+            "sentCount": sent_count,
+            "skippedCount": skipped_count,
+            "failedCount": failed_count,
+        })));
+    }
+
+    // Single-user contract: `{ userId: "..." }` -> Valkey/in-process 24h throttle without mutating readiness profile.
+    let raw_uid = body
+        .user_id
+        .ok_or_else(|| DomainError::BadData("userId or userIds is required.".to_string()))?;
+    let target_uid = parse_uuid(&raw_uid, "Invalid user ID.")?;
+    let prof = state
         .oncall_store
         .get_user_readiness(&project_id, &target_uid)
         .await?
         .ok_or_else(|| DomainError::NotFound("User readiness profile not found.".to_string()))?;
 
-    let now = state.clock.now();
-    if prof
-        .last_setup_reminder_sent_at
-        .is_some_and(|last_sent| (now - last_sent).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS)
-    {
+    let Some(token) = claim_setup_reminder_window(
+        &state,
+        &project_id,
+        &target_uid,
+        now,
+        prof.last_setup_reminder_sent_at,
+    )
+    .await
+    else {
         return Err(DomainError::TooManyRequests(
             "A setup reminder was already sent to this user recently.".to_string(),
         ));
-    }
+    };
 
-    state
+    if let Err(err) = state
         .notification_dispatcher
         .dispatch_setup_reminder(&project_id, &target_uid)
-        .await?;
-
-    prof.last_setup_reminder_sent_at = Some(now);
-    state.oncall_store.upsert_user_readiness(prof).await?;
+        .await
+    {
+        release_setup_reminder_window(&state, &project_id, &target_uid, &token).await;
+        return Err(err);
+    }
 
     Ok(json_no_cache(&json!({
         "sent": true,
@@ -1593,16 +2527,8 @@ struct PagePolicyRequest {
     on_call_duty_policy_id: String,
     #[serde(default)]
     message: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FireDrillRequest {
-    monitor_id: String,
     #[serde(default)]
-    event_key: Option<String>,
-    #[serde(default)]
-    on_call_duty_policy_ids: Vec<String>,
+    walks_escalation: bool,
 }
 
 /// Whether the caller may act on a member other than themselves - send them a test page, or
@@ -1759,6 +2685,8 @@ async fn test_page_person(
         passed_on_user_ids: Vec::new(),
         is_test_page: true,
         started_by_user_id: Some(caller_id.clone()),
+        walks_escalation: false,
+        is_observer_page: false,
     };
     state.oncall_store.upsert_execution_log(run.clone()).await?;
 
@@ -1866,16 +2794,20 @@ async fn test_page_policy(
     let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
     let (log, outcome) = state
         .escalation_engine
-        .start_execution(StartExecutionRequest {
-            project_id,
-            on_call_duty_policy_id: pol.id,
-            record_kind: TriggeredRecordKind::TestPage,
-            record_id: Uuid::new_v4().to_string(),
-            trigger_title: body
-                .message
-                .unwrap_or_else(|| "Policy Test Page".to_string()),
-            is_test_page: true,
-        })
+        .start_execution_with_options(
+            StartExecutionRequest {
+                project_id,
+                on_call_duty_policy_id: pol.id,
+                record_kind: TriggeredRecordKind::TestPage,
+                record_id: Uuid::new_v4().to_string(),
+                trigger_title: body
+                    .message
+                    .unwrap_or_else(|| "Policy Test Page".to_string()),
+                is_test_page: true,
+            },
+            body.walks_escalation,
+            false,
+        )
         .await?;
     let log = record_sender(&state, log, &caller_id).await?;
 
@@ -1886,18 +2818,101 @@ async fn test_page_policy(
     })))
 }
 
+/// Reads a monitor's failures and the on-call policies each failure pages directly from the
+/// monitor's criteria (`monitorSteps`) and the project's on-call rules (`WhoIsToldService.getForMonitor`,
+/// `#13876`). Policies are never taken from the request payload.
+async fn read_monitor_who_is_told(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    monitor_id: &str,
+) -> Result<WhoIsToldResult, DomainError> {
+    let monitor = state
+        .incidents_store
+        .get_monitor(monitor_id)
+        .await?
+        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor not found.".to_string()))?;
+
+    let policies = state.oncall_store.list_policies(project_id).await?;
+    let policy_names: HashMap<String, String> = policies
+        .into_iter()
+        .map(|p| (p.id.to_lowercase(), p.name))
+        .collect();
+    let can_read_policies = ONCALL_POLICY_READ.is_held(props, project_id);
+
+    let (incident_sevs, alert_sevs) = state
+        .incidents_store
+        .list_project_severities(project_id)
+        .await?;
+    let default_incident_sev_id = incident_sevs.first().map(|(id, _)| id.as_str());
+    let default_alert_sev_id = alert_sevs.first().map(|(id, _)| id.as_str());
+    let incident_sev_names: HashMap<String, String> = incident_sevs
+        .iter()
+        .map(|(id, name)| (id.to_lowercase(), name.clone()))
+        .collect();
+    let alert_sev_names: HashMap<String, String> = alert_sevs
+        .iter()
+        .map(|(id, name)| (id.to_lowercase(), name.clone()))
+        .collect();
+
+    let incident_rules = state
+        .oncall_store
+        .list_on_call_rules(project_id, OnCallRuleKind::Incident)
+        .await?;
+    let alert_rules = state
+        .oncall_store
+        .list_on_call_rules(project_id, OnCallRuleKind::Alert)
+        .await?;
+
+    let ctx = MonitorWhoIsToldContext {
+        policy_names: &policy_names,
+        can_read_policies,
+        incident_severity_names: &incident_sev_names,
+        default_incident_severity_id: default_incident_sev_id,
+        alert_severity_names: &alert_sev_names,
+        default_alert_severity_id: default_alert_sev_id,
+        incident_on_call_rules: &incident_rules,
+        alert_on_call_rules: &alert_rules,
+    };
+    Ok(build_who_is_told_from_monitor(&monitor, &ctx))
+}
+
+/// `POST /on-call-test-page/fire-drill/preview`: derives the monitor's drillable failures and
+/// their policies from the monitor's criteria and project rules via `fire_drill.rs` (`#13876`),
+/// marking each policy with whether the caller may test it (`mayTest`) and resolving first-level
+/// and escalation-walk targets only for policies the caller may test.
 async fn fire_drill_preview(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<FireDrillRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
     // `WhoIsToldService.getForMonitor`: the monitor is read with the caller's props.
     MONITOR_READ.assert_held(&props, &project_id, "read")?;
-    let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
-    let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let mid = read_object_id(body.get("monitorId"), "monitorId")?;
+    let requested_key = read_fire_drill_event_key(body.get("eventKey"));
+
+    let who_is_told = read_monitor_who_is_told(&state, &props, &project_id, &mid).await?;
+    let failures = fire_drill_failures(&who_is_told);
+    let failure = failure_to_preview(&failures, requested_key.as_deref())?;
+    let _severity_id = fire_drill_severity_id(failure.event)?;
+
+    let can_edit_policies = holds_any_permission(&props, &project_id, POLICY_EDIT_PERMS);
+    let project_policies: HashMap<String, OnCallPolicyRecord> = state
+        .oncall_store
+        .list_policies(&project_id)
+        .await?
+        .into_iter()
+        .map(|p| (p.id.to_lowercase(), p))
+        .collect();
+    let annotated = fire_drill_policies(failure.event, &mut |pid| {
+        can_edit_policies && project_policies.contains_key(&pid.to_lowercase())
+    });
+
     let now = state.clock.now();
     let overrides: Vec<UserOverrideRecord> = state
         .oncall_store
@@ -1908,46 +2923,71 @@ async fn fire_drill_preview(
         .collect();
     let empty = HashSet::new();
 
-    let mut policy_previews = Vec::new();
-    for raw_pid in &body.on_call_duty_policy_ids {
-        let pid = parse_uuid(raw_pid, "Invalid policy ID.")?;
-        if let Some(pol) = state.oncall_store.get_policy(&pid).await? {
-            if !pol.project_id.eq_ignore_ascii_case(&project_id) {
-                continue;
-            }
-            let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-            let first_targets = if let Some(r) = rules.first() {
-                state
-                    .escalation_engine
-                    .resolve_rule_targets(&pol, r, &overrides, &empty, now)
-                    .await?
-                    .0
-            } else {
-                Vec::new()
-            };
+    let mut policy_previews = Vec::with_capacity(annotated.len());
+    for entry in annotated {
+        if !entry.may_test {
             policy_previews.push(json!({
-                "policyId": pol.id,
-                "policyName": pol.name,
-                "firstLevelUserIds": first_targets,
+                "policyId": entry.policy_id,
+                "policyName": entry.policy_name,
+                "mayTest": false,
+            }));
+            continue;
+        }
+        let Some(pol) = project_policies.get(&entry.policy_id.to_lowercase()) else {
+            policy_previews.push(json!({
+                "policyId": entry.policy_id,
+                "policyName": entry.policy_name,
+                "mayTest": false,
+            }));
+            continue;
+        };
+        let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
+        let first_targets = if let Some(r) = rules.first() {
+            state
+                .escalation_engine
+                .resolve_rule_targets(pol, r, &overrides, &empty, now)
+                .await?
+                .0
+        } else {
+            Vec::new()
+        };
+        let mut walk_levels = Vec::new();
+        for rule in rules.iter().skip(1) {
+            let (targets, _) = state
+                .escalation_engine
+                .resolve_rule_targets(pol, rule, &overrides, &empty, now)
+                .await?;
+            walk_levels.push(json!({
+                "ruleId": rule.id,
+                "ruleName": rule.name,
+                "order": rule.order,
+                "escalateAfterInMinutes": rule.escalate_after_in_minutes,
+                "userIds": targets,
             }));
         }
+        policy_previews.push(json!({
+            "policyId": entry.policy_id,
+            "policyName": entry.policy_name,
+            "mayTest": true,
+            "firstLevelUserIds": first_targets,
+            "walkLevels": walk_levels,
+        }));
     }
 
+    let events: Vec<_> = failures.iter().map(fire_drill_event).collect();
     Ok(json_no_cache(&json!({
         "monitorId": mid,
-        "eventKey": event_key,
+        "monitorName": who_is_told.monitor_name,
+        "events": events,
+        "eventKey": failure.key,
         "policies": policy_previews,
     })))
 }
 
-/// `POST /on-call-test-page/fire-drill/start`: refused while On-Call is off, for a member who
-/// may make changes, with the monitor and the failure to drill (`eventKey`) read as Node reads
-/// them.
-///
-/// Node pages the policies the failure pages, read afresh from "When this goes down"
-/// (`OnCallFireDrillService.start`, `fire_drill`); that is not ported, so the policies are
-/// still the ones the request names (`onCallDutyPolicyIds`), each one the caller may test,
-/// and each policy's test pages its first level (`walksEscalation` is not read).
+/// `POST /on-call-test-page/fire-drill/start`: reads the monitor's failures afresh from its
+/// criteria (`WhoIsToldService.getForMonitor` + `fire_drill.rs`, `#13876`), verifies the caller
+/// may test EVERY policy the failure pages (all-or-nothing), and starts one test run per policy
+/// honouring `walksEscalation`.
 async fn fire_drill_start(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -1963,42 +3003,57 @@ async fn fire_drill_start(
     let event_key = read_fire_drill_event_key(body.get("eventKey")).ok_or_else(|| {
         DomainError::BadData(ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE.to_string())
     })?;
+    let walks_escalation = body
+        .get("walksEscalation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     MONITOR_READ.assert_held(&props, &project_id, "read")?;
+
+    let who_is_told = read_monitor_who_is_told(&state, &props, &project_id, &mid).await?;
+    let failures = fire_drill_failures(&who_is_told);
+    let failure = failure_to_start(&failures, &event_key)?;
+    let _severity_id = fire_drill_severity_id(failure.event)?;
+
     // Every policy may be tested before any is: a drill never pages some of its policies and
     // is refused the rest.
-    let mut policies = Vec::new();
-    for raw_pid in body
-        .get("onCallDutyPolicyIds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let pid = parse_uuid(raw_pid.as_str().unwrap_or(""), "Invalid policy ID.")?;
+    let mut policies = Vec::with_capacity(failure.event.policies.len());
+    for pol_ref in &failure.event.policies {
         policies.push(
             policy_to_test(
                 &state,
                 &props,
                 &project_id,
-                &pid,
+                &pol_ref.id,
                 ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
             )
             .await?,
         );
     }
-    let mut exec_ids = Vec::new();
+
+    let mut exec_ids = Vec::with_capacity(policies.len());
+    let mut runs = Vec::with_capacity(policies.len());
     for pol in policies {
         let (log, _) = state
             .escalation_engine
-            .start_execution(StartExecutionRequest {
-                project_id: project_id.clone(),
-                on_call_duty_policy_id: pol.id,
-                record_kind: TriggeredRecordKind::TestPage,
-                record_id: mid.clone(),
-                trigger_title: format!("Fire Drill ({event_key})"),
-                is_test_page: true,
-            })
+            .start_execution_with_options(
+                StartExecutionRequest {
+                    project_id: project_id.clone(),
+                    on_call_duty_policy_id: pol.id.clone(),
+                    record_kind: TriggeredRecordKind::TestPage,
+                    record_id: mid.clone(),
+                    trigger_title: format!("Fire Drill ({event_key})"),
+                    is_test_page: true,
+                },
+                walks_escalation,
+                false,
+            )
             .await?;
         let log = record_sender(&state, log, &caller_id).await?;
+        runs.push(json!({
+            "policyId": pol.id,
+            "policyName": pol.name,
+            "executionLogId": log.id,
+        }));
         exec_ids.push(log.id);
     }
 
@@ -2012,7 +3067,18 @@ async fn fire_drill_start(
         execution_log_ids: exec_ids,
     };
     state.oncall_store.add_fire_drill(drill.clone()).await?;
-    Ok(json_no_cache(&drill))
+    Ok(json_no_cache(&json!({
+        "fireDrillId": drill.id,
+        "runs": runs,
+        "walksEscalation": walks_escalation,
+        "id": drill.id,
+        "projectId": drill.project_id,
+        "monitorId": drill.monitor_id,
+        "eventKey": drill.event_key,
+        "startedByUserId": drill.started_by_user_id,
+        "startedAt": drill.started_at,
+        "executionLogIds": drill.execution_log_ids,
+    })))
 }
 
 async fn fire_drill_last(
@@ -2166,12 +3232,6 @@ async fn test_page_result(
 // 9. UserOnCallLogTimelineAPI (DTMF keypad ack/escalate + web pages)
 // ============================================================================
 
-/// `getOnCallAcknowledgeLinkRefusedSentence`: a link without the page's own token.
-const ACKNOWLEDGE_LINK_REFUSED: &str = "This link cannot acknowledge the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
-
-/// `getOnCallPassOnRefusalSentence(InvalidLink)`: a link without the page's own token.
-const PASS_ON_LINK_REFUSED: &str = "This link cannot escalate the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
-
 /// What a key press and a link's button post, as Express reads either body: a form - as
 /// Twilio and a page's button send it, each value as posted - or JSON. Only text values
 /// count; any other body is no fields at all.
@@ -2236,163 +3296,53 @@ async fn timeline_call_gather_input(
     Ok(answer_keypad_press(&state, &press).await?.into_response())
 }
 
-/// The notification a page link names (`UserOnCallLogTimelineAPI.readNotification`).
-async fn read_linked_notification(
-    state: &IncidentsDomainState,
-    item_id: &str,
-) -> Result<UserOnCallLogTimelineRecord, DomainError> {
-    let tid = parse_uuid(item_id, "Invalid notification timeline item ID.")?;
-    state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Notification timeline item not found.".to_string()))
-}
-
-/// Whether `token` is the page's own: one this server signed for the links of `item`'s
-/// messages, and not expired (`OnCallPageLinkToken.isValid`). Knowing a notification's id
-/// is not enough to answer its page.
-fn is_page_token_of(
-    state: &IncidentsDomainState,
-    item: &UserOnCallLogTimelineRecord,
-    token: Option<&str>,
-) -> bool {
-    is_valid_page_link_token(
-        token,
-        &item.id,
-        state.token_signing_key(),
-        state.clock.now(),
-    )
-}
-
-/// A page a link opens. Opening it changes nothing - mail scanners open every link - so only
-/// its button, a form, acts; and the button carries the link's token on, the proof the press
-/// is the person's own. A link without the page's token draws no button: it says why
-/// (`renderAcknowledgePage`, `renderPassOnQuestion`). The address, token and all, is kept
-/// out of `Referer` (`setNoReferrerHeader`).
-///
-/// Only a token that verified is written into the page, and a verified token is base64url
-/// and dots alone, so nothing a link carries is drawn as markup.
-fn link_page(
-    heading: &str,
-    item: &UserOnCallLogTimelineRecord,
-    action: &str,
-    button: &str,
-    page_token: Option<&str>,
-    refusal: &str,
-) -> Response {
-    let answer = match page_token {
-        Some(token) => format!(
-            "<form method=\"POST\" action=\"/user-notification-log-timeline/{action}/{}\"><input type=\"hidden\" name=\"{PAGE_LINK_TOKEN_PARAM}\" value=\"{token}\"><button type=\"submit\">{button}</button></form>",
-            item.id
-        ),
-        None => format!("<p>{refusal}</p>"),
-    };
-    let mut response = html_response(
-        StatusCode::OK,
-        format!(
-            "<!doctype html><html><body><h1>{heading}</h1><p>Notification {}</p>{answer}</body></html>",
-            item.id
-        ),
-    );
-    response.headers_mut().insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    response
-}
-
-/// `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId`: the page a
-/// message's Acknowledge link opens, with its `pageToken`.
+/// `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId`: the branded HTML page
+/// a message's Acknowledge link opens, with its `pageToken` (`link_pages::render_acknowledge_page`,
+/// `#13876`).
 async fn timeline_acknowledge_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
-    let item = read_linked_notification(&state, &item_id).await?;
-    let token = query
-        .get(PAGE_LINK_TOKEN_PARAM)
-        .map(String::as_str)
-        .filter(|token| is_page_token_of(&state, &item, Some(token)));
-    Ok(link_page(
-        "Acknowledge Page",
-        &item,
-        "acknowledge",
-        "Acknowledge",
-        token,
-        ACKNOWLEDGE_LINK_REFUSED,
-    ))
+    let token = query.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
+    render_acknowledge_page(&state, &item_id, token).await
 }
 
-/// `POST .../acknowledge/:itemId`: the Acknowledge button. It acknowledges the page only with
-/// the page's own token in what it posts (`acknowledgeFromLink`, `OnCallAcknowledgeLink`);
-/// a press without one acknowledges nothing.
+/// `POST .../acknowledge/:itemId`: the Acknowledge (or observer Mark as seen) button.
+/// Validates `pageToken`, uses atomic CAS, and returns a branded HTML confirmation page for
+/// browser form posts (or JSON for JSON API clients, `#13876`).
 async fn timeline_acknowledge(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    let item = read_linked_notification(&state, &item_id).await?;
     let fields = posted_fields(&headers, &body);
-    let token = fields.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
-    if !is_page_token_of(&state, &item, token) {
-        return Err(DomainError::Forbidden(ACKNOWLEDGE_LINK_REFUSED.to_string()));
-    }
-    let updated = state
-        .escalation_engine
-        .acknowledge_execution(&item.execution_log_id, &item.user_id)
-        .await?;
-    Ok(json_no_cache(&json!({
-        "acknowledged": true,
-        "executionLogId": updated.id,
-        "status": updated.status,
-    })))
+    handle_acknowledge_post(&state, &item_id, &headers, &fields).await
 }
 
-/// `GET .../pass-on-page/:itemId`: the page a message's Escalate link opens, with its
-/// `pageToken`.
+/// `GET .../pass-on-page/:itemId`: the branded HTML page a message's Escalate link opens, with
+/// escalation level choices, warnings, record details, and an Acknowledge-instead form (`#13876`).
 async fn timeline_pass_on_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
-    let item = read_linked_notification(&state, &item_id).await?;
-    let token = query
-        .get(PAGE_LINK_TOKEN_PARAM)
-        .map(String::as_str)
-        .filter(|token| is_page_token_of(&state, &item, Some(token)));
-    Ok(link_page(
-        "Pass On Page",
-        &item,
-        "pass-on",
-        "Pass On",
-        token,
-        PASS_ON_LINK_REFUSED,
-    ))
+    let token = query.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
+    render_pass_on_page(&state, &item_id, token).await
 }
 
 /// `POST .../pass-on/:itemId`: the Escalate button, to the level `targetEscalationRuleId`
-/// names or the next. It escalates only with the page's own token in what it posts
-/// (`OnCallPageLinkToken.isValid`); a press without one escalates nothing.
+/// names or the next. Validates `pageToken` and returns a branded HTML confirmation page for
+/// browser form posts (or JSON for JSON API clients, `#13876`).
 async fn timeline_pass_on(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    let item = read_linked_notification(&state, &item_id).await?;
     let fields = posted_fields(&headers, &body);
-    let token = fields.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
-    if !is_page_token_of(&state, &item, token) {
-        return Err(DomainError::Forbidden(PASS_ON_LINK_REFUSED.to_string()));
-    }
-    let target = fields.get("targetEscalationRuleId").map(String::as_str);
-    let outcome = state
-        .escalation_engine
-        .pass_on_execution(&item.execution_log_id, &item.user_id, target)
-        .await?;
-    Ok(json_no_cache(&outcome))
+    handle_pass_on_post(&state, &item_id, &headers, &fields).await
 }
 
 // ============================================================================

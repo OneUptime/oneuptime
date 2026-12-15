@@ -23,7 +23,7 @@ use ou_notifications::router::{
 use ou_notifications::whatsapp_store::{
     PgWhatsAppStatusStore, WhatsAppSentRecord, WhatsAppStatusStore, WhatsAppStatusTransition,
 };
-use ou_security::{CacheRateLimitStore, RateLimitStore};
+use ou_security::{CacheRateLimitStore, RateLimitStore, SlackAuthorization};
 use router_support::{keyed_router, post_json, send, FakeProvider, TestResult};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -173,6 +173,8 @@ async fn pg_whatsapp_status_store_tracks_monotonic_transitions_and_queued_sends(
         FakeProvider::start(StatusCode::OK, r#"{"messages":[{"id":"wamid.pg.direct"}]}"#).await?;
     let send_state = Arc::new(NotificationRouterState {
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        whatsapp_access_token: Some("EAAG-test".to_owned()),
+        whatsapp_phone_number_id: Some("1098765432".to_owned()),
         whatsapp_statuses: Arc::clone(&store) as Arc<dyn WhatsAppStatusStore>,
         ..NotificationRouterState::default()
     });
@@ -181,8 +183,6 @@ async fn pg_whatsapp_status_store_tracks_monotonic_transitions_and_queued_sends(
         &keyed_app,
         "/whatsapp/send",
         &json!({
-            "phone_number_id": "1098765432",
-            "access_token": "EAAG-test",
             "to": "+15557654321",
             "template_name": "alert_tpl",
             "language_code": "en",
@@ -292,10 +292,12 @@ async fn shared_valkey_rate_limit_store_coordinates_push_relay_and_cluster_key_a
             })
             .to_string(),
         ))?;
-    // Passes cluster-key middleware and reaches handler (503 because whatsapp_client is None).
+    // Passes cluster-key middleware and reaches handler (400 BadData because whatsapp_client is None).
+    let valid_reply = send(&replica_b, valid_req).await?;
+    assert_eq!(valid_reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        send(&replica_b, valid_req).await?.status,
-        StatusCode::SERVICE_UNAVAILABLE
+        valid_reply.error()?,
+        "WhatsApp is not configured on this server."
     );
 
     Ok(())
@@ -414,6 +416,71 @@ async fn auth_resolver_sessions_authenticates_master_admin_user_blocked_and_inva
     assert_eq!(
         send(&app, master_req).await?.status,
         StatusCode::BAD_REQUEST
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_valkey_rate_limit_store_coordinates_slack_replay_guard_across_replicas(
+) -> TestResult {
+    let Some(valkey_url) = ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)? else {
+        return Ok(());
+    };
+    let valkey = Arc::new(ValkeyCacheBackend::connect(&valkey_url).await?);
+    let rate_limit_store: Arc<dyn RateLimitStore> = Arc::new(CacheRateLimitStore::new(valkey));
+    let slack_secret = format!("slack-valkey-secret-{}", Uuid::new_v4().simple());
+    let cluster_secret = format!("cluster-secret-{}", Uuid::new_v4().simple());
+
+    let make_replica = || {
+        let state = NotificationRouterState {
+            slack_signing_secret: Some(slack_secret.clone()),
+            ..NotificationRouterState::default()
+        }
+        .with_shared_rate_limit_store(
+            Some(cluster_secret.clone()),
+            cluster_secret.clone(),
+            Arc::clone(&rate_limit_store),
+        );
+        notification_router(Arc::new(state))
+    };
+
+    let replica_a = make_replica();
+    let replica_b = make_replica();
+
+    let now = Utc::now().timestamp();
+    let body = format!(
+        r#"{{"type":"event_callback","event":{{"type":"app_mention","event_id":"ev-{}"}}}}"#,
+        Uuid::new_v4().simple()
+    );
+    let sig = SlackAuthorization::sign_body(&slack_secret, now, body.as_bytes());
+
+    let req_a = Request::builder()
+        .method("POST")
+        .uri("/api/slack/events")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-slack-request-timestamp", now.to_string())
+        .header("x-slack-signature", &sig)
+        .body(Body::from(body.clone()))?;
+    let reply_a = send(&replica_a, req_a).await?;
+    assert_eq!(reply_a.status, StatusCode::OK);
+    assert_eq!(reply_a.json()?, json!({ "ok": true }));
+
+    // Replaying the exact same Slack delivery against replica B is deduplicated via Valkey
+    // and short-circuits with an empty 200 OK.
+    let req_b = Request::builder()
+        .method("POST")
+        .uri("/api/slack/events")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-slack-request-timestamp", now.to_string())
+        .header("x-slack-signature", &sig)
+        .body(Body::from(body))?;
+    let reply_b = send(&replica_b, req_b).await?;
+    assert_eq!(reply_b.status, StatusCode::OK);
+    assert!(
+        reply_b.body.is_empty(),
+        "Valkey cross-replica replay must return empty 200 OK, got: {:?}",
+        reply_b.body
     );
 
     Ok(())

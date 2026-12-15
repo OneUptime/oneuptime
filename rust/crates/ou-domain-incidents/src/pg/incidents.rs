@@ -7,7 +7,8 @@ use super::{
     IN_ORDER, SYSTEM_ACTOR,
 };
 use crate::state::{
-    AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus, DomainError, EpisodeKind,
+    AffectedResourceEntry, AiActivityLogEntry, AiActivityStoreExtras, AiHeldPageRow,
+    AiPreventiveInsightRow, AiPullRequestFixRow, CallSummaryStatus, DomainError, EpisodeKind,
     EpisodeMemberRecord, EpisodeRecord, FeedItemRecord, FileRecord, IncidentRecord,
     IncidentVideoCallRecord, IncidentsStore, MonitorSummary, NoteKind, NoteRecord, NumberKind,
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
@@ -655,9 +656,13 @@ fn root_cause_status_of(text: Option<&str>) -> Option<RootCauseSuggestionStatus>
     }
 }
 
-/// A call's summary as Node keeps it (`CallSummary`, version 1): the cause it suggests under
-/// `rootCause`, and the summary's text as its one finding.
+/// A call's summary as Node keeps it (`CallSummary`, version 1): prefers the structured
+/// transcript-cited `call.call_summary` JSON when present; falls back to legacy fields only
+/// when `call.call_summary` was not provided.
 fn call_summary_json(call: &IncidentVideoCallRecord, generated_at: DateTime<Utc>) -> Option<Value> {
+    if let Some(ref structured) = call.call_summary {
+        return Some(structured.clone());
+    }
     if call.call_summary_text.is_none() && call.suggested_root_cause.is_none() {
         return None;
     }
@@ -784,6 +789,9 @@ impl From<VideoCallRow> for IncidentVideoCallRecord {
             .and_then(Value::as_str)
             .map(str::to_string);
         let suggested_root_cause = summary
+            .filter(|s| {
+                s.pointer("/rootCause/outcome").and_then(Value::as_str) == Some("Suggested")
+            })
             .and_then(|s| s.pointer("/rootCause/summary"))
             .and_then(Value::as_str)
             .map(str::to_string);
@@ -798,6 +806,7 @@ impl From<VideoCallRow> for IncidentVideoCallRecord {
             transcript: row.transcript,
             transcript_source: row.transcript_source,
             call_summary_status: call_summary_status_of(row.call_summary_status.as_deref()),
+            call_summary: row.call_summary,
             call_summary_text,
             suggested_root_cause,
             root_cause_suggestion_status: root_cause_status_of(
@@ -2360,10 +2369,10 @@ impl IncidentsStore for PgIncidentsStore {
         tx.commit().await.map_err(failed)
     }
 
-    /// Lists affected resources across Node's 18 resource tables (`AffectedResourceSearch`).
-    /// All tables filter `"isArchived" = false` except `"NetworkSite"` which has no
-    /// `"isArchived"` column. `"NetworkDevice"` derives its subtitle from `hostname` when
-    /// non-empty and case-insensitively different from `name`; other tables read `description`.
+    /// Lists affected resources across Node's 18 resource tables (`AffectedResourceSearch`),
+    /// including each table's searchable text fields, `NetworkDevice.hostname` detail, labels,
+    /// and user/team owners so `POST /api/affected-resources/search` enforces label and owned
+    /// scopes accurately (#14084).
     async fn list_affected_resources(
         &self,
         project_id: &str,
@@ -2387,9 +2396,37 @@ impl IncidentsStore for PgIncidentsStore {
                 } else {
                     r#"NULLIF(btrim(COALESCE(r."description", '')), '')"#
                 };
+                let detail_expr = if spec.table == "NetworkDevice" {
+                    r#"CASE WHEN btrim(COALESCE(r."hostname", '')) <> ''
+                            AND lower(btrim(r."hostname")) <> lower(btrim(r."name"))
+                        THEN btrim(r."hostname")
+                        ELSE NULL END"#
+                } else {
+                    "NULL::text"
+                };
+                let search_text_expr = match spec.table {
+                    "Host" => {
+                        r#"NULLIF(btrim(concat_ws(' ', r."name", r."hostIdentifier", r."hostIpAddresses"::text, r."description")), '')"#
+                    }
+                    "NetworkDevice" => {
+                        r#"NULLIF(btrim(concat_ws(' ', r."name", r."hostname", r."dnsName", r."description")), '')"#
+                    }
+                    _ => r#"NULLIF(btrim(concat_ws(' ', r."name", r."description")), '')"#,
+                };
+                let fk_col = format!("{}Id", spec.canonical_kind);
                 format!(
                     r#"SELECT r."_id", r."projectId", '{kind}'::text AS kind, r."name",
-                           {subtitle_expr} AS subtitle
+                           {subtitle_expr} AS subtitle,
+                           {detail_expr} AS detail,
+                           {search_text_expr} AS search_text,
+                           COALESCE((SELECT jsonb_agg(l."labelId")
+                               FROM "{table}Label" l WHERE l."{fk_col}" = r."_id"), '[]'::jsonb) AS label_ids,
+                           COALESCE((SELECT jsonb_agg(ou."userId")
+                               FROM "{table}OwnerUser" ou
+                               WHERE ou."{fk_col}" = r."_id" AND ou."deletedAt" IS NULL), '[]'::jsonb) AS owner_user_ids,
+                           COALESCE((SELECT jsonb_agg(ot."teamId")
+                               FROM "{table}OwnerTeam" ot
+                               WHERE ot."{fk_col}" = r."_id" AND ot."deletedAt" IS NULL), '[]'::jsonb) AS owner_team_ids
                        FROM "{table}" r
                        WHERE r."projectId" = $1 AND r."deletedAt" IS NULL{archived_filter}"#,
                     kind = spec.canonical_kind,
@@ -2398,8 +2435,18 @@ impl IncidentsStore for PgIncidentsStore {
             })
             .collect();
         let sql = format!(
-            r#"SELECT jsonb_build_object('id', q."_id", 'projectId', q."projectId",
-                   'kind', q.kind, 'name', q."name", 'subtitle', q.subtitle)
+            r#"SELECT jsonb_build_object(
+                   'id', q."_id",
+                   'projectId', q."projectId",
+                   'kind', q.kind,
+                   'name', q."name",
+                   'subtitle', q.subtitle,
+                   'detail', q.detail,
+                   'searchText', q.search_text,
+                   'labelIds', q.label_ids,
+                   'ownerUserIds', q.owner_user_ids,
+                   'ownerTeamIds', q.owner_team_ids
+               )
                FROM ({}) q
                ORDER BY q.kind, q."name", q."_id""#,
             branches.join(" UNION ALL ")
@@ -2576,6 +2623,43 @@ impl IncidentsStore for PgIncidentsStore {
         decode_all(self.all(&sql, id).await?)
     }
 
+    async fn list_project_severities(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<(String, String)>, Vec<(String, String)>), DomainError> {
+        let Some(pid) = uuid_of(project_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let incident_rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name" FROM "IncidentSeverity"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "name" ASC"#,
+        )
+        .bind(pid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let alert_rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name" FROM "AlertSeverity"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "name" ASC"#,
+        )
+        .bind(pid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok((
+            incident_rows
+                .into_iter()
+                .map(|(id, name)| (id.to_string(), name))
+                .collect(),
+            alert_rows
+                .into_iter()
+                .map(|(id, name)| (id.to_string(), name))
+                .collect(),
+        ))
+    }
+
     /// Writes the monitor's name and type, the status pages it is shown on
     /// (`StatusPageResource`), its monitor groups (`MonitorGroupResource`), and the on-call
     /// policies and severity its incidents are declared with, in its criteria
@@ -2726,18 +2810,33 @@ impl IncidentsStore for PgIncidentsStore {
                    'id', q."_id",
                    'projectId', q."projectId",
                    'channel', q.channel,
+                   'userId', q.user_id,
                    'userName', q.user_name,
                    'userEmail', q.user_email,
                    'destination', q.destination,
                    'isWebhook', q.is_webhook,
                    'status', q.status,
+                   'statusMessage', q.status_message,
+                   'errorCode', q.error_code,
+                   'workspaceType', q.workspace_type,
+                   'channelId', q.channel_id,
+                   'channelName', q.channel_name,
+                   'isOnCallPage', q.is_on_call_page,
                    'sentAt', q."createdAt"
                )
                FROM (
                    SELECT l."_id", l."projectId", 'Email'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toEmail"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "EmailLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2746,9 +2845,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'SMS'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toNumber"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          l."errorCode"::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "SmsLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2757,9 +2864,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'Call'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toNumber"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          l."errorCode"::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "CallLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2768,9 +2883,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'Push'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."deviceName"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "PushNotificationLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2779,9 +2902,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'WhatsApp'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toNumber"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "WhatsAppLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2790,9 +2921,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'Telegram'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toChatId"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "TelegramLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2801,9 +2940,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'Webhook'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."webhookUrl"::text AS destination, true AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "WebhookLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2812,10 +2959,18 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", l."workspaceType"::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           COALESCE(NULLIF(btrim(l."channelName"), ''), NULLIF(btrim(l."channelId"), '')) AS destination,
                           false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          l."workspaceType"::text AS workspace_type,
+                          l."channelId"::text AS channel_id,
+                          l."channelName"::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "WorkspaceNotificationLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2841,6 +2996,33 @@ impl IncidentsStore for PgIncidentsStore {
                     row.destination.as_deref(),
                     row.is_webhook,
                 );
+                let user_display = row
+                    .user_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        row.user_email
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .map(str::to_string);
+                let address = if row.is_webhook {
+                    Some(resolve_who_was_told_recipient(
+                        None,
+                        None,
+                        row.destination.as_deref(),
+                        true,
+                    ))
+                    .filter(|s| !s.is_empty())
+                } else {
+                    row.destination
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                };
                 WhoWasToldEntry {
                     id: row.id,
                     project_id: row.project_id,
@@ -2851,6 +3033,15 @@ impl IncidentsStore for PgIncidentsStore {
                     status: row.status,
                     sent_at: row.sent_at,
                     restricted: false,
+                    user_id: row.user_id,
+                    user_name: user_display,
+                    status_message: row.status_message,
+                    error_code: row.error_code,
+                    workspace_type: row.workspace_type,
+                    channel_id: row.channel_id,
+                    channel_name: row.channel_name,
+                    address,
+                    is_on_call_page: row.is_on_call_page,
                 }
             })
             .collect())
@@ -3049,7 +3240,8 @@ impl IncidentsStore for PgIncidentsStore {
     }
 
     /// Lists AI activity logs across `"AIRun"`, `"AutoRemediationSuggestion"`, and
-    /// `"RunnerJob"` (`IncidentAlertAiLogsReader`), enforcing incident-over-alert precedence.
+    /// `"RunnerJob"` (`IncidentAlertAiLogsReader`), enforcing incident-over-alert precedence
+    /// and returning full metadata for Logs, Insights, and Outcomes (#14083).
     async fn list_ai_activity_logs(
         &self,
         project_id: &str,
@@ -3068,7 +3260,31 @@ impl IncidentsStore for PgIncidentsStore {
                        'outcome', q.outcome,
                        'model', q.model,
                        'summary', q.summary,
-                       'createdAt', q."createdAt"
+                       'createdAt', q."createdAt",
+                       'status', q.status,
+                       'completedAt', q.completed_at,
+                       'reportSummary', q.report_summary,
+                       'humanVerdict', q.human_verdict,
+                       'autoGrade', q.auto_grade,
+                       'suggestionType', q.suggestion_type,
+                       'executionMode', q.execution_mode,
+                       'verificationStatus', q.verification_status,
+                       'approvedFrom', q.approved_from,
+                       'firstApprovedByUserId', q.first_approved_by_user_id,
+                       'runbookName', q.runbook_name,
+                       'ruleName', q.rule_name,
+                       'taskNumber', q.task_number,
+                       'codeFixTaskType', q.code_fix_task_type,
+                       'pullRequestNumber', q.pull_request_number,
+                       'pullRequestTitle', q.pull_request_title,
+                       'pullRequestUrl', q.pull_request_url,
+                       'productionCheck', q.production_check,
+                       'productionStatus', q.production_status,
+                       'productionSummary', q.production_summary,
+                       'productionStatusAt', q.production_status_at,
+                       'commandOrigin', q.command_origin,
+                       'exitCode', q.exit_code,
+                       'errorMessage', q.error_message
                    )
                    FROM (
                        -- Investigations (AIRun.runType = 'Investigation')
@@ -3079,7 +3295,31 @@ impl IncidentsStore for PgIncidentsStore {
                               COALESCE(NULLIF(btrim(r."humanVerdict"), ''), NULLIF(btrim(r."autoGrade"), ''), r."status", '') AS outcome,
                               COALESCE(r."modelName", '') AS model,
                               COALESCE(NULLIF(btrim(r."analysisTldr"), ''), NULLIF(btrim(r."title"), ''), '') AS summary,
-                              r."createdAt"
+                              r."createdAt",
+                              r."status"::text AS status,
+                              r."completedAt" AS completed_at,
+                              NULL::text AS report_summary,
+                              NULLIF(btrim(r."humanVerdict"), '') AS human_verdict,
+                              NULLIF(btrim(r."autoGrade"), '') AS auto_grade,
+                              NULL::text AS suggestion_type,
+                              NULL::text AS execution_mode,
+                              NULL::text AS verification_status,
+                              NULL::text AS approved_from,
+                              NULL::text AS first_approved_by_user_id,
+                              NULL::text AS runbook_name,
+                              NULL::text AS rule_name,
+                              NULL::bigint AS task_number,
+                              NULL::text AS code_fix_task_type,
+                              NULL::bigint AS pull_request_number,
+                              NULL::text AS pull_request_title,
+                              NULL::text AS pull_request_url,
+                              NULL::text AS production_check,
+                              NULL::text AS production_status,
+                              NULL::text AS production_summary,
+                              NULL::timestamptz AS production_status_at,
+                              NULL::text AS command_origin,
+                              NULL::int AS exit_code,
+                              NULLIF(btrim(r."errorMessage"), '') AS error_message
                        FROM "AIRun" r
                        WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
                          AND r."runType" = 'Investigation'
@@ -3095,10 +3335,36 @@ impl IncidentsStore for PgIncidentsStore {
                               COALESCE(NULLIF(btrim(pr."productionStatus"), ''), NULLIF(btrim(r."humanVerdict"), ''), r."status", '') AS outcome,
                               COALESCE(r."modelName", '') AS model,
                               COALESCE(NULLIF(btrim(r."analysisTldr"), ''), NULLIF(btrim(pr."productionSummary"), ''), NULLIF(btrim(r."title"), ''), NULLIF(btrim(pr."title"), ''), '') AS summary,
-                              r."createdAt"
+                              r."createdAt",
+                              r."status"::text AS status,
+                              r."completedAt" AS completed_at,
+                              NULL::text AS report_summary,
+                              NULLIF(btrim(r."humanVerdict"), '') AS human_verdict,
+                              NULLIF(btrim(r."autoGrade"), '') AS auto_grade,
+                              NULL::text AS suggestion_type,
+                              NULL::text AS execution_mode,
+                              NULL::text AS verification_status,
+                              NULL::text AS approved_from,
+                              NULL::text AS first_approved_by_user_id,
+                              NULL::text AS runbook_name,
+                              NULL::text AS rule_name,
+                              r."taskNumber"::bigint AS task_number,
+                              NULLIF(btrim(r."codeFixTaskType"), '') AS code_fix_task_type,
+                              pr."pullRequestNumber"::bigint AS pull_request_number,
+                              NULLIF(btrim(pr."title"), '') AS pull_request_title,
+                              NULLIF(btrim(pr."pullRequestUrl"), '') AS pull_request_url,
+                              NULLIF(btrim(pr."productionCheck"), '') AS production_check,
+                              NULLIF(btrim(pr."productionStatus"), '') AS production_status,
+                              NULLIF(btrim(pr."productionSummary"), '') AS production_summary,
+                              pr."productionStatusAt" AS production_status_at,
+                              NULL::text AS command_origin,
+                              NULL::int AS exit_code,
+                              NULLIF(btrim(r."errorMessage"), '') AS error_message
                        FROM "AIRun" r
                        LEFT JOIN LATERAL (
-                           SELECT p."productionStatus", p."productionSummary", p."title"
+                           SELECT p."productionCheck", p."productionStatus", p."productionSummary",
+                                  p."productionStatusAt", p."pullRequestNumber", p."pullRequestUrl",
+                                  p."title"
                            FROM "AIAgentTaskPullRequest" p
                            WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
                              AND (p."aiRunId" = r."_id" OR p."aiRunId" IN (
@@ -3122,7 +3388,31 @@ impl IncidentsStore for PgIncidentsStore {
                               COALESCE(NULLIF(btrim(s."verificationStatus"), ''), s."status", '') AS outcome,
                               COALESCE(NULLIF(btrim(s."ruleNameSnapshot"), ''), NULLIF(btrim(s."runbookNameSnapshot"), ''), '') AS model,
                               COALESCE(NULLIF(btrim(s."rationaleMarkdown"), ''), NULLIF(btrim(s."runbookNameSnapshot"), ''), '') AS summary,
-                              s."createdAt"
+                              s."createdAt",
+                              s."status"::text AS status,
+                              s."verificationCompletedAt" AS completed_at,
+                              NULL::text AS report_summary,
+                              NULL::text AS human_verdict,
+                              NULL::text AS auto_grade,
+                              NULLIF(btrim(s."suggestionType"), '') AS suggestion_type,
+                              NULLIF(btrim(s."executionMode"), '') AS execution_mode,
+                              NULLIF(btrim(s."verificationStatus"), '') AS verification_status,
+                              NULLIF(btrim(s."approvedFrom"), '') AS approved_from,
+                              s."firstApprovedByUserId"::text AS first_approved_by_user_id,
+                              NULLIF(btrim(s."runbookNameSnapshot"), '') AS runbook_name,
+                              NULLIF(btrim(s."ruleNameSnapshot"), '') AS rule_name,
+                              NULL::bigint AS task_number,
+                              NULL::text AS code_fix_task_type,
+                              NULL::bigint AS pull_request_number,
+                              NULL::text AS pull_request_title,
+                              NULL::text AS pull_request_url,
+                              NULL::text AS production_check,
+                              NULL::text AS production_status,
+                              NULL::text AS production_summary,
+                              NULL::timestamptz AS production_status_at,
+                              NULL::text AS command_origin,
+                              NULL::int AS exit_code,
+                              NULL::text AS error_message
                        FROM "AutoRemediationSuggestion" s
                        WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
                          AND (s."incidentId" IS NOT NULL OR s."alertId" IS NOT NULL)
@@ -3137,7 +3427,31 @@ impl IncidentsStore for PgIncidentsStore {
                               cmd.outcome,
                               cmd.model,
                               cmd.summary,
-                              cmd."createdAt"
+                              cmd."createdAt",
+                              cmd.status,
+                              cmd.completed_at,
+                              NULL::text AS report_summary,
+                              NULL::text AS human_verdict,
+                              NULL::text AS auto_grade,
+                              NULL::text AS suggestion_type,
+                              NULL::text AS execution_mode,
+                              NULL::text AS verification_status,
+                              NULL::text AS approved_from,
+                              NULL::text AS first_approved_by_user_id,
+                              NULL::text AS runbook_name,
+                              NULL::text AS rule_name,
+                              NULL::bigint AS task_number,
+                              NULL::text AS code_fix_task_type,
+                              NULL::bigint AS pull_request_number,
+                              NULL::text AS pull_request_title,
+                              NULL::text AS pull_request_url,
+                              NULL::text AS production_check,
+                              NULL::text AS production_status,
+                              NULL::text AS production_summary,
+                              NULL::timestamptz AS production_status_at,
+                              cmd.command_origin,
+                              cmd.exit_code,
+                              cmd.error_message
                        FROM (
                            SELECT j."_id", j."projectId",
                                   COALESCE(
@@ -3162,7 +3476,12 @@ impl IncidentsStore for PgIncidentsStore {
                                       NULLIF(btrim(j."script"), ''),
                                       ''
                                   ) AS summary,
-                                  j."createdAt"
+                                  j."createdAt",
+                                  j."status"::text AS status,
+                                  j."completedAt" AS completed_at,
+                                  NULLIF(btrim(j."origin"), '') AS command_origin,
+                                  j."exitCode" AS exit_code,
+                                  NULLIF(btrim(j."errorMessage"), '') AS error_message
                            FROM "RunnerJob" j
                            LEFT JOIN "AutoRemediationSuggestion" s
                              ON s."_id" = j."autoRemediationSuggestionId" AND s."deletedAt" IS NULL
@@ -3178,6 +3497,118 @@ impl IncidentsStore for PgIncidentsStore {
             )
             .await?;
         decode_all(rows)
+    }
+
+    async fn list_ai_activity_extras(
+        &self,
+        project_id: &str,
+    ) -> Result<AiActivityStoreExtras, DomainError> {
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(AiActivityStoreExtras::default());
+        };
+        let mut extras = AiActivityStoreExtras::default();
+
+        // 1. Not-started investigation codes from Incident and Alert.
+        let not_started_rows: Vec<(String, String, String)> = sqlx::query_as(
+            r#"SELECT 'incident'::text, i."_id"::text, btrim(i."aiInvestigationDecision"->>'code')
+               FROM "Incident" i
+               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
+                 AND i."aiInvestigationDecision" IS NOT NULL
+                 AND NULLIF(btrim(i."aiInvestigationDecision"->>'code'), '') IS NOT NULL
+               UNION ALL
+               SELECT 'alert'::text, a."_id"::text, btrim(a."aiInvestigationDecision"->>'code')
+               FROM "Alert" a
+               WHERE a."projectId" = $1 AND a."deletedAt" IS NULL
+                 AND a."aiInvestigationDecision" IS NOT NULL
+                 AND NULLIF(btrim(a."aiInvestigationDecision"->>'code'), '') IS NOT NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        for (kind, id, code) in not_started_rows {
+            extras
+                .not_started_codes
+                .insert((kind, id.to_lowercase()), code);
+        }
+
+        // 2. Held on-call execution logs with aiHoldOutcome.
+        let held_rows = self
+            .all(
+                r#"SELECT jsonb_build_object(
+                       'id', e."_id"::text,
+                       'subjectKind', CASE
+                           WHEN e."triggeredByIncidentId" IS NOT NULL THEN 'incident'
+                           WHEN e."triggeredByAlertId" IS NOT NULL THEN 'alert'
+                           ELSE NULL
+                       END,
+                       'subjectId', COALESCE(e."triggeredByIncidentId", e."triggeredByAlertId")::text,
+                       'outcome', btrim(e."aiHoldOutcome"),
+                       'createdAt', e."createdAt"
+                   )
+                   FROM "OnCallDutyPolicyExecutionLog" e
+                   WHERE e."projectId" = $1 AND e."deletedAt" IS NULL
+                     AND NULLIF(btrim(e."aiHoldOutcome"), '') IS NOT NULL
+                   ORDER BY e."createdAt" DESC, e."_id" DESC
+                   LIMIT 5000"#,
+                project_id,
+            )
+            .await?;
+        extras.held_pages = decode_all::<AiHeldPageRow>(held_rows)?;
+
+        // 3. Fix pull requests with productionStatus.
+        let pr_rows = self
+            .all(
+                r#"SELECT jsonb_build_object(
+                       'id', p."_id"::text,
+                       'subjectKind', CASE
+                           WHEN r."triggeredByIncidentId" IS NOT NULL THEN 'incident'
+                           WHEN r."triggeredByAlertId" IS NOT NULL THEN 'alert'
+                           ELSE NULL
+                       END,
+                       'subjectId', COALESCE(r."triggeredByIncidentId", r."triggeredByAlertId")::text,
+                       'productionStatus', btrim(p."productionStatus"),
+                       'productionCheck', NULLIF(btrim(p."productionCheck"), ''),
+                       'pullRequestNumber', p."pullRequestNumber"::bigint,
+                       'pullRequestTitle', NULLIF(btrim(p."title"), ''),
+                       'pullRequestUrl', NULLIF(btrim(p."pullRequestUrl"), ''),
+                       'createdAt', p."createdAt",
+                       'fixStartedAt', r."createdAt"
+                   )
+                   FROM "AIAgentTaskPullRequest" p
+                   LEFT JOIN "AIRun" r ON r."_id" = p."aiRunId" AND r."deletedAt" IS NULL
+                   WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
+                     AND NULLIF(btrim(p."productionStatus"), '') IS NOT NULL
+                   ORDER BY p."createdAt" DESC, p."_id" DESC
+                   LIMIT 5000"#,
+                project_id,
+            )
+            .await?;
+        extras.pull_request_fixes = decode_all::<AiPullRequestFixRow>(pr_rows)?;
+
+        // 4. Open preventive AIInsight rows.
+        let insight_rows = self
+            .all(
+                r#"SELECT jsonb_build_object(
+                       'id', i."_id"::text,
+                       'title', COALESCE(i."title", ''),
+                       'insightType', COALESCE(i."insightType", ''),
+                       'severity', COALESCE(i."severity", ''),
+                       'status', COALESCE(i."status", ''),
+                       'lastSeenAt', i."lastSeenAt",
+                       'occurrenceCount', i."occurrenceCount"::bigint
+                   )
+                   FROM "AIInsight" i
+                   WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
+                     AND COALESCE(i."status", '') NOT IN ('Resolved', 'Dismissed', 'Ignored')
+                   ORDER BY i."lastSeenAt" DESC NULLS LAST, i."createdAt" DESC
+                   LIMIT 20"#,
+                project_id,
+            )
+            .await?;
+        extras.preventive_insights = decode_all::<AiPreventiveInsightRow>(insight_rows)?;
+
+        Ok(extras)
     }
 
     /// Inserts or updates an AI activity log entry in `"AIRun"`, `"AutoRemediationSuggestion"`,
@@ -3489,11 +3920,18 @@ struct WhoWasToldRow {
     id: String,
     project_id: String,
     channel: String,
+    user_id: Option<String>,
     user_name: Option<String>,
     user_email: Option<String>,
     destination: Option<String>,
     is_webhook: bool,
     status: String,
+    status_message: Option<String>,
+    error_code: Option<String>,
+    workspace_type: Option<String>,
+    channel_id: Option<String>,
+    channel_name: Option<String>,
+    is_on_call_page: bool,
     sent_at: DateTime<Utc>,
 }
 
@@ -3700,7 +4138,8 @@ fn monitor_select(filter: &str) -> String {
                    'lax $.**.incidents[*].incidentSeverityId.value') v LIMIT 1),
                'monitorGroupIds', COALESCE((SELECT jsonb_agg(DISTINCT g."monitorGroupId")
                    FROM "MonitorGroupResource" g WHERE g."monitorId" = m."_id"
-                   AND g."deletedAt" IS NULL), '[]'::jsonb))
+                   AND g."deletedAt" IS NULL), '[]'::jsonb),
+               'monitorSteps', m."monitorSteps")
            FROM "Monitor" m WHERE {filter} AND m."deletedAt" IS NULL"#
     )
 }
@@ -3718,6 +4157,9 @@ fn monitor_steps_json(monitor: &MonitorSummary) -> Result<Value, DomainError> {
         .iter()
         .map(|id| object_id(id))
         .collect::<Result<_, _>>()?;
+    if let Some(ref raw_steps) = monitor.monitor_steps {
+        return Ok(raw_steps.clone());
+    }
     let mut incident = json!({
         "id": Uuid::new_v4().to_string(),
         "title": format!("{} is offline", monitor.name),
@@ -3744,6 +4186,7 @@ fn monitor_steps_json(monitor: &MonitorSummary) -> Result<Value, DomainError> {
                                 "_type": "MonitorCriteriaInstance",
                                 "value": {
                                     "id": Uuid::new_v4().to_string(),
+                                    "name": "Offline",
                                     "filterCondition": "Any",
                                     "filters": [],
                                     "createIncidents": true,

@@ -69,6 +69,22 @@ impl Identities {
         Ok(("authorization", leak(format!("Bearer {token}"))))
     }
 
+    /// `Authorization: Bearer` with a session of `user_id` bound to `session_id`.
+    pub fn session_with_id(
+        &self,
+        user_id: &str,
+        session_id: &str,
+        is_master_admin: bool,
+    ) -> IdentityResult<Header> {
+        let token = self.resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some(session_id.to_string()),
+            is_master_admin,
+            exp: None,
+        })?;
+        Ok(("authorization", leak(format!("Bearer {token}"))))
+    }
+
     /// A signed-in master admin.
     pub fn master_admin(&self) -> IdentityResult<Header> {
         self.session_of(&Uuid::new_v4().to_string(), true)

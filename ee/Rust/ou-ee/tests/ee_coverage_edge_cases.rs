@@ -272,6 +272,7 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
         id: scim_id,
         scope_id: scim_project.to_string(),
         below_plan: false,
+        project_plan: None,
         bearer_token_hash: Some(ScimConnectionConfig::hash_secret(bearer)),
         oauth_client_secret_hash: Some(ScimConnectionConfig::hash_secret("csec")),
         oauth_client_secret_expires_at: Some(now + ChronoDuration::days(30)),
@@ -610,7 +611,7 @@ async fn scim_full_groups_bulk_status_page_and_license_gate_order() -> TestResul
         )
         .await?
         .status(),
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
 
     Ok(())

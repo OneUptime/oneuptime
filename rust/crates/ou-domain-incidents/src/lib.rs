@@ -2,12 +2,14 @@
 //! and Wave 4 (`#13742` — On-Call Duty Policies, Schedules, DST Rotations, Restrictions,
 //! Skip/Cover Overrides, Escalation Chain Execution, Mobile App On-Call Contract).
 
+pub mod ai_activity;
 pub mod call_keypad;
 pub mod escalation;
 pub mod fire_drill;
 pub mod grouping;
 pub mod hooks;
 pub mod incidents_api;
+pub mod link_pages;
 pub mod live_ai;
 pub mod live_notifications;
 pub mod live_transcripts;

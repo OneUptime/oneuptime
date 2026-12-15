@@ -177,8 +177,10 @@ impl Caller {
 
     /// `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`: a signed-in
     /// master admin (`UserMiddleware.readRequestSession`), refused as Node refuses.
-    /// Answers the master admin's user id.
-    pub(crate) async fn master_admin(&self) -> Result<String, Response> {
+    /// Answers the master admin's `(user_id, session_id)`.
+    pub(crate) async fn master_admin_with_session(
+        &self,
+    ) -> Result<(String, Option<String>), Response> {
         let Some(token) = extract_user_access_token(&self.input.headers) else {
             return Err(refusal(MESSAGE, 401, ACCESS_TOKEN_REQUIRED));
         };
@@ -197,7 +199,14 @@ impl Caller {
         if !session.is_master_admin {
             return Err(refusal(MESSAGE, 422, ONLY_MASTER_ADMINS));
         }
-        Ok(session.user_id)
+        Ok((session.user_id, session.session_id))
+    }
+
+    /// `MasterAdminAuthorization.isAuthorizedMasterAdminMiddleware`: a signed-in
+    /// master admin (`UserMiddleware.readRequestSession`), refused as Node refuses.
+    /// Answers the master admin's user id.
+    pub(crate) async fn master_admin(&self) -> Result<String, Response> {
+        self.master_admin_with_session().await.map(|(uid, _)| uid)
     }
 
     /// The routes Node guards with `isAuthorizedMasterAdminMiddleware` followed by
