@@ -15,6 +15,7 @@ pub mod compose;
 pub mod console;
 pub mod doctor;
 pub mod dumps;
+pub mod encryption_key_check;
 pub mod encryption_secret;
 pub mod files;
 pub mod http;

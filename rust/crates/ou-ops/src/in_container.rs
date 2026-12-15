@@ -216,17 +216,19 @@ mod tests {
         serde_json::from_str(line).map_err(|e| e.to_string())
     }
 
+    type RequestLog = Arc<Mutex<Vec<(String, String)>>>;
+
     #[tokio::test]
     async fn doctor_and_support_bundle_post_cluster_key_and_print_marked_json(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen: RequestLog = Arc::new(Mutex::new(Vec::new()));
         let seen_doctor = Arc::clone(&seen);
         let seen_bundle = Arc::clone(&seen);
         let app = Router::new()
             .route(
                 DOCTOR_PATH,
                 post(
-                    |State(log): State<Arc<Mutex<Vec<(String, String)>>>>, headers: HeaderMap| async move {
+                    |State(log): State<RequestLog>, headers: HeaderMap| async move {
                         let key = headers
                             .get(CLUSTER_KEY_HEADER)
                             .and_then(|v| v.to_str().ok())
@@ -243,7 +245,7 @@ mod tests {
             .route(
                 SUPPORT_BUNDLE_PATH,
                 post(
-                    |State(log): State<Arc<Mutex<Vec<(String, String)>>>>, headers: HeaderMap| async move {
+                    |State(log): State<RequestLog>, headers: HeaderMap| async move {
                         let key = headers
                             .get(CLUSTER_KEY_HEADER)
                             .and_then(|v| v.to_str().ok())
@@ -325,7 +327,10 @@ mod tests {
     #[tokio::test]
     async fn skips_shipped_secret_and_reports_missing_key_file_without_connecting(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let env_shipped = env_map(&[("PORT", "1"), ("ONEUPTIME_SECRET", "please-change-this-key")]);
+        let env_shipped = env_map(&[
+            ("PORT", "1"),
+            ("ONEUPTIME_SECRET", "please-change-this-key"),
+        ]);
         let mut out = Vec::new();
         let code = run(
             &InContainerArgs {
