@@ -714,6 +714,8 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
     .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
+    .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
+    .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
     .with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
 }

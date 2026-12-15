@@ -2,16 +2,93 @@
 //! `LISTEN`/`NOTIFY` wakeups, lease expiry crash recovery, exponential retry backoff,
 //! dead-letter queue, and distributed cron leases — with zero BullMQ or Redis code.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::postgres::PgListener;
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use std::time::Duration;
 use thiserror::Error;
 
 /// PostgreSQL NOTIFY channel used to wake idle queue workers immediately on enqueue.
 pub const JOBS_NOTIFY_CHANNEL: &str = "ou_jobs_available";
+
+/// Row prefix in `ou_cron_leases` for per-queue worker liveness heartbeats
+/// (`queue-worker:<queue>:<worker_id>`).
+pub const QUEUE_WORKER_HEARTBEAT_PREFIX: &str = "queue-worker:";
+
+/// Default overdue window for scheduled jobs waiting in `ou_jobs` (5 minutes,
+/// matching Node's `OVERDUE_SCHEDULED_JOB_AFTER_MS`).
+pub const OVERDUE_SCHEDULED_JOB_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// Maximum character length of a normalized worker release label.
+const MAX_RELEASE_LEN: usize = 64;
+
+/// Maximum `job_name` column width in `ou_cron_leases` (`VARCHAR(200)`).
+const MAX_LEASE_NAME_LEN: usize = 200;
+
+/// Active worker count grouped by release version (`QueueWorkerRelease`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueWorkerRelease {
+    /// Normalized release version, or `None` when the worker reported `"unknown"` or empty.
+    pub release: Option<String>,
+    /// Number of active workers running this release on the queue.
+    pub workers: u64,
+}
+
+/// Queue liveness snapshot for a single logical queue (`QueueLiveness.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueLivenessSnapshot {
+    /// Logical queue name (e.g. `"WorkerCritical"`).
+    pub queue: String,
+    /// Number of active worker processes taking jobs from this queue (`None` when unreadable).
+    pub workers: Option<u64>,
+    /// Breakdown of active workers by release, ordered by descending worker count.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub releases: Vec<QueueWorkerRelease>,
+    /// Number of scheduled runs queued more than `overdue_after` past `available_at`.
+    pub overdue: Option<u64>,
+}
+
+/// Normalizes a worker release version string as Node's `getQueueWorkerName` does:
+/// trims whitespace, replaces characters outside `[A-Za-z0-9._+-]` with `-`,
+/// truncates to 64 characters, and maps empty or `"unknown"` (case-insensitive) to `None`.
+pub fn normalize_worker_release(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
+    let normalized: String = trimmed
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '+' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .take(MAX_RELEASE_LEN)
+        .collect();
+    if normalized.is_empty() || normalized.eq_ignore_ascii_case("unknown") {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+/// Formats the `ou_cron_leases.job_name` key for a queue worker heartbeat
+/// (`queue-worker:<queue>:<worker_id>`), clamped to `VARCHAR(200)`.
+pub fn queue_worker_lease_name(queue: &str, worker_id: &str) -> String {
+    let full = format!("{QUEUE_WORKER_HEARTBEAT_PREFIX}{queue}:{worker_id}");
+    if full.len() <= MAX_LEASE_NAME_LEN {
+        full
+    } else {
+        full.chars().take(MAX_LEASE_NAME_LEN).collect()
+    }
+}
 
 /// Job queue errors.
 #[derive(Debug, Error)]
@@ -440,6 +517,165 @@ impl PgJobQueue {
         listener.listen(JOBS_NOTIFY_CHANNEL).await?;
         Ok(listener)
     }
+
+    /// Records or refreshes per-queue worker heartbeats (`queue-worker:<queue>:<worker_id>`)
+    /// in `ou_cron_leases` with `owner_id` set to the worker's normalized release (or `"unknown"`).
+    pub async fn heartbeat_queue_workers(
+        &self,
+        queues: &[&str],
+        worker_id: &str,
+        app_version: Option<&str>,
+        ttl: Duration,
+    ) -> Result<(), JobError> {
+        if queues.is_empty() {
+            return Ok(());
+        }
+        let ttl_secs = ttl.as_secs_f64().max(0.001);
+        let owner_release =
+            normalize_worker_release(app_version).unwrap_or_else(|| "unknown".to_string());
+        let lease_names: Vec<String> = queues
+            .iter()
+            .map(|q| queue_worker_lease_name(q, worker_id))
+            .collect();
+        sqlx::query(
+            r#"INSERT INTO "ou_cron_leases" ("job_name", "owner_id", "lease_expires_at", "updated_at")
+               SELECT name, $2, NOW() + make_interval(secs => $3), NOW()
+               FROM UNNEST($1::text[]) AS name
+               ON CONFLICT ("job_name") DO UPDATE
+               SET "owner_id" = EXCLUDED."owner_id",
+                   "lease_expires_at" = EXCLUDED."lease_expires_at",
+                   "updated_at" = NOW()"#,
+        )
+        .bind(&lease_names)
+        .bind(&owner_release)
+        .bind(ttl_secs)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Removes per-queue worker heartbeats for `worker_id` on clean shutdown so
+    /// queue liveness immediately reflects the stopped worker without waiting for TTL expiry.
+    pub async fn remove_queue_worker(
+        &self,
+        queues: &[&str],
+        worker_id: &str,
+    ) -> Result<u64, JobError> {
+        if queues.is_empty() {
+            return Ok(0);
+        }
+        let lease_names: Vec<String> = queues
+            .iter()
+            .map(|q| queue_worker_lease_name(q, worker_id))
+            .collect();
+        let res = sqlx::query(r#"DELETE FROM "ou_cron_leases" WHERE "job_name" = ANY($1::text[])"#)
+            .bind(&lease_names)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// Evaluates per-queue worker liveness across `ou_cron_leases` (`queue-worker:<queue>:<worker>`)
+    /// and overdue scheduled jobs in `ou_jobs` (`status = 'queued'` with `available_at < now - overdue_after`).
+    pub async fn queue_liveness(
+        &self,
+        queues: &[&str],
+        now: DateTime<Utc>,
+        overdue_after: Duration,
+    ) -> Result<Vec<QueueLivenessSnapshot>, JobError> {
+        if queues.is_empty() {
+            return Ok(Vec::new());
+        }
+        let queue_list: Vec<String> = queues.iter().map(|q| (*q).to_string()).collect();
+
+        // 1. Active worker heartbeats grouped by (queue, owner_id).
+        let worker_rows = sqlx::query(
+            r#"SELECT split_part("job_name", ':', 2) AS "queue",
+                      "owner_id",
+                      COUNT(*) AS "workers"
+               FROM "ou_cron_leases"
+               WHERE starts_with("job_name", $1)
+                 AND "lease_expires_at" > $2
+                 AND split_part("job_name", ':', 2) = ANY($3::text[])
+               GROUP BY split_part("job_name", ':', 2), "owner_id""#,
+        )
+        .bind(QUEUE_WORKER_HEARTBEAT_PREFIX)
+        .bind(now)
+        .bind(&queue_list)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut releases_by_queue: HashMap<String, HashMap<Option<String>, u64>> = HashMap::new();
+        for row in worker_rows {
+            let queue: String = row.try_get("queue")?;
+            let owner_id: String = row.try_get("owner_id")?;
+            let count_i64: i64 = row.try_get("workers")?;
+            let count = u64::try_from(count_i64.max(0)).unwrap_or(0);
+            let release = normalize_worker_release(Some(&owner_id));
+            let entry = releases_by_queue
+                .entry(queue)
+                .or_default()
+                .entry(release)
+                .or_insert(0);
+            *entry = entry.saturating_add(count);
+        }
+
+        // 2. Overdue scheduled runs strictly past `now - overdue_after`.
+        let overdue_delta = ChronoDuration::from_std(overdue_after)
+            .unwrap_or_else(|_| ChronoDuration::seconds(5 * 60));
+        let overdue_cutoff = now - overdue_delta;
+        let overdue_rows = sqlx::query(
+            r#"SELECT "queue", COUNT(*) AS "overdue"
+               FROM "ou_jobs"
+               WHERE "queue" = ANY($1::text[])
+                 AND "status" = 'queued'
+                 AND "available_at" < $2
+                 AND (
+                     "payload"->'isScheduledRun' = 'true'::jsonb
+                     OR starts_with(COALESCE("idempotency_key", ''), 'repeat:')
+                 )
+               GROUP BY "queue""#,
+        )
+        .bind(&queue_list)
+        .bind(overdue_cutoff)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut overdue_by_queue: HashMap<String, u64> = HashMap::new();
+        for row in overdue_rows {
+            let queue: String = row.try_get("queue")?;
+            let count_i64: i64 = row.try_get("overdue")?;
+            let count = u64::try_from(count_i64.max(0)).unwrap_or(0);
+            overdue_by_queue.insert(queue, count);
+        }
+
+        let mut snapshots = Vec::with_capacity(queue_list.len());
+        for queue in queue_list {
+            let mut releases: Vec<QueueWorkerRelease> = releases_by_queue
+                .remove(&queue)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(release, workers)| QueueWorkerRelease { release, workers })
+                .collect();
+            releases.sort_by(|a, b| {
+                b.workers
+                    .cmp(&a.workers)
+                    .then_with(|| a.release.cmp(&b.release))
+            });
+            let total_workers: u64 = releases
+                .iter()
+                .fold(0u64, |acc, r| acc.saturating_add(r.workers));
+            let overdue = overdue_by_queue.get(&queue).copied().unwrap_or(0);
+            snapshots.push(QueueLivenessSnapshot {
+                queue,
+                workers: Some(total_workers),
+                releases,
+                overdue: Some(overdue),
+            });
+        }
+
+        Ok(snapshots)
+    }
 }
 
 #[cfg(test)]
@@ -660,6 +896,139 @@ mod tests {
                 .try_acquire_cron_lease(&cron_name, "node-2", Duration::from_secs(5))
                 .await?
         );
+
+        Ok(())
+    }
+
+    #[test]
+    fn normalize_worker_release_matches_node_rules() {
+        assert_eq!(normalize_worker_release(None), None);
+        assert_eq!(normalize_worker_release(Some("")), None);
+        assert_eq!(normalize_worker_release(Some("   ")), None);
+        assert_eq!(normalize_worker_release(Some("unknown")), None);
+        assert_eq!(normalize_worker_release(Some("UNKNOWN")), None);
+        assert_eq!(
+            normalize_worker_release(Some(" 18.7.0+build/1 ")),
+            Some("18.7.0+build-1".to_string())
+        );
+        let long = "v".repeat(80);
+        assert_eq!(
+            normalize_worker_release(Some(&long)).map(|s| s.len()),
+            Some(64)
+        );
+    }
+
+    #[tokio::test]
+    async fn live_postgres_queue_liveness_tracks_workers_releases_and_overdue_runs(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let queue = PgJobQueue::new(pool.clone());
+        queue.ensure_schema().await?;
+
+        let queues = ["WorkerCritical", "WorkerNotifications", "Worker"];
+        let now = Utc::now();
+
+        // Initially zero workers and zero overdue jobs.
+        let empty = queue
+            .queue_liveness(&queues, now, OVERDUE_SCHEDULED_JOB_AFTER)
+            .await?;
+        assert_eq!(empty.len(), 3);
+        for snap in &empty {
+            assert_eq!(snap.workers, Some(0));
+            assert!(snap.releases.is_empty());
+            assert_eq!(snap.overdue, Some(0));
+        }
+
+        // Register 2 workers on WorkerCritical (releases 18.7.0 and 18.8.0) and 1 on Worker.
+        queue
+            .heartbeat_queue_workers(
+                &["WorkerCritical", "Worker"],
+                "worker-1",
+                Some("18.7.0"),
+                Duration::from_secs(90),
+            )
+            .await?;
+        queue
+            .heartbeat_queue_workers(
+                &["WorkerCritical"],
+                "worker-2",
+                Some("18.8.0"),
+                Duration::from_secs(90),
+            )
+            .await?;
+        queue
+            .heartbeat_queue_workers(
+                &["WorkerCritical"],
+                "worker-3",
+                Some("18.7.0"),
+                Duration::from_secs(90),
+            )
+            .await?;
+
+        // Insert 1 overdue scheduled job (6 min old), 1 recent scheduled job (2 min old),
+        // and 1 non-scheduled overdue job (should not count as scheduled overdue).
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+               VALUES
+                 ('WorkerCritical', '{"jobName":"SelfHeartbeat:Send","isScheduledRun":true}'::jsonb, 'queued', 'repeat:SelfHeartbeat:Send:1', $1),
+                 ('WorkerCritical', '{"jobName":"SelfHeartbeat:Send","isScheduledRun":true}'::jsonb, 'queued', 'repeat:SelfHeartbeat:Send:2', $2),
+                 ('WorkerCritical', '{"jobName":"AdHoc:Run"}'::jsonb, 'queued', NULL, $1)"#,
+        )
+        .bind(now - ChronoDuration::minutes(6))
+        .bind(now - ChronoDuration::minutes(2))
+        .execute(&pool)
+        .await?;
+
+        let snap = queue
+            .queue_liveness(&queues, now, OVERDUE_SCHEDULED_JOB_AFTER)
+            .await?;
+        let critical = snap
+            .iter()
+            .find(|s| s.queue == "WorkerCritical")
+            .ok_or("missing WorkerCritical")?;
+        assert_eq!(critical.workers, Some(3));
+        assert_eq!(critical.overdue, Some(1));
+        assert_eq!(
+            critical.releases,
+            vec![
+                QueueWorkerRelease {
+                    release: Some("18.7.0".to_string()),
+                    workers: 2,
+                },
+                QueueWorkerRelease {
+                    release: Some("18.8.0".to_string()),
+                    workers: 1,
+                },
+            ]
+        );
+
+        let notifications = snap
+            .iter()
+            .find(|s| s.queue == "WorkerNotifications")
+            .ok_or("missing WorkerNotifications")?;
+        assert_eq!(notifications.workers, Some(0));
+        assert_eq!(notifications.overdue, Some(0));
+
+        // Clean shutdown removes worker-1 immediately.
+        let removed = queue
+            .remove_queue_worker(&["WorkerCritical", "Worker"], "worker-1")
+            .await?;
+        assert_eq!(removed, 2);
+
+        let after_stop = queue
+            .queue_liveness(&queues, now, OVERDUE_SCHEDULED_JOB_AFTER)
+            .await?;
+        let critical_after = after_stop
+            .iter()
+            .find(|s| s.queue == "WorkerCritical")
+            .ok_or("missing WorkerCritical")?;
+        assert_eq!(critical_after.workers, Some(2));
+        let worker_after = after_stop
+            .iter()
+            .find(|s| s.queue == "Worker")
+            .ok_or("missing Worker")?;
+        assert_eq!(worker_after.workers, Some(0));
 
         Ok(())
     }

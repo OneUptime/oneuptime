@@ -77,6 +77,12 @@ const NODE_SHUTDOWN_DEADLINE: Duration = Duration::from_secs(45);
 /// How often Node renews its schedule claims (`SCHEDULE_CLAIM_REFRESH_MS`).
 const CLAIM_REFRESH_EVERY: Duration = Duration::from_secs(60);
 
+/// How often each queue worker renews its per-queue liveness heartbeat.
+const WORKER_HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
+
+/// How long a per-queue worker heartbeat stays live if the process dies ungracefully.
+const WORKER_HEARTBEAT_TTL: Duration = Duration::from_secs(90);
+
 /// How [`WorkerRuntime::run`] works.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriverSettings {
@@ -238,8 +244,30 @@ impl WorkerRuntime {
             );
         }
         let queues = self.driven_queues();
+        let heartbeat_every = settings
+            .claim_refresh_every
+            .min(WORKER_HEARTBEAT_EVERY)
+            .max(Duration::from_millis(50));
+        let heartbeat_ttl = heartbeat_every
+            .saturating_mul(3)
+            .max(WORKER_HEARTBEAT_TTL);
         if !queues.is_empty() {
             tracing::info!("{}", workers_started_words(&queues, &self.config));
+            if let Err(err) = self
+                .process_registry
+                .heartbeat_queue_workers(
+                    &queues,
+                    &self.config.worker_id,
+                    &self.config.app_version,
+                    heartbeat_ttl,
+                )
+                .await
+            {
+                tracing::warn!(
+                    "Could not record initial queue worker heartbeats for {}: {err}",
+                    self.config.worker_id
+                );
+            }
         }
 
         let (stop_all, stop) = watch::channel(None);
@@ -274,6 +302,14 @@ impl WorkerRuntime {
                 .unwrap_or(stalled_interval(lease));
             tasks.spawn(Arc::clone(&self).look_after_queue(*queue, every, stop.clone()));
         }
+        if !queues.is_empty() {
+            tasks.spawn(Arc::clone(&self).keep_queue_worker_heartbeats(
+                queues.clone(),
+                heartbeat_every,
+                heartbeat_ttl,
+                stop.clone(),
+            ));
+        }
         tasks.spawn(Arc::clone(&self).queue_due_runs(
             Arc::clone(&wakes),
             stop.clone(),
@@ -290,6 +326,18 @@ impl WorkerRuntime {
         let mut unfinished = Vec::new();
         while let Some(ended) = tasks.join_next().await {
             unfinished.extend(ended.unwrap_or_default());
+        }
+        if !queues.is_empty() {
+            if let Err(err) = self
+                .process_registry
+                .remove_queue_worker(&queues, &self.config.worker_id)
+                .await
+            {
+                tracing::warn!(
+                    "Could not remove queue worker heartbeats for {} on shutdown: {err}",
+                    self.config.worker_id
+                );
+            }
         }
         self.basic_cron.shutdown_all();
         Ok(WorkerRunReport {
@@ -517,6 +565,37 @@ impl WorkerRuntime {
             tokio::select! {
                 () = tokio::time::sleep(every) => {
                     self.refresh_schedule_claims().await;
+                }
+                _ = stop.changed() => return Vec::new(),
+            }
+        }
+    }
+
+    async fn keep_queue_worker_heartbeats(
+        self: Arc<Self>,
+        queues: Vec<QueueName>,
+        every: Duration,
+        ttl: Duration,
+        mut stop: Stop,
+    ) -> Vec<String> {
+        loop {
+            tokio::select! {
+                () = tokio::time::sleep(every) => {
+                    if let Err(err) = self
+                        .process_registry
+                        .heartbeat_queue_workers(
+                            &queues,
+                            &self.config.worker_id,
+                            &self.config.app_version,
+                            ttl,
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            "Could not refresh queue worker heartbeats for {}: {err}",
+                            self.config.worker_id
+                        );
+                    }
                 }
                 _ = stop.changed() => return Vec::new(),
             }

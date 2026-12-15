@@ -1,0 +1,572 @@
+//! `SelfHeartbeat:Send` (`Common/Server/Utils/InstanceHealth/SelfHeartbeat.ts` &
+//! `Packages/Common/Types/InstallationHealth/SelfHeartbeatHealth.ts`):
+//! pings an external monitor (`SELF_HEARTBEAT_URL`) every minute once all
+//! datastores and critical background queues (`WorkerCritical`,
+//! `WorkerNotifications`, `Worker`) are confirmed live, and caches the last
+//! attempt under `"self-heartbeat-last-attempt"` for OneUptime Health and
+//! `/api/admin/self-monitoring`.
+//!
+//! Security invariant: `SELF_HEARTBEAT_URL` typically embeds an external
+//! monitor secret token. Never log it, return it from an API, or leave it in
+//! cached error strings — only the host name may appear.
+
+use crate::executors::support::ExecutorDeps;
+use crate::queues::QueueName;
+use chrono::{DateTime, Utc};
+use ou_jobs::{PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::time::Duration;
+use url::Url;
+
+/// Cache key shared with `ou-admin` (`GlobalCache.formatKey("self-heartbeat", "last-attempt")`).
+pub const SELF_HEARTBEAT_CACHE_KEY: &str = "self-heartbeat-last-attempt";
+
+/// Retention window for the last recorded heartbeat attempt (7 days).
+pub const SELF_HEARTBEAT_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// HTTP timeout for posting to `SELF_HEARTBEAT_URL` (15 seconds).
+pub const SELF_HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Timeout applied to each datastore and queue-liveness readiness check (5 seconds).
+pub const DATASTORE_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Maximum character length kept for a scrubbed transport error message.
+pub const MAX_HEARTBEAT_ERROR_CHARS: usize = 200;
+
+/// Error recorded when `SELF_HEARTBEAT_URL` is configured but not an `http`/`https` URL.
+pub const INVALID_HEARTBEAT_URL_ERROR: &str = "SELF_HEARTBEAT_URL is not an http or https URL.";
+
+/// Queues that must have live workers (and for `WorkerCritical`, no >5m overdue
+/// scheduled jobs) before sending the outside heartbeat.
+pub const SELF_HEARTBEAT_QUEUES: [QueueName; 3] = [
+    QueueName::WorkerCritical,
+    QueueName::WorkerNotifications,
+    QueueName::Worker,
+];
+
+/// Cached record of the latest attempt to call `SELF_HEARTBEAT_URL`
+/// (`SelfHeartbeatHealth.ts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfHeartbeatAttempt {
+    /// RFC 3339 timestamp when the attempt ran.
+    pub at: String,
+    /// HTTP status code returned by the remote monitor, if it answered.
+    pub status_code: Option<u16>,
+    /// Scrubbed transport/configuration error when no HTTP response arrived.
+    pub error: Option<String>,
+}
+
+/// Extracts `host[:port]` from an `http` or `https` heartbeat URL, returning
+/// `None` for any other scheme or malformed URL.
+pub fn parse_heartbeat_host(raw_url: &str) -> Option<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.is_empty() {
+        return None;
+    }
+    match parsed.port() {
+        Some(port) => Some(format!("{host}:{port}")),
+        None => Some(host.to_string()),
+    }
+}
+
+/// Returns `true` when the outside monitor answered with a 2xx status code.
+pub fn is_heartbeat_taken(attempt: &SelfHeartbeatAttempt) -> bool {
+    attempt
+        .status_code
+        .is_some_and(|code| (200..300).contains(&code))
+}
+
+/// Scrubs the secret heartbeat URL (and its path/query secret) out of an error
+/// string and caps the output at [`MAX_HEARTBEAT_ERROR_CHARS`].
+pub fn scrub_secret_url(message: &str, raw_url: &str, host: Option<&str>) -> String {
+    let replacement = host.unwrap_or("the heartbeat URL");
+    let trimmed_url = raw_url.trim();
+    let mut cleaned = message.replace(raw_url, replacement);
+    if !trimmed_url.is_empty() && trimmed_url != raw_url {
+        cleaned = cleaned.replace(trimmed_url, replacement);
+    }
+    if let Ok(parsed) = Url::parse(trimmed_url) {
+        let path_and_query = match parsed.query() {
+            Some(q) => format!("{}?{q}", parsed.path()),
+            None => parsed.path().to_string(),
+        };
+        if path_and_query.len() > 1 {
+            cleaned = cleaned.replace(&path_and_query, "/<redacted>");
+        }
+        if parsed.path().len() > 1 {
+            cleaned = cleaned.replace(parsed.path(), "/<redacted>");
+        }
+        if let Some(q) = parsed.query() {
+            if !q.is_empty() {
+                cleaned = cleaned.replace(q, "<redacted>");
+            }
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= MAX_HEARTBEAT_ERROR_CHARS {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(MAX_HEARTBEAT_ERROR_CHARS).collect()
+    }
+}
+
+/// Strictly parses and validates a cached JSON [`SelfHeartbeatAttempt`], matching
+/// Node's `SelfHeartbeatHealth.readAttempt`.
+pub fn read_self_heartbeat_attempt(raw: &str) -> Option<SelfHeartbeatAttempt> {
+    let mut parsed: SelfHeartbeatAttempt = serde_json::from_str(raw).ok()?;
+    DateTime::parse_from_rfc3339(&parsed.at).ok()?;
+    if let Some(code) = parsed.status_code {
+        if !(100..=599).contains(&code) {
+            return None;
+        }
+        parsed.error = None;
+        return Some(parsed);
+    }
+    let err = parsed.error.as_deref()?.trim();
+    if err.is_empty() {
+        return None;
+    }
+    parsed.error = Some(err.chars().take(MAX_HEARTBEAT_ERROR_CHARS).collect());
+    Some(parsed)
+}
+
+/// Evaluates queue liveness for [`SELF_HEARTBEAT_QUEUES`].
+///
+/// Returns `Some(reason)` when the heartbeat must be held back:
+/// - Any of `WorkerCritical`, `WorkerNotifications`, or `Worker` has `workers == Some(0)`
+///   (`None` / unknown does not hold back);
+/// - `WorkerCritical` has `overdue > 0` scheduled jobs more than 5 minutes late
+///   (overdue jobs on `WorkerNotifications` or `Worker` do not hold back).
+pub fn evaluate_queues_hold_back(liveness: &[QueueLivenessSnapshot]) -> Option<String> {
+    let mut without_workers: Vec<&'static str> = Vec::new();
+    let mut critical_overdue: u64 = 0;
+
+    for queue in SELF_HEARTBEAT_QUEUES {
+        let name = queue.as_str();
+        if let Some(snap) = liveness.iter().find(|item| item.queue == name) {
+            if snap.workers == Some(0) {
+                without_workers.push(name);
+            }
+            if queue == QueueName::WorkerCritical {
+                critical_overdue = snap.overdue.unwrap_or(0);
+            }
+        }
+    }
+
+    if !without_workers.is_empty() {
+        return Some(format!(
+            "no server takes jobs from {}",
+            without_workers.join(", ")
+        ));
+    }
+
+    if critical_overdue > 0 {
+        let noun = if critical_overdue == 1 {
+            "scheduled job"
+        } else {
+            "scheduled jobs"
+        };
+        let verb = if critical_overdue == 1 { "is" } else { "are" };
+        return Some(format!(
+            "{critical_overdue} {noun} of the WorkerCritical queue {verb} more than five minutes late"
+        ));
+    }
+
+    None
+}
+
+async fn check_datastores_hold_back(deps: &ExecutorDeps) -> Option<String> {
+    let pg_check = tokio::time::timeout(
+        DATASTORE_CHECK_TIMEOUT,
+        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&deps.pool),
+    )
+    .await;
+    match pg_check {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => return Some(format!("PostgreSQL is not reachable ({err})")),
+        Err(_) => return Some("PostgreSQL check timed out".to_string()),
+    }
+
+    if let Some(ch) = deps.clickhouse.as_ref() {
+        let ch_check = tokio::time::timeout(DATASTORE_CHECK_TIMEOUT, ch.ping()).await;
+        match ch_check {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return Some(format!("ClickHouse is not reachable ({err})")),
+            Err(_) => return Some("ClickHouse check timed out".to_string()),
+        }
+    }
+
+    if let Some(valkey) = deps.valkey.as_ref() {
+        let vk_check = tokio::time::timeout(
+            DATASTORE_CHECK_TIMEOUT,
+            ou_cache::CacheBackend::get(valkey.as_ref(), SELF_HEARTBEAT_CACHE_KEY),
+        )
+        .await;
+        match vk_check {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => return Some(format!("Valkey is not reachable ({err})")),
+            Err(_) => return Some("Valkey check timed out".to_string()),
+        }
+    }
+
+    None
+}
+
+async fn record_attempt(deps: &ExecutorDeps, attempt: &SelfHeartbeatAttempt, host: Option<&str>) {
+    let Ok(serialized) = serde_json::to_string(attempt) else {
+        return;
+    };
+    if let Err(err) = deps
+        .cache
+        .set(SELF_HEARTBEAT_CACHE_KEY, serialized, SELF_HEARTBEAT_TTL)
+        .await
+    {
+        tracing::warn!(
+            "Could not cache self-heartbeat attempt for {}: {err}",
+            host.unwrap_or("unparsed URL")
+        );
+    }
+}
+
+/// Runs one `SelfHeartbeat:Send` tick against `deps`.
+///
+/// Returns:
+/// - `None` if `SELF_HEARTBEAT_URL` is unset/empty, or if a datastore/queue
+///   hold-back prevented calling the URL;
+/// - `Some(attempt)` when an attempt was recorded (invalid URL, HTTP status, or
+///   transport failure).
+pub async fn send_self_heartbeat(
+    deps: &ExecutorDeps,
+    now: DateTime<Utc>,
+) -> Option<SelfHeartbeatAttempt> {
+    let raw_url = deps.env.get_non_empty("SELF_HEARTBEAT_URL")?;
+    let trimmed_url = raw_url.trim();
+    if trimmed_url.is_empty() {
+        return None;
+    }
+
+    let at = now.to_rfc3339();
+    let Some(host) = parse_heartbeat_host(trimmed_url) else {
+        tracing::warn!("SelfHeartbeat:Send refused malformed SELF_HEARTBEAT_URL");
+        let attempt = SelfHeartbeatAttempt {
+            at,
+            status_code: None,
+            error: Some(INVALID_HEARTBEAT_URL_ERROR.to_string()),
+        };
+        record_attempt(deps, &attempt, None).await;
+        return Some(attempt);
+    };
+
+    if let Some(reason) = check_datastores_hold_back(deps).await {
+        tracing::warn!("Holding back self-heartbeat to {host}: {reason}");
+        return None;
+    }
+
+    let queue_names: Vec<&str> = SELF_HEARTBEAT_QUEUES
+        .into_iter()
+        .map(QueueName::as_str)
+        .collect();
+    let liveness_result = tokio::time::timeout(
+        DATASTORE_CHECK_TIMEOUT,
+        PgJobQueue::new(deps.pool.clone()).queue_liveness(
+            &queue_names,
+            now,
+            OVERDUE_SCHEDULED_JOB_AFTER,
+        ),
+    )
+    .await;
+    match liveness_result {
+        Ok(Ok(liveness)) => {
+            if let Some(reason) = evaluate_queues_hold_back(&liveness) {
+                tracing::warn!("Holding back self-heartbeat to {host}: {reason}");
+                return None;
+            }
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(
+                "Could not read queue liveness before self-heartbeat to {host}: {err}"
+            );
+        }
+        Err(_) => {
+            tracing::warn!(
+                "Timed out reading queue liveness before self-heartbeat to {host}"
+            );
+        }
+    }
+
+    let app_version = deps
+        .env
+        .get_non_empty("APP_VERSION")
+        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+
+    let client = match ou_http_kit::trusting_process_roots(
+        reqwest::Client::builder().timeout(SELF_HEARTBEAT_TIMEOUT),
+    )
+    .build()
+    {
+        Ok(client) => client,
+        Err(err) => {
+            let attempt = SelfHeartbeatAttempt {
+                at,
+                status_code: None,
+                error: Some(scrub_secret_url(&err.to_string(), trimmed_url, Some(&host))),
+            };
+            tracing::warn!("Self-heartbeat to {host} failed before send");
+            record_attempt(deps, &attempt, Some(&host)).await;
+            return Some(attempt);
+        }
+    };
+
+    let attempt = match client
+        .post(trimmed_url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&json!({ "version": app_version }))
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status_code = resp.status().as_u16();
+            let attempt = SelfHeartbeatAttempt {
+                at,
+                status_code: Some(status_code),
+                error: None,
+            };
+            if !is_heartbeat_taken(&attempt) {
+                tracing::warn!("Self-heartbeat to {host} answered with HTTP {status_code}");
+            }
+            attempt
+        }
+        Err(err) => {
+            let scrubbed = scrub_secret_url(&err.to_string(), trimmed_url, Some(&host));
+            tracing::warn!("Self-heartbeat to {host} did not answer: {scrubbed}");
+            SelfHeartbeatAttempt {
+                at,
+                status_code: None,
+                error: Some(scrubbed),
+            }
+        }
+    };
+
+    record_attempt(deps, &attempt, Some(&host)).await;
+    Some(attempt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::State;
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use chrono::Duration as ChronoDuration;
+    use ou_cache::{CacheBackend, LocalCacheBackend};
+    use ou_config::EnvSource;
+    use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
+    use ou_jobs::QueueWorkerRelease;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn host_parsing_and_secret_scrubbing_never_leak_token() {
+        assert_eq!(parse_heartbeat_host(""), None);
+        assert_eq!(parse_heartbeat_host("ftp://example.com/secret"), None);
+        assert_eq!(parse_heartbeat_host("not a url"), None);
+        assert_eq!(
+            parse_heartbeat_host("https://oneuptime.com/heartbeat/super-secret-token?k=999"),
+            Some("oneuptime.com".to_string())
+        );
+        assert_eq!(
+            parse_heartbeat_host("http://127.0.0.1:8080/hb/secret-xyz"),
+            Some("127.0.0.1:8080".to_string())
+        );
+
+        let secret_url = "https://oneuptime.com/heartbeat/secret-token-12345?auth=topsecret";
+        let scrubbed = scrub_secret_url(
+            &format!("error sending request for url ({secret_url}): connection refused"),
+            secret_url,
+            Some("oneuptime.com"),
+        );
+        assert!(!scrubbed.contains("secret-token-12345"), "{scrubbed}");
+        assert!(!scrubbed.contains("topsecret"), "{scrubbed}");
+        assert!(scrubbed.contains("oneuptime.com"), "{scrubbed}");
+    }
+
+    #[test]
+    fn hold_back_rules_match_legacy_node_contract() {
+        let healthy = vec![
+            QueueLivenessSnapshot {
+                queue: "WorkerCritical".to_string(),
+                workers: Some(1),
+                releases: vec![QueueWorkerRelease {
+                    release: Some("18.7.0".to_string()),
+                    workers: 1,
+                }],
+                overdue: Some(0),
+            },
+            QueueLivenessSnapshot {
+                queue: "WorkerNotifications".to_string(),
+                workers: Some(1),
+                releases: vec![],
+                overdue: Some(4), // Non-critical overdue does NOT hold back
+            },
+            QueueLivenessSnapshot {
+                queue: "Worker".to_string(),
+                workers: Some(1),
+                releases: vec![],
+                overdue: Some(2),
+            },
+        ];
+        assert_eq!(evaluate_queues_hold_back(&healthy), None);
+
+        // Missing workers on WorkerNotifications and Worker lists queues in canonical order.
+        let mut missing = healthy.clone();
+        missing[1].workers = Some(0);
+        missing[2].workers = Some(0);
+        assert_eq!(
+            evaluate_queues_hold_back(&missing).as_deref(),
+            Some("no server takes jobs from WorkerNotifications, Worker")
+        );
+
+        // Overdue scheduled jobs on WorkerCritical hold back.
+        let mut overdue = healthy.clone();
+        overdue[0].overdue = Some(3);
+        assert_eq!(
+            evaluate_queues_hold_back(&overdue).as_deref(),
+            Some("3 scheduled jobs of the WorkerCritical queue are more than five minutes late")
+        );
+
+        // Unknown workers (`None`) does NOT hold back.
+        let mut unknown = healthy;
+        unknown[0].workers = None;
+        assert_eq!(evaluate_queues_hold_back(&unknown), None);
+    }
+
+    #[test]
+    fn read_attempt_validates_strictly() {
+        let ok = read_self_heartbeat_attempt(
+            r#"{"at":"2026-12-04T12:00:00Z","statusCode":200,"error":"ignored"}"#,
+        );
+        assert_eq!(
+            ok,
+            Some(SelfHeartbeatAttempt {
+                at: "2026-12-04T12:00:00Z".to_string(),
+                status_code: Some(200),
+                error: None,
+            })
+        );
+        assert!(ok.as_ref().is_some_and(is_heartbeat_taken));
+        assert_eq!(
+            read_self_heartbeat_attempt(
+                r#"{"at":"2026-12-04T12:00:00Z","statusCode":null,"error":null}"#
+            ),
+            None
+        );
+        assert_eq!(
+            read_self_heartbeat_attempt(
+                r#"{"at":"not-a-date","statusCode":200,"error":null}"#
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn live_self_heartbeat_holds_back_when_no_workers_and_posts_when_healthy(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let jobs = PgJobQueue::new(pool.clone());
+        jobs.ensure_schema().await?;
+
+        let received: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/hb/secret-key-999",
+                post(
+                    |State(rx): State<Arc<Mutex<Vec<serde_json::Value>>>>,
+                     Json(body): Json<serde_json::Value>| async move {
+                        rx.lock().push(body);
+                        StatusCode::OK
+                    },
+                ),
+            )
+            .with_state(Arc::clone(&received));
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let mut env = EnvSource::new();
+        env.set(
+            "SELF_HEARTBEAT_URL",
+            format!("http://{addr}/hb/secret-key-999"),
+        );
+        env.set("APP_VERSION", "18.7.0");
+        let deps = ExecutorDeps::new(
+            pool.clone(),
+            Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            )),
+            Arc::clone(&cache) as Arc<dyn CacheBackend>,
+        )
+        .with_env(env);
+
+        let now = Utc::now();
+
+        // 1. With zero workers registered, heartbeat MUST hold back and NOT POST.
+        let held = send_self_heartbeat(&deps, now).await;
+        assert!(held.is_none());
+        assert!(received.lock().is_empty());
+        assert!(cache.get(SELF_HEARTBEAT_CACHE_KEY).await?.is_none());
+
+        // 2. Register live workers on all 3 queues -> POSTs {"version": "18.7.0"} and caches 200.
+        jobs.heartbeat_queue_workers(
+            &["WorkerCritical", "WorkerNotifications", "Worker"],
+            "w-live",
+            Some("18.7.0"),
+            Duration::from_secs(90),
+        )
+        .await?;
+        let sent = send_self_heartbeat(&deps, now)
+            .await
+            .ok_or("expected heartbeat attempt")?;
+        assert_eq!(sent.status_code, Some(200));
+        assert!(is_heartbeat_taken(&sent));
+        assert_eq!(received.lock().as_slice(), &[json!({"version": "18.7.0"})]);
+
+        let cached = cache
+            .get(SELF_HEARTBEAT_CACHE_KEY)
+            .await?
+            .ok_or("expected cached heartbeat attempt")?;
+        let parsed = read_self_heartbeat_attempt(&cached).ok_or("expected valid cached json")?;
+        assert_eq!(parsed.status_code, Some(200));
+
+        // 3. Overdue >5m scheduled job on WorkerCritical holds back subsequent heartbeat.
+        sqlx::query(
+            r#"INSERT INTO "ou_jobs" ("queue", "payload", "status", "idempotency_key", "available_at")
+               VALUES ('WorkerCritical', '{"jobName":"SelfHeartbeat:Send","isScheduledRun":true}'::jsonb, 'queued', 'repeat:SelfHeartbeat:Send:old', $1)"#,
+        )
+        .bind(now - ChronoDuration::minutes(7))
+        .execute(&pool)
+        .await?;
+        let held_overdue = send_self_heartbeat(&deps, now).await;
+        assert!(held_overdue.is_none());
+        assert_eq!(received.lock().len(), 1);
+
+        server.abort();
+        Ok(())
+    }
+}

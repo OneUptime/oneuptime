@@ -69,7 +69,9 @@ use crate::custom_domain_allowed::{
     CustomDomainAllowedRateLimit, CustomDomainAllowedReader, CustomDomainAllowedState,
     CustomDomainLookup, PgCustomDomainLookup, CUSTOM_DOMAIN_ALLOWED_CACHE_ENTRIES,
 };
-use crate::health_findings::{HealthThresholds, PgInstallationHealthFindings};
+use crate::health_findings::{
+    parse_self_heartbeat_host, HealthThresholds, PgInstallationHealthFindings,
+};
 use crate::ingress_certificates::IngressCertificatesState;
 use crate::master_admin_auth::{require_master_admin_or_api_key, require_master_admin_session};
 use crate::probe_scheduling::PROBE_SCHEDULING_METRICS_KEY;
@@ -95,6 +97,8 @@ pub struct AdminState {
     log_level: Arc<DynamicLogLevelController>,
     config_snapshot: Arc<AdminConfigSnapshot>,
     health_thresholds: HealthThresholds,
+    monitored_queues: Vec<String>,
+    self_heartbeat_host: Option<String>,
     probe_scheduling_key: Arc<str>,
     clock: Clock,
     started_at: Instant,
@@ -196,6 +200,8 @@ impl AdminState {
             log_level: Arc::new(DynamicLogLevelController::default()),
             config_snapshot: Arc::new(AdminConfigSnapshot::from_env(&default_env)),
             health_thresholds: HealthThresholds::default(),
+            monitored_queues: Vec::new(),
+            self_heartbeat_host: None,
             probe_scheduling_key: Arc::from(PROBE_SCHEDULING_METRICS_KEY),
             clock,
             started_at: Instant::now(),
@@ -260,6 +266,29 @@ impl AdminState {
             Arc::clone(&self.clock),
         ));
         self
+    }
+
+    /// Extracts and stores only the host name from `SELF_HEARTBEAT_URL` (never the
+    /// secret URL itself) so `/api/admin/self-monitoring` and `/api/admin/health`
+    /// can report external heartbeat status safely.
+    pub fn with_self_heartbeat_url(mut self, url: Option<&str>) -> Self {
+        self.self_heartbeat_host = url.and_then(parse_self_heartbeat_host);
+        self
+    }
+
+    /// Configures the queues whose worker heartbeats are verified by installation health.
+    pub fn with_monitored_queues<I, S>(mut self, queues: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.monitored_queues = queues.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Returns the extracted host from `SELF_HEARTBEAT_URL`, if configured.
+    pub fn self_heartbeat_host(&self) -> Option<&str> {
+        self.self_heartbeat_host.as_deref()
     }
 
     /// Configures real [`PgInstallationHealthFindings`] (using attached PostgreSQL, ClickHouse,
@@ -343,8 +372,10 @@ impl AdminState {
     /// Builds a [`PgInstallationHealthFindings`] evaluator from the state's attached datastores.
     pub fn health_evaluator(&self) -> Option<PgInstallationHealthFindings> {
         let pool = self.postgres.clone()?;
-        let mut eval =
-            PgInstallationHealthFindings::new(pool).with_thresholds(self.health_thresholds.clone());
+        let mut eval = PgInstallationHealthFindings::new(pool)
+            .with_thresholds(self.health_thresholds.clone())
+            .with_monitored_queues(self.monitored_queues.clone())
+            .with_self_heartbeat_host(self.self_heartbeat_host.clone());
         if let Some(ref ch) = self.clickhouse {
             eval = eval.with_clickhouse(Arc::clone(ch));
         }

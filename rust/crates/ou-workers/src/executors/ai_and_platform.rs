@@ -735,15 +735,8 @@ async fn self_heartbeat(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u
     if deadline.has_passed() {
         return Ok(0);
     }
-    let _ = deps
-        .cache
-        .set(
-            "oneuptime:worker:self-heartbeat",
-            Utc::now().to_rfc3339(),
-            std::time::Duration::from_secs(300),
-        )
-        .await;
-    Ok(1)
+    let outcome = crate::self_heartbeat::send_self_heartbeat(deps, Utc::now()).await;
+    Ok(u64::from(outcome.is_some()))
 }
 
 async fn check_server_alerts(

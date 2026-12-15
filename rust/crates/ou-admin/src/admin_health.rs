@@ -13,9 +13,10 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::health_findings::{
-    ClickHouseHealthStatus, DetailedHealthFinding, InstallationHealthReport, MigrationHealthStatus,
-    OverallHealthStatus, PostgresHealthStatus, ProbeFleetHealthStatus, QueueHealthStatus,
-    ValkeyHealthStatus, WorkerHealthStatus,
+    ClickHouseHealthStatus, DetailedHealthFinding, InstallationHealthReport,
+    InstallationHealthSelfHeartbeat, MigrationHealthStatus, OverallHealthStatus,
+    PostgresHealthStatus, ProbeFleetHealthStatus, QueueHealthStatus, ValkeyHealthStatus,
+    WorkerHealthStatus,
 };
 use crate::status_health::{InstallationHealthLevel, StatusHealth};
 use crate::AdminState;
@@ -104,6 +105,11 @@ impl From<DetailedHealthFinding> for DoctorHealthFinding {
                 Some("/admin/health/fleet"),
                 Some("Check global probe connectivity under Global Probes."),
             ),
+            "heartbeat" => (
+                "Outside heartbeat",
+                Some("/admin/settings/self-monitoring"),
+                Some("Check SELF_HEARTBEAT_URL and outbound network connectivity under Self-Monitoring."),
+            ),
             other => (other, None, None),
         };
         let title = title.to_string();
@@ -158,6 +164,9 @@ pub struct AdminHealthSummary {
     pub workers: WorkerHealthStatus,
     /// Probe fleet snapshot.
     pub probes: ProbeFleetHealthStatus,
+    /// External self-heartbeat snapshot, when `SELF_HEARTBEAT_URL` is configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_heartbeat: Option<InstallationHealthSelfHeartbeat>,
     /// Host / process system metrics.
     pub system: SystemMetricsSummary,
 }
@@ -228,6 +237,7 @@ pub async fn build_admin_health_summary_with_proof(
             queues: QueueHealthStatus::default(),
             workers: WorkerHealthStatus::default(),
             probes: ProbeFleetHealthStatus::default(),
+            self_heartbeat: None,
         },
     };
 
@@ -285,6 +295,7 @@ pub async fn build_admin_health_summary_with_proof(
         queues: report.queues,
         workers: report.workers,
         probes: report.probes,
+        self_heartbeat: report.self_heartbeat,
         system: collect_system_metrics(state),
     }
 }

@@ -16,6 +16,7 @@ mod pg_queue;
 pub mod process_registry;
 pub mod queues;
 pub mod run_history;
+pub mod self_heartbeat;
 
 /// The real executors of the catalog's jobs, organized by domain under
 /// `src/executors/<domain>.rs`, each registering the jobs it runs in
