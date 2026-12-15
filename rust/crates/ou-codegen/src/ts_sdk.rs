@@ -643,9 +643,7 @@ impl DatabaseModelSpec {
             .iter()
             .map(|relation| self.merged_relation_access(relation))
             .collect();
-        for (relation, [create, read, update]) in
-            self.relations.iter_mut().zip(merged_relations)
-        {
+        for (relation, [create, read, update]) in self.relations.iter_mut().zip(merged_relations) {
             relation.create = create;
             relation.read = read;
             relation.update = update;
@@ -1702,11 +1700,8 @@ fn relation_literal(relation: &RelationSpec, table: &TableAccessSpec) -> String 
 }
 
 fn render_analytics_model(model: &AnalyticsModelSpec, names: &ModelNames) -> String {
-    let columns: Vec<&AnalyticsColumnSpec> = model
-        .columns
-        .iter()
-        .filter(|c| c.has_access())
-        .collect();
+    let columns: Vec<&AnalyticsColumnSpec> =
+        model.columns.iter().filter(|c| c.has_access()).collect();
     let mut json_imports: BTreeSet<&str> = BTreeSet::new();
     let mut fields = String::new();
     for column in &columns {
@@ -3100,7 +3095,10 @@ mod tests {
             .iter()
             .find(|r| r.property_name == "lastModifiedByUser")
             .ok_or("Incident.lastModifiedByUser")?;
-        assert_eq!(last_mod_rel.read, column_of(&incident, "createdByActorType")?.read);
+        assert_eq!(
+            last_mod_rel.read,
+            column_of(&incident, "createdByActorType")?.read
+        );
         assert!(last_mod_rel.create.is_empty() && last_mod_rel.update.is_empty());
 
         // ClickHouse column access control (#13918): base columns inherit table access when
@@ -3133,7 +3131,10 @@ mod tests {
             .find(|c| c.key == "identifiedUserLabel")
             .ok_or("RumSession.identifiedUserLabel")?;
         assert!(user_label.has_declared_access_control);
-        assert!(user_label.read.iter().any(|p| p == "ReadRumSessionReplayPayload"));
+        assert!(user_label
+            .read
+            .iter()
+            .any(|p| p == "ReadRumSessionReplayPayload"));
         assert_ne!(user_label.read, rum_session.access.read);
         Ok(())
     }
