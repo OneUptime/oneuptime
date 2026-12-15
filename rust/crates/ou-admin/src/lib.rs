@@ -28,6 +28,7 @@
 
 pub mod admin_configuration;
 pub mod admin_health;
+pub mod admin_health_routes;
 pub mod admin_log_level;
 pub mod admin_self_monitoring;
 pub mod answers;
@@ -41,6 +42,7 @@ pub mod probe_scheduling;
 pub mod status_health;
 pub mod text;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,6 +57,8 @@ use ou_cache::CacheBackend;
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_security::{ClientIpResolver, ClusterKeyAuthorization, RateLimitStore};
+use parking_lot::RwLock;
+use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::admin_configuration::{AdminConfigSnapshot, ConfigurationAnswer};
@@ -96,6 +100,9 @@ pub struct AdminState {
     started_at: Instant,
     telemetry_env_endpoint_set: bool,
     telemetry_ingestion_disabled: bool,
+    host_checks: Arc<RwLock<HashMap<String, Value>>>,
+    last_backup_run: Arc<RwLock<Option<Value>>>,
+    last_network_check: Arc<RwLock<Option<Value>>>,
 }
 
 impl fmt::Debug for AdminState {
@@ -194,6 +201,9 @@ impl AdminState {
             started_at: Instant::now(),
             telemetry_env_endpoint_set: false,
             telemetry_ingestion_disabled: false,
+            host_checks: Arc::new(RwLock::new(HashMap::new())),
+            last_backup_run: Arc::new(RwLock::new(None)),
+            last_network_check: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -277,6 +287,44 @@ impl AdminState {
         self.postgres.as_ref()
     }
 
+    /// Returns the attached ClickHouse client, if any.
+    pub fn clickhouse_client(&self) -> Option<&Arc<ClickHouseClient>> {
+        self.clickhouse.as_ref()
+    }
+
+    /// Returns the attached redacted configuration snapshot.
+    pub fn config_snapshot(&self) -> &Arc<AdminConfigSnapshot> {
+        &self.config_snapshot
+    }
+
+    pub(crate) fn record_host_check(&self, source: &str, report: Value) {
+        self.host_checks.write().insert(source.to_string(), report);
+    }
+
+    pub(crate) fn forget_host_check(&self, source: &str) -> bool {
+        self.host_checks.write().remove(source).is_some()
+    }
+
+    pub(crate) fn host_checks_snapshot(&self) -> HashMap<String, Value> {
+        self.host_checks.read().clone()
+    }
+
+    pub(crate) fn set_last_backup_run(&self, run: Value) {
+        *self.last_backup_run.write() = Some(run);
+    }
+
+    pub(crate) fn last_backup_run(&self) -> Option<Value> {
+        self.last_backup_run.read().clone()
+    }
+
+    pub(crate) fn set_last_network_check(&self, report: Value) {
+        *self.last_network_check.write() = Some(report);
+    }
+
+    pub(crate) fn last_network_check(&self) -> Option<Value> {
+        self.last_network_check.read().clone()
+    }
+
     /// Returns the attached Valkey/cache backend, if any.
     pub fn cache_backend(&self) -> Option<&Arc<dyn CacheBackend>> {
         self.cache.as_ref()
@@ -345,21 +393,71 @@ async fn require_cluster_key(
 
 /// The routes, at the paths the Node app serves them.
 pub fn build_admin_router(state: AdminState) -> Router {
-    let ingress = Router::new()
+    let cluster_key_only = Router::new()
         .route(
             "/api/ingress/certificates",
             post(ingress_certificates::handle),
+        )
+        .route(
+            "/api/admin/health/backup-run",
+            post(admin_health_routes::handle_post_backup_run),
+        )
+        .route(
+            "/api/admin/health/host-checks",
+            post(admin_health_routes::handle_post_host_checks),
+        )
+        .route(
+            "/api/admin/health/address-check",
+            post(admin_health_routes::handle_post_address_check),
         )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_cluster_key,
         ));
 
-    let admin_health_routes = Router::new()
+    // Dual-auth paths: GET accepts master admin session or master API key;
+    // POST accepts the installation's cluster key (`Doctor.js`, `SupportBundle.js`, `ou-ops`).
+    let doctor_route = get(admin_health::handle_get_health)
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_master_admin_or_api_key,
+        ))
+        .merge(post(admin_health::handle_post_doctor).route_layer(
+            axum::middleware::from_fn_with_state(state.clone(), require_cluster_key),
+        ));
+
+    let support_bundle_route = get(admin_health_routes::handle_support_bundle)
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_master_admin_or_api_key,
+        ))
+        .merge(
+            post(admin_health_routes::handle_support_bundle).route_layer(
+                axum::middleware::from_fn_with_state(state.clone(), require_cluster_key),
+            ),
+        );
+
+    let admin_health_or_api_key_routes = Router::new()
         .route("/api/admin/health", get(admin_health::handle_get_health))
         .route(
-            "/api/admin/health/doctor",
-            get(admin_health::handle_get_health),
+            "/api/admin/health/clickhouse-capacity",
+            get(admin_health_routes::handle_get_clickhouse_capacity),
+        )
+        .route(
+            "/api/admin/health/instance-health-logs",
+            get(admin_health_routes::handle_get_instance_health_logs),
+        )
+        .route(
+            "/api/admin/health/logs",
+            get(admin_health_routes::handle_get_logs),
+        )
+        .route(
+            "/api/admin/health/migrations",
+            get(admin_health_routes::handle_get_migrations),
+        )
+        .route(
+            "/api/admin/health/findings-history",
+            get(admin_health_routes::handle_get_findings_history),
         )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -383,6 +481,83 @@ pub fn build_admin_router(state: AdminState) -> Router {
             "/api/admin/self-monitoring",
             get(admin_self_monitoring::handle_get).post(admin_self_monitoring::handle_post),
         )
+        .route(
+            "/api/admin/health/capacity",
+            get(admin_health_routes::handle_get_capacity),
+        )
+        .route(
+            "/api/admin/health/capacity/plan",
+            get(admin_health_routes::handle_get_capacity_plan),
+        )
+        .route(
+            "/api/admin/health/fleet",
+            get(admin_health_routes::handle_get_fleet),
+        )
+        .route(
+            "/api/admin/health/probe-replicas",
+            get(admin_health_routes::handle_get_probe_replicas),
+        )
+        .route(
+            "/api/admin/health/versions",
+            get(admin_health_routes::handle_get_versions),
+        )
+        .route(
+            "/api/admin/health/running-processes",
+            get(admin_health_routes::handle_get_running_processes),
+        )
+        .route(
+            "/api/admin/health/processes",
+            get(admin_health_routes::handle_get_processes),
+        )
+        .route(
+            "/api/admin/health/job-failures",
+            get(admin_health_routes::handle_get_job_failures),
+        )
+        .route(
+            "/api/admin/health/queue-failures",
+            get(admin_health_routes::handle_get_queue_failures),
+        )
+        .route(
+            "/api/admin/health/queues/{queue_name}/failed-jobs/retry",
+            post(admin_health_routes::handle_post_queue_failed_jobs_retry),
+        )
+        .route(
+            "/api/admin/health/queues/{queue_name}/failed-jobs/discard",
+            post(admin_health_routes::handle_post_queue_failed_jobs_discard),
+        )
+        .route(
+            "/api/admin/health/delivery",
+            get(admin_health_routes::handle_get_delivery),
+        )
+        .route(
+            "/api/admin/health/receiving",
+            get(admin_health_routes::handle_get_receiving),
+        )
+        .route(
+            "/api/admin/health/network",
+            get(admin_health_routes::handle_get_network)
+                .post(admin_health_routes::handle_post_network),
+        )
+        .route(
+            "/api/admin/health/clickhouse-mutations",
+            get(admin_health_routes::handle_get_clickhouse_mutations),
+        )
+        .route(
+            "/api/admin/health/postgres-lock-waits",
+            get(admin_health_routes::handle_get_postgres_lock_waits),
+        )
+        .route(
+            "/api/admin/health/scheduled-jobs",
+            get(admin_health_routes::handle_get_scheduled_jobs),
+        )
+        .route(
+            "/api/admin/health/visitor-addresses",
+            get(admin_health_routes::handle_get_visitor_addresses),
+        )
+        .route(
+            "/api/admin/health/actions/{kind}",
+            post(admin_health_routes::handle_post_health_action),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_master_admin_session,
@@ -395,8 +570,10 @@ pub fn build_admin_router(state: AdminState) -> Router {
         )
         .route("/status/health", get(status_health::handle))
         .route("/metrics/probe-scheduling", get(probe_scheduling::handle))
-        .merge(ingress)
-        .merge(admin_health_routes)
+        .route("/api/admin/health/doctor", doctor_route)
+        .route("/api/admin/health/support-bundle", support_bundle_route)
+        .merge(cluster_key_only)
+        .merge(admin_health_or_api_key_routes)
         .merge(admin_session_routes)
         .with_state(state)
 }
