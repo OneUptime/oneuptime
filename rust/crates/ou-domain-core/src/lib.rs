@@ -216,10 +216,7 @@ impl From<DbError> for DomainError {
                         REFUSAL_CODE_FIELD.to_string(),
                         Value::from("reauthentication_required"),
                     ),
-                    (
-                        "reauthenticationPurpose".to_string(),
-                        Value::from(purpose),
-                    ),
+                    ("reauthenticationPurpose".to_string(), Value::from(purpose)),
                 ]),
             },
             DbError::NameTaken { message, .. } => Self::Refused {

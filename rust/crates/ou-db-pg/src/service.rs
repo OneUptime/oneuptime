@@ -3900,7 +3900,8 @@ impl PgService {
                                 })
                             })
                             .collect();
-                        let sort_order = crate::list_order::SortOrder::from_descending(spec.descending);
+                        let sort_order =
+                            crate::list_order::SortOrder::from_descending(spec.descending);
                         let next_val = crate::list_order::append_value(&siblings, sort_order);
                         let order_value = if next_val.fract() == 0.0 {
                             json!(next_val as i64)
@@ -5352,10 +5353,8 @@ impl PgService {
             }
             if !cols.is_empty() {
                 for id in &ids {
-                    if let Ok(Some(row)) = self
-                        .executor
-                        .snapshot_row_for_diff(table, *id, &cols)
-                        .await
+                    if let Ok(Some(row)) =
+                        self.executor.snapshot_row_for_diff(table, *id, &cols).await
                     {
                         pre_delete_snapshots.insert(*id, row);
                     }
@@ -5870,7 +5869,12 @@ impl PgService {
                 "incomingEmailSecretKeyHash",
                 true,
             ),
-            ("Workflow", "webhookSecretKey", "webhookSecretKeyHash", false),
+            (
+                "Workflow",
+                "webhookSecretKey",
+                "webhookSecretKeyHash",
+                false,
+            ),
             (
                 "Workflow",
                 "incomingEmailSecretKey",

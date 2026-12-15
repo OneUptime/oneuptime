@@ -1469,7 +1469,10 @@ async fn handle_archivable_usage_single(
     if let Err(refusal) = require_user_authentication(&props) {
         return refusal_response(&refusal, req_id.as_deref());
     }
-    let project_id = match props.normalized_tenant_id().and_then(|t| Uuid::parse_str(&t).ok()) {
+    let project_id = match props
+        .normalized_tenant_id()
+        .and_then(|t| Uuid::parse_str(&t).ok())
+    {
         Some(pid) => pid,
         None => {
             return error_response(
@@ -1507,7 +1510,11 @@ async fn handle_archivable_usage_single(
         },
         None => Vec::new(),
     };
-    json_response(StatusCode::OK, json!({ "usage": usage }), no_cache_headers())
+    json_response(
+        StatusCode::OK,
+        json!({ "usage": usage }),
+        no_cache_headers(),
+    )
 }
 
 async fn handle_archivable_usage_bulk(
@@ -1571,7 +1578,10 @@ async fn handle_archivable_usage_bulk(
     if let Err(refusal) = require_user_authentication(&props) {
         return refusal_response(&refusal, req_id.as_deref());
     }
-    let project_id = match props.normalized_tenant_id().and_then(|t| Uuid::parse_str(&t).ok()) {
+    let project_id = match props
+        .normalized_tenant_id()
+        .and_then(|t| Uuid::parse_str(&t).ok())
+    {
         Some(pid) => pid,
         None => {
             return error_response(

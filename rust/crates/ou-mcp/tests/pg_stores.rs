@@ -237,10 +237,8 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
 
     // Clean up extra label so subsequent count assertions see only the original 1 label.
     if let Some(flat_id) = flat_created["_id"].as_str() {
-        let del_args: Map<String, Value> = json!({ "id": flat_id })
-            .as_object()
-            .cloned()
-            .ok_or("obj")?;
+        let del_args: Map<String, Value> =
+            json!({ "id": flat_id }).as_object().cloned().ok_or("obj")?;
         backend
             .execute_tool(&catalog, delete_label, &del_args, &rw_ctx)
             .await?;

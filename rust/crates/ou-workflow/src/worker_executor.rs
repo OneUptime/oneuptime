@@ -257,8 +257,8 @@ mod tests {
             idempotency_key: None,
         });
         assert_eq!(enq.payload["jobName"], WORKFLOW_RUN_JOB_NAME);
-        let parsed_wrapped = WorkflowJobExecutor::parse_job_payload(&enq.payload)
-            .map_err(|e| format!("{e:?}"))?;
+        let parsed_wrapped =
+            WorkflowJobExecutor::parse_job_payload(&enq.payload).map_err(|e| format!("{e:?}"))?;
         assert_eq!(parsed_wrapped.workflow_id, req.workflow_id);
         assert!(parsed_wrapped.is_test_run);
         assert_eq!(parsed_wrapped.started_by_user_id, req.started_by_user_id);

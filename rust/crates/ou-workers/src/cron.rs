@@ -645,11 +645,8 @@ impl CronExpression {
                         // Spring-forward gap: advance past the nonexistent wall time to the
                         // first valid instant in the zone.
                         let mut shifted = None;
-                        let Some(base_naive) = chrono::NaiveDate::from_ymd_opt(year, month, day)
-                            .and_then(|d| d.and_hms_opt(hour, minute, next_sec))
-                        else {
-                            return None;
-                        };
+                        let base_naive = chrono::NaiveDate::from_ymd_opt(year, month, day)
+                            .and_then(|d| d.and_hms_opt(hour, minute, next_sec))?;
                         for mins in 1..=180_i64 {
                             let cand = base_naive + ChronoDuration::minutes(mins);
                             if let Some(dt) = cand.and_local_timezone(tz).earliest() {

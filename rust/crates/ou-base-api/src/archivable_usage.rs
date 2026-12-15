@@ -215,17 +215,12 @@ fn project_column_of(table: &PgTableDescriptor) -> Option<&'static str> {
 }
 
 fn person_column_of(table: &PgTableDescriptor) -> Option<&'static str> {
-    if find_column(table, "projectId").is_none() {
-        return None;
-    }
+    find_column(table, "projectId")?;
     current_user_column(table.table_name).filter(|col| find_column(table, col).is_some())
 }
 
 fn effect_from_on_delete(on_delete: Option<&str>) -> ArchivableValueDeleteEffect {
-    match on_delete
-        .map(|s| s.trim().to_ascii_uppercase())
-        .as_deref()
-    {
+    match on_delete.map(|s| s.trim().to_ascii_uppercase()).as_deref() {
         Some("CASCADE") => ArchivableValueDeleteEffect::Deleted,
         Some("SET NULL") => ArchivableValueDeleteEffect::Cleared,
         _ => ArchivableValueDeleteEffect::Refused,
@@ -316,7 +311,8 @@ fn build_usage_sources(value_table: &str) -> Result<Vec<UsageSource>, DbError> {
                     Some(ucol) => format!("r.{}::text", quote_ident(ucol)?),
                     None => "r.\"_id\"::text".to_string(),
                 };
-                let mut conds = record_where_clause("r", project_col, has_deleted_at, person_col, "$2")?;
+                let mut conds =
+                    record_where_clause("r", project_col, has_deleted_at, person_col, "$2")?;
                 conds.push(format!("r.{q_fk} = ANY($1::uuid[])"));
                 let sql_pairs = format!(
                     "SELECT {counted_expr} AS counted_id, r.{q_fk}::text AS value_id \
@@ -351,7 +347,8 @@ fn build_usage_sources(value_table: &str) -> Result<Vec<UsageSource>, DbError> {
                     Some(ucol) => format!("r.{}::text", quote_ident(ucol)?),
                     None => "r.\"_id\"::text".to_string(),
                 };
-                let mut conds = record_where_clause("r", project_col, has_deleted_at, person_col, "$2")?;
+                let mut conds =
+                    record_where_clause("r", project_col, has_deleted_at, person_col, "$2")?;
                 conds.push(format!("j.{q_dst} = ANY($1::uuid[])"));
                 let sql_pairs = format!(
                     "SELECT {counted_expr} AS counted_id, j.{q_dst}::text AS value_id \
@@ -452,7 +449,11 @@ async fn count_grouped_usage(
         return Ok(Vec::new());
     }
 
-    type GroupKey = (&'static str, ArchivableValueDeleteEffect, ArchivableValueUsageKind);
+    type GroupKey = (
+        &'static str,
+        ArchivableValueDeleteEffect,
+        ArchivableValueUsageKind,
+    );
     let mut groups: BTreeMap<GroupKey, (&'static str, &'static str, Vec<&UsageSource>)> =
         BTreeMap::new();
     for src in sources {
@@ -464,8 +465,10 @@ async fn count_grouped_usage(
     }
 
     let mut items: Vec<ArchivableValueUsageItem> = Vec::new();
-    let mut sources_by_table_kind: BTreeMap<(&'static str, ArchivableValueUsageKind), Vec<&UsageSource>> =
-        BTreeMap::new();
+    let mut sources_by_table_kind: BTreeMap<
+        (&'static str, ArchivableValueUsageKind),
+        Vec<&UsageSource>,
+    > = BTreeMap::new();
 
     for ((table_name, effect, kind), (title, singular_title, group_sources)) in groups {
         let subqueries: Vec<String> = group_sources.iter().map(|s| s.sql_pairs.clone()).collect();
@@ -505,7 +508,8 @@ async fn count_grouped_usage(
             .unwrap_or(0)
             > 1
         {
-            let subqueries: Vec<String> = table_sources.iter().map(|s| s.sql_pairs.clone()).collect();
+            let subqueries: Vec<String> =
+                table_sources.iter().map(|s| s.sql_pairs.clone()).collect();
             let uses_json = table_sources.iter().any(|s| s.uses_json_patterns);
             let (total, capped) =
                 run_distinct_count(pool, &subqueries, uses_json, value_ids, project_id).await?;

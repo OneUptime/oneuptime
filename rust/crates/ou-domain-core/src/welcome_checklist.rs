@@ -911,14 +911,11 @@ async fn add_gaps_and_reach(
     }
 
     if is_on_call_done {
-        *can_be_paged_slot = match state
+        *can_be_paged_slot = state
             .store
             .can_user_be_paged_by_phone_or_app(project_id, user_id)
             .await
-        {
-            Ok(reachable) => reachable,
-            Err(_) => None,
-        };
+            .unwrap_or_default();
     } else {
         *can_be_paged_slot = None;
     }
@@ -1328,10 +1325,12 @@ mod tests {
     const OWNER_ID: &str = "22222222-2222-4222-8222-222222222222";
     const MEMBER_ID: &str = "33333333-3333-4333-8333-333333333333";
 
+    type TestAppSetup = (Router, Arc<InMemoryCoreStore>, String, String);
+
     fn setup_app(
         billing_enabled: bool,
         plan: PlanType,
-    ) -> Result<(Router, Arc<InMemoryCoreStore>, String, String), Box<dyn std::error::Error>> {
+    ) -> Result<TestAppSetup, Box<dyn std::error::Error>> {
         let store = Arc::new(InMemoryCoreStore::new());
         let mut project = ProjectRecord::new(PROJECT_ID, "First Run");
         project.plan = plan;
