@@ -208,6 +208,7 @@ fn grants_of(rows: &[UserPermission]) -> (BTreeSet<String>, BTreeSet<String>) {
 pub struct RequestCaller {
     request: Parts,
     callers: Arc<dyn CallerResolver>,
+    pg_pool: Option<PgPool>,
 }
 
 impl RequestCaller {
@@ -221,6 +222,11 @@ impl RequestCaller {
     ) -> Result<CallerContext, AnalyticsApiError> {
         let caller = self.callers.resolve_caller(&self.request, body).await?;
         self.callers.scope_to_table(caller, table, op).await
+    }
+
+    /// Underlying PostgreSQL pool if available from state or caller resolver.
+    pub(crate) fn pg_pool(&self) -> Option<&PgPool> {
+        self.pg_pool.as_ref().or_else(|| self.callers.pg_pool())
     }
 }
 
@@ -247,6 +253,7 @@ impl FromRequestParts<Arc<AnalyticsApiState>> for RequestCaller {
         Ok(Self {
             request,
             callers: Arc::clone(&state.callers),
+            pg_pool: state.pg_pool().cloned(),
         })
     }
 }
@@ -417,6 +424,7 @@ mod tests {
         let request = RequestCaller {
             request,
             callers: resolver,
+            pg_pool: None,
         };
         assert_eq!(format!("{request:?}"), "RequestCaller { .. }");
         Ok(())

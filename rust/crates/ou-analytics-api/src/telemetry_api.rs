@@ -11,8 +11,7 @@
 //! - `/telemetry/rum/product-analytics/breakdown` reads `by` where Node
 //!   reads `dimension`;
 //! - `/telemetry/logs/context` reads no `logId` or `primaryEntityId`;
-//! - `/telemetry/logs/export` answers its own columns, and does not stream;
-//! - `/telemetry/exceptions/resolve-stack-trace` resolves nothing.
+//! - `/telemetry/logs/export` answers its own columns, and does not stream.
 //!
 //! The RUM product-analytics handlers count a `personKey` column that
 //! `RumProductAnalyticsEventV1` does not have (it has `visitorId` and
@@ -20,11 +19,23 @@
 
 use crate::base_api::{rows_to_csv, schema_table};
 use crate::caller::RequestCaller;
+use crate::pprof::{
+    encode_and_compress_pprof, hydrate_profile_sample_rows, PprofProfile, PprofSample,
+};
+use crate::query_rewrites::{
+    append_resource_scopes_to_statement, resolve_resource_entity_scopes,
+    EXCLUDED_RESOURCE_FILTERS_KEY, RESOURCE_FILTERS_KEY,
+};
 use crate::scope::{
     authorize_and_scope_query, CallerContext, OperationKind, TelemetryReadScope,
     TelemetryServiceFilter,
 };
-use crate::{AnalyticsApiError, AnalyticsApiState};
+use crate::session_replay::{
+    exceptions_hashed_address_search, logs_hashed_address_search, rum_replay_for_exception,
+    rum_replay_target, rum_replay_views, traces_hashed_address_search,
+};
+use crate::source_maps::resolve_stack_trace_handler;
+use crate::{attach_request_id, AnalyticsApiError, AnalyticsApiState};
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -130,6 +141,10 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             post(logs_get_attribute_values),
         )
         .route(
+            "/telemetry/logs/hashed-address-search",
+            post(logs_hashed_address_search),
+        )
+        .route(
             "/telemetry/metrics/get-attributes",
             post(metrics_get_attributes),
         )
@@ -146,12 +161,20 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             post(traces_get_attribute_values),
         )
         .route(
+            "/telemetry/traces/hashed-address-search",
+            post(traces_hashed_address_search),
+        )
+        .route(
             "/telemetry/exceptions/get-attributes",
             post(exceptions_get_attributes),
         )
         .route(
             "/telemetry/exceptions/get-attribute-values",
             post(exceptions_get_attribute_values),
+        )
+        .route(
+            "/telemetry/exceptions/hashed-address-search",
+            post(exceptions_hashed_address_search),
         )
         .route(
             "/telemetry/security-events/get-attributes",
@@ -223,7 +246,7 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
         )
         .route(
             "/telemetry/exceptions/resolve-stack-trace",
-            post(exceptions_resolve_stack_trace),
+            post(resolve_stack_trace_handler),
         )
         .route(
             "/telemetry/exceptions/monitor-preview",
@@ -310,6 +333,18 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             "/telemetry/rum/session-replay/ingest-status",
             post(rum_replay_ingest_status),
         )
+        .route(
+            "/telemetry/rum/session-replay/views",
+            post(rum_replay_views),
+        )
+        .route(
+            "/telemetry/rum/session-replay/for-exception",
+            post(rum_replay_for_exception),
+        )
+        .route(
+            "/telemetry/rum/session-replay/target",
+            post(rum_replay_target),
+        )
         // RUM Product Analytics
         .route(
             "/telemetry/rum/product-analytics/summary",
@@ -367,6 +402,7 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             post(network_traffic_usage_list),
         )
         .with_state(state)
+        .layer(axum::middleware::from_fn(attach_request_id))
 }
 
 // ============================================================================
@@ -376,6 +412,7 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
 struct ScopedSignalRequest {
     project_id: String,
     service_filter: TelemetryServiceFilter,
+    resource_scopes: Vec<Value>,
     body: Map<String, Value>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
@@ -398,6 +435,21 @@ async fn prepare_signal_request(
     let excluded = extract_opt_string_vec(&body, "excludedServiceIds");
     let service_filter = scope.to_service_filter(requested.as_deref(), excluded.as_deref());
 
+    let resource_scopes = if matches!(sig.table, "LogItemV3" | "SpanItemV3")
+        && (body.contains_key(RESOURCE_FILTERS_KEY)
+            || body.contains_key(EXCLUDED_RESOURCE_FILTERS_KEY))
+    {
+        resolve_resource_entity_scopes(
+            body.get(RESOURCE_FILTERS_KEY),
+            body.get(EXCLUDED_RESOURCE_FILTERS_KEY),
+            headers.pg_pool(),
+            Some(&project_id),
+        )
+        .await
+    } else {
+        Vec::new()
+    };
+
     let now = Utc::now();
     let end = body
         .get("endTime")
@@ -415,6 +467,7 @@ async fn prepare_signal_request(
     Ok(ScopedSignalRequest {
         project_id,
         service_filter,
+        resource_scopes,
         body,
         start,
         end,
@@ -436,6 +489,19 @@ pub(crate) async fn authorize_guarded_read(
     table: &str,
     no_project: &str,
 ) -> Result<(String, TelemetryReadScope), AnalyticsApiError> {
+    let (_caller, project_id, scope) =
+        authorize_guarded_caller(headers, body, table, no_project).await?;
+    Ok((project_id, scope))
+}
+
+/// Like [`authorize_guarded_read`], also returning the resolved [`CallerContext`]
+/// for handlers that inspect additional permissions or PostgreSQL label grants.
+pub(crate) async fn authorize_guarded_caller(
+    headers: &RequestCaller,
+    body: Option<&Value>,
+    table: &str,
+    no_project: &str,
+) -> Result<(CallerContext, String, TelemetryReadScope), AnalyticsApiError> {
     let table = schema_table(table)?;
     let caller = headers.caller_for(body, table, OperationKind::Read).await?;
     // The guard asks the anonymous who they are first (`UserMiddleware.requireUserAuthentication`).
@@ -455,8 +521,9 @@ pub(crate) async fn authorize_guarded_read(
             .map_err(|_| refused_as_nodes_guard(&caller))?;
     let project_id = caller
         .tenant_id
+        .clone()
         .ok_or(AnalyticsApiError::BadData(no_project.to_string()))?;
-    Ok((project_id, scope))
+    Ok((caller, project_id, scope))
 }
 
 /// The guard's refusal of the anonymous (`UserMiddleware.AUTHENTICATION_REQUIRED_MESSAGE`).
@@ -533,6 +600,9 @@ fn append_common_where(
     }
     req.service_filter
         .append_to_statement(stmt, sig.resource_col);
+    if !req.resource_scopes.is_empty() {
+        append_resource_scopes_to_statement(stmt, &req.resource_scopes);
+    }
     if let Some(attrs) = req.body.get("attributes").and_then(Value::as_object) {
         append_attribute_filters(stmt, attrs, validate_attribute_key)?;
     }
@@ -1171,12 +1241,132 @@ async fn logs_monitor_preview(
 // Traces Endpoints
 // ============================================================================
 
+/// Parses a trace span status code from either numeric (`0`, `1`, `2`) or string
+/// (`"0"`, `"1"`, `"2"`, `"UNSET"`, `"OK"`, `"ERROR"`, `"STATUS_CODE_UNSET"`,
+/// `"STATUS_CODE_OK"`, `"STATUS_CODE_ERROR"`, case-insensitive) into ClickHouse's
+/// canonical `SpanItemV3.statusCode` integer (`0`, `1`, `2`), matching Node's
+/// `TelemetryAPI` trace histogram (#14332).
+pub fn parse_trace_status_code(value: &Value) -> Option<i64> {
+    if let Some(n) = value.as_i64() {
+        return matches!(n, 0..=2).then_some(n);
+    }
+    if let Some(n) = value.as_u64() {
+        return (n <= 2).then_some(n as i64);
+    }
+    if let Some(f) = value.as_f64() {
+        if f.is_finite() && f.fract() == 0.0 && (0.0..=2.0).contains(&f) {
+            return Some(f as i64);
+        }
+        return None;
+    }
+    let s = value.as_str()?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(n) = s.parse::<i64>() {
+        return matches!(n, 0..=2).then_some(n);
+    }
+    match s.to_ascii_uppercase().as_str() {
+        "UNSET" | "STATUS_CODE_UNSET" => Some(0),
+        "OK" | "STATUS_CODE_OK" => Some(1),
+        "ERROR" | "STATUS_CODE_ERROR" => Some(2),
+        _ => None,
+    }
+}
+
+fn parse_trace_status_code_list(body: &Map<String, Value>, key: &str) -> Vec<i64> {
+    let Some(arr) = body.get(key).and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if let Some(code) = parse_trace_status_code(item) {
+            if !out.contains(&code) {
+                out.push(code);
+            }
+        }
+    }
+    out
+}
+
+fn append_trace_status_filters(stmt: &mut Statement, body: &Map<String, Value>) {
+    let included = parse_trace_status_code_list(body, "statusCodes");
+    if !included.is_empty() {
+        stmt.push_sql(" AND statusCode IN (");
+        for (idx, code) in included.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(", ");
+            }
+            stmt.push_param(ChParamType::Int64, code.to_string());
+        }
+        stmt.push_sql(")");
+    }
+    let excluded = parse_trace_status_code_list(body, "excludedStatusCodes");
+    if !excluded.is_empty() {
+        stmt.push_sql(" AND statusCode NOT IN (");
+        for (idx, code) in excluded.iter().enumerate() {
+            if idx > 0 {
+                stmt.push_sql(", ");
+            }
+            stmt.push_param(ChParamType::Int64, code.to_string());
+        }
+        stmt.push_sql(")");
+    }
+}
+
+fn map_trace_status_series(value: &Value) -> &'static str {
+    match parse_trace_status_code(value) {
+        Some(1) => "ok",
+        Some(2) => "error",
+        _ => "unset",
+    }
+}
+
 async fn traces_histogram(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Json(b): Json<Value>,
 ) -> Result<Response, AnalyticsApiError> {
-    run_signal_histogram(st, h, b, SIG_TRACE, Some("statusCode")).await
+    let req = prepare_signal_request(&h, b, SIG_TRACE).await?;
+    let bucket_secs = compute_bucket_secs(
+        req.start,
+        req.end,
+        req.body
+            .get("bucketSizeInMinutes")
+            .and_then(Value::as_u64)
+            .map(|m| m * 60),
+    );
+    let mut stmt = Statement::from_sql(format!(
+        "SELECT toStartOfInterval({}, INTERVAL {bucket_secs} SECOND) AS bucket, count() AS count, statusCode AS series FROM ",
+        SIG_TRACE.ts_col
+    ));
+    stmt.push_identifier(st.client.database());
+    stmt.push_sql(".");
+    stmt.push_identifier(SIG_TRACE.table);
+    append_common_where(&mut stmt, SIG_TRACE, &req)?;
+    append_trace_status_filters(&mut stmt, &req.body);
+    stmt.push_sql(" GROUP BY bucket, series ORDER BY bucket ASC LIMIT 10000");
+
+    let mut rows = st
+        .client
+        .query_statement_json_values(
+            &stmt,
+            &QuerySettings::interactive().with_bound_scan_memory(true),
+        )
+        .await?;
+    for row in &mut rows {
+        if let Some(obj) = row.as_object_mut() {
+            if let Some(raw_series) = obj.get("series") {
+                let series_str = map_trace_status_series(raw_series);
+                obj.insert("series".to_string(), Value::String(series_str.to_string()));
+            }
+        }
+    }
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "buckets": rows, "bucketSizeInSeconds": bucket_secs })),
+    )
+        .into_response())
 }
 
 async fn traces_health(
@@ -1193,6 +1383,7 @@ async fn traces_health(
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".SpanItemV3");
     append_common_where(&mut stmt, SIG_TRACE, &req)?;
+    append_trace_status_filters(&mut stmt, &req.body);
     let rows = st
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
@@ -1509,30 +1700,6 @@ async fn exceptions_session_count(
     run_session_count(st, h, b, SIG_EXCEPTION).await
 }
 
-async fn exceptions_resolve_stack_trace(
-    State(_st): State<Arc<AnalyticsApiState>>,
-    h: RequestCaller,
-    Json(b): Json<Value>,
-) -> Result<Response, AnalyticsApiError> {
-    let req = prepare_signal_request(&h, b, SIG_EXCEPTION).await?;
-    let stack = req
-        .body
-        .get("stackTrace")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let frames: Vec<Value> = stack
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|line| json!({ "raw": line, "resolved": false }))
-        .collect();
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "frames": frames, "resolved": false })),
-    )
-        .into_response())
-}
-
 async fn exceptions_monitor_preview(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
@@ -1633,18 +1800,57 @@ async fn profiles_service_activity(
     run_signal_histogram(st, h, b, SIG_PROFILE, Some("profileType")).await
 }
 
+fn parse_i64_field(obj: &Map<String, Value>, key: &str) -> i64 {
+    obj.get(key)
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+        .unwrap_or(0)
+}
+
+fn parse_timestamp_nanos(obj: &Map<String, Value>, nano_key: &str, dt_key: &str) -> i64 {
+    let direct = parse_i64_field(obj, nano_key);
+    if direct > 0 {
+        return direct;
+    }
+    obj.get(dt_key)
+        .and_then(|v| parse_datetime_value(v).ok())
+        .and_then(|dt| dt.timestamp_nanos_opt())
+        .unwrap_or(0)
+}
+
+fn sanitize_content_disposition_token(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .collect();
+    if cleaned.is_empty() {
+        "profile".to_string()
+    } else {
+        cleaned
+    }
+}
+
 async fn profiles_get_pprof(
     State(st): State<Arc<AnalyticsApiState>>,
     h: RequestCaller,
     Path(profile_id): Path<String>,
 ) -> Result<Response, AnalyticsApiError> {
+    let profile_id = profile_id.trim().to_string();
+    if profile_id.is_empty() {
+        return Err(AnalyticsApiError::BadData("profileId is required".into()));
+    }
     let req = prepare_signal_request(&h, json!({}), SIG_PROFILE).await?;
-    let mut stmt =
-        Statement::from_sql("SELECT _id, profileType, startTime, durationNano, sampleCount FROM ");
+    let mut stmt = Statement::from_sql(
+        "SELECT profileId, profileType, unit, periodType, period, startTime, endTime, \
+         startTimeUnixNano, endTimeUnixNano, durationNano FROM ",
+    );
     stmt.push_identifier(st.client.database());
     stmt.push_sql(".ProfileItemV3 WHERE projectId = ");
-    stmt.push_param(ChParamType::String, req.project_id);
-    stmt.push_sql(" AND _id = ");
+    stmt.push_param(ChParamType::String, req.project_id.clone());
+    stmt.push_sql(" AND profileId = ");
     stmt.push_param(ChParamType::String, profile_id.clone());
     stmt.push_sql(" AND retentionDate >= now()");
     req.service_filter
@@ -1654,12 +1860,114 @@ async fn profiles_get_pprof(
         .client
         .query_statement_json_values(&stmt, &QuerySettings::interactive())
         .await?;
-    let Some(profile) = rows.into_iter().next() else {
-        return Err(AnalyticsApiError::NotFound("Profile not found.".into()));
+    let Some(profile_row) = rows.into_iter().next() else {
+        return Err(AnalyticsApiError::BadData("Profile not found".into()));
     };
+    let Some(profile_obj) = profile_row.as_object() else {
+        return Err(AnalyticsApiError::BadData("Profile not found".into()));
+    };
+
+    // Fetch samples for this profile under the caller's sample read scope and hydrate
+    // frameless samples from ProfileStackV1.
+    let sample_req = prepare_signal_request(&h, json!({}), SIG_PROFILE_SAMPLE).await?;
+    let mut sample_stmt =
+        Statement::from_sql("SELECT projectId, stacktrace, stacktraceHash, value, labels FROM ");
+    sample_stmt.push_identifier(st.client.database());
+    sample_stmt.push_sql(".ProfileSampleItemV3 WHERE projectId = ");
+    sample_stmt.push_param(ChParamType::String, req.project_id.clone());
+    sample_stmt.push_sql(" AND profileId = ");
+    sample_stmt.push_param(ChParamType::String, profile_id.clone());
+    sample_stmt.push_sql(" AND retentionDate >= now()");
+    sample_req
+        .service_filter
+        .append_to_statement(&mut sample_stmt, "primaryEntityId");
+    sample_stmt.push_sql(" LIMIT 100000");
+
+    let mut sample_rows = st
+        .client
+        .query_statement_json_values(&sample_stmt, &QuerySettings::interactive())
+        .await?;
+    hydrate_profile_sample_rows(&st.client, Some(&req.project_id), &mut sample_rows).await;
+
+    let samples: Vec<PprofSample> = sample_rows
+        .into_iter()
+        .filter_map(|row| {
+            let obj = row.as_object()?;
+            let stacktrace: Vec<String> = obj
+                .get("stacktrace")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let value = parse_i64_field(obj, "value");
+            let labels = obj
+                .get("labels")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            Some(PprofSample {
+                stacktrace,
+                value,
+                labels,
+            })
+        })
+        .collect();
+
+    let resolved_id = profile_obj
+        .get("profileId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&profile_id)
+        .to_string();
+    let profile_type = profile_obj
+        .get("profileType")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("cpu")
+        .to_string();
+    let unit = profile_obj
+        .get("unit")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("nanoseconds")
+        .to_string();
+    let period_type = profile_obj
+        .get("periodType")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&profile_type)
+        .to_string();
+
+    let pprof = PprofProfile {
+        profile_id: resolved_id.clone(),
+        profile_type,
+        unit,
+        period_type,
+        period: parse_i64_field(profile_obj, "period"),
+        start_time_nanos: parse_timestamp_nanos(profile_obj, "startTimeUnixNano", "startTime"),
+        end_time_nanos: parse_timestamp_nanos(profile_obj, "endTimeUnixNano", "endTime"),
+        duration_nanos: parse_i64_field(profile_obj, "durationNano"),
+        samples,
+    };
+
+    let compressed = encode_and_compress_pprof(&pprof)
+        .map_err(|e| AnalyticsApiError::Internal(format!("pprof encoding failed: {e}")))?;
+    let safe_id = sanitize_content_disposition_token(&resolved_id);
+    let disposition = format!("attachment; filename=profile-{safe_id}.pb.gz");
+    let content_len = compressed.len().to_string();
+
     Ok((
         StatusCode::OK,
-        Json(json!({ "profileId": profile_id, "profile": profile })),
+        [
+            (header::CONTENT_TYPE, "application/x-protobuf".to_string()),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CONTENT_LENGTH, content_len),
+        ],
+        compressed,
     )
         .into_response())
 }

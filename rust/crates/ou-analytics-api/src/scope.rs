@@ -1375,6 +1375,14 @@ pub fn authorize_and_scope_query_with_columns(
             table.singular_name
         )));
     }
+    if query
+        .values()
+        .any(crate::query_rewrites::contains_bound_watchlist_operator)
+    {
+        return Err(ScopeError::BadData(
+            "Invalid query operator in request.".to_string(),
+        ));
+    }
 
     if op.is_write() && !caller.can_write {
         return Err(ScopeError::NotAuthorized(
@@ -1807,6 +1815,12 @@ impl SnappedWindowCache {
     /// Creates a `SnappedWindowCache` backed by any `ou-cache::CacheBackend`.
     pub fn new(backend: Arc<dyn CacheBackend>) -> Self {
         Self { backend }
+    }
+
+    /// Returns the underlying `ou-cache::CacheBackend` (Valkey in HA mode,
+    /// `LocalCacheBackend` in single-node mode).
+    pub fn backend(&self) -> &Arc<dyn CacheBackend> {
+        &self.backend
     }
 
     /// Canonicalizes a JSON payload by sorting keys deterministically and snapping

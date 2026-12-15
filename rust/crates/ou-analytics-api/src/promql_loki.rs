@@ -18,7 +18,7 @@
 use crate::caller::RequestCaller;
 use crate::scope::TelemetryServiceFilter;
 use crate::telemetry_api::authorize_guarded_read;
-use crate::{unexplained_failure, AnalyticsApiState};
+use crate::{attach_request_id, unexplained_failure, AnalyticsApiState};
 use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
 use axum::http::{header, StatusCode};
@@ -94,6 +94,7 @@ pub fn build_promql_loki_router(state: Arc<AnalyticsApiState>) -> Router {
         )
         .route("/loki/loki/api/v1/status/buildinfo", get(loki_buildinfo))
         .with_state(state)
+        .layer(axum::middleware::from_fn(attach_request_id))
 }
 
 // ============================================================================
@@ -1743,7 +1744,7 @@ async fn prom_query(
         Err(ClickHouseError::BadQuery(m)) => {
             return prom_error(StatusCode::BAD_REQUEST, "bad_data", &m);
         }
-        Err(e) => return unexplained_failure(&e),
+        Err(e) => return unexplained_failure(&e, None),
     };
 
     let result: Vec<Value> = series
@@ -1828,7 +1829,7 @@ async fn prom_query_range(
         Err(ClickHouseError::BadQuery(m)) => {
             return prom_error(StatusCode::BAD_REQUEST, "bad_data", &m);
         }
-        Err(e) => return unexplained_failure(&e),
+        Err(e) => return unexplained_failure(&e, None),
     };
 
     let result: Vec<Value> = series
@@ -1889,7 +1890,7 @@ async fn prom_series(
                 series.into_iter().map(|s| s.labels).collect();
             prom_success(json!(label_sets))
         }
-        Err(e) => unexplained_failure(&e),
+        Err(e) => unexplained_failure(&e, None),
     }
 }
 
@@ -1924,7 +1925,7 @@ async fn prom_labels(
             }
             prom_success(json!(labels.into_iter().collect::<Vec<_>>()))
         }
-        Err(e) => unexplained_failure(&e),
+        Err(e) => unexplained_failure(&e, None),
     }
 }
 
@@ -1973,7 +1974,7 @@ async fn prom_label_values(
                 .collect();
             prom_success(json!(vals))
         }
-        Err(e) => unexplained_failure(&e),
+        Err(e) => unexplained_failure(&e, None),
     }
 }
 
@@ -2041,7 +2042,7 @@ async fn prom_metadata(
             }
             prom_success(Value::Object(meta))
         }
-        Err(e) => unexplained_failure(&e),
+        Err(e) => unexplained_failure(&e, None),
     }
 }
 
@@ -2522,7 +2523,7 @@ async fn loki_query_range(
                     return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
                 }
                 Err(e) => {
-                    return unexplained_failure(&e);
+                    return unexplained_failure(&e, None);
                 }
             };
 
@@ -2627,7 +2628,7 @@ async fn run_loki_metric_query(
         Err(e) if e.is_timeout() => {
             return loki_text_error(StatusCode::GATEWAY_TIMEOUT, "Request timed out");
         }
-        Err(e) => return unexplained_failure(&e),
+        Err(e) => return unexplained_failure(&e, None),
     };
 
     let range_secs = (range_ms as f64 / 1000.0).max(1.0);
@@ -2746,7 +2747,7 @@ async fn loki_labels(
             )
                 .into_response()
         }
-        Err(e) => unexplained_failure(&e),
+        Err(e) => unexplained_failure(&e, None),
     }
 }
 
@@ -2795,7 +2796,7 @@ async fn loki_label_values(
             )
                 .into_response()
         }
-        Err(e) => unexplained_failure(&e),
+        Err(e) => unexplained_failure(&e, None),
     }
 }
 
@@ -2866,7 +2867,7 @@ async fn loki_series(
             )
                 .into_response()
         }
-        Err(e) => unexplained_failure(&e),
+        Err(e) => unexplained_failure(&e, None),
     }
 }
 

@@ -13,21 +13,64 @@
 pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;
+pub mod hashed_address;
+pub mod pprof;
 pub mod promql_loki;
+pub mod query_rewrites;
 pub mod read_scope;
 pub mod scope;
+pub mod session_replay;
+pub mod source_maps;
 pub mod telemetry_api;
 
-use axum::http::StatusCode;
+use axum::extract::Request;
+use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use caller::CallerResolver;
 use ou_db_ch::{ClickHouseClient, ClickHouseError};
-use ou_wire::{build_error_response, ErrorField, ExceptionCode};
+use ou_wire::{
+    build_error_response, is_valid_request_id, ErrorField, ExceptionCode, HEADER_REQUEST_ID,
+};
 use scope::{ScopeError, SnappedWindowCache};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
+
+/// Default maximum bytes of source maps loaded in one resolve-stack-trace request
+/// (50 MiB, matching Node's `SOURCE_MAP_MAX_BYTES_PER_RESOLVE`).
+pub const DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE: usize = 50 * 1024 * 1024;
+
+tokio::task_local! {
+    static CURRENT_REQUEST_ID: Option<String>;
+}
+
+/// Extracts and validates the caller's `x-request-id` header (`HEADER_REQUEST_ID`)
+/// matching `ou-base-api::auth::extract_request_id`: requires a single header value
+/// passing `ou_wire::is_valid_request_id`.
+pub fn extract_request_id(headers: &HeaderMap) -> Option<String> {
+    let mut values = headers.get_all(HEADER_REQUEST_ID).iter();
+    let first = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let trimmed = first.to_str().ok()?.trim();
+    is_valid_request_id(trimmed).then(|| trimmed.to_string())
+}
+
+/// Returns the active validated request id for the current async request task, if any.
+pub(crate) fn current_request_id() -> Option<String> {
+    CURRENT_REQUEST_ID.try_with(Clone::clone).ok().flatten()
+}
+
+/// Axum middleware that binds the validated `HEADER_REQUEST_ID` to the current
+/// async task so every error response (`AnalyticsApiError`, `RouteError`,
+/// `unexplained_failure`) includes `"reference"` on unexplained 500s (#14129).
+pub(crate) async fn attach_request_id(request: Request, next: Next) -> Response {
+    let req_id = extract_request_id(request.headers());
+    CURRENT_REQUEST_ID.scope(req_id, next.run(request)).await
+}
 
 /// Shared state passed to all `ou-analytics-api` Axum routers.
 #[derive(Clone)]
@@ -40,6 +83,10 @@ pub struct AnalyticsApiState {
     pub default_retention_days: i64,
     /// Optional explicit PostgreSQL pool (overrides `callers.pg_pool()`).
     pg_pool: Option<PgPool>,
+    /// Optional explicit encryption secret override (falls back to `ENCRYPTION_SECRET`).
+    encryption_secret: Option<String>,
+    /// Maximum cumulative source map bytes loaded per stack-trace resolve request.
+    source_map_max_bytes: usize,
     /// Who is calling each route.
     callers: Arc<dyn CallerResolver>,
 }
@@ -59,11 +106,18 @@ impl AnalyticsApiState {
     /// Creates an `AnalyticsApiState` with an in-process `moka` cache and 15-day default
     /// retention, telling callers apart with `callers` (see [`caller::AuthenticatedCallers`]).
     pub fn new(client: ClickHouseClient, callers: Arc<dyn CallerResolver>) -> Self {
+        let source_map_max_bytes = std::env::var("SOURCE_MAP_MAX_BYTES_PER_RESOLVE")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(DEFAULT_SOURCE_MAP_MAX_BYTES_PER_RESOLVE);
         Self {
             client,
             cache: SnappedWindowCache::default(),
             default_retention_days: 15,
             pg_pool: None,
+            encryption_secret: None,
+            source_map_max_bytes,
             callers,
         }
     }
@@ -81,9 +135,36 @@ impl AnalyticsApiState {
         self
     }
 
+    /// Configures an explicit encryption secret (used by `SessionReplayTargeting`
+    /// and `ScrubHashToken`); falls back to `ENCRYPTION_SECRET` when unset.
+    pub fn with_encryption_secret(mut self, secret: impl Into<String>) -> Self {
+        self.encryption_secret = Some(secret.into());
+        self
+    }
+
+    /// Configures the maximum source-map byte budget per resolve-stack-trace call.
+    pub fn with_source_map_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.source_map_max_bytes = max_bytes.max(1);
+        self
+    }
+
     /// Returns the PostgreSQL pool attached to this state or its caller resolver.
     pub fn pg_pool(&self) -> Option<&PgPool> {
         self.pg_pool.as_ref().or_else(|| self.callers.pg_pool())
+    }
+
+    /// Returns the configured encryption secret (explicit override, or `ENCRYPTION_SECRET`
+    /// environment variable, matching Node's `EncryptionSecret`).
+    pub fn encryption_secret(&self) -> String {
+        if let Some(ref secret) = self.encryption_secret {
+            return secret.clone();
+        }
+        std::env::var("ENCRYPTION_SECRET").unwrap_or_default()
+    }
+
+    /// Returns the per-request byte budget for source-map loading.
+    pub fn source_map_max_bytes(&self) -> usize {
+        self.source_map_max_bytes
     }
 }
 
@@ -161,25 +242,36 @@ impl IntoResponse for AnalyticsApiError {
             Self::Internal(_) | Self::Timeout(_) => ErrorField::Error,
             _ => ErrorField::Message,
         };
-        self.into_response_in(field)
+        let req_id = current_request_id();
+        self.into_response_in(field, req_id.as_deref())
     }
 }
 
 impl AnalyticsApiError {
-    /// The refusal's answer, its text in `field`.
-    fn into_response_in(self, field: ErrorField) -> Response {
+    /// The refusal's answer, its text in `field`, attaching `"reference"` on
+    /// unexplained 500s whenever `request_id` (or the active request's
+    /// validated `HEADER_REQUEST_ID`) yields an 8-hex reference (#14129).
+    pub fn into_response_in(self, field: ErrorField, request_id: Option<&str>) -> Response {
         let code = self.exception_code();
+        let active_req_id = request_id
+            .map(ToString::to_string)
+            .or_else(current_request_id);
         let message = match &self {
             // Node keeps what it cannot explain in its log and answers the
             // unexplained-error sentence (`sendUnexplainedError`): the
             // detail names the database, its queries and where it runs.
             Self::Internal(detail) => {
-                tracing::error!(error = %detail, "an analytics request failed");
+                tracing::error!(
+                    error = %detail,
+                    request_id = active_req_id.as_deref().unwrap_or(""),
+                    "an analytics request failed"
+                );
                 String::new()
             }
             other => other.to_string(),
         };
-        let envelope = build_error_response(code, &message, field, None, None, None);
+        let envelope =
+            build_error_response(code, &message, field, None, active_req_id.as_deref(), None);
         let status =
             StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         (status, Json(Value::Object(envelope.body))).into_response()
@@ -195,19 +287,31 @@ pub fn analytics_router(state: Arc<AnalyticsApiState>) -> Router {
         .merge(base_api::build_base_analytics_router(Arc::clone(&state)))
         .merge(telemetry_api::build_telemetry_router(Arc::clone(&state)))
         .merge(promql_loki::build_promql_loki_router(state))
+        .layer(middleware::from_fn(attach_request_id))
 }
 
 /// A failure a Prometheus or Loki route cannot explain, answered as Node's
 /// `next(error)` is (`sendUnexplainedError`): 500 and a sentence that names no
-/// detail, the detail kept in the log.
-pub(crate) fn unexplained_failure(detail: &dyn std::fmt::Display) -> Response {
-    tracing::error!(error = %detail, "a compatible query failed");
+/// detail, the detail kept in the log, with `"reference"` when a validated
+/// `HEADER_REQUEST_ID` is present (#14129).
+pub(crate) fn unexplained_failure(
+    detail: &dyn std::fmt::Display,
+    request_id: Option<&str>,
+) -> Response {
+    let active_req_id = request_id
+        .map(ToString::to_string)
+        .or_else(current_request_id);
+    tracing::error!(
+        error = %detail,
+        request_id = active_req_id.as_deref().unwrap_or(""),
+        "a compatible query failed"
+    );
     let envelope = build_error_response(
         ExceptionCode::ServerException,
         "",
         ErrorField::Error,
         None,
-        None,
+        active_req_id.as_deref(),
         None,
     );
     let status = StatusCode::from_u16(envelope.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -232,6 +336,7 @@ impl IntoResponse for RouteError {
             AnalyticsApiError::Refused(..) => ErrorField::Message,
             _ => ErrorField::Error,
         };
-        self.0.into_response_in(field)
+        let req_id = current_request_id();
+        self.0.into_response_in(field, req_id.as_deref())
     }
 }

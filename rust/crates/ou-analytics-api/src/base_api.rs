@@ -9,6 +9,9 @@ use crate::audit_log_access::{
     AUDIT_LOG_CREATE_REFUSED_MESSAGE, AUDIT_LOG_NAME_COLUMN, COLUMNS_AN_ENTRY_IS_HELD_BY,
 };
 use crate::caller::RequestCaller;
+use crate::hashed_address::{bind_query_for_hashed_addresses, HashedAddressSignal};
+use crate::pprof::hydrate_profile_sample_rows;
+use crate::query_rewrites::{bind_security_watchlists, rewrite_resource_entity_filters};
 use crate::scope::{
     authorize_and_scope_query, authorize_and_scope_query_with_columns, check_create_row_scope,
     denied_columns_for_table, held_permissions_for_caller, CallerContext, CheckedColumns,
@@ -158,6 +161,7 @@ pub fn build_base_analytics_router(state: Arc<AnalyticsApiState>) -> Router {
         .route("/cloud-cost/breakdown", post(handle_cloud_cost_breakdown))
         .route("/cloud-cost/export", post(handle_cloud_cost_export))
         .with_state(state)
+        .layer(axum::middleware::from_fn(crate::attach_request_id))
 }
 
 // ============================================================================
@@ -220,6 +224,8 @@ async fn handle_get_list(
         },
     )?;
 
+    bind_post_auth_read_query(&state, &caller, table, &mut query).await?;
+
     // When a non-admin omits `select` (and `groupBy`), project only columns
     // the caller may read so denied columns (e.g. `retentionDate`) are never leaked.
     if select.is_empty() && group_by.is_empty() && !(caller.is_root || caller.is_master_admin) {
@@ -266,6 +272,21 @@ async fn handle_get_list(
         }
     }
 
+    let hydrate_profile_stacks = table.table_name == "ProfileSampleItemV3"
+        && group_by.is_empty()
+        && (select.is_empty() || select.iter().any(|c| c == "stacktrace"));
+    let mut added_profile_cols: Vec<&'static str> = Vec::new();
+    if hydrate_profile_stacks && !select.is_empty() {
+        if !select.iter().any(|c| c == "stacktraceHash") {
+            select.push("stacktraceHash".to_string());
+            added_profile_cols.push("stacktraceHash");
+        }
+        if caller.tenant_id.is_none() && !select.iter().any(|c| c == "projectId") {
+            select.push("projectId".to_string());
+            added_profile_cols.push("projectId");
+        }
+    }
+
     let overfetch_limit = limit.saturating_add(1);
     let gen = StatementGenerator::new(table, state.client.database());
     let mut compiled = gen.to_find_statement(&FindRequest {
@@ -285,6 +306,22 @@ async fn handle_get_list(
     let has_more = rows.len() > limit as usize;
     if has_more {
         rows.truncate(limit as usize);
+    }
+
+    if hydrate_profile_stacks {
+        hydrate_profile_sample_rows(&state.client, caller.tenant_id.as_deref(), &mut rows).await;
+        if !added_profile_cols.is_empty() {
+            for row in &mut rows {
+                if let Some(obj) = row.as_object_mut() {
+                    for &col in &added_profile_cols {
+                        obj.remove(col);
+                    }
+                }
+            }
+            compiled
+                .columns
+                .retain(|c| !added_profile_cols.contains(&c.as_str()));
+        }
     }
 
     if let Some(ref props) = audit_props {
@@ -378,6 +415,8 @@ async fn handle_aggregate(
         },
     )?;
 
+    bind_post_auth_read_query(&state, &caller, table, &mut req.query).await?;
+
     if table.table_name == "AuditLogV2" {
         let props = interaction_props_for_caller(&caller);
         let hidden = AuditLogHiddenReads::of(
@@ -399,8 +438,9 @@ async fn handle_aggregate(
         }
     }
 
-    // AuditLogV2 answers are reader-specific and never shared across readers in cache
-    let shares_cache = table.table_name != "AuditLogV2";
+    // AuditLogV2 and SecurityEventItemV1 answers depend on per-reader permissions
+    // or mutable watchlists and are never shared across readers in cache.
+    let shares_cache = !matches!(table.table_name, "AuditLogV2" | "SecurityEventItemV1");
     let bucket =
         SnappedWindowBucket::for_window(Some(req.start_timestamp), Some(req.end_timestamp));
     let cache_key = if shares_cache {
@@ -553,6 +593,8 @@ async fn handle_count(
         },
     )?;
 
+    bind_post_auth_read_query(&state, &caller, table, &mut query).await?;
+
     if table.table_name == "AuditLogV2" {
         let props = interaction_props_for_caller(&caller);
         let hidden = AuditLogHiddenReads::of(&query, &[], &group_by, None);
@@ -671,6 +713,20 @@ async fn handle_get_item(
         }
     }
 
+    let hydrate_profile_stacks = table.table_name == "ProfileSampleItemV3"
+        && (select.is_empty() || select.iter().any(|c| c == "stacktrace"));
+    let mut added_profile_cols: Vec<&'static str> = Vec::new();
+    if hydrate_profile_stacks && !select.is_empty() {
+        if !select.iter().any(|c| c == "stacktraceHash") {
+            select.push("stacktraceHash".to_string());
+            added_profile_cols.push("stacktraceHash");
+        }
+        if caller.tenant_id.is_none() && !select.iter().any(|c| c == "projectId") {
+            select.push("projectId".to_string());
+            added_profile_cols.push("projectId");
+        }
+    }
+
     let gen = StatementGenerator::new(table, state.client.database());
     let compiled = gen.to_find_statement(&FindRequest {
         query,
@@ -691,6 +747,22 @@ async fn handle_get_item(
             table.singular_name
         ))));
     };
+
+    if hydrate_profile_stacks {
+        hydrate_profile_sample_rows(
+            &state.client,
+            caller.tenant_id.as_deref(),
+            std::slice::from_mut(&mut item),
+        )
+        .await;
+        if !added_profile_cols.is_empty() {
+            if let Some(obj) = item.as_object_mut() {
+                for &col in &added_profile_cols {
+                    obj.remove(col);
+                }
+            }
+        }
+    }
 
     if let Some(ref props) = audit_props {
         if audit_held {
@@ -1777,6 +1849,63 @@ fn list_csv_response(csv: String) -> Response {
         csv,
     )
         .into_response()
+}
+
+/// Runs post-authorization analytics query rewrites (`#14251`):
+/// - `ResourceEntityFilter`: rewrites `resourceFilters` / `excludedResourceFilters`
+///   into `resourceEntityScopes` on `LogItemV3` and `SpanItemV3`.
+/// - `HashedAddressSearch`: binds IP address searches to also match the project's
+///   keyed `[HASHED:<16 hex>]` tokens on `LogItemV3`, `SpanItemV3`, and `ExceptionItemV3`.
+/// - `SecurityWatchlistQueryBinder`: authorizes and binds `OnWatchlist` / `NotOnWatchlist`
+///   operators into server-bound `__BoundWatchlist` predicates on `SecurityEventItemV1`.
+async fn bind_post_auth_read_query(
+    state: &AnalyticsApiState,
+    caller: &CallerContext,
+    table: &ChTableDescriptor,
+    query: &mut Map<String, Value>,
+) -> Result<(), AnalyticsApiError> {
+    let project_id = caller
+        .tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            query
+                .get("projectId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(ToString::to_string);
+
+    if matches!(table.table_name, "LogItemV3" | "SpanItemV3") {
+        rewrite_resource_entity_filters(query, state.pg_pool(), project_id.as_deref()).await;
+    }
+
+    let hashed_signal = match table.table_name {
+        "LogItemV3" => Some(HashedAddressSignal::Logs),
+        "SpanItemV3" => Some(HashedAddressSignal::Traces),
+        "ExceptionItemV3" => Some(HashedAddressSignal::Exceptions),
+        _ => None,
+    };
+    if let Some(signal) = hashed_signal {
+        let secret = state.encryption_secret();
+        bind_query_for_hashed_addresses(
+            query,
+            state.pg_pool(),
+            &secret,
+            project_id.as_deref(),
+            caller.is_multi_tenant_query,
+            signal,
+        )
+        .await;
+    }
+
+    if table.table_name == "SecurityEventItemV1" {
+        bind_security_watchlists(query, caller, state.pg_pool()).await?;
+    }
+
+    Ok(())
 }
 
 fn csv_response(csv: String, filename: &str, focus_version: bool) -> Response {
