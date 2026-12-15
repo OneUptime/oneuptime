@@ -50,8 +50,9 @@ pub use messaging_push::{
     WHATSAPP_AUTHENTICATION_TEMPLATES,
 };
 pub use router::{
-    notification_router, server_notification_router, AuthResolverSessions, EmailEventSecrets,
-    NotificationRouterState, RequestSession, RequestSessions,
+    notification_router, project_call_sms_config_to_alternative_config, server_notification_router,
+    AltProviderCallbackSecrets, AuthResolverSessions, EmailEventSecrets, NotificationRouterState,
+    RequestSession, RequestSessions, SinchVoiceAppSecret, WorkspaceAuthTokenRecord,
 };
 pub use rules::{
     choose_fallback_methods, does_condition_match, does_condition_value_match,

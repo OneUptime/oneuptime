@@ -13,8 +13,9 @@ use crate::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
 use crate::teams::{BotFrameworkTokenVerifier, MicrosoftTeamsClient, TeamsCardButton};
 use crate::voice_sms::{
     build_call_and_sms_gateway_payload, build_twiml_for_call, rewrite_twilio_public_path,
-    verify_gateway_status_callback, verify_twilio_webhook_signature, CallAndSmsGatewayClient,
-    CallAndSmsGatewayEvent, GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput,
+    verify_gateway_status_callback, verify_twilio_webhook_signature, AlternativeProviderConfig,
+    AlternativeTelephonyDispatcher, CallAndSmsGatewayClient, CallAndSmsGatewayEvent,
+    GatewayActionLinks, GatewayInLanguage, GatewayPayloadInput, TelephonyProviderKind,
     TwilioClient, TwimlStep,
 };
 use crate::whatsapp_store::{
@@ -50,6 +51,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 pub mod admin_email;
+pub mod alt_callbacks;
 mod answers;
 pub mod auth;
 pub mod call_keypad;
@@ -60,6 +62,17 @@ pub mod user_routes;
 
 pub use admin_email::{
     AuthResolverSessions, PgUserEmails, RequestSession, RequestSessions, UserEmails,
+};
+pub use alt_callbacks::{
+    alt_provider_status_callback_url, is_valid_aws_sns_subscribe_url, map_aws_sms_status,
+    map_azure_call_event_status, map_azure_sms_status, map_plivo_call_status, map_plivo_sms_status,
+    map_sinch_dice_outcome, map_sinch_sms_status, map_sip_voice_gateway_outcome,
+    map_telnyx_call_status, map_telnyx_sms_status, map_vonage_call_status, map_vonage_sms_status,
+    parse_custom_provider_config, parse_telephony_provider_kind,
+    project_call_sms_config_to_alternative_config, provider_kind_db_name,
+    verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
+    verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret,
+    FALLBACK_PLIVO_XML,
 };
 pub use call_keypad::{
     ask_again_twiml, keypad_answer_text, read_wrong_key_count, say_twiml,
@@ -136,6 +149,10 @@ pub struct NotificationRouterState {
     pub server_aws_trusted_principal_arn: Option<String>,
     pub gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
     pub gateway_callback_token: Option<String>,
+    /// Multi-provider dispatcher for non-Twilio SMS & Voice providers (`#14109`).
+    pub alternative_dispatcher: Arc<AlternativeTelephonyDispatcher>,
+    /// Server-level webhook verification secrets for non-Twilio provider callbacks (`#14109`).
+    pub alt_callback_secrets: alt_callbacks::AltProviderCallbackSecrets,
     pub telegram_client: Option<Arc<TelegramClient>>,
     /// Optional server-level Telegram bot token used when `/telegram/send` omits `bot_token`.
     pub telegram_bot_token: Option<String>,
@@ -243,6 +260,8 @@ impl Default for NotificationRouterState {
             server_aws_trusted_principal_arn: None,
             gateway_client: None,
             gateway_callback_token: None,
+            alternative_dispatcher: Arc::new(AlternativeTelephonyDispatcher::new()),
+            alt_callback_secrets: alt_callbacks::AltProviderCallbackSecrets::default(),
             telegram_client: None,
             telegram_bot_token: None,
             telegram_webhook_secret: None,
@@ -363,15 +382,15 @@ impl NotificationRouterState {
     }
 }
 
-fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
+pub(crate) fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
     (status, Json(json!({ "error": message.into() }))).into_response()
 }
 
-fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name).and_then(|v| v.to_str().ok())
 }
 
-fn constant_time_str_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_str_eq(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
@@ -506,6 +525,59 @@ fn core_notification_routes(
         .route(
             "/call/status-callback/{token}",
             post(handle_twilio_status_callback),
+        )
+        // Alternative telephony provider delivery-status & answer callbacks (#14109).
+        .route(
+            "/sms/aws-status-callback/{token}",
+            post(alt_callbacks::handle_aws_sms_status_callback),
+        )
+        .route(
+            "/sms/telnyx-status-callback/{sms_log_id}/{token}",
+            post(alt_callbacks::handle_telnyx_sms_status_callback),
+        )
+        .route(
+            "/sms/vonage-status-callback/{sms_log_id}/{token}",
+            post(alt_callbacks::handle_vonage_sms_status_callback),
+        )
+        .route(
+            "/sms/plivo-status-callback/{sms_log_id}/{token}",
+            post(alt_callbacks::handle_plivo_sms_status_callback),
+        )
+        .route(
+            "/sms/azure-acs-events/{token}",
+            post(alt_callbacks::handle_azure_acs_sms_events),
+        )
+        .route(
+            "/sms/sinch-status-callback/{sms_log_id}/{token}",
+            post(alt_callbacks::handle_sinch_sms_status_callback),
+        )
+        .route(
+            "/call/telnyx-status-callback/{call_log_id}/{token}",
+            post(alt_callbacks::handle_telnyx_call_status_callback),
+        )
+        .route(
+            "/call/vonage-status-callback/{call_log_id}/{token}",
+            post(alt_callbacks::handle_vonage_call_status_callback),
+        )
+        .route(
+            "/call/plivo-answer/{call_log_id}/{token}",
+            post(alt_callbacks::handle_plivo_answer_webhook),
+        )
+        .route(
+            "/call/plivo-status-callback/{call_log_id}/{token}",
+            post(alt_callbacks::handle_plivo_call_status_callback),
+        )
+        .route(
+            "/call/azure-acs-events/{call_log_id}/{token}",
+            post(alt_callbacks::handle_azure_acs_call_events),
+        )
+        .route(
+            "/call/sinch-voice-callback",
+            post(alt_callbacks::handle_sinch_voice_callback),
+        )
+        .route(
+            "/call/sip-status-callback/{call_log_id}/{token}",
+            post(alt_callbacks::handle_sip_voice_gateway_status_callback),
         )
         // On-call keypad callbacks (#13925).
         .route(
@@ -901,6 +973,130 @@ async fn handle_sms_send(
         );
     };
 
+    let explicit_callback = body_wire_str(&body, &["statusCallbackUrl", "status_callback_url"]);
+    let project_id = body_wire_str(&body, &["projectId", "project_id"]);
+    let is_sensitive = body
+        .get("isSensitive")
+        .or_else(|| body.get("is_sensitive"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    // Check for an alternative (non-Twilio) telephony provider via `customProviderConfig`
+    // or a project `ProjectCallSMSConfig` row (`#14109`).
+    let mut alt_cfg: Option<AlternativeProviderConfig> =
+        alt_callbacks::parse_custom_provider_config(&body, false);
+    if alt_cfg.is_none() {
+        if let (Some(store), Some(cfg_id)) = (
+            &state.data_store,
+            body_wire_str(&body, &["projectCallSmsConfigId", "project_call_sms_config_id"]),
+        ) {
+            if let Ok(Some(row)) = store.find_call_sms_config(&cfg_id).await {
+                alt_cfg = alt_callbacks::project_call_sms_config_to_alternative_config(&row, false);
+            }
+        }
+    }
+
+    if let Some(mut alt) = alt_cfg {
+        let mut created_log_id: Option<String> = None;
+        if let (Some(store), Some(_)) = (&state.data_store, &project_id) {
+            let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+            let logged_text = if is_sensitive {
+                "This message is sensitive and is not logged.".to_owned()
+            } else {
+                message.clone()
+            };
+            if let Ok(log_id) = store
+                .create_sms_log(&stores::NewSmsLog {
+                    project_id: project_id.clone(),
+                    to_number: to.clone(),
+                    from_number: (!alt.from.is_empty()).then(|| alt.from.clone()),
+                    sms_text: logged_text,
+                    status: "Sending".to_owned(),
+                    status_message: None,
+                    provider_type: Some(alt_callbacks::provider_kind_db_name(alt.kind).to_owned()),
+                    provider_message_id: None,
+                    status_callback_token: Some(cb_token.clone()),
+                    user_on_call_log_timeline_id: body_wire_str(
+                        &body,
+                        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+                    ),
+                    incident_id: body_wire_str(&body, &["incidentId", "incident_id"]),
+                    alert_id: body_wire_str(&body, &["alertId", "alert_id"]),
+                    scheduled_maintenance_id: body_wire_str(
+                        &body,
+                        &["scheduledMaintenanceId", "scheduled_maintenance_id"],
+                    ),
+                    status_page_id: body_wire_str(&body, &["statusPageId", "status_page_id"]),
+                    status_page_announcement_id: body_wire_str(
+                        &body,
+                        &["statusPageAnnouncementId", "status_page_announcement_id"],
+                    ),
+                    user_id: body_wire_str(&body, &["userId", "user_id"]),
+                    on_call_duty_policy_id: body_wire_str(
+                        &body,
+                        &["onCallPolicyId", "onCallDutyPolicyId"],
+                    ),
+                    on_call_duty_policy_escalation_rule_id: body_wire_str(
+                        &body,
+                        &[
+                            "onCallPolicyEscalationRuleId",
+                            "onCallDutyPolicyEscalationRuleId",
+                        ],
+                    ),
+                    on_call_duty_policy_schedule_id: body_wire_str(
+                        &body,
+                        &["onCallScheduleId", "onCallDutyPolicyScheduleId"],
+                    ),
+                    team_id: body_wire_str(&body, &["teamId", "team_id"]),
+                    sms_cost_in_usd_cents: None,
+                })
+                .await
+            {
+                if alt.status_callback_url.is_none() {
+                    alt.status_callback_url = explicit_callback.clone().or_else(|| {
+                        alt_callbacks::alt_provider_status_callback_url(
+                            &state.twilio_public_base_url,
+                            alt.kind,
+                            &log_id,
+                            &cb_token,
+                            false,
+                        )
+                    });
+                }
+                created_log_id = Some(log_id);
+            }
+        } else if alt.status_callback_url.is_none() {
+            alt.status_callback_url = explicit_callback;
+        }
+
+        return match state
+            .alternative_dispatcher
+            .dispatch(&alt, &to, &message, false)
+            .await
+        {
+            Ok(res) => {
+                if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref())
+                {
+                    if let Some(ext_id) = res.external_id.as_deref() {
+                        let _ = store.set_sms_log_provider_message_id(log_id, ext_id).await;
+                    }
+                    let _ = store.update_sms_log_status(log_id, "Sent", None, None).await;
+                }
+                (StatusCode::OK, Json(json!({}))).into_response()
+            }
+            Err(e) => {
+                if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref())
+                {
+                    let err_msg = e.to_string();
+                    let _ = store
+                        .update_sms_log_status(log_id, "Error", Some(&err_msg), None)
+                        .await;
+                }
+                provider_failure(&headers, &e)
+            }
+        };
+    }
+
     let custom_client =
         twilio_from_custom_config(&body, state.twilio_api_base_url_override.clone());
     let client_ref: Option<&TwilioClient> = custom_client
@@ -913,14 +1109,6 @@ async fn handle_sms_send(
             &request_id,
         );
     };
-
-    let explicit_callback = body_wire_str(&body, &["statusCallbackUrl", "status_callback_url"]);
-    let project_id = body_wire_str(&body, &["projectId", "project_id"]);
-    let is_sensitive = body
-        .get("isSensitive")
-        .or_else(|| body.get("is_sensitive"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
 
     // Pre-create SmsLog with a unique per-log callback token when Postgres store is attached.
     let mut created_log_id: Option<String> = None;
@@ -1141,19 +1329,6 @@ async fn handle_call_make(
         );
     }
 
-    let custom_client =
-        twilio_from_custom_config(&body, state.twilio_api_base_url_override.clone());
-    let client_ref: Option<&TwilioClient> = custom_client
-        .as_ref()
-        .or_else(|| state.twilio_client.as_deref());
-    let Some(twilio) = client_ref else {
-        return answers::exception_answer(
-            ExceptionCode::BadDataException,
-            "Twilio is not configured for this server or project.",
-            &request_id,
-        );
-    };
-
     let language = body_wire_str(&body, &["language"])
         .or_else(|| {
             body.get("callRequest")
@@ -1173,6 +1348,173 @@ async fn handle_call_make(
         .or_else(|| body.get("is_sensitive"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
+
+    // Check for an alternative (non-Twilio) voice provider via `customProviderConfig`
+    // or a project `ProjectCallSMSConfig` row (`#14109`).
+    let mut alt_cfg: Option<AlternativeProviderConfig> =
+        alt_callbacks::parse_custom_provider_config(&body, true);
+    if alt_cfg.is_none() {
+        if let (Some(store), Some(cfg_id)) = (
+            &state.data_store,
+            body_wire_str(&body, &["projectCallSmsConfigId", "project_call_sms_config_id"]),
+        ) {
+            if let Ok(Some(row)) = store.find_call_sms_config(&cfg_id).await {
+                alt_cfg = alt_callbacks::project_call_sms_config_to_alternative_config(&row, true);
+            }
+        }
+    }
+
+    if let Some(mut alt) = alt_cfg {
+        let spoken_text: String = steps
+            .iter()
+            .filter_map(|step| match step {
+                TwimlStep::Say { message }
+                | TwimlStep::SaySpoken { message, .. }
+                | TwimlStep::Gather {
+                    intro_message: message,
+                    ..
+                } if !message.trim().is_empty() => Some(message.trim().to_owned()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        if alt.voice.is_none() {
+            alt.voice = voice.clone();
+        }
+        if alt.locale.is_none() {
+            alt.locale = Some(language.clone());
+        }
+
+        let mut created_log_id: Option<String> = None;
+        if let (Some(store), Some(_)) = (&state.data_store, &project_id) {
+            let cb_token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+            let call_data = if is_sensitive {
+                json!({ "sensitive": true })
+            } else {
+                json!({
+                    "message": spoken_text,
+                    "steps": &steps,
+                    "voice": &alt.voice,
+                    "language": &language,
+                })
+            };
+            if let Ok(log_id) = store
+                .create_call_log(&stores::NewCallLog {
+                    project_id: project_id.clone(),
+                    to_number: to.clone(),
+                    from_number: (!alt.from.is_empty()).then(|| alt.from.clone()),
+                    call_data,
+                    status: "Calling".to_owned(),
+                    status_message: None,
+                    provider_type: Some(alt_callbacks::provider_kind_db_name(alt.kind).to_owned()),
+                    provider_call_id: None,
+                    status_callback_token: Some(cb_token.clone()),
+                    user_on_call_log_timeline_id: body_wire_str(
+                        &body,
+                        &["userOnCallLogTimelineId", "user_on_call_log_timeline_id"],
+                    ),
+                    incident_id: body_wire_str(&body, &["incidentId", "incident_id"]),
+                    alert_id: body_wire_str(&body, &["alertId", "alert_id"]),
+                    scheduled_maintenance_id: body_wire_str(
+                        &body,
+                        &["scheduledMaintenanceId", "scheduled_maintenance_id"],
+                    ),
+                    status_page_id: body_wire_str(&body, &["statusPageId", "status_page_id"]),
+                    status_page_announcement_id: body_wire_str(
+                        &body,
+                        &["statusPageAnnouncementId", "status_page_announcement_id"],
+                    ),
+                    user_id: body_wire_str(&body, &["userId", "user_id"]),
+                    on_call_duty_policy_id: body_wire_str(
+                        &body,
+                        &["onCallPolicyId", "onCallDutyPolicyId"],
+                    ),
+                    on_call_duty_policy_escalation_rule_id: body_wire_str(
+                        &body,
+                        &[
+                            "onCallPolicyEscalationRuleId",
+                            "onCallDutyPolicyEscalationRuleId",
+                        ],
+                    ),
+                    on_call_duty_policy_schedule_id: body_wire_str(
+                        &body,
+                        &["onCallScheduleId", "onCallDutyPolicyScheduleId"],
+                    ),
+                    team_id: body_wire_str(&body, &["teamId", "team_id"]),
+                    call_cost_in_usd_cents: None,
+                })
+                .await
+            {
+                if alt.status_callback_url.is_none() {
+                    alt.status_callback_url = explicit_callback.clone().or_else(|| {
+                        alt_callbacks::alt_provider_status_callback_url(
+                            &state.twilio_public_base_url,
+                            alt.kind,
+                            &log_id,
+                            &cb_token,
+                            true,
+                        )
+                    });
+                }
+                if alt.kind == TelephonyProviderKind::Plivo && alt.answer_url.is_none() {
+                    alt.answer_url = Some(format!(
+                        "{}/notification/call/plivo-answer/{log_id}/{cb_token}",
+                        state.twilio_public_base_url.trim_end_matches('/')
+                    ));
+                }
+                created_log_id = Some(log_id);
+            }
+        } else if alt.status_callback_url.is_none() {
+            alt.status_callback_url = explicit_callback;
+        }
+
+        return match state
+            .alternative_dispatcher
+            .dispatch(&alt, &to, &spoken_text, true)
+            .await
+        {
+            Ok(res) => {
+                if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref())
+                {
+                    if let Some(ext_id) = res.external_id.as_deref() {
+                        let _ = store.set_call_log_provider_call_id(log_id, ext_id).await;
+                    }
+                    let next_status = if alt.status_callback_url.is_some() {
+                        "Calling"
+                    } else {
+                        "Success"
+                    };
+                    let _ = store
+                        .update_call_log_status(log_id, next_status, None, None)
+                        .await;
+                }
+                (StatusCode::OK, Json(json!({}))).into_response()
+            }
+            Err(e) => {
+                if let (Some(store), Some(log_id)) = (&state.data_store, created_log_id.as_deref())
+                {
+                    let err_msg = e.to_string();
+                    let _ = store
+                        .update_call_log_status(log_id, "Error", Some(&err_msg), None)
+                        .await;
+                }
+                provider_failure(&headers, &e)
+            }
+        };
+    }
+
+    let custom_client =
+        twilio_from_custom_config(&body, state.twilio_api_base_url_override.clone());
+    let client_ref: Option<&TwilioClient> = custom_client
+        .as_ref()
+        .or_else(|| state.twilio_client.as_deref());
+    let Some(twilio) = client_ref else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Twilio is not configured for this server or project.",
+            &request_id,
+        );
+    };
 
     let mut created_log_id: Option<String> = None;
     let mut effective_callback_url = explicit_callback;
@@ -1394,7 +1736,7 @@ async fn dispatch_call_gather_input(
     response.into_axum_response()
 }
 
-fn is_stale_sms_status(current: Option<&str>, next: &str) -> bool {
+pub(crate) fn is_stale_sms_status(current: Option<&str>, next: &str) -> bool {
     let is_final = |s: &str| matches!(s, "Delivered" | "Undelivered" | "Failed");
     current.is_some_and(is_final) && !is_final(next)
 }
