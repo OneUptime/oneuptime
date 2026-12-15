@@ -3,10 +3,12 @@
 //! verification, and Mobile Passkey PKCE `S256` hand-off (`MobilePasskeyLoginService`).
 
 use crate::crypto_tokens::{cookie_names, BuiltCookie, SameSite};
+use crate::xml_dsig::{extract_public_key_from_der_cert, CertPublicKey};
 use crate::{AuthError, HttpProtocol};
 use async_trait::async_trait;
 use aws_lc_rs::signature::{
-    UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ED25519, RSA_PKCS1_2048_8192_SHA256,
+    UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P384_SHA384_ASN1, ED25519,
+    RSA_PKCS1_2048_8192_SHA256,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -521,6 +523,9 @@ pub struct RegistrationResponsePayload {
     pub client_data_json_b64: String,
     /// Base64url-encoded `authenticatorData`: the `authData` of the browser's `attestationObject`.
     pub authenticator_data_b64: String,
+    /// Optional base64url-encoded CBOR `attestationObject` for attestation
+    /// statement verification (`none`, `packed`, `fido-u2f`, #13891).
+    pub attestation_object_b64: Option<String>,
     /// Optional transports reported by the authenticator.
     pub transports: Vec<String>,
 }
@@ -558,8 +563,8 @@ impl RegistrationResponsePayload {
         let id = browser_credential_id(credential)?;
         let response = &credential["response"];
         let client_data_json_b64 = base64url_text(&response["clientDataJSON"])?;
-        let attestation_object = base64url_text(&response["attestationObject"])?;
-        let attestation_object = URL_SAFE_NO_PAD.decode(attestation_object).ok()?;
+        let attestation_object_b64 = base64url_text(&response["attestationObject"])?;
+        let attestation_object = URL_SAFE_NO_PAD.decode(&attestation_object_b64).ok()?;
         let auth_data = attested_authenticator_data(&attestation_object)?;
         let well_formed = token_binding_is_known(&client_data_json_b64, "not-supported")
             && backup_flags_are_possible(&auth_data);
@@ -574,6 +579,7 @@ impl RegistrationResponsePayload {
             id,
             client_data_json_b64,
             authenticator_data_b64: URL_SAFE_NO_PAD.encode(auth_data),
+            attestation_object_b64: Some(attestation_object_b64),
             transports,
         })
     }
@@ -800,7 +806,7 @@ pub async fn verify_registration_response(
         .zip(auth_data.credential_public_key_cose)
         .ok_or_else(|| AuthError::BadData("Missing attested credential ID.".to_string()))?;
     // Validate COSE key parses cleanly right at registration time.
-    let _ = parse_cose_public_key(&cose_bytes)?;
+    let cose_key = parse_cose_public_key(&cose_bytes)?;
 
     let expected_id_b64 = URL_SAFE_NO_PAD.encode(&cred_id);
     if expected_id_b64 != payload.id {
@@ -809,7 +815,287 @@ pub async fn verify_registration_response(
         ));
     }
 
+    // Verify attestation statement (`none`, `packed` self/x5c, `fido-u2f`) when
+    // an `attestationObject` was supplied (#13891).
+    if let Some(att_b64) = payload.attestation_object_b64.as_deref() {
+        let att_bytes = URL_SAFE_NO_PAD
+            .decode(att_b64)
+            .map_err(|_| AuthError::BadData("Invalid attestationObject encoding.".to_string()))?;
+        verify_attestation_object(
+            &att_bytes,
+            &auth_data_bytes,
+            &client_data_bytes,
+            &auth_data.rp_id_hash,
+            &cred_id,
+            &cose_key,
+        )?;
+    }
+
     Ok((cred_id, cose_bytes, auth_data.sign_count, is_passkey))
+}
+
+/// Verifies a CBOR WebAuthn `attestationObject` (`fmt`, `authData`, `attStmt`)
+/// for `"none"`, `"packed"` (self-attestation & `x5c` full attestation), and
+/// `"fido-u2f"` (W3C WebAuthn Level 2 §8, #13891).
+fn verify_attestation_object(
+    att_obj_bytes: &[u8],
+    expected_auth_data: &[u8],
+    client_data_bytes: &[u8],
+    rp_id_hash: &[u8; 32],
+    cred_id: &[u8],
+    cose_key: &CosePublicKey,
+) -> Result<(), AuthError> {
+    let mut pos = 0;
+    let CborItem::Map(entries) = decode_cbor(att_obj_bytes, &mut pos)? else {
+        return Err(AuthError::BadData(
+            "Invalid attestationObject: expected CBOR map.".to_string(),
+        ));
+    };
+    if pos != att_obj_bytes.len() {
+        return Err(AuthError::BadData(
+            "Invalid attestationObject: trailing bytes after CBOR map.".to_string(),
+        ));
+    }
+
+    let mut fmt: Option<&str> = None;
+    let mut att_stmt: Option<&[(CborItem, CborItem)]> = None;
+    let mut auth_data: Option<&[u8]> = None;
+
+    for (k, v) in &entries {
+        if let CborItem::Text(key) = k {
+            match key.as_str() {
+                "fmt" => {
+                    if let CborItem::Text(s) = v {
+                        fmt = Some(s.as_str());
+                    }
+                }
+                "attStmt" => {
+                    if let CborItem::Map(m) = v {
+                        att_stmt = Some(m.as_slice());
+                    }
+                }
+                "authData" => {
+                    if let CborItem::Bytes(b) = v {
+                        auth_data = Some(b.as_slice());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let fmt = fmt.ok_or_else(|| {
+        AuthError::BadData("Invalid attestationObject: missing 'fmt'.".to_string())
+    })?;
+    let att_stmt = att_stmt.ok_or_else(|| {
+        AuthError::BadData("Invalid attestationObject: missing 'attStmt'.".to_string())
+    })?;
+    let obj_auth_data = auth_data.ok_or_else(|| {
+        AuthError::BadData("Invalid attestationObject: missing 'authData'.".to_string())
+    })?;
+    if obj_auth_data != expected_auth_data {
+        return Err(AuthError::BadData(
+            "attestationObject authData does not match authenticatorData.".to_string(),
+        ));
+    }
+
+    let client_data_hash = Sha256::digest(client_data_bytes);
+
+    match fmt {
+        "none" => {
+            if !att_stmt.is_empty() {
+                return Err(AuthError::BadData(
+                    "Invalid 'none' attestation statement: expected empty map.".to_string(),
+                ));
+            }
+            Ok(())
+        }
+        "packed" => {
+            verify_packed_attestation(att_stmt, expected_auth_data, &client_data_hash, cose_key)
+        }
+        "fido-u2f" => {
+            verify_fido_u2f_attestation(att_stmt, rp_id_hash, &client_data_hash, cred_id, cose_key)
+        }
+        other => Err(AuthError::BadData(format!(
+            "Unsupported WebAuthn attestation format: '{other}'."
+        ))),
+    }
+}
+
+fn cbor_map_get<'a>(entries: &'a [(CborItem, CborItem)], name: &str) -> Option<&'a CborItem> {
+    entries.iter().find_map(|(k, v)| match k {
+        CborItem::Text(key) if key == name => Some(v),
+        _ => None,
+    })
+}
+
+fn verify_packed_attestation(
+    att_stmt: &[(CborItem, CborItem)],
+    auth_data_bytes: &[u8],
+    client_data_hash: &[u8],
+    cose_key: &CosePublicKey,
+) -> Result<(), AuthError> {
+    if cbor_map_get(att_stmt, "ecdaaKeyId").is_some() {
+        return Err(AuthError::BadData(
+            "ECDAA packed attestation is not supported.".to_string(),
+        ));
+    }
+    let alg = match cbor_map_get(att_stmt, "alg") {
+        Some(CborItem::Int(v)) => *v,
+        _ => {
+            return Err(AuthError::BadData(
+                "Invalid 'packed' attestation: missing integer 'alg'.".to_string(),
+            ));
+        }
+    };
+    let sig = match cbor_map_get(att_stmt, "sig") {
+        Some(CborItem::Bytes(b)) if !b.is_empty() => b.as_slice(),
+        _ => {
+            return Err(AuthError::BadData(
+                "Invalid 'packed' attestation: missing 'sig' bytes.".to_string(),
+            ));
+        }
+    };
+
+    let mut signed_data = Vec::with_capacity(auth_data_bytes.len() + client_data_hash.len());
+    signed_data.extend_from_slice(auth_data_bytes);
+    signed_data.extend_from_slice(client_data_hash);
+
+    if let Some(x5c_item) = cbor_map_get(att_stmt, "x5c") {
+        let CborItem::Array(certs) = x5c_item else {
+            return Err(AuthError::BadData(
+                "Invalid 'packed' attestation: 'x5c' must be an array.".to_string(),
+            ));
+        };
+        let leaf_der = match certs.first() {
+            Some(CborItem::Bytes(der)) if !der.is_empty() => der.as_slice(),
+            _ => {
+                return Err(AuthError::BadData(
+                    "Invalid 'packed' attestation: 'x5c' must contain a leaf certificate."
+                        .to_string(),
+                ));
+            }
+        };
+        for cert in certs {
+            if !matches!(cert, CborItem::Bytes(b) if !b.is_empty()) {
+                return Err(AuthError::BadData(
+                    "Invalid 'packed' attestation: malformed certificate in 'x5c'.".to_string(),
+                ));
+            }
+        }
+        let cert_key = extract_public_key_from_der_cert(leaf_der)?;
+        let verified = match (alg, &cert_key) {
+            (-7, CertPublicKey::EcdsaP256 { point }) => {
+                UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, point)
+                    .verify(&signed_data, sig)
+                    .is_ok()
+            }
+            (-35, CertPublicKey::EcdsaP384 { point }) => {
+                UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, point)
+                    .verify(&signed_data, sig)
+                    .is_ok()
+            }
+            (-257, CertPublicKey::Rsa { pkcs1_der }) => {
+                UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, pkcs1_der)
+                    .verify(&signed_data, sig)
+                    .is_ok()
+            }
+            (-8, CertPublicKey::Ed25519 { public_key }) => {
+                UnparsedPublicKey::new(&ED25519, public_key)
+                    .verify(&signed_data, sig)
+                    .is_ok()
+            }
+            _ => false,
+        };
+        if !verified {
+            return Err(AuthError::BadData(
+                "WebAuthn 'packed' x5c attestation signature verification failed.".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+
+    // Self-attestation: `alg` must match the credential public key's COSE algorithm.
+    let expected_alg = match cose_key {
+        CosePublicKey::Es256 { .. } => -7,
+        CosePublicKey::Rs256 { .. } => -257,
+        CosePublicKey::Ed25519 { .. } => -8,
+    };
+    if alg != expected_alg {
+        return Err(AuthError::BadData(
+            "WebAuthn 'packed' self-attestation algorithm does not match credential key."
+                .to_string(),
+        ));
+    }
+    verify_cose_signature(cose_key, &signed_data, sig).map_err(|_| {
+        AuthError::BadData(
+            "WebAuthn 'packed' self-attestation signature verification failed.".to_string(),
+        )
+    })
+}
+
+fn verify_fido_u2f_attestation(
+    att_stmt: &[(CborItem, CborItem)],
+    rp_id_hash: &[u8; 32],
+    client_data_hash: &[u8],
+    cred_id: &[u8],
+    cose_key: &CosePublicKey,
+) -> Result<(), AuthError> {
+    let CosePublicKey::Es256 { uncompressed_point } = cose_key else {
+        return Err(AuthError::BadData(
+            "WebAuthn 'fido-u2f' attestation requires an ES256 credential key.".to_string(),
+        ));
+    };
+    if uncompressed_point.len() != 65 || uncompressed_point[0] != 0x04 {
+        return Err(AuthError::BadData(
+            "WebAuthn 'fido-u2f' credential public key must be an uncompressed P-256 point."
+                .to_string(),
+        ));
+    }
+    let sig = match cbor_map_get(att_stmt, "sig") {
+        Some(CborItem::Bytes(b)) if !b.is_empty() => b.as_slice(),
+        _ => {
+            return Err(AuthError::BadData(
+                "Invalid 'fido-u2f' attestation: missing 'sig' bytes.".to_string(),
+            ));
+        }
+    };
+    let leaf_der = match cbor_map_get(att_stmt, "x5c") {
+        Some(CborItem::Array(certs)) if certs.len() == 1 => match &certs[0] {
+            CborItem::Bytes(der) if !der.is_empty() => der.as_slice(),
+            _ => {
+                return Err(AuthError::BadData(
+                    "Invalid 'fido-u2f' attestation: malformed certificate in 'x5c'.".to_string(),
+                ));
+            }
+        },
+        _ => {
+            return Err(AuthError::BadData(
+                "Invalid 'fido-u2f' attestation: 'x5c' must contain exactly one certificate."
+                    .to_string(),
+            ));
+        }
+    };
+    let CertPublicKey::EcdsaP256 { point } = extract_public_key_from_der_cert(leaf_der)? else {
+        return Err(AuthError::BadData(
+            "WebAuthn 'fido-u2f' attestation certificate must use ECDSA P-256.".to_string(),
+        ));
+    };
+    let mut signed_data =
+        Vec::with_capacity(1 + rp_id_hash.len() + client_data_hash.len() + cred_id.len() + 65);
+    signed_data.push(0x00);
+    signed_data.extend_from_slice(rp_id_hash);
+    signed_data.extend_from_slice(client_data_hash);
+    signed_data.extend_from_slice(cred_id);
+    signed_data.extend_from_slice(uncompressed_point);
+
+    UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &point)
+        .verify(&signed_data, sig)
+        .map_err(|_| {
+            AuthError::BadData(
+                "WebAuthn 'fido-u2f' attestation signature verification failed.".to_string(),
+            )
+        })
 }
 
 /// Generates 2FA security-key authentication options (`userVerification = "preferred"`).
@@ -1780,6 +2066,7 @@ mod tests {
                 id: cred_id_b64.clone(),
                 client_data_json_b64: URL_SAFE_NO_PAD.encode(&reg_cd),
                 authenticator_data_b64: URL_SAFE_NO_PAD.encode(&reg_ad),
+                attestation_object_b64: None,
                 transports: vec!["internal".to_string()],
             },
         )
@@ -1798,6 +2085,7 @@ mod tests {
                 id: cred_id_b64.clone(),
                 client_data_json_b64: URL_SAFE_NO_PAD.encode(&reg_cd),
                 authenticator_data_b64: URL_SAFE_NO_PAD.encode(&reg_ad),
+                attestation_object_b64: None,
                 transports: vec![],
             },
         )
@@ -2281,6 +2569,7 @@ mod tests {
                 id: "x".to_string(),
                 client_data_json_b64: "x".to_string(),
                 authenticator_data_b64: "x".to_string(),
+                attestation_object_b64: None,
                 transports: vec![],
             }
         )
@@ -2301,6 +2590,7 @@ mod tests {
                 id: "x".to_string(),
                 client_data_json_b64: "x".to_string(),
                 authenticator_data_b64: "x".to_string(),
+                attestation_object_b64: None,
                 transports: vec![],
             }
         )
@@ -2323,6 +2613,7 @@ mod tests {
                 id: "x".to_string(),
                 client_data_json_b64: "!!!".to_string(),
                 authenticator_data_b64: "x".to_string(),
+                attestation_object_b64: None,
                 transports: vec![],
             }
         )
@@ -2346,6 +2637,7 @@ mod tests {
                 id: "x".to_string(),
                 client_data_json_b64: reg_cd.clone(),
                 authenticator_data_b64: "!!!".to_string(),
+                attestation_object_b64: None,
                 transports: vec![],
             }
         )
@@ -2368,6 +2660,7 @@ mod tests {
                 id: "x".to_string(),
                 client_data_json_b64: reg_cd.clone(),
                 authenticator_data_b64: no_at,
+                attestation_object_b64: None,
                 transports: vec![],
             }
         )
@@ -2398,6 +2691,7 @@ mod tests {
                 id: "wrong-id".to_string(),
                 client_data_json_b64: reg_cd,
                 authenticator_data_b64: with_at,
+                attestation_object_b64: None,
                 transports: vec![],
             }
         )
@@ -2673,6 +2967,7 @@ mod tests {
             id: "a2V5".to_string(),
             client_data_json_b64: URL_SAFE_NO_PAD.encode(client_data.to_string()),
             authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            attestation_object_b64: Some(URL_SAFE_NO_PAD.encode(&none)),
             transports: vec!["usb".to_string(), "nfc".to_string()],
         };
         assert_eq!(read, expected);
@@ -2857,5 +3152,284 @@ mod tests {
             .flatten()
             .collect();
         assert!(!decodes(&tower));
+    }
+
+    fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + body.len());
+        out.push(tag);
+        if body.len() < 0x80 {
+            out.push(body.len() as u8);
+        } else if body.len() <= 0xff {
+            out.push(0x81);
+            out.push(body.len() as u8);
+        } else {
+            out.push(0x82);
+            out.push(((body.len() >> 8) & 0xff) as u8);
+            out.push((body.len() & 0xff) as u8);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn build_self_signed_p256_cert_der(
+        kp: &EcdsaKeyPair,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        // ecdsa-with-SHA256 OID: 1.2.840.10045.4.3.2
+        const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+        const OID_EC_PUB: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+        const OID_P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+        const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
+
+        let sig_alg = der_tlv(0x30, &der_tlv(0x06, OID_ECDSA_SHA256));
+        let name = {
+            let mut atv = der_tlv(0x06, OID_CN);
+            atv.extend_from_slice(&der_tlv(0x0c, b"Test Attestation CA"));
+            der_tlv(0x30, &der_tlv(0x31, &der_tlv(0x30, &atv)))
+        };
+        let validity = {
+            let mut b = der_tlv(0x17, b"250101000000Z");
+            b.extend_from_slice(&der_tlv(0x17, b"350101000000Z"));
+            der_tlv(0x30, &b)
+        };
+        let spki = {
+            let mut alg = der_tlv(0x06, OID_EC_PUB);
+            alg.extend_from_slice(&der_tlv(0x06, OID_P256));
+            let mut bits = Vec::with_capacity(1 + kp.public_key().as_ref().len());
+            bits.push(0x00);
+            bits.extend_from_slice(kp.public_key().as_ref());
+            let mut body = der_tlv(0x30, &alg);
+            body.extend_from_slice(&der_tlv(0x03, &bits));
+            der_tlv(0x30, &body)
+        };
+        let mut tbs_body = Vec::new();
+        tbs_body.extend_from_slice(&der_tlv(0xa0, &der_tlv(0x02, &[0x02])));
+        tbs_body.extend_from_slice(&der_tlv(0x02, &[0x01]));
+        tbs_body.extend_from_slice(&sig_alg);
+        tbs_body.extend_from_slice(&name);
+        tbs_body.extend_from_slice(&validity);
+        tbs_body.extend_from_slice(&name);
+        tbs_body.extend_from_slice(&spki);
+        let tbs = der_tlv(0x30, &tbs_body);
+
+        let sig = kp
+            .sign(&SystemRandom::new(), &tbs)
+            .map_err(|_| "sign cert")?;
+        let mut sig_bits = Vec::with_capacity(1 + sig.as_ref().len());
+        sig_bits.push(0x00);
+        sig_bits.extend_from_slice(sig.as_ref());
+
+        let mut cert_body = Vec::new();
+        cert_body.extend_from_slice(&tbs);
+        cert_body.extend_from_slice(&sig_alg);
+        cert_body.extend_from_slice(&der_tlv(0x03, &sig_bits));
+        Ok(der_tlv(0x30, &cert_body))
+    }
+
+    #[tokio::test]
+    async fn webauthn_registration_verifies_none_packed_self_packed_x5c_and_fido_u2f_attestation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let store = InMemoryChallengeStore::new();
+        let rp = RelyingPartyConfig::from_host(HttpProtocol::Https, "oneuptime.example.com")?;
+        let user_id = Uuid::new_v4().to_string();
+        let rng = SystemRandom::new();
+
+        // Credential key pair (ES256 P-256)
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+            .map_err(|_| "gen cred key")?;
+        let cred_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
+            .map_err(|_| "parse cred key")?;
+        let pub_bytes = cred_kp.public_key().as_ref();
+        let cose_key = encode_es256_cose_key(pub_bytes);
+        let cred_id = b"att-test-cred-id";
+        let cred_id_b64 = URL_SAFE_NO_PAD.encode(cred_id);
+        let auth_data = build_auth_data(&rp.rp_id, 0x45, 1, Some((cred_id, &cose_key)));
+
+        // Attestation CA key pair (ES256 P-256) + DER X.509 certificate
+        let att_pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+            .map_err(|_| "gen att key")?;
+        let att_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, att_pkcs8.as_ref())
+            .map_err(|_| "parse att key")?;
+        let att_cert_der = build_self_signed_p256_cert_der(&att_kp)?;
+
+        let make_cd = |challenge: &str| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            Ok(serde_json::to_vec(&json!({
+                "type": "webauthn.create",
+                "challenge": challenge,
+                "origin": rp.origin,
+            }))?)
+        };
+
+        // 1. `none` with empty attStmt -> OK
+        let (_, ch) =
+            generate_registration_options(&store, &rp, &user_id, "a@e.com", "A", true, &[]).await?;
+        let cd = make_cd(&ch)?;
+        let none_ok = attestation_object("none", &[0xa0], &auth_data);
+        let payload = RegistrationResponsePayload {
+            id: cred_id_b64.clone(),
+            client_data_json_b64: URL_SAFE_NO_PAD.encode(&cd),
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            attestation_object_b64: Some(URL_SAFE_NO_PAD.encode(&none_ok)),
+            transports: vec![],
+        };
+        assert!(
+            verify_registration_response(&store, &rp, &user_id, &payload)
+                .await
+                .is_ok()
+        );
+
+        // 2. `none` with non-empty attStmt -> REJECTED
+        let (_, ch) =
+            generate_registration_options(&store, &rp, &user_id, "a@e.com", "A", true, &[]).await?;
+        let cd = make_cd(&ch)?;
+        let mut non_empty = Vec::new();
+        encode_cbor_uint(5, 1, &mut non_empty);
+        encode_cbor_text("sig", &mut non_empty);
+        encode_cbor_bytes(b"bogus", &mut non_empty);
+        let none_bad = attestation_object("none", &non_empty, &auth_data);
+        let payload = RegistrationResponsePayload {
+            id: cred_id_b64.clone(),
+            client_data_json_b64: URL_SAFE_NO_PAD.encode(&cd),
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            attestation_object_b64: Some(URL_SAFE_NO_PAD.encode(&none_bad)),
+            transports: vec![],
+        };
+        assert!(
+            verify_registration_response(&store, &rp, &user_id, &payload)
+                .await
+                .is_err()
+        );
+
+        // 3. `packed` self-attestation -> OK when valid, REJECTED when tampered or wrong alg
+        let (_, ch) =
+            generate_registration_options(&store, &rp, &user_id, "a@e.com", "A", true, &[]).await?;
+        let cd = make_cd(&ch)?;
+        let mut signed = auth_data.clone();
+        signed.extend_from_slice(&Sha256::digest(&cd));
+        let self_sig = cred_kp.sign(&rng, &signed).map_err(|_| "self sign")?;
+        let mut packed_self_stmt = Vec::new();
+        encode_cbor_uint(5, 2, &mut packed_self_stmt);
+        encode_cbor_text("alg", &mut packed_self_stmt);
+        encode_cbor_int(-7, &mut packed_self_stmt);
+        encode_cbor_text("sig", &mut packed_self_stmt);
+        encode_cbor_bytes(self_sig.as_ref(), &mut packed_self_stmt);
+        let packed_self = attestation_object("packed", &packed_self_stmt, &auth_data);
+        let payload = RegistrationResponsePayload {
+            id: cred_id_b64.clone(),
+            client_data_json_b64: URL_SAFE_NO_PAD.encode(&cd),
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            attestation_object_b64: Some(URL_SAFE_NO_PAD.encode(&packed_self)),
+            transports: vec![],
+        };
+        assert!(
+            verify_registration_response(&store, &rp, &user_id, &payload)
+                .await
+                .is_ok()
+        );
+
+        // Tampered packed self-attestation signature -> REJECTED
+        let (_, ch) =
+            generate_registration_options(&store, &rp, &user_id, "a@e.com", "A", true, &[]).await?;
+        let cd = make_cd(&ch)?;
+        let mut bad_stmt = Vec::new();
+        encode_cbor_uint(5, 2, &mut bad_stmt);
+        encode_cbor_text("alg", &mut bad_stmt);
+        encode_cbor_int(-7, &mut bad_stmt);
+        encode_cbor_text("sig", &mut bad_stmt);
+        encode_cbor_bytes(b"tampered-signature", &mut bad_stmt);
+        let packed_bad = attestation_object("packed", &bad_stmt, &auth_data);
+        let payload = RegistrationResponsePayload {
+            id: cred_id_b64.clone(),
+            client_data_json_b64: URL_SAFE_NO_PAD.encode(&cd),
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            attestation_object_b64: Some(URL_SAFE_NO_PAD.encode(&packed_bad)),
+            transports: vec![],
+        };
+        assert!(
+            verify_registration_response(&store, &rp, &user_id, &payload)
+                .await
+                .is_err()
+        );
+
+        // 4. `packed` full x5c attestation -> OK when signed by leaf cert, REJECTED when tampered
+        let (_, ch) =
+            generate_registration_options(&store, &rp, &user_id, "a@e.com", "A", true, &[]).await?;
+        let cd = make_cd(&ch)?;
+        let mut signed = auth_data.clone();
+        signed.extend_from_slice(&Sha256::digest(&cd));
+        let x5c_sig = att_kp.sign(&rng, &signed).map_err(|_| "x5c sign")?;
+        let mut x5c_stmt = Vec::new();
+        encode_cbor_uint(5, 3, &mut x5c_stmt);
+        encode_cbor_text("alg", &mut x5c_stmt);
+        encode_cbor_int(-7, &mut x5c_stmt);
+        encode_cbor_text("sig", &mut x5c_stmt);
+        encode_cbor_bytes(x5c_sig.as_ref(), &mut x5c_stmt);
+        encode_cbor_text("x5c", &mut x5c_stmt);
+        encode_cbor_uint(4, 1, &mut x5c_stmt);
+        encode_cbor_bytes(&att_cert_der, &mut x5c_stmt);
+        let packed_x5c = attestation_object("packed", &x5c_stmt, &auth_data);
+        let payload = RegistrationResponsePayload {
+            id: cred_id_b64.clone(),
+            client_data_json_b64: URL_SAFE_NO_PAD.encode(&cd),
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            attestation_object_b64: Some(URL_SAFE_NO_PAD.encode(&packed_x5c)),
+            transports: vec![],
+        };
+        assert!(
+            verify_registration_response(&store, &rp, &user_id, &payload)
+                .await
+                .is_ok()
+        );
+
+        // 5. `fido-u2f` attestation -> OK when valid, REJECTED when tampered
+        let (_, ch) =
+            generate_registration_options(&store, &rp, &user_id, "a@e.com", "A", true, &[]).await?;
+        let cd = make_cd(&ch)?;
+        let mut u2f_signed = Vec::new();
+        u2f_signed.push(0x00);
+        u2f_signed.extend_from_slice(&Sha256::digest(rp.rp_id.as_bytes()));
+        u2f_signed.extend_from_slice(&Sha256::digest(&cd));
+        u2f_signed.extend_from_slice(cred_id);
+        u2f_signed.extend_from_slice(pub_bytes);
+        let u2f_sig = att_kp.sign(&rng, &u2f_signed).map_err(|_| "u2f sign")?;
+        let mut u2f_stmt = Vec::new();
+        encode_cbor_uint(5, 2, &mut u2f_stmt);
+        encode_cbor_text("sig", &mut u2f_stmt);
+        encode_cbor_bytes(u2f_sig.as_ref(), &mut u2f_stmt);
+        encode_cbor_text("x5c", &mut u2f_stmt);
+        encode_cbor_uint(4, 1, &mut u2f_stmt);
+        encode_cbor_bytes(&att_cert_der, &mut u2f_stmt);
+        let u2f_ok = attestation_object("fido-u2f", &u2f_stmt, &auth_data);
+        let payload = RegistrationResponsePayload {
+            id: cred_id_b64.clone(),
+            client_data_json_b64: URL_SAFE_NO_PAD.encode(&cd),
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            attestation_object_b64: Some(URL_SAFE_NO_PAD.encode(&u2f_ok)),
+            transports: vec![],
+        };
+        assert!(
+            verify_registration_response(&store, &rp, &user_id, &payload)
+                .await
+                .is_ok()
+        );
+
+        // 6. Unknown attestation format -> REJECTED
+        let (_, ch) =
+            generate_registration_options(&store, &rp, &user_id, "a@e.com", "A", true, &[]).await?;
+        let cd = make_cd(&ch)?;
+        let unknown_fmt = attestation_object("bogus-fmt", &[0xa0], &auth_data);
+        let payload = RegistrationResponsePayload {
+            id: cred_id_b64,
+            client_data_json_b64: URL_SAFE_NO_PAD.encode(&cd),
+            authenticator_data_b64: URL_SAFE_NO_PAD.encode(&auth_data),
+            attestation_object_b64: Some(URL_SAFE_NO_PAD.encode(&unknown_fmt)),
+            transports: vec![],
+        };
+        assert!(
+            verify_registration_response(&store, &rp, &user_id, &payload)
+                .await
+                .is_err()
+        );
+
+        Ok(())
     }
 }

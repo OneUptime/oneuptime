@@ -3,12 +3,15 @@
 //! Node's `Express.extractDeviceInfo`, `UserAgentDevice`, `RequestLocation`,
 //! `RequestOriginUtil`, and `SessionSignIn` (#14043, #13939, #13904, #13891).
 
+use crate::crypto_tokens::TokenSigningKey;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use ou_config::EnvSource;
 use percent_encoding::percent_decode_str;
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use subtle::ConstantTimeEq;
 
 /// Maximum length of `ipAddress`, `deviceName`, `deviceType`, `deviceOS`,
 /// `deviceBrowser`, and `SessionSignIn` text fields (`SHORT_TEXT_LIMIT = 100`).
@@ -1063,6 +1066,85 @@ pub fn read_auth_time(claims: &Map<String, Value>) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(ms)
 }
 
+/// Prefix for SAML `AuthnRequest` IDs carrying a signed `SignInAgain` timestamp
+/// (`SamlSignInAgainRequest.ts`, #13891).
+pub const SAML_SIGN_IN_AGAIN_REQUEST_PREFIX: &str = "ONEUPTIME_SIGN_IN_AGAIN_";
+
+/// Purpose label used to derive the HMAC key for SAML `SignInAgain` request IDs.
+const SAML_SIGN_IN_AGAIN_PURPOSE: &str = "saml-sign-in-again-request";
+
+/// Creates a signed SAML `AuthnRequest` ID encoding `requested_at` (epoch ms in
+/// base36), an 8-byte random nonce, and a 32-hex-char HMAC-SHA256 signature
+/// (`SamlSignInAgainRequest.create`, #13891).
+pub fn create_saml_sign_in_again_request_id(
+    key: &TokenSigningKey,
+    requested_at: DateTime<Utc>,
+) -> String {
+    let ms = u64::try_from(requested_at.timestamp_millis().max(0)).unwrap_or(0);
+    let ts_b36 = encode_base36(ms);
+    let mut nonce = [0u8; 8];
+    rand::rngs::OsRng.fill_bytes(&mut nonce);
+    let nonce_hex = hex::encode(nonce);
+    let sig = sign_saml_request_parts(key, &ts_b36, &nonce_hex);
+    format!("{SAML_SIGN_IN_AGAIN_REQUEST_PREFIX}{ts_b36}_{nonce_hex}_{sig}")
+}
+
+/// Verifies a SAML `InResponseTo` request ID created by
+/// [`create_saml_sign_in_again_request_id`] in constant time and returns its
+/// `requested_at` timestamp, or `None` if invalid or tampered (#13891).
+pub fn read_saml_sign_in_again_request_id(
+    key: &TokenSigningKey,
+    request_id: &str,
+) -> Option<DateTime<Utc>> {
+    let rest = request_id
+        .trim()
+        .strip_prefix(SAML_SIGN_IN_AGAIN_REQUEST_PREFIX)?;
+    let mut parts = rest.split('_');
+    let ts_b36 = parts.next()?;
+    let nonce_hex = parts.next()?;
+    let sig = parts.next()?;
+    if parts.next().is_some()
+        || ts_b36.is_empty()
+        || nonce_hex.len() != 16
+        || !nonce_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        || sig.len() != 32
+        || !sig.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let expected = sign_saml_request_parts(key, ts_b36, nonce_hex);
+    if !bool::from(
+        expected
+            .as_bytes()
+            .ct_eq(sig.to_ascii_lowercase().as_bytes()),
+    ) {
+        return None;
+    }
+    let ms = u64::from_str_radix(ts_b36, 36).ok()?;
+    let ms_i64 = i64::try_from(ms).ok()?;
+    DateTime::<Utc>::from_timestamp_millis(ms_i64)
+}
+
+fn sign_saml_request_parts(key: &TokenSigningKey, ts_b36: &str, nonce_hex: &str) -> String {
+    let payload = format!("{SAML_SIGN_IN_AGAIN_PURPOSE}:{ts_b36}:{nonce_hex}");
+    let digest = ou_crypto::derive_purpose_key(key.active_key(), &payload);
+    hex::encode(&digest[..16])
+}
+
+fn encode_base36(mut value: u64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    if value == 0 {
+        return "0".to_string();
+    }
+    let mut buf = Vec::new();
+    while value > 0 {
+        buf.push(DIGITS[(value % 36) as usize]);
+        value /= 36;
+    }
+    buf.reverse();
+    String::from_utf8(buf).unwrap_or_else(|_| "0".to_string())
+}
+
 /// Per-session sign-in record stored in `UserSession.additionalInfo` (`SessionSignIn`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSignIn {
@@ -1400,5 +1482,23 @@ mod tests {
                 .and_then(|s| s.sso_provider_name.as_deref()),
             Some("Okta")
         );
+    }
+
+    #[test]
+    fn saml_sign_in_again_request_id_round_trips_and_rejects_tampering() {
+        let key = TokenSigningKey::from_encryption_secret(Some("test-saml-sign-in-again-key-99"));
+        let other =
+            TokenSigningKey::from_encryption_secret(Some("other-saml-sign-in-again-key-00"));
+        let now =
+            DateTime::<Utc>::from_timestamp_millis(1_730_000_123_456).unwrap_or_else(Utc::now);
+        let id = create_saml_sign_in_again_request_id(&key, now);
+        assert!(id.starts_with(SAML_SIGN_IN_AGAIN_REQUEST_PREFIX));
+        assert_eq!(read_saml_sign_in_again_request_id(&key, &id), Some(now));
+        assert_eq!(read_saml_sign_in_again_request_id(&other, &id), None);
+        let mut tampered = id.clone();
+        tampered.pop();
+        tampered.push(if id.ends_with('a') { 'b' } else { 'a' });
+        assert_eq!(read_saml_sign_in_again_request_id(&key, &tampered), None);
+        assert_eq!(read_saml_sign_in_again_request_id(&key, "_plain_id"), None);
     }
 }

@@ -76,11 +76,13 @@ use crate::project_sso_confirmation::{
     read_new_account_token, request_confirmation, request_confirmation_for_new_account,
     PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
 };
+use crate::reauthentication::is_reauthentication_confirmed;
 use crate::request_fields::{self, present_password, typed_text, TextType};
 use crate::request_origin::{
-    extract_device_info, judge_sign_in_again, read_auth_time, read_state_requested_at,
-    RequestDeviceInfo, RequestOrigin, SecondFactor, SessionSignIn, SessionSignInAgain,
-    SignInMethod, TrustedGeoHeaderNames, UserAgentDevice,
+    create_saml_sign_in_again_request_id, extract_device_info, judge_sign_in_again, read_auth_time,
+    read_saml_sign_in_again_request_id, read_state_requested_at, RequestDeviceInfo, RequestOrigin,
+    SecondFactor, SessionSignIn, SessionSignInAgain, SignInMethod, TrustedGeoHeaderNames,
+    UserAgentDevice, REAUTHENTICATION_WINDOW_IN_MINUTES,
 };
 use crate::request_transport::request_cookie_protocol;
 use crate::saml::{
@@ -2266,12 +2268,17 @@ async fn handle_reset_password(
     if !is_link_live(user.reset_password_expires_at) {
         return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
     }
+    if let Some(refusal) = password_validation_error(password) {
+        return Err(AuthError::BadData(refusal.to_string()));
+    }
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.is_password_generated = false;
     user.reset_password_token = None;
     user.reset_password_expires_at = None;
+    user.magic_link_token = None;
+    user.magic_link_expires_at = None;
     user.is_email_verified = true;
     let uid = user.id.clone();
     let _ = state.store.upsert_user(user).await?;
@@ -4690,12 +4697,14 @@ async fn start_saml_redirect(
         });
     }
 
+    let request_id = force_authn
+        .then(|| create_saml_sign_in_again_request_id(&state.config.token_signing_key, Utc::now()));
     let url = create_saml_request_url(
         &provider.sign_on_url,
         &sp.reply_url,
         &sp.entity_id,
         force_authn,
-        None,
+        request_id.as_deref(),
         relay_state.as_deref(),
         None,
     )?;
@@ -4939,6 +4948,11 @@ async fn handle_project_saml_acs(
         name_id: verified.name_id.value.clone(),
         session_index: verified.session_index.clone(),
     };
+    let sign_in_again = verified
+        .in_response_to
+        .as_deref()
+        .and_then(|id| read_saml_sign_in_again_request_id(&state.config.token_signing_key, id))
+        .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_project_sso_login(
         &state,
         &project_id,
@@ -4955,6 +4969,7 @@ async fn handle_project_saml_acs(
         fields.get("RelayState").and_then(Value::as_str),
         None,
         Some(saml_sign_in),
+        sign_in_again,
     )
     .await
 }
@@ -5090,6 +5105,11 @@ async fn handle_global_saml_acs(
         name_id: verified.name_id.value.clone(),
         session_index: verified.session_index.clone(),
     };
+    let sign_in_again = verified
+        .in_response_to
+        .as_deref()
+        .and_then(|id| read_saml_sign_in_again_request_id(&state.config.token_signing_key, id))
+        .map(|requested_at| judge_sign_in_again(requested_at, verified.authn_instant, now));
     complete_global_sso_login(
         &state,
         &provider_id,
@@ -5104,6 +5124,7 @@ async fn handle_global_saml_acs(
         fields.get("RelayState").and_then(Value::as_str),
         None,
         Some(saml_sign_in),
+        sign_in_again,
     )
     .await
 }
@@ -6098,6 +6119,10 @@ async fn sign_in_with_project_oidc(
     if let Some(refused) = refuse_unverified_address(&outcome, stored.is_mobile) {
         return refused;
     }
+    let sign_in_again = stored
+        .sign_in_again_requested_at
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .map(|requested_at| judge_sign_in_again(requested_at, outcome.auth_time, Utc::now()));
     complete_project_sso_login(
         state,
         project_id,
@@ -6114,6 +6139,7 @@ async fn sign_in_with_project_oidc(
         None,
         stored.is_mobile.then_some(stored.mobile_flow_id.as_deref()),
         None,
+        sign_in_again,
     )
     .await
 }
@@ -6277,6 +6303,10 @@ async fn sign_in_with_global_oidc(
     if let Some(refused) = refuse_unverified_address(&outcome, is_mobile) {
         return refused;
     }
+    let sign_in_again = stored
+        .sign_in_again_requested_at
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+        .map(|requested_at| judge_sign_in_again(requested_at, outcome.auth_time, Utc::now()));
     complete_global_sso_login(
         state,
         provider_id,
@@ -6291,6 +6321,7 @@ async fn sign_in_with_global_oidc(
         None,
         is_mobile.then_some(stored.mobile_flow_id.as_deref()),
         None,
+        sign_in_again,
     )
     .await
 }
@@ -6500,6 +6531,7 @@ async fn complete_project_sso_login(
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
     saml_sign_in: Option<SamlSessionSignIn>,
+    sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let existing = state.store.find_user_by_email(email).await?;
     if let Some(ref u) = existing {
@@ -6651,7 +6683,7 @@ async fn complete_project_sso_login(
         sso_provider_name: (!provider_name.is_empty()).then(|| provider_name.to_string()),
         sso_provider_id: Some(provider_id.to_string()),
         sso_project_id: Some(project_id.to_string()),
-        sign_in_again: None,
+        sign_in_again,
     };
     let device = extract_device_info(headers, None);
     let (session, access_token, mut cookies) =
@@ -6749,6 +6781,7 @@ async fn complete_global_sso_login(
     relay_state: Option<&str>,
     oidc_mobile_flow: Option<Option<&str>>,
     saml_sign_in: Option<SamlSessionSignIn>,
+    sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let user = match state.store.find_user_by_email(email).await? {
         Some(u) => {
@@ -6822,7 +6855,7 @@ async fn complete_global_sso_login(
         sso_provider_name: (!provider_name.is_empty()).then(|| provider_name.to_string()),
         sso_provider_id: Some(provider_id.to_string()),
         sso_project_id: None,
-        sign_in_again: None,
+        sign_in_again,
     };
     let device = extract_device_info(headers, None);
     let (session, access_token, mut cookies) =
@@ -8199,17 +8232,48 @@ async fn handle_form_sign_in_methods(
 // 7. Authenticated User WebAuthn Registration (`/api/user-webauthn/*`)
 // ============================================================================
 
+/// Verifies that `session` has confirmed identity within
+/// `REAUTHENTICATION_WINDOW_IN_MINUTES` either via a recent `SignInAgain`
+/// recorded on the session (`session.reauthenticated_at`) OR via the shared
+/// Valkey/cache confirmation key (`reauthentication:confirmed:<sessionId>`, #13891).
+/// Fails closed with `503 ServiceUnavailable` when the confirmation store cannot
+/// be reached.
+async fn assert_session_reauthenticated(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    session: &UserSessionRecord,
+) -> Result<(), AuthError> {
+    let now = Utc::now();
+    if let Some(reauth_at) = session.reauthenticated_at {
+        if now - reauth_at <= ChronoDuration::minutes(REAUTHENTICATION_WINDOW_IN_MINUTES) {
+            return Ok(());
+        }
+    }
+    match is_reauthentication_confirmed(
+        state.challenges.as_ref(),
+        &session.id,
+        &user.id,
+        now.timestamp_millis(),
+    )
+    .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(AuthError::Forbidden(
+            "Confirm your identity before adding a security key or passkey.".to_string(),
+        )),
+        Err(_) => Err(AuthError::ServiceUnavailable(
+            "We could not confirm it's you right now. Try again in a minute.".to_string(),
+        )),
+    }
+}
+
 async fn handle_webauthn_gen_reg_options(
     State(state): State<Arc<IdentityAppState>>,
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Result<Response, AuthError> {
     let (user, session) = authenticate_session(&state, &headers).await?;
-    if session.reauthenticated_at.is_none() {
-        return Err(AuthError::Forbidden(
-            "Confirm your identity before adding a security key or passkey.".to_string(),
-        ));
-    }
+    assert_session_reauthenticated(&state, &user, &session).await?;
     let is_passkey = body
         .as_ref()
         .and_then(|Json(v)| v.get("isPasskey").and_then(Value::as_bool))
@@ -8238,11 +8302,7 @@ async fn handle_webauthn_verify_reg(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let (user, session) = authenticate_session(&state, &headers).await?;
-    if session.reauthenticated_at.is_none() {
-        return Err(AuthError::Forbidden(
-            "Confirm your identity before adding a security key or passkey.".to_string(),
-        ));
-    }
+    assert_session_reauthenticated(&state, &user, &session).await?;
     let data = payload_data(&body);
     let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
         .ok_or_else(|| AuthError::BadData("Invalid registration payload.".to_string()))?;

@@ -18,9 +18,76 @@ use crate::passkeys::{
     AuthenticationAssertionPayload, ChallengeStore, RelyingPartyConfig, StoredWebAuthnCredential,
     UserVerificationPolicy, WEBAUTHN_CHALLENGE_TTL,
 };
+use crate::request_origin::REAUTHENTICATION_WINDOW_IN_MINUTES;
 use crate::AuthError;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::time::Duration;
+
+/// Cache key prefix where `Reauthentication` keeps a session's in-place
+/// confirmation (`reauthentication:confirmed:<sessionId>`, #13891).
+pub const REAUTHENTICATION_CONFIRMED_KEY_PREFIX: &str = "reauthentication:confirmed:";
+
+/// Cache key storing a session's in-place reauthentication confirmation.
+pub fn reauthentication_confirmed_key(session_id: &str) -> String {
+    format!(
+        "{REAUTHENTICATION_CONFIRMED_KEY_PREFIX}{}",
+        session_id.trim().to_ascii_lowercase()
+    )
+}
+
+/// Records an in-place reauthentication confirmation in `store` for
+/// `REAUTHENTICATION_WINDOW_IN_MINUTES` (10 min), in the exact JSON format
+/// shared with Node and `ou-domain-core` (`#13891`).
+pub async fn record_reauthentication_confirmation(
+    store: &dyn ChallengeStore,
+    session_id: &str,
+    user_id: &str,
+    now_ms: i64,
+) -> Result<(), AuthError> {
+    let key = reauthentication_confirmed_key(session_id);
+    let value = json!({
+        "userId": user_id,
+        "confirmedAt": now_ms,
+    })
+    .to_string();
+    let ttl =
+        Duration::from_secs(u64::try_from(REAUTHENTICATION_WINDOW_IN_MINUTES * 60).unwrap_or(600));
+    store.set(&key, value, ttl).await
+}
+
+/// Checks whether `session_id` has an active in-place reauthentication
+/// confirmation for `user_id` within `REAUTHENTICATION_WINDOW_IN_MINUTES`
+/// in `store` (Valkey / `ChallengeStore`, #13891). Propagates cache errors so
+/// callers fail closed when Valkey is unreachable.
+pub async fn is_reauthentication_confirmed(
+    store: &dyn ChallengeStore,
+    session_id: &str,
+    user_id: &str,
+    now_ms: i64,
+) -> Result<bool, AuthError> {
+    let key = reauthentication_confirmed_key(session_id);
+    let Some(raw) = store.get(&key).await? else {
+        return Ok(false);
+    };
+    let Ok(kept) = serde_json::from_str::<Value>(&raw) else {
+        return Ok(false);
+    };
+    let Some(confirmed_at) = kept["confirmedAt"].as_f64() else {
+        return Ok(false);
+    };
+    if !confirmed_at.is_finite() {
+        return Ok(false);
+    }
+    let matches_user = kept["userId"]
+        .as_str()
+        .is_some_and(|kept_user| kept_user.eq_ignore_ascii_case(user_id));
+    if !matches_user {
+        return Ok(false);
+    }
+    let window_ms = REAUTHENTICATION_WINDOW_IN_MINUTES * 60 * 1000;
+    Ok((confirmed_at as i64).saturating_add(window_ms) > now_ms)
+}
 
 /// `REAUTHENTICATION_MESSAGES.passkeyNotAccepted`.
 pub const PASSKEY_NOT_ACCEPTED_MESSAGE: &str =
@@ -217,4 +284,34 @@ fn issued_challenge(
         .as_str()
         .filter(|challenge| !challenge.is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::passkeys::{FailingChallengeStore, InMemoryChallengeStore};
+
+    #[tokio::test]
+    async fn reauthentication_confirmation_checks_window_user_and_fails_closed(
+    ) -> Result<(), AuthError> {
+        let store = InMemoryChallengeStore::new();
+        let now = 1_730_000_000_000_i64;
+        assert!(!is_reauthentication_confirmed(&store, "sess-1", "user-1", now).await?);
+        record_reauthentication_confirmation(&store, "SESS-1", "user-1", now).await?;
+        assert!(is_reauthentication_confirmed(&store, "sess-1", "user-1", now + 60_000).await?);
+        // Wrong user is refused.
+        assert!(!is_reauthentication_confirmed(&store, "sess-1", "user-2", now + 60_000).await?);
+        // Past 10-minute window is refused.
+        assert!(
+            !is_reauthentication_confirmed(&store, "sess-1", "user-1", now + 10 * 60 * 1000)
+                .await?
+        );
+        // Unreachable store fails closed.
+        assert!(
+            is_reauthentication_confirmed(&FailingChallengeStore, "sess-1", "user-1", now)
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
 }
