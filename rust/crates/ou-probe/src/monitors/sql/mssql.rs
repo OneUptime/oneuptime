@@ -9,13 +9,20 @@ use crate::monitors::sql::{
     js_iso_string, js_number_value, socket_error_message, validator::runnable_query, DbError,
     JsRow, SqlConnectionConfig,
 };
+use crate::trusted_ca::NODE_EXTRA_CA_CERTS;
 use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use parking_lot::Mutex;
 use serde_json::Value;
+use std::io;
+use std::pin::Pin;
+use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
+use std::task::{Context as TaskContext, Poll};
 use std::time::Duration;
 use tiberius::{AuthMethod, Client, ColumnData, Config, EncryptionLevel, FromSql, Row};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::process::Command;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 use tracing::field::{Field, Visit};
 use tracing::instrument::WithSubscriber;
@@ -30,11 +37,273 @@ const APPLICATION_NAME: &str = "OneUptimeProbe-SQLMonitor";
 /// How long the TS probe waited for the rollback and for the pool to close.
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Why a step signing in with Windows Integrated Authentication fails here: the TS probe
-/// did it through the msnodesqlv8 ODBC driver, which this probe does not have.
+/// Error returned when Windows Integrated Authentication is requested on a probe without an
+/// active Kerberos ticket (`klist -s` / `KRB5CCNAME`), matching `SqlMonitor.ts`'s guidance.
+pub(crate) const WINDOWS_AUTH_NO_KERBEROS_TICKET: &str = "Windows Integrated Authentication \
+    requires a valid Kerberos ticket on the probe (no active ticket found via klist or \
+    KRB5CCNAME). Run the probe under the trusted Windows account or obtain a Kerberos ticket \
+    with kinit and a configured krb5.conf, or use a SQL Server login (username and password).";
+
+/// Error returned when a Kerberos ticket is present but this probe binary was compiled without
+/// `tiberius/integrated-auth-gssapi` (`libkrb5-dev` build headers).
 pub(crate) const WINDOWS_AUTHENTICATION_UNAVAILABLE: &str = "Windows Integrated \
-    Authentication is not supported by this probe: it signs in to Microsoft SQL Server with \
-    a SQL Server login only. Use a SQL Server login (username and password) for this monitor.";
+    Authentication is not available in this probe build: Kerberos GSSAPI support requires \
+    compiling with libkrb5-dev and tiberius/integrated-auth-gssapi. Use a SQL Server login \
+    (username and password) for this monitor.";
+
+/// Exact tedious 20 `EENCRYPT` error when the step enables SSL (`encrypt: true`) but the server
+/// declines encryption (`OFF` or `NOT_SUP`).
+pub(crate) const EENCRYPT_SERVER_REFUSED: &str = "Server did not negotiate encryption, but the \
+    'encrypt' config option is set to `true`. Set 'encrypt' to `false` to allow unencrypted \
+    connections.";
+
+/// Exact tedious 20 `EENCRYPT` error when the step disables SSL (`encrypt: false`) but the server
+/// requires encryption (`ON` or `REQ`).
+pub(crate) const EENCRYPT_SERVER_REQUIRED: &str =
+    "Server requires encryption, set 'encrypt' config option to `true`.";
+
+/// Exact tedious 20 `EENCRYPT` error when a PRELOGIN response repeats option `ENCRYPTION` (`0x01`).
+pub(crate) const EENCRYPT_DUPLICATE_OPTION: &str =
+    "Duplicate ENCRYPTION option in PRELOGIN response";
+
+/// Exact tedious 20 `EENCRYPT` error when a PRELOGIN response carries a malformed `ENCRYPTION` option.
+pub(crate) const EENCRYPT_MALFORMED_OPTION: &str =
+    "Malformed ENCRYPTION option in PRELOGIN response";
+
+const PRELOGIN_OPTION_ENCRYPTION: u8 = 0x01;
+const PRELOGIN_OPTION_TERMINATOR: u8 = 0xff;
+const PRELOGIN_ENCRYPT_ON: u8 = 0x01;
+const PRELOGIN_ENCRYPT_REQ: u8 = 0x03;
+
+/// Result of checking whether the probe currently holds a Kerberos ticket for Windows auth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KerberosTicketStatus {
+    Available,
+    NoTicket,
+}
+
+async fn check_kerberos_ticket_available() -> KerberosTicketStatus {
+    // Non-blocking bounded check mirroring SqlMonitor.ts's 3-second child process bound.
+    let mut cmd = Command::new("klist");
+    cmd.arg("-s")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(3), cmd.status()).await {
+        Ok(Ok(status)) => {
+            return if status.success() {
+                KerberosTicketStatus::Available
+            } else {
+                KerberosTicketStatus::NoTicket
+            };
+        }
+        Ok(Err(err)) if err.kind() != io::ErrorKind::NotFound => {
+            return KerberosTicketStatus::NoTicket;
+        }
+        Err(_) => return KerberosTicketStatus::NoTicket,
+        Ok(Err(_)) => {}
+    }
+    // Fallback when `klist` binary is not installed: inspect KRB5CCNAME file cache if configured.
+    if let Some(ccname) = std::env::var_os("KRB5CCNAME") {
+        let raw = ccname.to_string_lossy();
+        let path = raw.strip_prefix("FILE:").unwrap_or(&raw);
+        if !path.is_empty()
+            && std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+        {
+            return KerberosTicketStatus::Available;
+        }
+    }
+    KerberosTicketStatus::NoTicket
+}
+
+/// Validates a server TDS PRELOGIN response payload against tedious 20's encryption rules.
+fn validate_prelogin_encryption(payload: &[u8], use_ssl: bool) -> Result<(), DbError> {
+    let mut off = 0usize;
+    let mut enc_entry: Option<(usize, usize)> = None;
+    let header_end = loop {
+        if off >= payload.len() {
+            return Ok(());
+        }
+        let token = payload[off];
+        if token == PRELOGIN_OPTION_TERMINATOR {
+            break off + 1;
+        }
+        if off + 5 > payload.len() {
+            return Ok(());
+        }
+        let opt_offset = usize::from(u16::from_be_bytes([payload[off + 1], payload[off + 2]]));
+        let opt_len = usize::from(u16::from_be_bytes([payload[off + 3], payload[off + 4]]));
+        if token == PRELOGIN_OPTION_ENCRYPTION {
+            if enc_entry.is_some() {
+                return Err(DbError::coded(EENCRYPT_DUPLICATE_OPTION, "EENCRYPT"));
+            }
+            if opt_len == 0 || opt_offset.saturating_add(opt_len) > payload.len() {
+                return Err(DbError::coded(EENCRYPT_MALFORMED_OPTION, "EENCRYPT"));
+            }
+            enc_entry = Some((opt_offset, opt_len));
+        }
+        off += 5;
+    };
+
+    let Some((enc_offset, _)) = enc_entry else {
+        if use_ssl {
+            return Err(DbError::coded(EENCRYPT_SERVER_REFUSED, "EENCRYPT"));
+        }
+        return Ok(());
+    };
+    if enc_offset < header_end || enc_offset >= payload.len() {
+        return Err(DbError::coded(EENCRYPT_MALFORMED_OPTION, "EENCRYPT"));
+    }
+    let enc_byte = payload[enc_offset];
+    let server_encrypts = enc_byte == PRELOGIN_ENCRYPT_ON || enc_byte == PRELOGIN_ENCRYPT_REQ;
+    if use_ssl && !server_encrypts {
+        return Err(DbError::coded(EENCRYPT_SERVER_REFUSED, "EENCRYPT"));
+    }
+    if !use_ssl && server_encrypts {
+        return Err(DbError::coded(EENCRYPT_SERVER_REQUIRED, "EENCRYPT"));
+    }
+    Ok(())
+}
+
+/// Transparently inspects the server's first TDS PRELOGIN response packet (`0x04`) so TLS
+/// negotiation matches tedious 20's `EENCRYPT` checks (including refusing `use_ssl=false` when
+/// the server responds `ON`/`REQ`, which tiberius would otherwise silently upgrade to TLS).
+struct PreloginInspectingStream {
+    inner: TcpStream,
+    use_ssl: bool,
+    recorded_error: Arc<Mutex<Option<DbError>>>,
+    state: PreloginInspectState,
+}
+
+enum PreloginInspectState {
+    ReadingPacket {
+        buf: Vec<u8>,
+        target_len: Option<usize>,
+    },
+    DrainingPacket {
+        buf: Vec<u8>,
+        pos: usize,
+    },
+    Passthrough,
+}
+
+impl PreloginInspectingStream {
+    fn new(inner: TcpStream, use_ssl: bool, recorded_error: Arc<Mutex<Option<DbError>>>) -> Self {
+        Self {
+            inner,
+            use_ssl,
+            recorded_error,
+            state: PreloginInspectState::ReadingPacket {
+                buf: Vec::with_capacity(64),
+                target_len: None,
+            },
+        }
+    }
+}
+
+impl AsyncRead for PreloginInspectingStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.as_mut().get_mut();
+        loop {
+            match &mut this.state {
+                PreloginInspectState::Passthrough => {
+                    return Pin::new(&mut this.inner).poll_read(cx, out);
+                }
+                PreloginInspectState::DrainingPacket { buf, pos } => {
+                    let avail = &buf[*pos..];
+                    let take = avail.len().min(out.remaining());
+                    out.put_slice(&avail[..take]);
+                    *pos += take;
+                    if *pos >= buf.len() {
+                        this.state = PreloginInspectState::Passthrough;
+                    }
+                    return Poll::Ready(Ok(()));
+                }
+                PreloginInspectState::ReadingPacket { buf, target_len } => {
+                    let want = target_len.unwrap_or(8).saturating_sub(buf.len());
+                    if want > 0 {
+                        let mut scratch = vec![0u8; want.min(4096)];
+                        let mut rb = ReadBuf::new(&mut scratch);
+                        match Pin::new(&mut this.inner).poll_read(cx, &mut rb) {
+                            Poll::Pending => return Poll::Pending,
+                            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                            Poll::Ready(Ok(())) => {
+                                let n = rb.filled().len();
+                                if n == 0 {
+                                    // Peer closed early: hand back whatever we read and let tiberius report EOF.
+                                    let partial = std::mem::take(buf);
+                                    if partial.is_empty() {
+                                        this.state = PreloginInspectState::Passthrough;
+                                        return Poll::Ready(Ok(()));
+                                    }
+                                    this.state = PreloginInspectState::DrainingPacket {
+                                        buf: partial,
+                                        pos: 0,
+                                    };
+                                    continue;
+                                }
+                                buf.extend_from_slice(rb.filled());
+                            }
+                        }
+                    }
+                    if target_len.is_none() && buf.len() >= 8 {
+                        let pkt_type = buf[0];
+                        let pkt_len = usize::from(u16::from_be_bytes([buf[2], buf[3]]));
+                        if pkt_type != 0x04 || pkt_len < 8 {
+                            let raw = std::mem::take(buf);
+                            this.state = PreloginInspectState::DrainingPacket { buf: raw, pos: 0 };
+                            continue;
+                        }
+                        *target_len = Some(pkt_len);
+                    }
+                    if let Some(pkt_len) = *target_len {
+                        if buf.len() >= pkt_len {
+                            if let Err(err) =
+                                validate_prelogin_encryption(&buf[8..pkt_len], this.use_ssl)
+                            {
+                                let msg = err.message.clone();
+                                *this.recorded_error.lock() = Some(err);
+                                this.state = PreloginInspectState::Passthrough;
+                                return Poll::Ready(Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    msg,
+                                )));
+                            }
+                            let ready_pkt = std::mem::take(buf);
+                            this.state = PreloginInspectState::DrainingPacket {
+                                buf: ready_pkt,
+                                pos: 0,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl AsyncWrite for PreloginInspectingStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 /// Where tiberius logs each error token it reads, at `ERROR`, with its `message` and `code`.
 const ERROR_TOKEN_LOG_TARGET: &str = "tiberius::tds::stream::token";
@@ -90,7 +359,7 @@ impl Visit for ErrorToken<'_> {
 
 /// An open connection.
 pub(crate) struct MsSqlSession {
-    client: Client<Compat<TcpStream>>,
+    client: Client<Compat<PreloginInspectingStream>>,
     /// mssql's `requestTimeout`: the statement timeout, for every request.
     request_timeout: Duration,
     /// The statement timeout as the step gave it, in milliseconds.
@@ -99,8 +368,29 @@ pub(crate) struct MsSqlSession {
 
 /// Opens a session as mssql's `ConnectionPool.connect` did.
 pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession, DbError> {
+    let extra_ca_pem = std::env::var_os(NODE_EXTRA_CA_CERTS)
+        .and_then(|path| std::fs::read(path).ok())
+        .filter(|bytes| !bytes.is_empty());
+    connect_with_options(
+        config,
+        extra_ca_pem.as_deref(),
+        check_kerberos_ticket_available().await,
+    )
+    .await
+}
+
+async fn connect_with_options(
+    config: &SqlConnectionConfig,
+    extra_ca_pem: Option<&[u8]>,
+    kerberos_ticket: KerberosTicketStatus,
+) -> Result<MsSqlSession, DbError> {
     if config.use_windows_integrated_authentication {
-        return Err(DbError::new(WINDOWS_AUTHENTICATION_UNAVAILABLE));
+        return match kerberos_ticket {
+            KerberosTicketStatus::NoTicket => Err(DbError::new(WINDOWS_AUTH_NO_KERBEROS_TICKET)),
+            KerberosTicketStatus::Available => {
+                Err(DbError::new(WINDOWS_AUTHENTICATION_UNAVAILABLE))
+            }
+        };
     }
     let port = config.port()?;
     let mut tds = Config::new();
@@ -116,12 +406,16 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession
         tds.encryption(EncryptionLevel::Required);
         if !config.reject_unauthorized_ssl {
             tds.trust_cert();
+        } else if let Some(pem) = extra_ca_pem {
+            tds.trust_cert_ca_bundle(pem.to_vec());
         }
     } else {
         tds.encryption(EncryptionLevel::NotSupported);
         tds.trust_cert();
     }
     let host = config.host.as_str();
+    let prelogin_error = Arc::new(Mutex::new(None::<DbError>));
+    let said = Arc::new(Mutex::new(Vec::new()));
     let open = async {
         let tcp = TcpStream::connect((host, port)).await.map_err(|error| {
             DbError::coded(
@@ -132,9 +426,25 @@ pub(crate) async fn connect(config: &SqlConnectionConfig) -> Result<MsSqlSession
                 "ESOCKET",
             )
         })?;
-        Client::connect(tds, tcp.compat_write())
-            .await
-            .map_err(mssql_error)
+        let inspected =
+            PreloginInspectingStream::new(tcp, config.use_ssl, Arc::clone(&prelogin_error));
+        let login_res = SERVER_ERRORS
+            .scope(
+                Arc::clone(&said),
+                Client::connect(tds, inspected.compat_write())
+                    .with_subscriber(SERVER_ERROR_LOG.clone()),
+            )
+            .await;
+        match login_res {
+            Ok(client) => Ok(client),
+            Err(error) => {
+                if let Some(eencrypt) = prelogin_error.lock().take() {
+                    return Err(eencrypt);
+                }
+                let mapped = mssql_connect_error(error, config.use_ssl);
+                Err(request_error(mapped, said.lock().split_off(0)))
+            }
+        }
     };
     let client = tokio::time::timeout(config.connection_timeout(), open)
         .await
@@ -239,6 +549,23 @@ fn request_error(error: DbError, mut said: Vec<DbError>) -> DbError {
     }
 }
 
+/// Maps a connection-phase driver error into tedious 20 wording (preserving `EENCRYPT`).
+fn mssql_connect_error(error: tiberius::error::Error, use_ssl: bool) -> DbError {
+    if let tiberius::error::Error::Protocol(ref msg) = error {
+        if msg.contains("Server does not allow the requested encryption level") {
+            return DbError::coded(
+                if use_ssl {
+                    EENCRYPT_SERVER_REFUSED
+                } else {
+                    EENCRYPT_SERVER_REQUIRED
+                },
+                "EENCRYPT",
+            );
+        }
+    }
+    mssql_error(error)
+}
+
 /// A driver error as mssql worded it: the server's message and number, or the socket's.
 fn mssql_error(error: tiberius::error::Error) -> DbError {
     match error {
@@ -319,7 +646,10 @@ fn mssql_cell(data: &ColumnData<'static>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn};
+    use crate::monitors::sql::fakes::{self, script, Answer, FakeColumn, TdsPreloginConfig};
+    use crate::test_support::TestCa;
+    use rustls::ServerConfig;
+    use rustls_pki_types::CertificateDer;
     use serde_json::json;
     use std::borrow::Cow;
     use tiberius::numeric::Numeric;
@@ -653,7 +983,15 @@ mod tests {
         let mut config = config_for(server.addr);
         config.use_windows_integrated_authentication = true;
         assert_eq!(
-            connect(&config).await.err(),
+            connect_with_options(&config, None, KerberosTicketStatus::NoTicket)
+                .await
+                .err(),
+            Some(DbError::new(WINDOWS_AUTH_NO_KERBEROS_TICKET))
+        );
+        assert_eq!(
+            connect_with_options(&config, None, KerberosTicketStatus::Available)
+                .await
+                .err(),
             Some(DbError::new(WINDOWS_AUTHENTICATION_UNAVAILABLE))
         );
         config.use_windows_integrated_authentication = false;
@@ -664,12 +1002,18 @@ mod tests {
         config = config_for(plain.addr);
         config.database_name = String::new();
         assert!(connect(&config).await.is_ok());
-        // The fake offers no encryption: one the step requires fails, checked or not.
+        // The fake offers no encryption: one the step requires fails with tedious's EENCRYPT wording.
         config = config_for(server.addr);
         config.use_ssl = true;
-        assert!(connect(&config).await.is_err());
+        assert_eq!(
+            connect(&config).await.err(),
+            Some(DbError::coded(EENCRYPT_SERVER_REFUSED, "EENCRYPT"))
+        );
         config.reject_unauthorized_ssl = false;
-        assert!(connect(&config).await.is_err());
+        assert_eq!(
+            connect(&config).await.err(),
+            Some(DbError::coded(EENCRYPT_SERVER_REFUSED, "EENCRYPT"))
+        );
         assert_eq!(
             mssql_error(tiberius::error::Error::Io {
                 kind: std::io::ErrorKind::ConnectionReset,
@@ -681,6 +1025,152 @@ mod tests {
             mssql_error(tiberius::error::Error::Utf8).message,
             "UTF-8 error"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn login_retains_every_sql_server_error_token() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let server = fakes::sql_server(script(vec![(
+            "<connect>",
+            Answer::Error(
+                "4060,18456".to_string(),
+                "Cannot open database 'app' requested by the login.\n\
+                 Login failed for user 'monitor'."
+                    .to_string(),
+            ),
+        )]))
+        .await?;
+        let err = connect(&config_for(server.addr))
+            .await
+            .err()
+            .ok_or("expected login failure")?;
+        assert_eq!(err.code.as_deref(), Some("EREQUEST"));
+        assert_eq!(err.number, Some(18456));
+        assert_eq!(err.message, "Login failed for user 'monitor'.");
+        assert_eq!(err.preceding.len(), 1);
+        assert_eq!(err.preceding[0].number, Some(4060));
+        assert_eq!(
+            err.preceding[0].message,
+            "Cannot open database 'app' requested by the login."
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tls_prelogin_negotiation_and_certificate_validation_match_tedious(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 1. Server requires encryption (REQ or ON), step has use_ssl=false -> EENCRYPT Server requires encryption.
+        for enc_byte in [0x01u8, 0x03u8] {
+            let server =
+                fakes::sql_server_with_prelogin(TdsPreloginConfig::Plain(enc_byte), script(vec![]))
+                    .await?;
+            let mut cfg = config_for(server.addr);
+            cfg.use_ssl = false;
+            assert_eq!(
+                connect(&cfg).await.err(),
+                Some(DbError::coded(EENCRYPT_SERVER_REQUIRED, "EENCRYPT")),
+                "enc_byte={enc_byte:#x}"
+            );
+        }
+
+        // 2. Server refuses encryption (OFF or NOT_SUP), step has use_ssl=true -> EENCRYPT Server did not negotiate.
+        for enc_byte in [0x00u8, 0x02u8] {
+            let server =
+                fakes::sql_server_with_prelogin(TdsPreloginConfig::Plain(enc_byte), script(vec![]))
+                    .await?;
+            let mut cfg = config_for(server.addr);
+            cfg.use_ssl = true;
+            assert_eq!(
+                connect(&cfg).await.err(),
+                Some(DbError::coded(EENCRYPT_SERVER_REFUSED, "EENCRYPT")),
+                "enc_byte={enc_byte:#x}"
+            );
+        }
+
+        // 3. Duplicate and malformed ENCRYPTION option -> exact tedious EENCRYPT wording.
+        let dup_srv =
+            fakes::sql_server_with_prelogin(TdsPreloginConfig::DuplicateEncryption, script(vec![]))
+                .await?;
+        assert_eq!(
+            connect(&config_for(dup_srv.addr)).await.err(),
+            Some(DbError::coded(EENCRYPT_DUPLICATE_OPTION, "EENCRYPT"))
+        );
+
+        let mal_srv =
+            fakes::sql_server_with_prelogin(TdsPreloginConfig::MalformedEncryption, script(vec![]))
+                .await?;
+        assert_eq!(
+            connect(&config_for(mal_srv.addr)).await.err(),
+            Some(DbError::coded(EENCRYPT_MALFORMED_OPTION, "EENCRYPT"))
+        );
+
+        // 4. Real TDS-framed TLS handshake using a custom CA + leaf cert for localhost/127.0.0.1.
+        let ca = TestCa::new().map_err(|e| e.to_string())?;
+        let (leaf_der, priv_key) = ca
+            .issue(
+                "mssql",
+                "/CN=localhost",
+                "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
+            )
+            .map_err(|e| e.to_string())?;
+        let cert_chain = vec![CertificateDer::from(leaf_der), ca.cert.clone()];
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut tls_cfg = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(cert_chain, priv_key)?;
+        // SQL Server does not emit post-handshake TLS 1.3 tickets inside TDS PRELOGIN framing.
+        tls_cfg.send_tls13_tickets = 0;
+        let tls_srv = fakes::sql_server_with_prelogin(
+            TdsPreloginConfig::Tls(Arc::new(tls_cfg)),
+            script(vec![(
+                "SELECT 1",
+                Answer::Rows(vec![FakeColumn::tds("n", &INT)], vec![vec![int_cell(42)]]),
+            )]),
+        )
+        .await?;
+
+        // 4a. use_ssl=false against TLS-requiring server -> EENCRYPT Server requires encryption.
+        let mut cfg_no_ssl = config_for(tls_srv.addr);
+        cfg_no_ssl.use_ssl = false;
+        assert_eq!(
+            connect(&cfg_no_ssl).await.err(),
+            Some(DbError::coded(EENCRYPT_SERVER_REQUIRED, "EENCRYPT"))
+        );
+
+        // 4b. use_ssl=true, reject_unauthorized_ssl=true without trusting custom CA -> TLS error.
+        let mut cfg_strict = config_for(tls_srv.addr);
+        cfg_strict.use_ssl = true;
+        cfg_strict.reject_unauthorized_ssl = true;
+        assert!(
+            connect_with_options(&cfg_strict, None, KerberosTicketStatus::NoTicket)
+                .await
+                .is_err()
+        );
+
+        // 4c. use_ssl=true, reject_unauthorized_ssl=true WITH custom CA bundle -> succeeds & queries!
+        let ca_pem = ca.pem();
+        let mut session = connect_with_options(
+            &cfg_strict,
+            Some(ca_pem.as_bytes()),
+            KerberosTicketStatus::NoTicket,
+        )
+        .await
+        .map_err(|e| e.message)?;
+        let rows = session.fetch("SELECT 1").await.map_err(|e| e.message)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("n"), Some(&json!(42)));
+        session.close().await;
+
+        // 4d. use_ssl=true, reject_unauthorized_ssl=false -> skips CA check and succeeds!
+        let mut cfg_lenient = config_for(tls_srv.addr);
+        cfg_lenient.use_ssl = true;
+        cfg_lenient.reject_unauthorized_ssl = false;
+        let mut session2 = connect(&cfg_lenient).await.map_err(|e| e.message)?;
+        let rows2 = session2.fetch("SELECT 1").await.map_err(|e| e.message)?;
+        assert_eq!(rows2[0].get("n"), Some(&json!(42)));
+        session2.close().await;
         Ok(())
     }
 }

@@ -37,7 +37,9 @@ RUN apt-get update -qq \
         dnsutils \
         fping \
         iputils-ping \
+        krb5-user \
         libcap2-bin \
+        libgssapi-krb5-2 \
         traceroute \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
