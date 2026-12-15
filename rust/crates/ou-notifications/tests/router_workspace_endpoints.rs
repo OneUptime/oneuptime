@@ -242,13 +242,13 @@ async fn slack_send_answers_500_with_slacks_error() -> TestResult {
 }
 
 #[tokio::test]
-async fn slack_send_answers_503_without_a_slack_client() -> TestResult {
+async fn slack_send_answers_400_without_a_slack_client() -> TestResult {
     let app = router(NotificationRouterState::default());
 
     let reply = post_json(&app, "/api/slack/send", &slack_send_body()).await?;
 
-    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(reply.error()?, "slack client not configured");
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error()?, "Slack client is not configured.");
     Ok(())
 }
 
@@ -517,13 +517,13 @@ async fn teams_webhook_posts_a_message_card() -> TestResult {
     .await?;
 
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({ "ok": true }));
+    assert_eq!(reply.json()?, json!({}));
     let request = webhook.single_request()?;
     assert_eq!(request.path, "/webhookb2/abc");
     let card = request.json()?;
     assert_eq!(card["@type"], "MessageCard");
-    assert_eq!(card["title"], "Incident #7");
-    assert_eq!(card["text"], "**Checkout API** is down");
+    assert_eq!(card["summary"], "Incident #7");
+    assert!(card.to_string().contains("**Checkout API** is down"));
     Ok(())
 }
 
@@ -557,7 +557,7 @@ async fn teams_webhook_answers_500_when_refused_or_off_microsofts_hosts() -> Tes
 }
 
 #[tokio::test]
-async fn teams_endpoints_answer_503_without_a_teams_client() -> TestResult {
+async fn teams_endpoints_answer_400_without_a_teams_client() -> TestResult {
     let app = router(NotificationRouterState::default());
 
     let send_reply = post_json(
@@ -574,8 +574,8 @@ async fn teams_endpoints_answer_503_without_a_teams_client() -> TestResult {
     .await?;
 
     for reply in [send_reply, webhook_reply] {
-        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(reply.error()?, "teams client not configured");
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(reply.error()?, "Microsoft Teams client is not configured.");
     }
     Ok(())
 }

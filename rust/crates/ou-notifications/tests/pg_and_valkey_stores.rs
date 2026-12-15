@@ -292,10 +292,12 @@ async fn shared_valkey_rate_limit_store_coordinates_push_relay_and_cluster_key_a
             })
             .to_string(),
         ))?;
-    // Passes cluster-key middleware and reaches handler (503 because whatsapp_client is None).
+    // Passes cluster-key middleware and reaches handler (400 BadData because whatsapp_client is None).
+    let valid_reply = send(&replica_b, valid_req).await?;
+    assert_eq!(valid_reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(
-        send(&replica_b, valid_req).await?.status,
-        StatusCode::SERVICE_UNAVAILABLE
+        valid_reply.error()?,
+        "WhatsApp is not configured on this server."
     );
 
     Ok(())

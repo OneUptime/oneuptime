@@ -1,0 +1,1104 @@
+//! Postgres-backed and pluggable stores for notification router routes (`#13923`, `#13924`):
+//! `ProjectCallSMSConfig`, `SmsLog`, `CallLog`, `WorkspaceNotificationLog`,
+//! `IncomingCallPolicy` phone-number management, `User` / `UserPush` lookups for
+//! `/server-test/*` and `/subscriber-notification-preview/*`, and status-page subscriber
+//! preview queries.
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use ou_db_pg::{find_table, DbError, InteractionProps, PgRow, PgService};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::HashSet;
+use std::fmt;
+use std::sync::Arc;
+use uuid::Uuid;
+
+use crate::email_settings::js_text;
+
+/// A project's saved `ProjectCallSMSConfig` row read as root for sending or webhook verification.
+#[derive(Debug, Clone)]
+pub struct ProjectCallSmsConfigRecord {
+    pub id: String,
+    pub project_id: String,
+    pub provider_type: Option<String>,
+    pub twilio_account_sid: Option<String>,
+    pub twilio_auth_token: Option<String>,
+    pub twilio_primary_phone_number: Option<String>,
+    pub twilio_call_voice: Option<String>,
+    pub provider_config: Option<Value>,
+    pub provider_secrets: Option<String>,
+}
+
+/// Fields written to `SmsLog` when an SMS is sent through `/sms/send`.
+#[derive(Debug, Clone, Default)]
+pub struct NewSmsLog {
+    pub project_id: Option<String>,
+    pub to_number: String,
+    pub from_number: Option<String>,
+    pub sms_text: String,
+    pub status: String,
+    pub status_message: Option<String>,
+    pub provider_type: Option<String>,
+    pub provider_message_id: Option<String>,
+    pub status_callback_token: Option<String>,
+    pub user_on_call_log_timeline_id: Option<String>,
+    pub incident_id: Option<String>,
+    pub alert_id: Option<String>,
+    pub scheduled_maintenance_id: Option<String>,
+    pub status_page_id: Option<String>,
+    pub status_page_announcement_id: Option<String>,
+    pub user_id: Option<String>,
+    pub on_call_duty_policy_id: Option<String>,
+    pub on_call_duty_policy_escalation_rule_id: Option<String>,
+    pub on_call_duty_policy_schedule_id: Option<String>,
+    pub team_id: Option<String>,
+    pub sms_cost_in_usd_cents: Option<i32>,
+}
+
+/// `SmsLog` row fields read by `POST /sms/status-callback/{smsLogId}/{token}`.
+#[derive(Debug, Clone)]
+pub struct SmsLogCallbackRecord {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub status: Option<String>,
+    pub status_callback_token: Option<String>,
+    pub user_on_call_log_timeline_id: Option<String>,
+}
+
+/// Fields written to `CallLog` when a call is placed through `/call/make-call`.
+#[derive(Debug, Clone, Default)]
+pub struct NewCallLog {
+    pub project_id: Option<String>,
+    pub to_number: String,
+    pub from_number: Option<String>,
+    pub call_data: Value,
+    pub status: String,
+    pub status_message: Option<String>,
+    pub provider_type: Option<String>,
+    pub provider_call_id: Option<String>,
+    pub status_callback_token: Option<String>,
+    pub user_on_call_log_timeline_id: Option<String>,
+    pub incident_id: Option<String>,
+    pub alert_id: Option<String>,
+    pub scheduled_maintenance_id: Option<String>,
+    pub status_page_id: Option<String>,
+    pub status_page_announcement_id: Option<String>,
+    pub user_id: Option<String>,
+    pub on_call_duty_policy_id: Option<String>,
+    pub on_call_duty_policy_escalation_rule_id: Option<String>,
+    pub on_call_duty_policy_schedule_id: Option<String>,
+    pub team_id: Option<String>,
+    pub call_cost_in_usd_cents: Option<i32>,
+}
+
+/// `CallLog` row fields read by `POST /call/status-callback/{callLogId}/{token}`.
+#[derive(Debug, Clone)]
+pub struct CallLogCallbackRecord {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub status: Option<String>,
+    pub status_callback_token: Option<String>,
+    pub user_on_call_log_timeline_id: Option<String>,
+}
+
+/// Fields written to `WorkspaceNotificationLog` when a Slack/Teams message is sent.
+#[derive(Debug, Clone, Default)]
+pub struct NewWorkspaceLog {
+    pub project_id: Option<String>,
+    pub workspace_type: String,
+    pub channel_id: Option<String>,
+    pub channel_name: Option<String>,
+    pub thread_id: Option<String>,
+    pub message: String,
+    pub status: String,
+    pub status_message: Option<String>,
+    pub user_id: Option<String>,
+    pub incident_id: Option<String>,
+    pub alert_id: Option<String>,
+}
+
+/// Signed-in user contact details for `/server-test/*` and `/subscriber-notification-preview/send-test`.
+#[derive(Debug, Clone)]
+pub struct UserContactRecord {
+    pub id: String,
+    pub email: Option<String>,
+    pub is_email_verified: bool,
+    pub language: Option<String>,
+}
+
+/// A registered push device from `UserPush` for `/server-test/push`.
+#[derive(Debug, Clone)]
+pub struct UserPushDeviceRecord {
+    pub id: String,
+    pub device_token: String,
+    pub device_name: String,
+    pub device_type: String,
+}
+
+/// Incoming call policy ownership & Twilio configuration fields for `/phone-number/*`.
+#[derive(Debug, Clone)]
+pub struct PolicyPhoneOwnerRecord {
+    pub id: String,
+    pub project_id: String,
+    pub project_call_sms_config_id: Option<String>,
+    pub routing_phone_number: Option<String>,
+    pub call_provider_phone_number_id: Option<String>,
+}
+
+/// A child `IncomingCallPolicyPhoneNumber` row for `/phone-number/{assign-existing,purchase,release}`.
+#[derive(Debug, Clone)]
+pub struct PolicyPhoneNumberRow {
+    pub id: String,
+    pub project_id: String,
+    pub incoming_call_policy_id: String,
+    pub project_call_sms_config_id: Option<String>,
+    pub phone_number: String,
+    pub call_provider_phone_number_id: Option<String>,
+}
+
+/// Summary of a status page and its subscriber counts for `/subscriber-notification-preview/*`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewStatusPageRecord {
+    pub status_page_id: String,
+    pub name: String,
+    pub send_subscriber_notifications: bool,
+    pub smtp_config_id: Option<String>,
+    pub logo_file_id: Option<String>,
+    pub footer_text: Option<String>,
+    pub email_subscribers: u64,
+    pub sms_subscribers: u64,
+    pub webhook_subscribers: u64,
+    pub slack_subscribers: u64,
+    pub microsoft_teams_subscribers: u64,
+}
+
+/// Incident metadata loaded for `IncidentPublicNoteCreated` subscriber preview.
+#[derive(Debug, Clone)]
+pub struct PreviewIncidentRecord {
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub description: String,
+    pub is_private: bool,
+    pub is_visible_on_status_page: bool,
+    pub monitor_ids: Vec<String>,
+    pub status_page_ids: Vec<String>,
+}
+
+/// Parameters for attaching a phone number row to an `IncomingCallPolicy`.
+#[derive(Debug, Clone)]
+pub struct AttachPolicyPhoneNumber<'a> {
+    pub project_id: &'a str,
+    pub policy_id: &'a str,
+    pub config_id: &'a str,
+    pub phone_number: &'a str,
+    pub provider_phone_number_id: &'a str,
+    pub country_code: Option<&'a str>,
+    pub area_code: Option<&'a str>,
+}
+
+/// Unified store trait backing non-email notification router handlers.
+#[async_trait]
+pub trait NotificationDataStore: Send + Sync + fmt::Debug {
+    async fn find_call_sms_config(
+        &self,
+        config_id: &str,
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError>;
+
+    async fn list_project_twilio_auth_tokens(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<String>, DbError>;
+
+    async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError>;
+
+    async fn find_sms_log_for_callback(
+        &self,
+        sms_log_id: &str,
+    ) -> Result<Option<SmsLogCallbackRecord>, DbError>;
+
+    async fn update_sms_log_status(
+        &self,
+        sms_log_id: &str,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    async fn create_call_log(&self, record: &NewCallLog) -> Result<String, DbError>;
+
+    async fn find_call_log_for_callback(
+        &self,
+        call_log_id: &str,
+    ) -> Result<Option<CallLogCallbackRecord>, DbError>;
+
+    async fn update_call_log_status(
+        &self,
+        call_log_id: &str,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<(), DbError>;
+
+    async fn create_workspace_log(&self, record: &NewWorkspaceLog) -> Result<String, DbError>;
+
+    async fn find_user_contact(&self, user_id: &str) -> Result<Option<UserContactRecord>, DbError>;
+
+    async fn list_user_push_devices(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<UserPushDeviceRecord>, DbError>;
+
+    async fn find_incoming_call_policy(
+        &self,
+        policy_id: &str,
+    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError>;
+
+    async fn is_phone_number_attached(&self, phone_number: &str) -> Result<bool, DbError>;
+
+    async fn attach_policy_phone_number(
+        &self,
+        params: &AttachPolicyPhoneNumber<'_>,
+    ) -> Result<String, DbError>;
+
+    async fn list_policy_phone_numbers(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError>;
+
+    async fn delete_policy_phone_number(&self, row_id: &str) -> Result<(), DbError>;
+
+    async fn clear_legacy_policy_phone_number(&self, policy_id: &str) -> Result<(), DbError>;
+
+    async fn find_preview_incident(
+        &self,
+        project_id: &str,
+        incident_id: &str,
+    ) -> Result<Option<PreviewIncidentRecord>, DbError>;
+
+    async fn list_preview_status_pages(
+        &self,
+        project_id: &str,
+        monitor_ids: &[String],
+        status_page_ids: &[String],
+    ) -> Result<Vec<PreviewStatusPageRecord>, DbError>;
+}
+
+/// PostgreSQL-backed [`NotificationDataStore`] using [`PgPool`] and [`PgService`].
+#[derive(Clone)]
+pub struct PgNotificationDataStore {
+    pool: PgPool,
+    service: Arc<PgService>,
+}
+
+impl fmt::Debug for PgNotificationDataStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgNotificationDataStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgNotificationDataStore {
+    /// Creates a new PostgreSQL store sharing `pool` and `service`.
+    pub fn new(pool: PgPool, service: Arc<PgService>) -> Self {
+        Self { pool, service }
+    }
+
+    /// Underlying PostgreSQL pool.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Underlying [`PgService`].
+    pub fn service(&self) -> &Arc<PgService> {
+        &self.service
+    }
+}
+
+fn pg_string_field(row: &PgRow, key: &str) -> Option<String> {
+    let val = row.get(key)?;
+    if val.is_null() {
+        return None;
+    }
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+    }
+    if let Some(obj) = val.as_object() {
+        if let Some(inner) = obj.get("value").and_then(Value::as_str) {
+            let trimmed = inner.trim();
+            return (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+    }
+    let text = js_text(val);
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn parse_uuid(raw: &str) -> Result<Uuid, DbError> {
+    Uuid::try_parse(raw.trim()).map_err(|_| DbError::BadData(format!("Invalid UUID: {raw}")))
+}
+
+fn parse_opt_uuid(raw: Option<&String>) -> Option<Uuid> {
+    raw.and_then(|s| Uuid::try_parse(s.trim()).ok())
+}
+
+#[async_trait]
+impl NotificationDataStore for PgNotificationDataStore {
+    async fn find_call_sms_config(
+        &self,
+        config_id: &str,
+    ) -> Result<Option<ProjectCallSmsConfigRecord>, DbError> {
+        let Ok(uuid) = parse_uuid(config_id) else {
+            return Ok(None);
+        };
+        let table = find_table("ProjectCallSMSConfig")
+            .ok_or_else(|| DbError::Database("ProjectCallSMSConfig table missing".to_owned()))?;
+        let Some(row) = self
+            .service
+            .find_one_by_id(table, uuid, None, &InteractionProps::root())
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(id) = pg_string_field(&row, "_id") else {
+            return Ok(None);
+        };
+        let Some(project_id) = pg_string_field(&row, "projectId") else {
+            return Ok(None);
+        };
+        Ok(Some(ProjectCallSmsConfigRecord {
+            id,
+            project_id,
+            provider_type: pg_string_field(&row, "providerType"),
+            twilio_account_sid: pg_string_field(&row, "twilioAccountSID"),
+            twilio_auth_token: pg_string_field(&row, "twilioAuthToken"),
+            twilio_primary_phone_number: pg_string_field(&row, "twilioPrimaryPhoneNumber"),
+            twilio_call_voice: pg_string_field(&row, "twilioCallVoice"),
+            provider_config: row.get("providerConfig").cloned().filter(|v| !v.is_null()),
+            provider_secrets: pg_string_field(&row, "providerSecrets"),
+        }))
+    }
+
+    async fn list_project_twilio_auth_tokens(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<String>, DbError> {
+        let table = find_table("ProjectCallSMSConfig")
+            .ok_or_else(|| DbError::Database("ProjectCallSMSConfig table missing".to_owned()))?;
+        let mut query = Map::new();
+        query.insert("projectId".to_owned(), Value::String(project_id.to_owned()));
+        let mut select = Map::new();
+        select.insert("twilioAuthToken".to_owned(), Value::Bool(true));
+        let found = self
+            .service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                100,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        let mut tokens = Vec::new();
+        for row in &found.rows {
+            if let Some(tok) = pg_string_field(row, "twilioAuthToken") {
+                if !tokens.contains(&tok) {
+                    tokens.push(tok);
+                }
+            }
+        }
+        Ok(tokens)
+    }
+
+    async fn create_sms_log(&self, record: &NewSmsLog) -> Result<String, DbError> {
+        let id = Uuid::new_v4();
+        let now: DateTime<Utc> = Utc::now();
+        sqlx::query(
+            r#"
+            INSERT INTO "SmsLog" (
+                "_id", "projectId", "toNumber", "fromNumber", "smsText",
+                "status", "statusMessage", "providerType", "providerMessageId",
+                "statusCallbackToken", "userOnCallLogTimelineId", "incidentId",
+                "alertId", "scheduledMaintenanceId", "statusPageId",
+                "statusPageAnnouncementId", "userId", "onCallDutyPolicyId",
+                "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId",
+                "teamId", "smsCostInUSDCents", "createdAt", "updatedAt", "version"
+            ) VALUES (
+                $1, $2, $3, $4, $5,
+                $6, $7, $8, $9,
+                $10, $11, $12,
+                $13, $14, $15,
+                $16, $17, $18,
+                $19, $20,
+                $21, $22, $23, $23, 1
+            )
+            "#,
+        )
+        .bind(id)
+        .bind(parse_opt_uuid(record.project_id.as_ref()))
+        .bind(&record.to_number)
+        .bind(record.from_number.as_deref())
+        .bind(&record.sms_text)
+        .bind(&record.status)
+        .bind(record.status_message.as_deref())
+        .bind(record.provider_type.as_deref())
+        .bind(record.provider_message_id.as_deref())
+        .bind(record.status_callback_token.as_deref())
+        .bind(parse_opt_uuid(record.user_on_call_log_timeline_id.as_ref()))
+        .bind(parse_opt_uuid(record.incident_id.as_ref()))
+        .bind(parse_opt_uuid(record.alert_id.as_ref()))
+        .bind(parse_opt_uuid(record.scheduled_maintenance_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_announcement_id.as_ref()))
+        .bind(parse_opt_uuid(record.user_id.as_ref()))
+        .bind(parse_opt_uuid(record.on_call_duty_policy_id.as_ref()))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_escalation_rule_id.as_ref(),
+        ))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_schedule_id.as_ref(),
+        ))
+        .bind(parse_opt_uuid(record.team_id.as_ref()))
+        .bind(record.sms_cost_in_usd_cents.unwrap_or(0))
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(id.to_string())
+    }
+
+    async fn find_sms_log_for_callback(
+        &self,
+        sms_log_id: &str,
+    ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+        let Ok(uuid) = parse_uuid(sms_log_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            FROM "SmsLog"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        Ok(row.map(|r| SmsLogCallbackRecord {
+            id: r.get::<Uuid, _>("_id").to_string(),
+            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
+            status: r.get::<Option<String>, _>("status"),
+            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
+            user_on_call_log_timeline_id: r
+                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
+                .map(|u| u.to_string()),
+        }))
+    }
+
+    async fn update_sms_log_status(
+        &self,
+        sms_log_id: &str,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<(), DbError> {
+        let uuid = parse_uuid(sms_log_id)?;
+        sqlx::query(
+            r#"
+            UPDATE "SmsLog"
+            SET "status" = $2,
+                "statusMessage" = COALESCE($3, "statusMessage"),
+                "errorCode" = COALESCE($4, "errorCode"),
+                "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .bind(status)
+        .bind(status_message)
+        .bind(error_code)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn create_call_log(&self, record: &NewCallLog) -> Result<String, DbError> {
+        let id = Uuid::new_v4();
+        let now: DateTime<Utc> = Utc::now();
+        sqlx::query(
+            r#"
+            INSERT INTO "CallLog" (
+                "_id", "projectId", "toNumber", "fromNumber", "callData",
+                "status", "statusMessage", "providerType", "providerCallId",
+                "statusCallbackToken", "userOnCallLogTimelineId", "incidentId",
+                "alertId", "scheduledMaintenanceId", "statusPageId",
+                "statusPageAnnouncementId", "userId", "onCallDutyPolicyId",
+                "onCallDutyPolicyEscalationRuleId", "onCallDutyPolicyScheduleId",
+                "teamId", "callCostInUSDCents", "createdAt", "updatedAt", "version"
+            ) VALUES (
+                $1, $2, $3, $4, $5,
+                $6, $7, $8, $9,
+                $10, $11, $12,
+                $13, $14, $15,
+                $16, $17, $18,
+                $19, $20,
+                $21, $22, $23, $23, 1
+            )
+            "#,
+        )
+        .bind(id)
+        .bind(parse_opt_uuid(record.project_id.as_ref()))
+        .bind(&record.to_number)
+        .bind(record.from_number.as_deref())
+        .bind(&record.call_data)
+        .bind(&record.status)
+        .bind(record.status_message.as_deref())
+        .bind(record.provider_type.as_deref())
+        .bind(record.provider_call_id.as_deref())
+        .bind(record.status_callback_token.as_deref())
+        .bind(parse_opt_uuid(record.user_on_call_log_timeline_id.as_ref()))
+        .bind(parse_opt_uuid(record.incident_id.as_ref()))
+        .bind(parse_opt_uuid(record.alert_id.as_ref()))
+        .bind(parse_opt_uuid(record.scheduled_maintenance_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_id.as_ref()))
+        .bind(parse_opt_uuid(record.status_page_announcement_id.as_ref()))
+        .bind(parse_opt_uuid(record.user_id.as_ref()))
+        .bind(parse_opt_uuid(record.on_call_duty_policy_id.as_ref()))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_escalation_rule_id.as_ref(),
+        ))
+        .bind(parse_opt_uuid(
+            record.on_call_duty_policy_schedule_id.as_ref(),
+        ))
+        .bind(parse_opt_uuid(record.team_id.as_ref()))
+        .bind(record.call_cost_in_usd_cents.unwrap_or(0))
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(id.to_string())
+    }
+
+    async fn find_call_log_for_callback(
+        &self,
+        call_log_id: &str,
+    ) -> Result<Option<CallLogCallbackRecord>, DbError> {
+        let Ok(uuid) = parse_uuid(call_log_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            FROM "CallLog"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        Ok(row.map(|r| CallLogCallbackRecord {
+            id: r.get::<Uuid, _>("_id").to_string(),
+            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
+            status: r.get::<Option<String>, _>("status"),
+            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
+            user_on_call_log_timeline_id: r
+                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
+                .map(|u| u.to_string()),
+        }))
+    }
+
+    async fn update_call_log_status(
+        &self,
+        call_log_id: &str,
+        status: &str,
+        status_message: Option<&str>,
+        error_code: Option<&str>,
+    ) -> Result<(), DbError> {
+        let uuid = parse_uuid(call_log_id)?;
+        sqlx::query(
+            r#"
+            UPDATE "CallLog"
+            SET "status" = $2,
+                "statusMessage" = COALESCE($3, "statusMessage"),
+                "errorCode" = COALESCE($4, "errorCode"),
+                "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .bind(status)
+        .bind(status_message)
+        .bind(error_code)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn create_workspace_log(&self, record: &NewWorkspaceLog) -> Result<String, DbError> {
+        let id = Uuid::new_v4();
+        let now: DateTime<Utc> = Utc::now();
+        sqlx::query(
+            r#"
+            INSERT INTO "WorkspaceNotificationLog" (
+                "_id", "projectId", "workspaceType", "channelId", "channelName",
+                "threadId", "message", "status", "statusMessage", "userId",
+                "incidentId", "alertId", "createdAt", "updatedAt", "version"
+            ) VALUES (
+                $1, $2, $3, $4, $5,
+                $6, $7, $8, $9, $10,
+                $11, $12, $13, $13, 1
+            )
+            "#,
+        )
+        .bind(id)
+        .bind(parse_opt_uuid(record.project_id.as_ref()))
+        .bind(&record.workspace_type)
+        .bind(record.channel_id.as_deref())
+        .bind(record.channel_name.as_deref())
+        .bind(record.thread_id.as_deref())
+        .bind(&record.message)
+        .bind(&record.status)
+        .bind(record.status_message.as_deref())
+        .bind(parse_opt_uuid(record.user_id.as_ref()))
+        .bind(parse_opt_uuid(record.incident_id.as_ref()))
+        .bind(parse_opt_uuid(record.alert_id.as_ref()))
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(id.to_string())
+    }
+
+    async fn find_user_contact(&self, user_id: &str) -> Result<Option<UserContactRecord>, DbError> {
+        let Ok(uuid) = parse_uuid(user_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT "_id", "email", "isEmailVerified", "language"
+            FROM "User"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        Ok(row.map(|r| UserContactRecord {
+            id: r.get::<Uuid, _>("_id").to_string(),
+            email: r.get::<Option<String>, _>("email"),
+            is_email_verified: r.get::<Option<bool>, _>("isEmailVerified").unwrap_or(false),
+            language: r.get::<Option<String>, _>("language"),
+        }))
+    }
+
+    async fn list_user_push_devices(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<UserPushDeviceRecord>, DbError> {
+        let Ok(uuid) = parse_uuid(user_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"
+            SELECT "_id", "deviceToken", "deviceName", "deviceType"
+            FROM "UserPush"
+            WHERE "userId" = $1 AND "isVerified" = TRUE AND "deletedAt" IS NULL
+            ORDER BY "createdAt" ASC
+            "#,
+        )
+        .bind(uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let token = r.get::<Option<String>, _>("deviceToken")?;
+                if token.trim().is_empty() {
+                    return None;
+                }
+                Some(UserPushDeviceRecord {
+                    id: r.get::<Uuid, _>("_id").to_string(),
+                    device_token: token,
+                    device_name: r
+                        .get::<Option<String>, _>("deviceName")
+                        .unwrap_or_else(|| "Device".to_owned()),
+                    device_type: r
+                        .get::<Option<String>, _>("deviceType")
+                        .unwrap_or_else(|| "Expo".to_owned()),
+                })
+            })
+            .collect())
+    }
+
+    async fn find_incoming_call_policy(
+        &self,
+        policy_id: &str,
+    ) -> Result<Option<PolicyPhoneOwnerRecord>, DbError> {
+        let Ok(uuid) = parse_uuid(policy_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT "_id", "projectId", "projectCallSMSConfigId", "routingPhoneNumber", "callProviderPhoneNumberId"
+            FROM "IncomingCallPolicy"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        Ok(row.and_then(|r| {
+            let project_id = r.get::<Option<Uuid>, _>("projectId")?.to_string();
+            Some(PolicyPhoneOwnerRecord {
+                id: r.get::<Uuid, _>("_id").to_string(),
+                project_id,
+                project_call_sms_config_id: r
+                    .get::<Option<Uuid>, _>("projectCallSMSConfigId")
+                    .map(|u| u.to_string()),
+                routing_phone_number: r.get::<Option<String>, _>("routingPhoneNumber"),
+                call_provider_phone_number_id: r
+                    .get::<Option<String>, _>("callProviderPhoneNumberId"),
+            })
+        }))
+    }
+
+    async fn is_phone_number_attached(&self, phone_number: &str) -> Result<bool, DbError> {
+        let child_exists: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM "IncomingCallPolicyPhoneNumber"
+                WHERE "phoneNumber" = $1 AND "deletedAt" IS NULL
+            )
+            "#,
+        )
+        .bind(phone_number)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        if child_exists {
+            return Ok(true);
+        }
+        let legacy_exists: bool = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM "IncomingCallPolicy"
+                WHERE "routingPhoneNumber" = $1 AND "deletedAt" IS NULL
+            )
+            "#,
+        )
+        .bind(phone_number)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(legacy_exists)
+    }
+
+    async fn attach_policy_phone_number(
+        &self,
+        params: &AttachPolicyPhoneNumber<'_>,
+    ) -> Result<String, DbError> {
+        let id = Uuid::new_v4();
+        let now = Utc::now();
+        sqlx::query(
+            r#"
+            INSERT INTO "IncomingCallPolicyPhoneNumber" (
+                "_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId",
+                "phoneNumber", "callProviderPhoneNumberId", "countryCode", "areaCode",
+                "phoneNumberPurchasedAt", "createdAt", "updatedAt", "version"
+            ) VALUES (
+                $1, $2, $3, $4,
+                $5, $6, $7, $8,
+                $9, $9, $9, 1
+            )
+            "#,
+        )
+        .bind(id)
+        .bind(parse_uuid(params.project_id)?)
+        .bind(parse_uuid(params.policy_id)?)
+        .bind(parse_uuid(params.config_id)?)
+        .bind(params.phone_number)
+        .bind(params.provider_phone_number_id)
+        .bind(params.country_code)
+        .bind(params.area_code)
+        .bind(now)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(id.to_string())
+    }
+
+    async fn list_policy_phone_numbers(
+        &self,
+        policy_id: &str,
+    ) -> Result<Vec<PolicyPhoneNumberRow>, DbError> {
+        let Ok(uuid) = parse_uuid(policy_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"
+            SELECT "_id", "projectId", "incomingCallPolicyId", "projectCallSMSConfigId",
+                   "phoneNumber", "callProviderPhoneNumberId"
+            FROM "IncomingCallPolicyPhoneNumber"
+            WHERE "incomingCallPolicyId" = $1 AND "deletedAt" IS NULL
+            ORDER BY "createdAt" ASC
+            "#,
+        )
+        .bind(uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                Some(PolicyPhoneNumberRow {
+                    id: r.get::<Uuid, _>("_id").to_string(),
+                    project_id: r.get::<Option<Uuid>, _>("projectId")?.to_string(),
+                    incoming_call_policy_id: r
+                        .get::<Option<Uuid>, _>("incomingCallPolicyId")?
+                        .to_string(),
+                    project_call_sms_config_id: r
+                        .get::<Option<Uuid>, _>("projectCallSMSConfigId")
+                        .map(|u| u.to_string()),
+                    phone_number: r.get::<Option<String>, _>("phoneNumber")?,
+                    call_provider_phone_number_id: r
+                        .get::<Option<String>, _>("callProviderPhoneNumberId"),
+                })
+            })
+            .collect())
+    }
+
+    async fn delete_policy_phone_number(&self, row_id: &str) -> Result<(), DbError> {
+        let uuid = parse_uuid(row_id)?;
+        sqlx::query(
+            r#"
+            UPDATE "IncomingCallPolicyPhoneNumber"
+            SET "deletedAt" = NOW(), "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn clear_legacy_policy_phone_number(&self, policy_id: &str) -> Result<(), DbError> {
+        let uuid = parse_uuid(policy_id)?;
+        sqlx::query(
+            r#"
+            UPDATE "IncomingCallPolicy"
+            SET "routingPhoneNumber" = NULL,
+                "callProviderPhoneNumberId" = NULL,
+                "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn find_preview_incident(
+        &self,
+        project_id: &str,
+        incident_id: &str,
+    ) -> Result<Option<PreviewIncidentRecord>, DbError> {
+        let Ok(proj_uuid) = parse_uuid(project_id) else {
+            return Ok(None);
+        };
+        let Ok(inc_uuid) = parse_uuid(incident_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT "_id", "projectId", "title", "description", "isPrivate", "isVisibleOnStatusPage"
+            FROM "Incident"
+            WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(inc_uuid)
+        .bind(proj_uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        let Some(r) = row else {
+            return Ok(None);
+        };
+
+        // Read incident's monitors from the join table if present; tolerate absent rows gracefully.
+        let monitor_rows = sqlx::query(
+            r#"
+            SELECT "monitorId"
+            FROM "IncidentMonitor"
+            WHERE "incidentId" = $1
+            "#,
+        )
+        .bind(inc_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let monitor_ids = monitor_rows
+            .into_iter()
+            .filter_map(|m| {
+                m.try_get::<Uuid, _>("monitorId")
+                    .ok()
+                    .map(|u| u.to_string())
+            })
+            .collect();
+
+        Ok(Some(PreviewIncidentRecord {
+            id: r.get::<Uuid, _>("_id").to_string(),
+            project_id: r.get::<Uuid, _>("projectId").to_string(),
+            title: r.get::<Option<String>, _>("title").unwrap_or_default(),
+            description: r
+                .get::<Option<String>, _>("description")
+                .unwrap_or_default(),
+            is_private: r.get::<Option<bool>, _>("isPrivate").unwrap_or(false),
+            is_visible_on_status_page: r
+                .get::<Option<bool>, _>("isVisibleOnStatusPage")
+                .unwrap_or(true),
+            monitor_ids,
+            status_page_ids: Vec::new(),
+        }))
+    }
+
+    async fn list_preview_status_pages(
+        &self,
+        project_id: &str,
+        monitor_ids: &[String],
+        status_page_ids: &[String],
+    ) -> Result<Vec<PreviewStatusPageRecord>, DbError> {
+        let Ok(proj_uuid) = parse_uuid(project_id) else {
+            return Ok(Vec::new());
+        };
+
+        let mut candidate_page_ids: HashSet<Uuid> = HashSet::new();
+        for sp_id in status_page_ids {
+            if let Ok(u) = parse_uuid(sp_id) {
+                candidate_page_ids.insert(u);
+            }
+        }
+
+        if !monitor_ids.is_empty() {
+            let mon_uuids: Vec<Uuid> = monitor_ids
+                .iter()
+                .filter_map(|m| parse_uuid(m).ok())
+                .collect();
+            if !mon_uuids.is_empty() {
+                let res_rows = sqlx::query(
+                    r#"
+                    SELECT DISTINCT "statusPageId"
+                    FROM "StatusPageResource"
+                    WHERE "projectId" = $1
+                      AND "monitorId" = ANY($2)
+                      AND "deletedAt" IS NULL
+                    "#,
+                )
+                .bind(proj_uuid)
+                .bind(&mon_uuids)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| DbError::Database(e.to_string()))?;
+                for row in res_rows {
+                    if let Some(sp_id) = row.get::<Option<Uuid>, _>("statusPageId") {
+                        candidate_page_ids.insert(sp_id);
+                    }
+                }
+            }
+        }
+
+        if candidate_page_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let sp_uuids: Vec<Uuid> = candidate_page_ids.into_iter().collect();
+        let page_rows = sqlx::query(
+            r#"
+            SELECT "_id", "name", "sendSubscriberNotifications", "smtpConfigId",
+                   "logoFileId", "subscriberEmailNotificationFooterText"
+            FROM "StatusPage"
+            WHERE "projectId" = $1
+              AND "_id" = ANY($2)
+              AND "deletedAt" IS NULL
+            ORDER BY "name" ASC
+            "#,
+        )
+        .bind(proj_uuid)
+        .bind(&sp_uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+
+        let mut out = Vec::with_capacity(page_rows.len());
+        for row in page_rows {
+            let sp_id: Uuid = row.get("_id");
+            let counts = sqlx::query(
+                r#"
+                SELECT
+                    COUNT(*) FILTER (WHERE "subscriberEmail" IS NOT NULL AND "subscriberEmail" <> '') AS email_count,
+                    COUNT(*) FILTER (WHERE "subscriberPhone" IS NOT NULL AND "subscriberPhone" <> '') AS sms_count,
+                    COUNT(*) FILTER (WHERE "subscriberWebhook" IS NOT NULL AND "subscriberWebhook" <> '') AS webhook_count,
+                    COUNT(*) FILTER (WHERE "slackIncomingWebhookUrl" IS NOT NULL AND "slackIncomingWebhookUrl" <> '') AS slack_count,
+                    COUNT(*) FILTER (WHERE "microsoftTeamsIncomingWebhookUrl" IS NOT NULL AND "microsoftTeamsIncomingWebhookUrl" <> '') AS teams_count
+                FROM "StatusPageSubscriber"
+                WHERE "statusPageId" = $1
+                  AND "projectId" = $2
+                  AND "deletedAt" IS NULL
+                  AND COALESCE("isUnsubscribed", FALSE) = FALSE
+                  AND COALESCE("isSubscriptionConfirmed", TRUE) = TRUE
+                "#,
+            )
+            .bind(sp_id)
+            .bind(proj_uuid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| DbError::Database(e.to_string()))?;
+
+            out.push(PreviewStatusPageRecord {
+                status_page_id: sp_id.to_string(),
+                name: row.get::<Option<String>, _>("name").unwrap_or_default(),
+                send_subscriber_notifications: row
+                    .get::<Option<bool>, _>("sendSubscriberNotifications")
+                    .unwrap_or(true),
+                smtp_config_id: row
+                    .get::<Option<Uuid>, _>("smtpConfigId")
+                    .map(|u| u.to_string()),
+                logo_file_id: row
+                    .get::<Option<Uuid>, _>("logoFileId")
+                    .map(|u| u.to_string()),
+                footer_text: row.get::<Option<String>, _>("subscriberEmailNotificationFooterText"),
+                email_subscribers: counts.get::<i64, _>("email_count").max(0) as u64,
+                sms_subscribers: counts.get::<i64, _>("sms_count").max(0) as u64,
+                webhook_subscribers: counts.get::<i64, _>("webhook_count").max(0) as u64,
+                slack_subscribers: counts.get::<i64, _>("slack_count").max(0) as u64,
+                microsoft_teams_subscribers: counts.get::<i64, _>("teams_count").max(0) as u64,
+            });
+        }
+
+        Ok(out)
+    }
+}

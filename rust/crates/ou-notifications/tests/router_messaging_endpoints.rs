@@ -12,8 +12,8 @@ use ou_notifications::router::NotificationRouterState;
 use ou_notifications::voice_sms::TwilioClient;
 use ou_notifications::whatsapp_store::InMemoryWhatsAppStatusStore;
 use router_support::{
-    assert_unexplained, keyed_router, post_json, router, send, serve, FakeProvider,
-    RecordingMailTransport, Reply, TestResult,
+    assert_unexplained, keyed_router, post_json, post_json_with_headers, router, send, serve,
+    FakeProvider, RecordingMailTransport, Reply, TestAuthFixture, TestResult,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -43,7 +43,7 @@ async fn telegram_send_posts_to_the_bot_and_answers_the_message_id() -> TestResu
     let reply = post_json(&app, "/telegram/send", &telegram_send_body()).await?;
 
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({ "message_id": 77 }));
+    assert_eq!(reply.json()?, json!({}));
     let request = telegram.single_request()?;
     assert_eq!(request.path, "/bot123456:ABC-token/sendMessage");
     let payload = request.json()?;
@@ -72,13 +72,16 @@ async fn telegram_send_answers_500_with_telegrams_description() -> TestResult {
 }
 
 #[tokio::test]
-async fn telegram_send_answers_503_without_a_telegram_client() -> TestResult {
+async fn telegram_send_answers_400_without_a_telegram_client() -> TestResult {
     let app = router(NotificationRouterState::default());
 
     let reply = post_json(&app, "/telegram/send", &telegram_send_body()).await?;
 
-    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(reply.error()?, "telegram client not configured");
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        reply.error()?,
+        "Telegram bot is not configured on this server."
+    );
     Ok(())
 }
 
@@ -180,7 +183,7 @@ async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_i
     let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
 
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({ "message_id": "wamid.1" }));
+    assert_eq!(reply.json()?, json!({}));
     let request = meta.single_request()?;
     // The access token authenticates; it must never travel in the URL.
     assert_eq!(request.path, "/v23.0/1098765432/messages");
@@ -221,13 +224,13 @@ async fn whatsapp_send_answers_500_when_meta_refuses() -> TestResult {
 }
 
 #[tokio::test]
-async fn whatsapp_send_answers_503_without_a_whatsapp_client() -> TestResult {
+async fn whatsapp_send_answers_400_without_a_whatsapp_client() -> TestResult {
     let app = router(NotificationRouterState::default());
 
     let reply = post_json(&app, "/whatsapp/send", &whatsapp_send_body()).await?;
 
-    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(reply.error()?, "whatsapp client not configured");
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error()?, "WhatsApp is not configured on this server.");
     Ok(())
 }
 
@@ -478,7 +481,7 @@ async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_i
 
     meta.release.notify_one();
     let sent = sending.await??;
-    assert_eq!(sent.json()?, json!({ "message_id": "wamid.late" }));
+    assert_eq!(sent.json()?, json!({}));
 
     // Sent again, the status finds the message's id.
     let again = statuses_now(&[("wamid.late", "delivered")]);
@@ -716,136 +719,187 @@ async fn outgoing_webhook_to_a_destination_the_ssrf_policy_blocks_is_400() -> Te
 }
 
 // ----------------------------------------------------------------------------
-// Server test sends
+// Server test sends (master admin only, Node ServerTestSendAnswer)
 // ----------------------------------------------------------------------------
 
 #[tokio::test]
-async fn server_test_email_is_sent_with_the_message_html_escaped() -> TestResult {
+async fn server_test_email_accepts_master_admin_and_answers_server_test_shape() -> TestResult {
+    let auth = TestAuthFixture::build()?;
     let transport = Arc::new(RecordingMailTransport::default());
-    let app = router(NotificationRouterState {
-        mail_transport: Some(Arc::clone(&transport) as _),
-        ..NotificationRouterState::default()
-    });
+    let app = router(
+        NotificationRouterState {
+            mail_transport: Some(Arc::clone(&transport) as _),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _),
+    );
+    let ma_bearer = format!("Bearer {}", auth.master_admin_token);
 
-    let reply = post_json(
+    let reply = post_json_with_headers(
         &app,
-        "/server-test/send",
-        &json!({ "channel": "EMAIL", "to": "admin@example.com", "message": "<b>Fish & chips</b>" }),
+        "/server-test/email",
+        &[("authorization", &ma_bearer)],
+        &json!({ "toEmail": "admin@example.com" }),
     )
     .await?;
 
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?["ok"], true);
+    let body = reply.json()?;
+    assert_eq!(body["channel"], "Email");
+    assert_eq!(body["result"], "accepted");
+    assert_eq!(body["to"], "admin@example.com");
+    assert_eq!(body["sentThrough"], "Recording");
+    assert_eq!(body["message"], Value::Null);
     let sent = transport.sent();
     let email = sent.first().ok_or("no test email was sent")?;
     assert_eq!(email.to, "admin@example.com");
-    assert_eq!(email.from_email, "noreply@oneuptime.local");
-    assert_eq!(email.subject, "OneUptime Test Email");
-    assert!(email.html.contains("&lt;b&gt;Fish &amp; chips&lt;/b&gt;"));
+    assert_eq!(email.subject, "Test Email from OneUptime");
     Ok(())
 }
 
 #[tokio::test]
-async fn server_test_email_answers_500_with_the_transport_failure() -> TestResult {
+async fn server_test_email_reports_refused_in_200_answer_on_transport_failure() -> TestResult {
+    let auth = TestAuthFixture::build()?;
     let transport = Arc::new(RecordingMailTransport::failing_for(&["admin@example.com"]));
-    let app = router(NotificationRouterState {
-        mail_transport: Some(Arc::clone(&transport) as _),
-        ..NotificationRouterState::default()
-    });
+    let app = router(
+        NotificationRouterState {
+            mail_transport: Some(Arc::clone(&transport) as _),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _),
+    );
+    let ma_bearer = format!("Bearer {}", auth.master_admin_token);
 
-    let reply = post_json(
+    let reply = post_json_with_headers(
         &app,
-        "/server-test/send",
-        &json!({ "channel": "email", "to": "admin@example.com", "from": "ops@example.com" }),
+        "/server-test/email",
+        &[("authorization", &ma_bearer)],
+        &json!({ "toEmail": "admin@example.com" }),
     )
     .await?;
 
-    assert_unexplained(&reply)?;
+    assert_eq!(reply.status, StatusCode::OK);
+    let body = reply.json()?;
+    assert_eq!(body["channel"], "Email");
+    assert_eq!(body["result"], "refused");
+    assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
     Ok(())
 }
 
 #[tokio::test]
 async fn server_test_sms_is_sent_with_the_default_message() -> TestResult {
+    let auth = TestAuthFixture::build()?;
     let twilio = FakeProvider::start(StatusCode::CREATED, r#"{"sid":"SM9"}"#).await?;
-    let app = router(NotificationRouterState {
-        twilio_client: Some(Arc::new(TwilioClient::new(
-            "AC1",
-            "tok",
-            "+15550001111",
-            Some(twilio.base_url.clone()),
-        ))),
-        ..NotificationRouterState::default()
-    });
+    let app = router(
+        NotificationRouterState {
+            twilio_client: Some(Arc::new(TwilioClient::new(
+                "AC1",
+                "tok",
+                "+15550001111",
+                Some(twilio.base_url.clone()),
+            ))),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _),
+    );
+    let ma_bearer = format!("Bearer {}", auth.master_admin_token);
 
-    let reply = post_json(
+    let reply = post_json_with_headers(
         &app,
-        "/server-test/send",
-        &json!({ "channel": "sms", "to": "+15557654321" }),
+        "/server-test/sms",
+        &[("authorization", &ma_bearer)],
+        &json!({ "toPhone": "+15557654321" }),
     )
     .await?;
 
     assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json()?, json!({ "ok": true, "sid": "SM9" }));
     assert_eq!(
-        twilio.single_request()?.form_value("Body").as_deref(),
-        Some("OneUptime server test notification")
+        reply.json()?,
+        json!({
+            "channel": "SMS",
+            "result": "accepted",
+            "to": "+15557654321",
+            "sentThrough": "Twilio",
+            "message": null
+        })
     );
+    assert!(twilio
+        .single_request()?
+        .form_value("Body")
+        .as_deref()
+        .is_some_and(|b| b.contains("test SMS from your OneUptime server")));
     Ok(())
 }
 
 #[tokio::test]
-async fn server_test_sms_answers_500_when_twilio_refuses() -> TestResult {
+async fn server_test_sms_reports_refused_in_200_answer_when_twilio_refuses() -> TestResult {
+    let auth = TestAuthFixture::build()?;
     let twilio = FakeProvider::start(StatusCode::BAD_REQUEST, r#"{"code":21211}"#).await?;
-    let app = router(NotificationRouterState {
-        twilio_client: Some(Arc::new(TwilioClient::new(
-            "AC1",
-            "tok",
-            "+15550001111",
-            Some(twilio.base_url.clone()),
-        ))),
-        ..NotificationRouterState::default()
-    });
+    let app = router(
+        NotificationRouterState {
+            twilio_client: Some(Arc::new(TwilioClient::new(
+                "AC1",
+                "tok",
+                "+15550001111",
+                Some(twilio.base_url.clone()),
+            ))),
+            ..NotificationRouterState::default()
+        }
+        .with_auth_resolver(Arc::clone(&auth.resolver) as _),
+    );
+    let ma_bearer = format!("Bearer {}", auth.master_admin_token);
 
-    let reply = post_json(
+    let reply = post_json_with_headers(
         &app,
-        "/server-test/send",
-        &json!({ "channel": "sms", "to": "+1" }),
+        "/server-test/sms",
+        &[("authorization", &ma_bearer)],
+        &json!({ "toPhone": "+14155550100" }),
     )
     .await?;
 
-    assert_unexplained(&reply)?;
+    assert_eq!(reply.status, StatusCode::OK);
+    let body = reply.json()?;
+    assert_eq!(body["channel"], "SMS");
+    assert_eq!(body["result"], "refused");
     Ok(())
 }
 
 #[tokio::test]
-async fn server_test_send_needs_the_channels_transport_and_a_known_channel() -> TestResult {
-    let app = router(NotificationRouterState::default());
-    let cases = [
-        (
-            "email",
-            StatusCode::SERVICE_UNAVAILABLE,
-            "mail transport not configured",
-        ),
-        (
-            "sms",
-            StatusCode::SERVICE_UNAVAILABLE,
-            "twilio client not configured",
-        ),
-        (
-            "pigeon",
-            StatusCode::BAD_REQUEST,
-            "unsupported test send channel",
-        ),
-    ];
-    for (channel, status, error) in cases {
-        let reply = post_json(
-            &app,
-            "/server-test/send",
-            &json!({ "channel": channel, "to": "x" }),
-        )
-        .await?;
-        assert_eq!(reply.status, status, "{channel}");
-        assert_eq!(reply.error()?, error, "{channel}");
-    }
+async fn server_test_send_reports_not_set_up_and_rejects_unknown_channel() -> TestResult {
+    let auth = TestAuthFixture::build()?;
+    let app = router(
+        NotificationRouterState::default().with_auth_resolver(Arc::clone(&auth.resolver) as _),
+    );
+    let ma_bearer = format!("Bearer {}", auth.master_admin_token);
+
+    let email_reply = post_json_with_headers(
+        &app,
+        "/server-test/email",
+        &[("authorization", &ma_bearer)],
+        &json!({ "toEmail": "admin@example.com" }),
+    )
+    .await?;
+    assert_eq!(email_reply.status, StatusCode::OK);
+    assert_eq!(email_reply.json()?["result"], "not-set-up");
+
+    let sms_reply = post_json_with_headers(
+        &app,
+        "/server-test/sms",
+        &[("authorization", &ma_bearer)],
+        &json!({ "toPhone": "+14155550100" }),
+    )
+    .await?;
+    assert_eq!(sms_reply.status, StatusCode::OK);
+    assert_eq!(sms_reply.json()?["result"], "not-set-up");
+
+    let unknown_reply = post_json_with_headers(
+        &app,
+        "/server-test/send",
+        &[("authorization", &ma_bearer)],
+        &json!({ "channel": "pigeon", "to": "x" }),
+    )
+    .await?;
+    assert_eq!(unknown_reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(unknown_reply.error()?, "unsupported test send channel");
     Ok(())
 }
