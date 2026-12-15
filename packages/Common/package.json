@@ -158,6 +158,11 @@
     },
     "engine.io-client": {
       "ws": "^8.23.0"
+    },
+    "glob": "^14.0.9",
+    "test-exclude": {
+      ".": "^7.0.2",
+      "minimatch": "^11.0.12"
     }
   }
 }
