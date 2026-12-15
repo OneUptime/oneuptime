@@ -178,7 +178,7 @@ pub fn register_governance_model_hooks(
     registry: &mut PgHookRegistry,
     audit_cell: Arc<PgAuditRecorderCell>,
 ) -> Result<(), HookRegistryError> {
-    registry.register(PROJECT_TABLE, Arc::new(PgAuditProjectHook::new(audit_cell)))
+    registry.register_additional(PROJECT_TABLE, Arc::new(PgAuditProjectHook::new(audit_cell)))
 }
 
 fn looks_like_secret_key(name: &str) -> bool {

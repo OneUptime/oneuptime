@@ -153,7 +153,7 @@ pub fn register_billing_model_hooks(
         TEAM_MEMBER_TABLE,
         Arc::new(TeamMemberBillingHooks::new(Arc::clone(&runtime))),
     )?;
-    registry.register(MONITOR_TABLE, Arc::new(MonitorBillingHooks::new(runtime)))?;
+    registry.register_additional(MONITOR_TABLE, Arc::new(MonitorBillingHooks::new(runtime)))?;
     Ok(())
 }
 

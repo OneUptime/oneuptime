@@ -215,8 +215,8 @@ async fn api_key_lifecycle_hashing_hiding_and_cache_invalidation() -> TestResult
     let owner = owner_props(&h);
     let root = InteractionProps::root();
 
-    // Non-root create generates a random 32-byte key (64 hex chars), returns raw key ONCE,
-    // persists SHA-256 digest in DB and last 4 chars in apiKeyHint.
+    // Non-root create generates a random UUIDv4 key (36 chars), returns raw key ONCE,
+    // persists keyed SHA-256 digest (`legacy_hash_bare`) in DB and last 4 chars in apiKeyHint.
     let created = h
         .service
         .create(
@@ -244,8 +244,9 @@ async fn api_key_lifecycle_hashing_hiding_and_cache_invalidation() -> TestResult
         .and_then(Value::as_str)
         .ok_or("expected one-time raw apiKey on create response")?
         .to_string();
-    assert_eq!(raw_key.len(), 64);
-    let expected_digest = sha256_hex(&raw_key);
+    assert_eq!(raw_key.len(), 36);
+    assert!(Uuid::try_parse(&raw_key).is_ok());
+    let expected_digest = ou_crypto::legacy_hash_bare(&raw_key, h.service.encryption_secret());
     let expected_hint = &raw_key[raw_key.len() - 4..];
 
     let (stored_digest, stored_hint): (String, Option<String>) =

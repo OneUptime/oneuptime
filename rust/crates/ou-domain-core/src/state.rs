@@ -2753,6 +2753,56 @@ pub trait ProjectStore: Send + Sync {
             .map(|k| (k, true))
             .collect())
     }
+
+    /// Lists all projects visible to `user_id` formatted as wire-compatible `Project` JSON rows
+    /// for `POST /api/project/list-user-projects` (matching Node's `ProjectAPI.ts`).
+    async fn list_user_projects_wire(
+        &self,
+        user_id: &str,
+        include_customer_support: bool,
+    ) -> Result<Vec<Value>, DomainError> {
+        let _ = include_customer_support;
+        let memberships = self.list_team_members_for_user(user_id).await?;
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        for m in memberships {
+            if !m.has_accepted_invitation {
+                continue;
+            }
+            let key = m.project_id.to_ascii_lowercase();
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            if let Some(p) = self.get_project(&key).await? {
+                let mut obj = serde_json::Map::new();
+                obj.insert("_id".to_string(), Value::String(p.id.clone()));
+                obj.insert("id".to_string(), Value::String(p.id.clone()));
+                obj.insert("name".to_string(), Value::String(p.name.clone()));
+                obj.insert(
+                    "plan".to_string(),
+                    Value::String(p.plan.as_str().to_string()),
+                );
+                if let Some(ms) = p.trial_ends_at_ms {
+                    if let Some(dt) = chrono::DateTime::from_timestamp_millis(ms) {
+                        obj.insert(
+                            "trialEndsAt".to_string(),
+                            json!({
+                                "_type": "DateTime",
+                                "value": dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                            }),
+                        );
+                    }
+                }
+                obj.insert("enableAi".to_string(), Value::Bool(true));
+                obj.insert("isBlocked".to_string(), Value::Bool(false));
+                if let Some(ps) = p.product_settings_raw {
+                    obj.insert("productSettings".to_string(), ps);
+                }
+                rows.push(Value::Object(obj));
+            }
+        }
+        Ok(rows)
+    }
 }
 
 /// A password hashed again: the hash and salt it was read with, and its new

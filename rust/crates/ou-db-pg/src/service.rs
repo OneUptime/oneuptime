@@ -3658,6 +3658,11 @@ impl PgService {
         }
     }
 
+    /// Returns the active `ENCRYPTION_SECRET` configured on this service.
+    pub fn encryption_secret(&self) -> &str {
+        &self.config.encryption_secret
+    }
+
     /// Registers `PgHooks` for `table_name`, over any hooks it had.
     pub fn register_hooks(&mut self, table_name: &'static str, hooks: Arc<dyn PgHooks>) {
         self.hooks

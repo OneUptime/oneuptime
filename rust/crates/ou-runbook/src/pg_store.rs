@@ -258,11 +258,13 @@ impl PgRunbookStore {
         let env = EnvSource::from_process_env().unwrap_or_default();
         let encryption_secret = env
             .get("ENCRYPTION_SECRET")
+            .or_else(|| env.get("ONEUPTIME_SECRET"))
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
         let previous_encryption_secret = env
-            .get("PREVIOUS_ENCRYPTION_SECRET")
+            .get("ENCRYPTION_SECRET_PREVIOUS")
+            .or_else(|| env.get("PREVIOUS_ENCRYPTION_SECRET"))
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
@@ -695,7 +697,7 @@ impl PgRunbookStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        Ok(Some(Self::row_to_runner(&row)?))
+        Ok(Some(self.row_to_runner(&row)?))
     }
 
     /// Finds an existing in-cluster kubernetes-agent Runner bound to `(project_id, cluster_identifier)`.
@@ -729,10 +731,13 @@ impl PgRunbookStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        Ok(Some(Self::row_to_runner(&row)?))
+        Ok(Some(self.row_to_runner(&row)?))
     }
 
-    fn row_to_runner(row: &sqlx::postgres::PgRow) -> Result<RegisteredRunner, PgRunbookStoreError> {
+    fn row_to_runner(
+        &self,
+        row: &sqlx::postgres::PgRow,
+    ) -> Result<RegisteredRunner, PgRunbookStoreError> {
         let host_info: Value = row
             .try_get::<Option<Value>, _>("hostInfo")?
             .unwrap_or_else(|| Value::Object(Map::new()));
@@ -759,11 +764,15 @@ impl PgRunbookStore {
                     .collect()
             })
             .unwrap_or_default();
+        let raw_key: String = row.try_get("key")?;
+        let key = self
+            .decrypt_secret_column(Some(raw_key.clone()))
+            .unwrap_or(raw_key);
 
         Ok(RegisteredRunner {
             id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
-            key: row.try_get("key")?,
+            key,
             is_global_runner: row.try_get("isGlobalRunner")?,
             is_kubernetes_agent,
             cluster_identifier,
@@ -818,6 +827,11 @@ impl PgRunbookStore {
             .version
             .as_deref()
             .map(|v| v.chars().take(30).collect());
+        let stored_key = if runner.key.starts_with(SALTED_AES_PREFIX) {
+            runner.key.clone()
+        } else {
+            self.encrypt_secret_column(&runner.key)
+        };
 
         sqlx::query(
             r#"
@@ -851,7 +865,7 @@ impl PgRunbookStore {
         .bind(runner.project_id)
         .bind(&short_name)
         .bind(&slug)
-        .bind(&runner.key)
+        .bind(&stored_key)
         .bind(agent_version.as_deref())
         .bind(runner.last_alive)
         .bind(connection_status_to_str(runner.connection_status))

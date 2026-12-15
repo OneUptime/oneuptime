@@ -17,9 +17,9 @@ use ou_db_pg::{UserGlobalAccessPermission, UserPermission, UserTenantAccessPermi
 use ou_jobs::PgJobQueue;
 use ou_runbook::{
     generate_webhook_secret_key, sha256_hex, DefaultWorkerStepExecutor, PgRunbookServerState,
-    RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor, RunbookStep,
-    RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus, RunnerRuntime,
-    ServerSecurityConfig, RUNBOOK_QUEUE_NAME,
+    PgRunbookStore, RegisteredRunner, Runbook, RunbookExecutionStatus, RunbookJobExecutor,
+    RunbookStep, RunbookStepType, RunnerCapabilitySet, RunnerConfig, RunnerConnectionStatus,
+    RunnerRuntime, ServerSecurityConfig, RUNBOOK_QUEUE_NAME,
 };
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDispatcher};
@@ -838,5 +838,70 @@ async fn runner_runtime_polls_and_executes_code_fix_task_end_to_end() -> TestRes
 
     // Ensure `Utc::now` is used/valid and temp dir cleans up cleanly.
     assert!(Utc::now().timestamp() > 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pg_runbook_decrypts_encrypted_global_runner_key_on_heartbeat() -> TestResult {
+    let (_db, pool) = match ou_db_pg::testing::fresh_pool().await {
+        Ok(Some(pair)) => pair,
+        Ok(None) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Ok(None) => return Err("OU_TEST_PG_URL is required when OU_TEST_REQUIRE_SERVICES=1".into()),
+        Err(_err) if std::env::var("OU_TEST_REQUIRE_SERVICES").ok().as_deref() != Some("1") => {
+            return Ok(());
+        }
+        Err(err) => return Err(err.into()),
+    };
+
+    let encryption_secret = "helm-test-global-runner-encryption-secret";
+    let runner_id = Uuid::from_u128(2);
+    let raw_key = "global-runner-raw-secret-key-1234567890";
+    let encrypted_key = ou_crypto::encrypt(raw_key, encryption_secret);
+    assert!(encrypted_key.starts_with("U2FsdGVkX1"));
+
+    // Seed a bundled Global Runner row with an encrypted key exactly as `ou-setup` does.
+    sqlx::query(
+        r#"
+        INSERT INTO "Runner" (
+            "_id", "createdAt", "updatedAt", "version", "name", "slug",
+            "key", "isGlobalRunner", "canRunRunbooks", "canRunCodeFixes", "canRunAiCommands"
+        )
+        VALUES ($1, NOW(), NOW(), 1, 'Global Runner', 'global-runner', $2, TRUE, TRUE, TRUE, FALSE)
+        "#,
+    )
+    .bind(runner_id)
+    .bind(&encrypted_key)
+    .execute(&pool)
+    .await?;
+
+    let store =
+        Arc::new(PgRunbookStore::new(pool).with_encryption_secrets(encryption_secret, None));
+    let state = PgRunbookServerState::with_store(
+        store,
+        Arc::new(DefaultWorkerStepExecutor::default()),
+        ServerSecurityConfig::default(),
+        None,
+        None,
+        "runbook:",
+    );
+    let router = state.router();
+
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        "/runner-ingest/heartbeat",
+        &[],
+        json!({
+            "agentId": runner_id.to_string(),
+            "agentKey": raw_key,
+            "agentVersion": "1.0.0",
+            "takesCodeFixes": true,
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "heartbeat body: {body}");
+    assert_eq!(body["isGlobalRunner"], json!(true));
     Ok(())
 }

@@ -415,3 +415,11 @@ async fn sessions_branding_and_help_are_read_from_global_config() -> TestResult 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn app_database_with_enterprise_registers_all_hooks_without_collision() -> TestResult {
+    let parts = Parts::new(&[("BILLING_ENABLED", "true")]).await?;
+    let module: Arc<dyn EnterpriseModule> = Arc::new(OneUptimeEnterprise::default());
+    let _db = AppDatabase::with_enterprise(&parts.env, &parts.datastores, Some(&module))?;
+    Ok(())
+}

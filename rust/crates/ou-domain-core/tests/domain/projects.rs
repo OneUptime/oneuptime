@@ -1311,10 +1311,13 @@ async fn a_user_lists_the_projects_they_have_joined() -> TestResult {
         .bearer(&fx.member)
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "data": [{ "id": PROJECT, "name": "Acme Prod", "plan": "Growth" }], "count": 1 })
-    );
+    assert_eq!(reply.json["count"], json!(1));
+    assert_eq!(reply.json["skip"], json!(0));
+    assert_eq!(reply.json["limit"], json!(50));
+    assert_eq!(reply.json["data"][0]["_id"], json!(PROJECT));
+    assert_eq!(reply.json["data"][0]["id"], json!(PROJECT));
+    assert_eq!(reply.json["data"][0]["name"], json!("Acme Prod"));
+    assert_eq!(reply.json["data"][0]["plan"], json!("Growth"));
     fx.post("/api/project/list-user-projects")
         .with_api_key()
         .send()
