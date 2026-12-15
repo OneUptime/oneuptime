@@ -695,6 +695,9 @@ async fn emit_subscriber_hooks(state: &PlatformDomainState, event: SubscriberHoo
             record_id: event.subscriber_id.to_string(),
             tenant_id: Some(event.project_id.to_string()),
             data,
+            is_part_of_create: false,
+            heard_only_where_watched: false,
+            updated_custom_fields: None,
         })
         .await;
     }
