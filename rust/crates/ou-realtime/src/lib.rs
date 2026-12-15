@@ -4,6 +4,7 @@
 
 pub mod access;
 pub mod bus;
+pub mod collaborative_document;
 pub mod events;
 pub mod postmortem;
 pub mod protocol;
@@ -26,14 +27,33 @@ pub use bus::{
     RealtimeBus, RealtimeBusBackend, MAX_EVENTS_PER_DELIVERY, MAX_WAITING_EVENTS,
     REALTIME_CLUSTER_CHANNEL,
 };
+pub use collaborative_document::{
+    apply_document_to_y_fragment, apply_markdown_to_ydoc, create_document, create_text_node,
+    create_ydoc_from_markdown, create_ydoc_from_state, document_to_markdown, encode_ydoc_state,
+    get_document_plain_text, get_mention_context, get_mentioned_ids, get_mentioned_ids_from_state,
+    get_mentioned_ids_inserted_by, group_mentions_by_author, is_document_empty,
+    mark_name_from_attribute, markdown_table_cell, markdown_to_document,
+    merge_markdown_into_y_fragment, merge_note_into_state, rebase_editing_started_markdown,
+    to_mentioned_by_user_ids_json, walk_document, ydoc_to_document, ydoc_to_markdown,
+    yfragment_to_document, DocumentMark, DocumentNode, MergedPostmortemNote,
+    PostmortemMentionsByAuthor, MAX_BLOCK_COMPARISONS, MAX_HEADING_LEVEL, MIN_HEADING_LEVEL,
+};
 pub use events::{
     realtime_events_on, sends_realtime_event, RealtimeEventsOn, RealtimeModelEventEmitter,
     REALTIME_EVENT_MODELS,
 };
 pub use postmortem::{
-    empty_note_document, InMemoryPostmortemDocumentStore, PgPostmortemDocumentStore,
-    PostmortemDocumentLimits, PostmortemDocumentStore, COLLABORATIVE_DOCUMENT_FIELD,
-    MAX_POSTMORTEM_DOCUMENT_BYTES, POSTMORTEM_EDIT_LOG_FOLD_BYTES, POSTMORTEM_EDIT_LOG_FOLD_EDITS,
+    adds_content, adds_content_beyond, empty_note_document, is_known_to_document,
+    is_same_document_state, read_known_document_state, ClosedPostmortemEditingSession,
+    InMemoryPostmortemDocumentStore, InMemoryPostmortemFeedItem, InMemoryPostmortemVersion,
+    PgPostmortemDocumentStore, PostmortemDocumentKnownState, PostmortemDocumentLimits,
+    PostmortemDocumentOpening, PostmortemDocumentStore, PostmortemMentionDispatch,
+    PostmortemMentionNotifier, PostmortemSettleResult, PostmortemWriteBack,
+    COLLABORATIVE_DOCUMENT_FIELD, MAX_POSTMORTEM_DOCUMENTS_PER_SETTLE_RUN,
+    MAX_POSTMORTEM_DOCUMENT_BYTES, POSTMORTEM_EDITING_SESSION_IDLE_MS,
+    POSTMORTEM_EDIT_LOG_FOLD_BYTES, POSTMORTEM_EDIT_LOG_FOLD_EDITS,
+    POSTMORTEM_SESSION_CLOSE_GRACE_MS, POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
+    POSTMORTEM_WRITE_BACK_QUIET_MS,
 };
 pub use protocol::{
     EngineOpenPayload, EnginePacket, ProtocolError, SocketPacket, DEFAULT_MAX_PAYLOAD_BYTES,
@@ -54,4 +74,7 @@ pub use rooms::{
     MAX_POSTMORTEM_STATE_VECTOR_BYTES, MAX_POSTMORTEM_UPDATE_BYTES, POSTMORTEM_DOCUMENT_ROOM_TABLE,
     PROJECT_USAGE_ROOM_SUFFIX,
 };
-pub use server::{EngineTimings, RealtimeServer, RealtimeServerBuilder, REALTIME_SOCKET_PATH};
+pub use server::{
+    EngineTimings, PostmortemWriteBackTimings, RealtimeServer, RealtimeServerBuilder,
+    REALTIME_SOCKET_PATH,
+};

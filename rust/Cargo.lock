@@ -3125,6 +3125,7 @@ dependencies = [
  "ou-schema-ir",
  "ou-testkit",
  "parking_lot",
+ "pulldown-cmark",
  "reqwest",
  "serde",
  "serde_json",
