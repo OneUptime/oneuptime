@@ -45,6 +45,7 @@ pub mod status_pages_forms;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod unserved;
+pub mod video_call_oauth;
 
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};

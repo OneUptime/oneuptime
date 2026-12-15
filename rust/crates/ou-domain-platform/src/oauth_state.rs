@@ -493,6 +493,20 @@ pub fn redirect_with_error(
     redirect_response(&location)
 }
 
+/// Redirects to `/dashboard/connect-return?provider=...&notice=<code>`.
+pub fn redirect_with_notice(
+    config: &PlatformConfig,
+    provider: ConnectProvider,
+    notice: ConnectProviderNotice,
+) -> Response {
+    let location = connect_return_url(
+        config,
+        provider,
+        &[(CONNECT_NOTICE_QUERY_PARAM, notice.as_str())],
+    );
+    redirect_response(&location)
+}
+
 /// Checks whether a Mattermost ID is a valid 26-character lowercase alphanumeric ID
 /// (`MattermostConnection.isMattermostId`).
 pub fn is_valid_mattermost_id(value: &str) -> bool {

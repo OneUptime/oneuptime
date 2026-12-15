@@ -14,12 +14,14 @@ use crate::status_pages_forms::{
 use crate::unserved::{
     refusing, Check, Envelope, Holding, Model, Permissions, TableRead, Unserved,
 };
+use crate::video_call_oauth;
 use crate::{
     assert_authenticated_project_principal, extract_principal, limit_password_attempts,
     limit_public_dashboard, PlatformError, RequestHeaders,
 };
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
@@ -740,7 +742,12 @@ async fn video_call_oauth_authorize_url(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(provider): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, PlatformError> {
+    if let Some(live) = state.oauth_provider.as_video_call_oauth() {
+        return video_call_oauth::handle_authorize_url(&state, live, &headers, &provider, &query)
+            .await;
+    }
     let (_principal, _project_id) = assert_authenticated_project_principal(&headers)?;
     let valid_provider = validate_video_provider(&provider)?;
     let state_token = Uuid::new_v4().simple().to_string();
@@ -753,14 +760,21 @@ async fn video_call_oauth_authorize_url(
         "provider": valid_provider,
         "state": state_token,
         "authorizeUrl": url,
-    })))
+        "authorizationUrl": url,
+    }))
+    .into_response())
 }
 
 async fn video_call_oauth_callback(
     State(state): State<Arc<PlatformDomainState>>,
+    req_headers: HeaderMap,
     Path(provider): Path<String>,
     Query(query): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if let Some(live) = state.oauth_provider.as_video_call_oauth() {
+        return video_call_oauth::handle_callback(&state, live, &req_headers, &provider, &query)
+            .await;
+    }
     let valid_provider = validate_video_provider(&provider)?;
     let code = query.get("code").map(String::as_str).unwrap_or("");
     let state_token = query.get("state").map(String::as_str);
@@ -769,19 +783,25 @@ async fn video_call_oauth_callback(
         .handle_callback(valid_provider, code, state_token)
         .await
         .map_err(PlatformError::BadData)?;
-    Ok(Json(result))
+    Ok(Json(result).into_response())
 }
 
 async fn video_call_zoom_events(
     State(state): State<Arc<PlatformDomainState>>,
-    Json(payload): Json<Value>,
-) -> Result<Json<Value>, PlatformError> {
+    req_headers: HeaderMap,
+    raw_body: Bytes,
+) -> Result<Response, PlatformError> {
+    if let Some(live) = state.oauth_provider.as_video_call_oauth() {
+        return video_call_oauth::handle_zoom_events(&state, live, &req_headers, raw_body).await;
+    }
+    let payload: Value = serde_json::from_slice(&raw_body)
+        .map_err(|err| PlatformError::BadData(format!("Invalid JSON payload: {err}")))?;
     let result = state
         .oauth_provider
         .handle_webhook_event("zoom", &payload)
         .await
         .map_err(PlatformError::BadData)?;
-    Ok(Json(result))
+    Ok(Json(result).into_response())
 }
 
 // ============================================================================

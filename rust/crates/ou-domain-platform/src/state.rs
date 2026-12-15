@@ -1797,6 +1797,12 @@ pub trait DataSourceExecutor: Send + Sync + fmt::Debug {
 /// Pluggable Video Call OAuth provider (Zoom, Google Meet, Microsoft Teams).
 #[async_trait]
 pub trait OAuthProvider: Send + Sync + fmt::Debug {
+    /// Returns the production [`crate::video_call_oauth::LiveVideoCallOAuthProvider`]
+    /// when backed by real Zoom/Google Meet/Microsoft Teams OAuth rather than a test mock.
+    fn as_video_call_oauth(&self) -> Option<&crate::video_call_oauth::LiveVideoCallOAuthProvider> {
+        None
+    }
+
     /// Builds the provider's OAuth authorization URL.
     async fn authorize_url(&self, provider: &str, state_token: &str) -> Result<String, String>;
 
@@ -3706,6 +3712,8 @@ impl PlatformDomainState {
         let host = config.host.clone();
         let data_source_executor =
             Arc::new(LiveDataSourceExecutor::from_config_and_env(&config, env));
+        let oauth_provider =
+            Arc::new(crate::video_call_oauth::LiveVideoCallOAuthProvider::from_env(env));
         let notifier = Arc::new(LiveSubscriberNotifier::from_env(
             store.pg_pool().cloned(),
             env,
@@ -3716,7 +3724,7 @@ impl PlatformDomainState {
             config,
             store.clone(),
             data_source_executor,
-            not_served.clone(),
+            oauth_provider,
             not_served.clone(),
             not_served,
         )

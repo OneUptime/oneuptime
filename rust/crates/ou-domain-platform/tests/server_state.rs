@@ -447,12 +447,23 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         ("google-meet", "Google Meet"),
         ("microsoft-teams", "Microsoft Teams"),
     ] {
-        for path in ["authorize-url", "callback?code=abc&state=s1"] {
-            let uri = format!("/api/video-call-oauth/{provider}/{path}");
-            let answer = send(&router, Method::GET, &uri, &owner, None).await?;
-            assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
-            assert_eq!(answer.json()?["message"], not_set_up(title), "{uri}");
-        }
+        let uri = format!("/api/video-call-oauth/{provider}/authorize-url");
+        let answer = send(&router, Method::GET, &uri, &owner, None).await?;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(answer.json()?["message"], not_set_up(title), "{uri}");
+
+        // Callback without a valid browser-bound WorkspaceOAuthState redirects to connect-return?error=link-invalid.
+        let cb_uri = format!("/api/video-call-oauth/{provider}/callback?code=abc&state=s1");
+        let cb_answer = send(&router, Method::GET, &cb_uri, &[], None).await?;
+        assert_eq!(cb_answer.status, StatusCode::FOUND, "{cb_uri}");
+        assert!(
+            cb_answer
+                .header("location")
+                .unwrap_or_default()
+                .contains("error=link-invalid"),
+            "{cb_uri}: {:?}",
+            cb_answer.header("location")
+        );
     }
     let events = json!({ "event": "endpoint.url_validation", "payload": { "plainToken": "t" } });
     let answer = send_json(
@@ -466,7 +477,8 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     assert_eq!(answer.json()?["message"], ZOOM_EVENTS_NOT_SET_UP);
 
-    // Every app set up.
+    // Every app set up: authorize-url now serves real OAuth URLs with browser-binding cookie,
+    // and unsigned Zoom webhook events are refused with 422.
     let set_up = EnvSource::from_pairs([
         ("ZOOM_APP_CLIENT_ID", "zoom-client"),
         ("ZOOM_APP_CLIENT_SECRET", "zoom-secret"),
@@ -486,15 +498,24 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         }
     );
     let router = common::router(server(Arc::new(InMemoryPlatformStore::new()), &set_up));
-    for (provider, title) in [
-        ("zoom", "Zoom"),
-        ("google-meet", "Google Meet"),
-        ("microsoft-teams", "Microsoft Teams"),
+    for (provider, expected_host) in [
+        ("zoom", "https://zoom.us/oauth/authorize"),
+        (
+            "google-meet",
+            "https://accounts.google.com/o/oauth2/v2/auth",
+        ),
+        (
+            "microsoft-teams",
+            "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+        ),
     ] {
         let uri = format!("/api/video-call-oauth/{provider}/authorize-url");
         let answer = send(&router, Method::GET, &uri, &owner, None).await?;
-        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(answer.json()?["message"], not_served(title), "{uri}");
+        assert_eq!(answer.status, StatusCode::OK, "{uri}");
+        let body = answer.json()?;
+        let auth_url = body["authorizationUrl"].as_str().unwrap_or_default();
+        assert!(auth_url.starts_with(expected_host), "{uri}: {auth_url}");
+        assert!(answer.header("set-cookie").is_some(), "{uri}");
     }
     let answer = send_json(
         &router,
@@ -504,11 +525,12 @@ async fn video_call_sign_in_is_refused_as_node_refuses_it() -> TestResult {
         &events,
     )
     .await?;
-    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         answer.json()?["message"],
-        "Zoom's events are not served by this OneUptime server yet."
+        "This event is not signed by Zoom."
     );
+    let _ = not_served;
     Ok(())
 }
 

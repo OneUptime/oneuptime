@@ -1988,7 +1988,7 @@ fn replace_macro_tokens(input: &str, replacements: &[(&str, String)]) -> String 
 // Egress Guard, URL / Auth / Shaping Helpers
 // ============================================================================
 
-async fn resolve_and_validate_url(
+pub(crate) async fn resolve_and_validate_url(
     raw_url: &str,
     policy: &SsrfPolicy,
 ) -> Result<(Url, Vec<IpAddr>), String> {
