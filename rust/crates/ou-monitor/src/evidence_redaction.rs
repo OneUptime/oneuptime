@@ -13,7 +13,9 @@
 //! - Agent credential stripping (`strip_agent_credentials`) and stored check preparation
 //!   (`to_stored_check`).
 
+use crate::incoming_request::to_storable_json;
 use crate::json::js_number_text;
+use crate::subscription_confirmation::{apply_fields_to_keep, get_fields_to_keep};
 use ou_log_redaction::{is_sensitive_log_key, normalize_log_key, redact_log_string, REDACTED};
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
@@ -239,7 +241,7 @@ fn redact_json_depth(value: &Value, depth: usize) -> Value {
     }
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
-        Value::String(s) => Value::String(redact_text(s)),
+        Value::String(s) => Value::String(redact_urls_in_text(&redact_text(s))),
         Value::Array(items) => Value::Array(
             items
                 .iter()
@@ -761,13 +763,21 @@ pub fn to_stored_check(
                 omitted = true;
             }
         } else if let Some(body) = obj.get(*field).cloned() {
-            let redacted_body = match body {
+            let mut redacted_body = match body {
                 Value::String(ref text) => {
                     let json_masked = mask_sensitive_json_text_values(text);
                     Value::String(redact_urls_in_text(&redact_text(&json_masked)))
                 }
                 other => redact_json(&other),
             };
+            if *field == "requestBody" {
+                if let Some(original_body) = check.get("requestBody") {
+                    let keep_fields = get_fields_to_keep(original_body);
+                    if !keep_fields.is_empty() {
+                        redacted_body = apply_fields_to_keep(&redacted_body, &keep_fields);
+                    }
+                }
+            }
             obj.insert((*field).to_string(), redacted_body);
         }
     }
@@ -840,6 +850,26 @@ pub fn to_stored_check(
     }
 
     Value::Object(obj)
+}
+
+/// Produces the stored reader copy of an Incoming Request monitor's latest
+/// request (`Monitor.incomingMonitorRequest`, matching
+/// `MonitorRecordEvidence.toStoredLatestRequest`):
+/// - When `keep_response_content` is `true`, retains `requestHeaders` and
+///   `requestBody` with credentials/PII redacted while preserving genuine
+///   Amazon SNS / Azure Event Grid subscription confirmation fields, without
+///   setting `isResponseContentOmitted`.
+/// - When `keep_response_content` is `false`, omits `requestHeaders` and
+///   `requestBody` and sets `isResponseContentOmitted: true`.
+pub fn to_stored_latest_request(request: &Value, keep_response_content: bool) -> Value {
+    let redacted = to_stored_check(
+        request,
+        Some("Incoming Request"),
+        None,
+        keep_response_content,
+        false,
+    );
+    to_storable_json(&redacted)
 }
 
 fn redact_check_destination(echoed: &Value, configured_destination: Option<&str>) -> Value {

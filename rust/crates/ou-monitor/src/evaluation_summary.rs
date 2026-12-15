@@ -9,6 +9,7 @@
 //!   so on-call paging latency metrics measure end-to-end delivery from arrival rather
 //!   than from when a worker finally picked up the job.
 
+use crate::monitor_keys::PauseReason;
 use chrono::{DateTime, Utc};
 use ou_cache::CacheBackend;
 use serde::{Deserialize, Serialize};
@@ -48,14 +49,9 @@ pub struct MonitorEvaluationCriteriaResult {
     pub filters: Vec<MonitorEvaluationFilterResult>,
 }
 
-/// Reason a check was not evaluated (paused, disabled, archived, maintenance, manual incident).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MonitorEvaluationNotEvaluatedReason {
-    pub reason: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-}
+/// Reason code string matching Node's `MonitorEvaluationNotEvaluatedReason`
+/// (`"Archived" | "Disabled" | "ManualIncident" | "ScheduledMaintenance"`).
+pub type MonitorEvaluationNotEvaluatedReason = String;
 
 /// Structured event emitted during an evaluation (status change, incident/alert
 /// opened or resolved, multi-probe agreement, not-evaluated, recovery hold).
@@ -157,22 +153,53 @@ impl MonitorEvaluationSummary {
         reason_code: impl Into<String>,
         message: impl Into<String>,
     ) -> Self {
-        let reason_str = reason_code.into();
-        let msg_str = message.into();
         let mut summary = Self::new(evaluated_at);
         summary.events.push(MonitorEvaluationEvent {
             event_type: "not-evaluated".to_string(),
             title: "Not evaluated".to_string(),
-            message: Some(msg_str.clone()),
+            message: Some(message.into()),
             at: Some(evaluated_at),
             related_status_id: None,
             related_incident_id: None,
             related_alert_id: None,
             series_fingerprint: None,
-            not_evaluated_reason: Some(MonitorEvaluationNotEvaluatedReason {
-                reason: reason_str,
-                message: Some(msg_str),
-            }),
+            not_evaluated_reason: Some(reason_code.into()),
+        });
+        summary
+    }
+
+    /// Creates a `not-evaluated` summary matching Node's `MonitorNotEvaluated.getEvent`
+    /// (`getNotEvaluatedWords`) for a paused monitor (`PauseReason`).
+    pub fn not_evaluated_for_pause(evaluated_at: DateTime<Utc>, reason: PauseReason) -> Self {
+        let (title, message) = match reason {
+            PauseReason::ManualIncident => (
+                "Not evaluated: monitoring is paused by an incident",
+                "An incident declared by hand paused this monitor's checks, so this was not evaluated against its criteria and opened or resolved nothing. Checks resume when the incident is resolved. To keep checking during incidents, turn on Keep monitoring during incidents in the monitor's settings.",
+            ),
+            PauseReason::ScheduledMaintenance => (
+                "Not evaluated: monitoring is paused for scheduled maintenance",
+                "A maintenance event paused this monitor's checks, so this was not evaluated against its criteria and opened or resolved nothing. Checks resume when the event ends.",
+            ),
+            PauseReason::Disabled => (
+                "Not evaluated: monitoring is turned off",
+                "This monitor's monitoring is turned off, so this was not evaluated against its criteria and opened or resolved nothing.",
+            ),
+            PauseReason::Archived => (
+                "Not evaluated: the monitor is archived",
+                "This monitor is archived, so this was not evaluated against its criteria and opened or resolved nothing.",
+            ),
+        };
+        let mut summary = Self::new(evaluated_at);
+        summary.events.push(MonitorEvaluationEvent {
+            event_type: "not-evaluated".to_string(),
+            title: title.to_string(),
+            message: Some(message.to_string()),
+            at: Some(evaluated_at),
+            related_status_id: None,
+            related_incident_id: None,
+            related_alert_id: None,
+            series_fingerprint: None,
+            not_evaluated_reason: Some(reason.as_str().to_string()),
         });
         summary
     }

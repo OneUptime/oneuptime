@@ -1349,10 +1349,6 @@ impl IngestJob for ServerMonitorIngestJob {
             .await
             .map_err(|e| IngestError::Retry(e.to_string()))?
             .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
-        if found.pause_reason.is_some() {
-            return Ok(None);
-        }
-
         let now = Utc::now();
         let unwrapped = unwrap_server_monitor_payload(data);
         let mut payload = strip_agent_credentials(&unwrapped);
@@ -1369,6 +1365,20 @@ impl IngestJob for ServerMonitorIngestJob {
                 .or_insert_with(|| Value::String(now.to_rfc3339()));
             obj.entry("timeNow".to_string())
                 .or_insert_with(|| Value::String(now.to_rfc3339()));
+        }
+        if let Some(reason) = found.pause_reason {
+            self.evaluator
+                .record_not_evaluated(
+                    found.project_id,
+                    found.monitor_id,
+                    monitor_type::SERVER,
+                    found.keep_response_content,
+                    &payload,
+                    reason,
+                    now,
+                )
+                .await;
+            return Ok(None);
         }
 
         let ingestion_ts = parse_optional_timestamp(
@@ -1440,7 +1450,14 @@ impl CheckServerOnlineStatusExecutor {
         now: DateTime<Utc>,
         limit: i64,
     ) -> Result<usize, EvaluationError> {
-        let stale_cutoff = now - ChronoDuration::minutes(self.stale_cutoff_minutes);
+        let stale_cutoff = match self.evaluator.receiving_coverage() {
+            Some(coverage) => {
+                coverage
+                    .get_silence_cutoff(self.stale_cutoff_minutes, now)
+                    .await
+            }
+            None => now - ChronoDuration::minutes(self.stale_cutoff_minutes),
+        };
         let rows = sqlx::query(
             r#"SELECT m."_id",
                       m."projectId",
@@ -1641,9 +1658,6 @@ impl IngestJob for IncomingEmailIngestJob {
             .await
             .map_err(|e| IngestError::Retry(e.to_string()))?
             .ok_or_else(|| IngestError::Dropped(refusals::MONITOR_NOT_FOUND.to_string()))?;
-        if found.pause_reason.is_some() {
-            return Ok(None);
-        }
         let mut payload = data
             .get("incomingEmailMonitorRequest")
             .cloned()
@@ -1657,6 +1671,20 @@ impl IngestJob for IncomingEmailIngestJob {
                 "projectId".to_string(),
                 Value::String(found.project_id.to_string()),
             );
+        }
+        if let Some(reason) = found.pause_reason {
+            self.evaluator
+                .record_not_evaluated(
+                    found.project_id,
+                    found.monitor_id,
+                    monitor_type::INCOMING_EMAIL,
+                    found.keep_response_content,
+                    &payload,
+                    reason,
+                    Utc::now(),
+                )
+                .await;
+            return Ok(None);
         }
         let presented = PresentedKey {
             column: MonitorKeyColumn::IncomingEmail,

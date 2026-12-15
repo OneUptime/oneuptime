@@ -50,6 +50,8 @@ pub struct MonitorLogRecord {
     pub monitor_type: Option<String>,
     /// Configured step destination (preserves `{{monitorSecrets.*}}` placeholders instead of echoed secrets).
     pub configured_destination: Option<String>,
+    /// Whether this check arrived while the monitor was paused (`MonitorNotEvaluated`).
+    pub is_not_evaluated: bool,
 }
 
 impl MonitorLogRecord {
@@ -78,6 +80,9 @@ impl MonitorLogRecord {
         );
         if let Some(summary) = &self.evaluation_summary {
             body_obj.insert("evaluationSummary".to_string(), summary.to_json_value());
+        }
+        if self.is_not_evaluated {
+            body_obj.insert("isNotEvaluated".to_string(), Value::Bool(true));
         }
         let log_body_str = Value::Object(body_obj).to_string();
 

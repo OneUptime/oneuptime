@@ -10,6 +10,7 @@
 //! nothing changes on a guess.
 
 use crate::active_hours::is_criteria_active;
+use crate::criteria_types::{extra_check_on, monitor_type};
 use crate::evaluation_summary::{
     MonitorEvaluationCriteriaResult, MonitorEvaluationFilterResult, MonitorEvaluationSummary,
 };
@@ -19,6 +20,7 @@ use crate::history::{
     to_recovery_criteria, CriteriaInEffect, MonitorSeriesReader, MonitorStepSeriesScope,
 };
 use crate::js_expression::evaluate_javascript_expression;
+use crate::receiving_coverage::{ReceivingCoverage, ReceivingSilence};
 use chrono::{DateTime, Utc};
 use ou_markdown::escape::{FeedMarkdown, MarkdownArg, MarkdownText};
 use serde_json::{Map, Value};
@@ -1051,9 +1053,48 @@ pub fn judge_step(
     Ok(verdict)
 }
 
+/// Judges an Incoming Request monitor filter using [`ReceivingCoverage`] to
+/// exclude stretches when OneUptime itself was not receiving (`ReceivingSilence`,
+/// issue #2825 / #14208).
+pub async fn judge_incoming_request_filter_with_coverage(
+    request: &Value,
+    filter: &Map<String, Value>,
+    now: DateTime<Utc>,
+    coverage: Option<&ReceivingCoverage>,
+) -> Result<Option<String>, NotJudged> {
+    judged_on_the_check(filter)?;
+    if text_of(filter, "checkOn") != check_on::INCOMING_REQUEST {
+        return judge_incoming_request_filter(request, filter, now);
+    }
+    let filter_type = text_of(filter, "filterType");
+    let value = filter.get("value");
+    let received_at = date_at(request.get("incomingRequestReceivedAt"));
+    let checked_at = date_at(request.get("checkedAt")).unwrap_or(now);
+    let finding = match (heartbeat_minutes(value), received_at) {
+        (Some(minutes), Some(received_at)) => {
+            let silence =
+                ReceivingSilence::measure(coverage, received_at, checked_at, minutes).await;
+            let last_received = ReceivingSilence::describe(&silence, "received", "requests");
+            let window = js_number(minutes);
+            let receiving = silence.receiving_minutes as f64;
+            match filter_type {
+                filter_type::RECEIVED_IN_MINUTES if receiving <= minutes => Some(format!(
+                    "Incoming request / heartbeat received in {window} minutes. {last_received}"
+                )),
+                filter_type::NOT_RECEIVED_IN_MINUTES if receiving > minutes => Some(format!(
+                    "Incoming request / heartbeat not received in {window} minutes. {last_received}"
+                )),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    Ok(finding)
+}
+
 /// Full asynchronous context for judging a monitor step, including ClickHouse
 /// over-time/match-history series, `ou-sandbox` JS expressions, active hours,
-/// and `CriteriaRecovery` / `CriteriaInEffect`.
+/// `ReceivingCoverage`, and `CriteriaRecovery` / `CriteriaInEffect`.
 #[derive(Debug, Clone, Copy)]
 pub struct AsyncJudgeContext<'a> {
     pub monitor: JudgedMonitor<'a>,
@@ -1065,10 +1106,12 @@ pub struct AsyncJudgeContext<'a> {
     pub keep_response_content: bool,
     pub series_reader: Option<&'a dyn MonitorSeriesReader>,
     pub criteria_in_effect: Option<&'a CriteriaInEffect>,
+    pub receiving_coverage: Option<&'a ReceivingCoverage>,
 }
 
 /// Evaluates one filter instantaneously (ignoring `evaluateOverTime`), handling
-/// JavaScript expressions via `ou-sandbox` as well as all standard & extended checks.
+/// JavaScript expressions via `ou-sandbox`, receiving-aware silence filters,
+/// and all standard & extended checks.
 async fn judge_filter_instantaneous(
     ctx: &AsyncJudgeContext<'_>,
     response: &Value,
@@ -1088,15 +1131,83 @@ async fn judge_filter_instantaneous(
         )
         .await);
     }
-    // Strip evaluateOverTime flags so the sync evaluator judges this check instantaneously.
-    if is_judged_over_time(filter) {
-        let mut stripped = filter.clone();
-        stripped.remove("evaluateOverTime");
-        stripped.remove("evaluateOverTimeOptions");
-        judge_filter(ctx.monitor, response, &stripped)
+
+    // Strip evaluateOverTime flags so the instantaneous check runs cleanly.
+    let stripped_owned;
+    let effective_filter = if is_judged_over_time(filter) {
+        let mut copy = filter.clone();
+        copy.remove("evaluateOverTime");
+        copy.remove("evaluateOverTimeOptions");
+        stripped_owned = copy;
+        &stripped_owned
     } else {
-        judge_filter(ctx.monitor, response, filter)
+        filter
+    };
+
+    if let Some(coverage) = ctx.receiving_coverage {
+        if ctx.monitor.monitor_type == INCOMING_REQUEST
+            && check_on_str == check_on::INCOMING_REQUEST
+        {
+            return judge_incoming_request_filter_with_coverage(
+                response,
+                effective_filter,
+                ctx.monitor.now,
+                Some(coverage),
+            )
+            .await;
+        }
+        if ctx.monitor.monitor_type == monitor_type::INCOMING_EMAIL
+            && check_on_str == extra_check_on::EMAIL_RECEIVED_AT
+        {
+            let received_at = date_at(response.get("emailReceivedAt"));
+            let checked_at = date_at(response.get("checkedAt")).unwrap_or(ctx.monitor.now);
+            let ft = text_of(effective_filter, "filterType");
+            let finding = match (
+                heartbeat_minutes(effective_filter.get("value")),
+                received_at,
+            ) {
+                (Some(minutes), Some(received_at)) => {
+                    let silence =
+                        ReceivingSilence::measure(Some(coverage), received_at, checked_at, minutes)
+                            .await;
+                    let last_received = ReceivingSilence::describe(&silence, "received", "emails");
+                    let window = js_number(minutes);
+                    let receiving = silence.receiving_minutes as f64;
+                    match ft {
+                        filter_type::RECEIVED_IN_MINUTES if receiving <= minutes => Some(format!(
+                            "Incoming email received in {window} minutes. {last_received}"
+                        )),
+                        filter_type::NOT_RECEIVED_IN_MINUTES if receiving > minutes => {
+                            Some(format!(
+                                "Incoming email not received in {window} minutes. {last_received}"
+                            ))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            return Ok(finding);
+        }
+        if ctx.monitor.monitor_type == monitor_type::SERVER
+            && check_on_str == check_on::IS_ONLINE
+            && response.get("isOnline").and_then(Value::as_bool).is_none()
+        {
+            if let Some(received_at) = date_at(response.get("requestReceivedAt")) {
+                let checked_at = date_at(response.get("timeNow")).unwrap_or(ctx.monitor.now);
+                let silence =
+                    ReceivingSilence::measure(Some(coverage), received_at, checked_at, 2.0).await;
+                let is_online = silence.receiving_minutes <= 2;
+                return Ok(compare_boolean(
+                    check_on_str,
+                    Some(&Value::Bool(is_online)),
+                    text_of(effective_filter, "filterType"),
+                ));
+            }
+        }
     }
+
+    judge_filter(ctx.monitor, response, effective_filter)
 }
 
 /// Evaluates one filter with full async support: JavaScript expressions (`ou-sandbox`),

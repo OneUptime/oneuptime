@@ -17,6 +17,7 @@ use ou_monitor::evaluator::{
     default_status_root_causes, refusals, CoreStatusWriter, EvaluationError, MonitorStatusWriter,
     PgMonitorEvaluator, StatusChange, StatusWrite, PROBED_MONITOR_TYPES,
 };
+use ou_monitor::incoming_request::to_millisecond;
 use ou_monitor::records::MonitorRecords;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -463,13 +464,12 @@ async fn leaves_alone_what_it_cannot_judge_as_node_does() -> TestResult {
     let evaluation = evaluator.evaluate_probe_response(&checked, now).await?;
     assert!(evaluation.criteria_met_id.is_some());
     assert_eq!(evaluation.status_changed_to, None);
-    // Measured for the first time, as of the check (to the microsecond
-    // Postgres keeps).
-    assert!(first_measured(&pool, foreign_id)
-        .await?
-        .is_some_and(|at| (at - now)
-            .num_microseconds()
-            .is_some_and(|gap| gap.abs() < 1)));
+    // Measured for the first time, truncated to millisecond precision as Node's
+    // Date keeps it (#14215).
+    assert_eq!(
+        first_measured(&pool, foreign_id).await?,
+        Some(to_millisecond(now))
+    );
 
     // A monitor without steps: nothing to judge it on.
     let stepless = seed_monitor(&pool, &json!({ "monitorSteps": null }), "Website").await?;

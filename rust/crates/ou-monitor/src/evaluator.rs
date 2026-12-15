@@ -18,7 +18,7 @@ use crate::criteria::{
 };
 use crate::criteria_types::{is_telemetry_monitor_type, monitor_type};
 use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary};
-use crate::evidence_redaction::{strip_agent_credentials, to_stored_check};
+use crate::evidence_redaction::{redact_json, strip_agent_credentials, to_stored_check};
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
 };
@@ -26,13 +26,15 @@ use crate::heartbeat_state::{
     HeartbeatWrite, MonitorHeartbeatState, SERVER_REPORT_WRITE_EVERY_SECONDS,
 };
 use crate::history::{ClickHouseMonitorSeriesReader, CriteriaInEffect, MonitorSeriesReader};
-use crate::incoming_request::{readers_copy, to_storable_json, INCOMING_REQUEST};
+use crate::incoming_request::{
+    readers_copy_for, to_millisecond, to_storable_json, INCOMING_REQUEST,
+};
 use crate::json::truthy;
 use crate::lock_renewal::{
     DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer, ValkeyLockRenewer,
     EVALUATION_LOCK_REFRESH_INTERVAL,
 };
-use crate::monitor_keys::{MonitorKeyColumn, PresentedKey};
+use crate::monitor_keys::{MonitorKeyColumn, PauseReason, PresentedKey};
 use crate::monitor_log::{
     persist_incoming_email_request, persist_probe_last_monitoring_log,
     persist_server_monitor_response_with_options, read_monitor_log_retention_days,
@@ -42,6 +44,7 @@ use crate::probe_agreement::{
     check_probe_agreement, read_assigned_probes, CacheProbeVerdictStore, InMemoryProbeVerdictStore,
     ProbeAgreementResult, ProbeVerdictStore, ValkeyProbeVerdictStore,
 };
+use crate::receiving_coverage::ReceivingCoverage;
 use crate::record_text::MonitorIdentity;
 use crate::records::{
     criteria_of_steps, AutoResolveTemplates, DependencySuppression, MonitorRecords, Opening,
@@ -53,6 +56,7 @@ use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{RealtimeEvent, RealtimeEventEmitter};
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput,
     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
@@ -293,6 +297,8 @@ struct CheckedMonitor {
     stored_key: Option<String>,
     /// The flag that keeps the monitor from being checked, when one does.
     refusal: Option<&'static str>,
+    /// The structured pause reason corresponding to `refusal`, when paused.
+    pause_reason: Option<PauseReason>,
 }
 
 impl CheckedMonitor {
@@ -418,6 +424,8 @@ pub struct PgMonitorEvaluator {
     verdict_store: Option<Arc<dyn ProbeVerdictStore>>,
     series_reader: Option<Arc<dyn MonitorSeriesReader>>,
     heartbeat_state: Option<MonitorHeartbeatState>,
+    receiving_coverage: Option<ReceivingCoverage>,
+    realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
 }
 
 impl std::fmt::Debug for PgMonitorEvaluator {
@@ -428,6 +436,8 @@ impl std::fmt::Debug for PgMonitorEvaluator {
             .field("has_verdict_store", &self.verdict_store.is_some())
             .field("has_series_reader", &self.series_reader.is_some())
             .field("has_heartbeat_state", &self.heartbeat_state.is_some())
+            .field("has_receiving_coverage", &self.receiving_coverage.is_some())
+            .field("has_realtime_emitter", &self.realtime_emitter.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -439,7 +449,8 @@ impl PgMonitorEvaluator {
     ///
     /// Defaults to an in-process [`InMemoryProbeVerdictStore`] so multi-probe
     /// agreement works on single-node deployments even when `keepResponseContent`
-    /// is `false` and no Valkey cache is attached.
+    /// is `false` and no Valkey cache is attached, and a [`ReceivingCoverage`]
+    /// reader backed by `pool` (failing open to no gaps when the ledgers are empty).
     pub fn new(
         pool: PgPool,
         status: Arc<dyn MonitorStatusWriter>,
@@ -449,6 +460,7 @@ impl PgMonitorEvaluator {
         let lock_renewer = lock.supports_extend().then(|| {
             Arc::new(DistributedLockRenewer::new(Arc::clone(&lock))) as Arc<dyn LockLeaseRenewer>
         });
+        let receiving_coverage = Some(ReceivingCoverage::new(pool.clone()));
         Self {
             pool,
             status,
@@ -459,6 +471,8 @@ impl PgMonitorEvaluator {
             verdict_store: Some(Arc::new(InMemoryProbeVerdictStore::new())),
             series_reader: None,
             heartbeat_state: None,
+            receiving_coverage,
+            realtime_emitter: None,
         }
     }
 
@@ -511,6 +525,20 @@ impl PgMonitorEvaluator {
         self
     }
 
+    /// Overrides the [`ReceivingCoverage`] reader used to exclude OneUptime
+    /// non-receiving stretches from silence evaluations.
+    pub fn with_receiving_coverage(mut self, coverage: ReceivingCoverage) -> Self {
+        self.receiving_coverage = Some(coverage);
+        self
+    }
+
+    /// Attaches a [`RealtimeEventEmitter`] used to announce `Monitor` updates
+    /// when a monitor receives its first measurement (`MonitorFirstMeasured`, #14215).
+    pub fn with_realtime_emitter(mut self, emitter: Arc<dyn RealtimeEventEmitter>) -> Self {
+        self.realtime_emitter = Some(emitter);
+        self
+    }
+
     /// Wires both Valkey background lease renewal ([`ValkeyLockRenewer`]) and
     /// Valkey compact probe verdict caching ([`ValkeyProbeVerdictStore`]).
     pub fn with_valkey(mut self, client: ValkeyClient) -> Self {
@@ -534,9 +562,93 @@ impl PgMonitorEvaluator {
         self.heartbeat_state.as_ref()
     }
 
+    /// Returns the configured [`ReceivingCoverage`] reader, if any.
+    pub fn receiving_coverage(&self) -> Option<&ReceivingCoverage> {
+        self.receiving_coverage.as_ref()
+    }
+
     /// Returns the PostgreSQL pool used by this evaluator.
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// Lists a check sent from outside (Incoming Request, Incoming Email, or
+    /// Server report) that reached a paused monitor (`MonitorNotEvaluated.record`,
+    /// issue #11141 / #14213):
+    /// - ignores internal sweep re-evaluations (`onlyCheck* == true`) and non-external types;
+    /// - preserves the arrival timestamp in [`MonitorHeartbeatState`] so post-pause
+    ///   heartbeats do not false-alert;
+    /// - writes a `MonitorLogV4` row with `isNotEvaluated: true` and
+    ///   `evaluationSummary.events = [{ type: "not-evaluated", notEvaluatedReason, ... }]`,
+    ///   respecting `keep_response_content` redaction.
+    ///
+    /// Best-effort: never fails or alters the caller's refusal outcome.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record_not_evaluated(
+        &self,
+        project_id: Uuid,
+        monitor_id: Uuid,
+        monitor_type_str: &str,
+        keep_response_content: bool,
+        check_payload: &Value,
+        reason: PauseReason,
+        now: DateTime<Utc>,
+    ) {
+        if !is_sent_from_outside(monitor_type_str) || is_own_sweep_check(check_payload) {
+            return;
+        }
+
+        if let Some(hb) = &self.heartbeat_state {
+            if monitor_type_str == INCOMING_REQUEST {
+                let received_at =
+                    parse_payload_timestamp(check_payload.get("incomingRequestReceivedAt"))
+                        .unwrap_or(now);
+                hb.record_incoming_request(monitor_id, received_at).await;
+            } else if monitor_type_str == monitor_type::SERVER {
+                let received_at =
+                    parse_payload_timestamp(check_payload.get("requestReceivedAt")).unwrap_or(now);
+                hb.record_server_report(monitor_id, received_at).await;
+            }
+        }
+
+        let Some(writer) = &self.monitor_log else {
+            return;
+        };
+        let retention_days = read_monitor_log_retention_days(&self.pool).await;
+        let evaluation_summary = MonitorEvaluationSummary::not_evaluated_for_pause(now, reason);
+        let monitor_summary = json!({
+            "monitorId": monitor_id.to_string(),
+            "monitorType": monitor_type_str,
+            "projectId": project_id.to_string(),
+            "evaluatedAt": now.to_rfc3339(),
+            "isNotEvaluated": true,
+        });
+        let evaluation_details = json!({
+            "notEvaluatedReason": reason.as_str(),
+            "isNotEvaluated": true,
+        });
+        let record = MonitorLogRecord {
+            project_id,
+            monitor_id,
+            evaluated_at: now,
+            keep_response_content,
+            retention_days,
+            check_payload: check_payload.clone(),
+            monitor_summary,
+            evaluation_details,
+            evaluation_summary: Some(evaluation_summary),
+            monitor_type: Some(monitor_type_str.to_string()),
+            configured_destination: None,
+            is_not_evaluated: true,
+        };
+        if let Err(err) = writer.write_log(&record).await {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                reason = reason.as_str(),
+                error = %err,
+                "failed to write not-evaluated MonitorLogV4 row"
+            );
+        }
     }
 
     /// Applies one probe's check (Node's `ProbeMonitorResponse`, as the probe
@@ -768,6 +880,7 @@ impl PgMonitorEvaluator {
             keep_response_content: monitor.keep_response_content,
             series_reader: self.series_reader.as_deref(),
             criteria_in_effect: criteria_in_effect.as_ref(),
+            receiving_coverage: self.receiving_coverage.as_ref(),
         };
         let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
 
@@ -868,6 +981,18 @@ impl PgMonitorEvaluator {
                 return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
             }
         }
+        if let Some(reason) = monitor.pause_reason {
+            self.record_not_evaluated(
+                monitor.project_id,
+                monitor_id,
+                &monitor.identity.monitor_type,
+                monitor.keep_response_content,
+                request,
+                reason,
+                now,
+            )
+            .await;
+        }
         let monitor = monitor.unless_paused()?;
         let evaluation = Evaluation {
             monitor_id: monitor_id.to_string(),
@@ -884,9 +1009,15 @@ impl PgMonitorEvaluator {
         }
         let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
         if is_incoming && !only_check && truthy(request.get("incomingRequestReceivedAt")) {
+            if let Some(hb) = &self.heartbeat_state {
+                let received_at = parse_payload_timestamp(request.get("incomingRequestReceivedAt"))
+                    .unwrap_or(now);
+                hb.record_incoming_request(monitor_id, received_at).await;
+            }
             // Before the request is judged, so a monitor whose criteria are
             // not judged here still has its latest request.
-            self.keep_latest_request(monitor_id, request, now).await?;
+            self.keep_latest_request(monitor_id, request, monitor.keep_response_content, now)
+                .await?;
         }
         self.judge_check(&monitor, monitor_id, request, None, now, evaluation, guard)
             .await
@@ -911,6 +1042,19 @@ impl PgMonitorEvaluator {
         if monitor.identity.monitor_type != monitor_type::SERVER {
             return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
         }
+        let clean_response = strip_agent_credentials(response);
+        if let Some(reason) = monitor.pause_reason {
+            self.record_not_evaluated(
+                monitor.project_id,
+                monitor_id,
+                &monitor.identity.monitor_type,
+                monitor.keep_response_content,
+                &clean_response,
+                reason,
+                now,
+            )
+            .await;
+        }
         let monitor = monitor.unless_paused()?;
         let evaluation = Evaluation {
             monitor_id: monitor_id.to_string(),
@@ -920,7 +1064,6 @@ impl PgMonitorEvaluator {
         if self.is_project_blocked(monitor.project_id).await? {
             return Ok(evaluation);
         }
-        let clean_response = strip_agent_credentials(response);
         let only_check =
             clean_response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true));
         if !only_check {
@@ -988,6 +1131,18 @@ impl PgMonitorEvaluator {
         }
         if monitor.identity.monitor_type != monitor_type::INCOMING_EMAIL {
             return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
+        }
+        if let Some(reason) = monitor.pause_reason {
+            self.record_not_evaluated(
+                monitor.project_id,
+                monitor_id,
+                &monitor.identity.monitor_type,
+                monitor.keep_response_content,
+                request,
+                reason,
+                now,
+            )
+            .await;
         }
         let monitor = monitor.unless_paused()?;
         let evaluation = Evaluation {
@@ -1125,15 +1280,17 @@ impl PgMonitorEvaluator {
 
     /// Writes down a request as the monitor's latest
     /// (`persistLatestMonitorPayload`): when it was checked, the copy the
-    /// monitor's readers see ([`readers_copy`]) and the request as it arrived,
-    /// which the heartbeat sweep judges again.
+    /// monitor's readers see ([`readers_copy_for`], honoring `keep_response_content`)
+    /// and the request as it arrived, which the heartbeat sweep judges again.
     async fn keep_latest_request(
         &self,
         monitor_id: Uuid,
         request: &Value,
+        keep_response_content: bool,
         now: DateTime<Utc>,
     ) -> Result<(), EvaluationError> {
         let as_received = to_storable_json(request);
+        let stored_readers_copy = readers_copy_for(&as_received, keep_response_content);
         sqlx::query(
             r#"UPDATE "Monitor" SET "incomingRequestMonitorHeartbeatCheckedAt" = $2,
                       "incomingMonitorRequest" = $3, "incomingMonitorRequestAsReceived" = $4,
@@ -1142,11 +1299,44 @@ impl PgMonitorEvaluator {
         )
         .bind(monitor_id)
         .bind(now)
-        .bind(readers_copy(&as_received))
+        .bind(stored_readers_copy)
         .bind(&as_received)
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Attaches the completed [`MonitorEvaluationSummary`] onto
+    /// `"Monitor"."incomingMonitorRequest"` so Dashboard's monitor summary card
+    /// displays criteria & event results alongside the latest request (#14211).
+    async fn attach_incoming_evaluation_summary(
+        &self,
+        monitor_id: Uuid,
+        summary: &MonitorEvaluationSummary,
+    ) {
+        let summary_json = to_storable_json(&redact_json(&summary.to_json_value()));
+        let res = sqlx::query(
+            r#"UPDATE "Monitor"
+               SET "incomingMonitorRequest" = jsonb_set(
+                       "incomingMonitorRequest",
+                       '{evaluationSummary}',
+                       $2::jsonb,
+                       true
+                   )
+               WHERE "_id" = $1
+                 AND "incomingMonitorRequest" IS NOT NULL"#,
+        )
+        .bind(monitor_id)
+        .bind(summary_json)
+        .execute(&self.pool)
+        .await;
+        if let Err(err) = res {
+            tracing::warn!(
+                monitor_id = %monitor_id,
+                error = %err,
+                "failed to attach evaluationSummary to Monitor.incomingMonitorRequest"
+            );
+        }
     }
 
     async fn read_current_status(
@@ -1197,6 +1387,7 @@ impl PgMonitorEvaluator {
             keep_response_content: monitor.keep_response_content,
             series_reader: self.series_reader.as_deref(),
             criteria_in_effect: criteria_in_effect.as_ref(),
+            receiving_coverage: self.receiving_coverage.as_ref(),
         };
         let (verdict, summary) = judge_step_async(&async_ctx, step, response).await?;
         self.apply_verdict(
@@ -1366,6 +1557,10 @@ impl PgMonitorEvaluator {
         }
 
         populate_summary_events(&mut summary, &evaluation, agreement, false, now, started);
+        if monitor.identity.monitor_type == INCOMING_REQUEST {
+            self.attach_incoming_evaluation_summary(monitor_id, &summary)
+                .await;
+        }
         self.write_monitor_log(
             monitor,
             monitor_id,
@@ -1856,6 +2051,7 @@ impl PgMonitorEvaluator {
             evaluation_summary,
             monitor_type: Some(monitor.identity.monitor_type.clone()),
             configured_destination,
+            is_not_evaluated: false,
         };
         if let Err(err) = writer.write_log(&record).await {
             tracing::warn!(
@@ -1896,20 +2092,32 @@ impl PgMonitorEvaluator {
         };
         // In the order Node checks them.
         let mut refusal = None;
-        for (column, refused) in [
-            ("isArchived", refusals::MONITOR_ARCHIVED),
-            ("disableActiveMonitoring", refusals::MONITOR_DISABLED),
+        let mut pause_reason = None;
+        for (column, refused, reason) in [
+            (
+                "isArchived",
+                refusals::MONITOR_ARCHIVED,
+                PauseReason::Archived,
+            ),
+            (
+                "disableActiveMonitoring",
+                refusals::MONITOR_DISABLED,
+                PauseReason::Disabled,
+            ),
             (
                 "disableActiveMonitoringBecauseOfManualIncident",
                 refusals::MONITOR_DISABLED_BY_MANUAL_INCIDENT,
+                PauseReason::ManualIncident,
             ),
             (
                 "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
                 refusals::MONITOR_DISABLED_BY_MAINTENANCE,
+                PauseReason::ScheduledMaintenance,
             ),
         ] {
             if refusal.is_none() && flag(column)? {
                 refusal = Some(refused);
+                pause_reason = Some(reason);
             }
         }
         Ok(CheckedMonitor {
@@ -1933,6 +2141,7 @@ impl PgMonitorEvaluator {
             keep_response_content: row.try_get("keepResponseContent")?,
             stored_key: row.try_get("storedKey")?,
             refusal,
+            pause_reason,
         })
     }
 
@@ -1948,8 +2157,10 @@ impl PgMonitorEvaluator {
         Ok(blocked.flatten().unwrap_or(false))
     }
 
-    /// `MonitorFirstMeasured.stampIfFirst`: when the monitor was first
-    /// measured, unless it was before or another writer holds its row.
+    /// `MonitorFirstMeasured.stampIfFirst`: stamps `firstMeasuredAt` to exact
+    /// millisecond precision (matching JavaScript `Date`), guarded on being
+    /// `NULL` with `FOR UPDATE SKIP LOCKED`, and announces the `Monitor` update
+    /// via `realtime_emitter` when the stamp actually took (`rows_affected() > 0`).
     async fn stamp_first_measured(
         &self,
         monitor: &CheckedMonitor,
@@ -1959,19 +2170,59 @@ impl PgMonitorEvaluator {
         if monitor.first_measured_at.is_some() {
             return;
         }
+        let stamped_at = to_millisecond(now);
         let stamped = sqlx::query(
             r#"UPDATE "Monitor" SET "firstMeasuredAt" = $2 WHERE "_id" IN (
                  SELECT "_id" FROM "Monitor" WHERE "_id" = $1 AND "firstMeasuredAt" IS NULL
                  FOR UPDATE SKIP LOCKED)"#,
         )
         .bind(monitor_id)
-        .bind(now)
+        .bind(stamped_at)
         .execute(&self.pool)
         .await;
-        if let Err(error) = stamped {
-            tracing::error!(%error, "Could not record that monitor {monitor_id} has been measured. The next result records it.");
+        match stamped {
+            Ok(result) => {
+                if result.rows_affected() > 0 {
+                    if let Some(emitter) = &self.realtime_emitter {
+                        emitter
+                            .emit_realtime(RealtimeEvent {
+                                table_name: "Monitor".to_string(),
+                                event_type: "update".to_string(),
+                                record_id: monitor_id.to_string(),
+                                tenant_id: Some(monitor.project_id.to_string()),
+                            })
+                            .await;
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "Could not record that monitor {monitor_id} has been measured. The next result records it.");
+            }
         }
     }
+}
+
+/// Monitor types whose payloads arrive from outside OneUptime (`SENT_FROM_OUTSIDE`).
+fn is_sent_from_outside(monitor_type_str: &str) -> bool {
+    matches!(
+        monitor_type_str,
+        INCOMING_REQUEST | monitor_type::INCOMING_EMAIL | monitor_type::SERVER
+    )
+}
+
+/// Whether `payload` is OneUptime's own heartbeat/online re-check (`MonitorNotEvaluated.isOwnCheck`).
+fn is_own_sweep_check(payload: &Value) -> bool {
+    payload.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true))
+        || payload.get("onlyCheckForIncomingEmailReceivedAt") == Some(&Value::Bool(true))
+        || payload.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true))
+}
+
+fn parse_payload_timestamp(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let val = value?;
+    let text = val.get("value").unwrap_or(val).as_str()?;
+    DateTime::parse_from_rfc3339(text.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
 }
 
 /// Converts a consensus [`ProbeAgreementResult`] back into a [`StepVerdict`]
