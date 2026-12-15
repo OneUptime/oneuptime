@@ -4,6 +4,7 @@
 
 mod in_flight;
 mod jobs;
+mod parity;
 mod stuck;
 
 use async_trait::async_trait;

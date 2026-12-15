@@ -108,6 +108,32 @@ pub struct PageAgainClaim {
 }
 
 impl PageAgainClaim {
+    /// Serializes the claim in Node's exact Valkey JSON shape (`OnCallPageAgainClaims.toKept`).
+    pub fn to_json(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("claimedAt".into(), json!(self.claimed_at.timestamp_millis()));
+        obj.insert(
+            "clockStartedAt".into(),
+            json!(self.clock_started_at.timestamp_millis()),
+        );
+        obj.insert(
+            "pageAgainNumber".into(),
+            js::number_value(self.page_again_number),
+        );
+        if let Some(ref rule_id) = self.start_at_rule_id {
+            obj.insert("startAtRuleId".into(), json!(rule_id));
+        }
+        if let Some(ref uid) = self.acknowledged_by_user_id {
+            obj.insert("acknowledgedByUserId".into(), json!(uid));
+        }
+        obj.insert("minutes".into(), js::number_value(self.minutes));
+        obj.insert("dueAt".into(), json!(self.due_at.timestamp_millis()));
+        if let Some(ref run_id) = self.page_again_run_id {
+            obj.insert("pageAgainRunId".into(), json!(run_id));
+        }
+        Value::Object(obj)
+    }
+
     /// The claim `entry` keeps, or `None` for one that is not a claim (`fromKept`).
     fn from_kept(entry: &Value) -> Option<Self> {
         Some(Self {
@@ -137,6 +163,59 @@ pub async fn pages_again_in_flight(cache: &dyn CacheBackend) -> Vec<(String, Pag
     kept.into_iter()
         .filter_map(|(run, entry)| Some((run, PageAgainClaim::from_kept(&entry)?)))
         .collect()
+}
+
+/// Records or updates `claim` for `run_id` in Valkey (`OnCallPageAgainClaims.keep`).
+pub async fn keep_page_again_claim(
+    cache: &dyn CacheBackend,
+    run_id: &str,
+    claim: &PageAgainClaim,
+) {
+    let key = cache_key(PAGES_AGAIN_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY);
+    let mut all = pages_again_in_flight(cache).await;
+    match all.iter_mut().find(|(id, _)| id.eq_ignore_ascii_case(run_id)) {
+        Some(existing) => existing.1 = claim.clone(),
+        None => all.push((run_id.to_string(), claim.clone())),
+    }
+    let mut map = Map::new();
+    for (id, c) in all {
+        map.insert(id, c.to_json());
+    }
+    keep(
+        cache,
+        &key,
+        Value::Object(map).to_string(),
+        "the pages again in flight",
+    )
+    .await;
+}
+
+/// Removes `run_id` from the pages-again-in-flight map (`OnCallPageAgainClaims.forget`).
+pub async fn forget_page_again_claim(cache: &dyn CacheBackend, run_id: &str) {
+    let key = cache_key(PAGES_AGAIN_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY);
+    let mut all = pages_again_in_flight(cache).await;
+    let before = all.len();
+    all.retain(|(id, _)| !id.eq_ignore_ascii_case(run_id));
+    if all.len() == before {
+        return;
+    }
+    if all.is_empty() {
+        if let Err(err) = cache.delete(&key).await {
+            tracing::debug!(error = %err, "Could not delete empty pages-again-in-flight key");
+        }
+        return;
+    }
+    let mut map = Map::new();
+    for (id, c) in all {
+        map.insert(id, c.to_json());
+    }
+    keep(
+        cache,
+        &key,
+        Value::Object(map).to_string(),
+        "the pages again in flight",
+    )
+    .await;
 }
 
 /// A JSON object's entries in the order its text names them, a key named twice keeping its
@@ -344,6 +423,14 @@ pub async fn keep_level_in_flight(cache: &dyn CacheBackend, run_id: &str, level:
     .await;
 }
 
+/// Clears the run's level in flight once paging finishes (`OnCallLevels.forget`).
+pub async fn forget_level_in_flight(cache: &dyn CacheBackend, run_id: &str) {
+    let key = cache_key(LEVELS_IN_FLIGHT_NAMESPACE, run_id);
+    if let Err(err) = cache.delete(&key).await {
+        tracing::debug!(error = %err, "Could not clear escalation level in flight");
+    }
+}
+
 /// Why a run's "started" feed entry is pending (`OnCallRunStartedFeedKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartedFeedKind {
@@ -412,4 +499,12 @@ pub async fn remember_started_feed(
         "the pending initial feed entry of a run",
     )
     .await;
+}
+
+/// Clears a pending initial feed marker once the run has moved on (`OnCallRunStartedFeedsPending.forget`).
+pub async fn forget_started_feed(cache: &dyn CacheBackend, run_id: &str) {
+    let key = cache_key(STARTED_FEEDS_PENDING_NAMESPACE, run_id);
+    if let Err(err) = cache.delete(&key).await {
+        tracing::debug!(error = %err, "Could not clear pending initial feed entry");
+    }
 }

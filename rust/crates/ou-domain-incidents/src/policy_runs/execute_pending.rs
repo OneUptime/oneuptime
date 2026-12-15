@@ -1,0 +1,648 @@
+//! `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions` (`#14051`, Node's
+//! `Workers/Jobs/OnCallDutyPolicyExecutionLog/ExecutePendingExecutions.ts`).
+//!
+//! Scans due policy execution logs across all projects (in keyset pages of 100, honoring
+//! `has_passed` job deadlines):
+//! - Ends runs whose policy was archived or whose underlying record was deleted, resolved, or
+//!   (for normal responder runs) already acknowledged;
+//! - Wakes `Waiting` runs once `pagingStartsAt <= now` (off-hours / AI holds);
+//! - Advances `Executing` runs whose escalation timer elapsed via [`EscalationEngine`] over
+//!   PostgreSQL (`PgOnCallStore`) — resolving users, teams, schedules (with DST, restrictions,
+//!   holidays, overrides), next-in-rotation schedules, empty-level skips, active-page merges,
+//!   policy repeats, and dispatching person pages via [`NotificationDispatcher`];
+//! - Coordinates active level execution with Node's Valkey `OnCallLevelsInFlight` claims;
+//! - Refreshes each updated run's live Slack / Microsoft Teams message via
+//!   [`refresh_on_call_policy_run_message_now`].
+
+use crate::escalation::{EscalationEngine, OnCallDutyPolicyStatus};
+use crate::policy_runs::in_flight::{
+    forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
+    LevelInFlight,
+};
+use crate::policy_runs::run_message::{
+    refresh_on_call_policy_run_message_now, RunMessageConfig,
+};
+use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
+use chrono::{DateTime, Duration, Utc};
+use ou_cache::CacheBackend;
+use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use uuid::Uuid;
+
+/// Catalog job name (`OnCallDutyPolicyExecutionLog:ExecutePendingExecutions`).
+pub const EXECUTE_PENDING_EXECUTIONS: &str =
+    "OnCallDutyPolicyExecutionLog:ExecutePendingExecutions";
+
+/// Page size for keyset pagination across `OnCallDutyPolicyExecutionLog` (`POLICY_RUN_PAGE_SIZE`).
+const PAGE_SIZE: i64 = 100;
+
+/// Freshness window for another worker's active `LevelInFlight` heartbeat.
+const IN_FLIGHT_HEARTBEAT_WINDOW_MINUTES: i64 = 2;
+
+/// Status message when a run stops because its policy was archived.
+pub const POLICY_ARCHIVED_STOPPED_MESSAGE: &str =
+    "On-call policy is archived. Execution stopped.";
+
+/// Status message when a waiting run never started because its policy was archived.
+pub const POLICY_ARCHIVED_NOT_STARTED_MESSAGE: &str =
+    "On-call policy is archived. Execution did not start.";
+
+/// Dependencies for [`execute_pending_runs`].
+#[derive(Clone)]
+pub struct ExecutePendingDeps<'a> {
+    /// Primary PostgreSQL pool.
+    pub pool: &'a PgPool,
+    /// Shared cache (Valkey) holding `OnCallLevelsInFlight` & `OnCallRunStartedFeedPending`.
+    pub cache: &'a dyn CacheBackend,
+    /// On-call store backed by PostgreSQL (or a test store).
+    pub oncall_store: Arc<dyn OnCallStore>,
+    /// Notification dispatcher for person paging.
+    pub dispatcher: Arc<dyn NotificationDispatcher>,
+    /// Configuration for refreshing kept Slack / Teams live run messages.
+    pub run_message_config: &'a RunMessageConfig,
+}
+
+impl std::fmt::Debug for ExecutePendingDeps<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecutePendingDeps")
+            .field("run_message_config", self.run_message_config)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Summary of one tick of `ExecutePendingExecutions`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PendingRunsExecuted {
+    /// Runs that woke from `Waiting` or advanced to a new escalation level / repeat pass.
+    pub advanced: u64,
+    /// Runs that reached a terminal state (record handled/resolved/deleted, archived policy, or
+    /// finished all levels).
+    pub ended: u64,
+    /// Runs not due yet, held in flight by another worker, or whose CAS claim was won elsewhere.
+    pub skipped: u64,
+    /// Runs whose step failed with an error (marked stopped in Valkey for retry on next tick).
+    pub failed: u64,
+}
+
+impl PendingRunsExecuted {
+    /// Total runs processed (advanced + ended).
+    pub fn processed(&self) -> u64 {
+        self.advanced + self.ended
+    }
+}
+
+#[derive(Debug)]
+struct PendingRunRow {
+    id: Uuid,
+    project_id: Uuid,
+    status: String,
+    paging_starts_at: Option<DateTime<Utc>>,
+    on_call_duty_policy_id: Option<Uuid>,
+    policy_is_archived: bool,
+    last_executed_rule_id: Option<Uuid>,
+    last_rule_executed_at: Option<DateTime<Utc>>,
+    execute_next_in_minutes: i64,
+    page_again_number: i32,
+    is_observer_page: bool,
+    triggered_by_user_id: Option<Uuid>,
+    is_test_page: bool,
+    record: Option<(PendingRecordKind, Uuid)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PendingRecordKind {
+    Incident,
+    Alert,
+    IncidentEpisode,
+    AlertEpisode,
+}
+
+impl PendingRecordKind {
+    pub(crate) const fn noun(self) -> &'static str {
+        match self {
+            Self::Incident => "incident",
+            Self::Alert => "alert",
+            Self::IncidentEpisode => "incident episode",
+            Self::AlertEpisode => "alert episode",
+        }
+    }
+}
+
+/// Resolved / acknowledged status of a triggered record read from PostgreSQL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordLifecycleState {
+    /// The record was soft-deleted or does not exist.
+    Deleted,
+    /// The record is in a resolved state.
+    Resolved,
+    /// The record is acknowledged (or past acknowledged) and not resolved.
+    Acknowledged,
+    /// The record is still open / unacknowledged.
+    Open,
+}
+
+/// Reads the current lifecycle state of a record directly from PostgreSQL.
+pub(crate) async fn read_record_lifecycle_state(
+    pool: &PgPool,
+    project_id: Uuid,
+    kind: PendingRecordKind,
+    record_id: Uuid,
+) -> Result<RecordLifecycleState, DomainError> {
+    let (record_sql, state_table) = match kind {
+        PendingRecordKind::Incident => (
+            r#"SELECT "currentIncidentStateId" FROM "Incident" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            "IncidentState",
+        ),
+        PendingRecordKind::Alert => (
+            r#"SELECT "currentAlertStateId" FROM "Alert" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            "AlertState",
+        ),
+        PendingRecordKind::IncidentEpisode => (
+            r#"SELECT "currentIncidentStateId" FROM "IncidentEpisode" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            "IncidentState",
+        ),
+        PendingRecordKind::AlertEpisode => (
+            r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            "AlertState",
+        ),
+    };
+
+    let current_state_opt: Option<Option<Uuid>> = sqlx::query_scalar(record_sql)
+        .bind(record_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(pg_failed)?;
+
+    let Some(state_id_opt) = current_state_opt else {
+        return Ok(RecordLifecycleState::Deleted);
+    };
+    let Some(current_state_id) = state_id_opt else {
+        return Ok(RecordLifecycleState::Open);
+    };
+
+    let state_sql = format!(
+        r#"SELECT "_id", COALESCE("order", 0) AS ord,
+                  COALESCE("isAcknowledgedState", false) AS is_ack,
+                  COALESCE("isResolvedState", false) AS is_res
+           FROM "{state_table}"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+    );
+    let rows = sqlx::query(&state_sql)
+        .bind(project_id)
+        .fetch_all(pool)
+        .await
+        .map_err(pg_failed)?;
+
+    let mut current_order: Option<i32> = None;
+    let mut current_is_ack = false;
+    let mut current_is_res = false;
+    let mut ack_order: Option<i32> = None;
+    let mut res_order: Option<i32> = None;
+
+    for row in rows {
+        let sid: Uuid = row.try_get("_id").map_err(pg_failed)?;
+        let ord: i32 = row.try_get("ord").map_err(pg_failed)?;
+        let is_ack: bool = row.try_get("is_ack").map_err(pg_failed)?;
+        let is_res: bool = row.try_get("is_res").map_err(pg_failed)?;
+        if is_ack {
+            ack_order = Some(ack_order.map_or(ord, |prev| prev.min(ord)));
+        }
+        if is_res {
+            res_order = Some(res_order.map_or(ord, |prev| prev.min(ord)));
+        }
+        if sid == current_state_id {
+            current_order = Some(ord);
+            current_is_ack = is_ack;
+            current_is_res = is_res;
+        }
+    }
+
+    if current_is_res
+        || matches!((current_order, res_order), (Some(cur), Some(res)) if cur >= res)
+    {
+        return Ok(RecordLifecycleState::Resolved);
+    }
+    if current_is_ack
+        || matches!((current_order, ack_order), (Some(cur), Some(ack)) if cur >= ack)
+    {
+        return Ok(RecordLifecycleState::Acknowledged);
+    }
+    Ok(RecordLifecycleState::Open)
+}
+
+/// Runs one tick of `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions` at `now`.
+pub async fn execute_pending_runs(
+    deps: ExecutePendingDeps<'_>,
+    now: DateTime<Utc>,
+    has_passed: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<PendingRunsExecuted, DomainError> {
+    let mut summary = PendingRunsExecuted::default();
+    let mut after: Option<Uuid> = None;
+
+    while !has_passed() {
+        let page = fetch_pending_page(deps.pool, now, after).await?;
+        let fetched = page.len();
+        let last_id = page.last().map(|r| r.id);
+
+        for run in page {
+            if has_passed() {
+                break;
+            }
+            process_pending_run(&deps, &run, now, &mut summary).await;
+        }
+
+        if fetched < usize::try_from(PAGE_SIZE).unwrap_or(100) {
+            break;
+        }
+        after = last_id;
+    }
+
+    Ok(summary)
+}
+
+async fn fetch_pending_page(
+    pool: &PgPool,
+    now: DateTime<Utc>,
+    after: Option<Uuid>,
+) -> Result<Vec<PendingRunRow>, DomainError> {
+    let rows = sqlx::query(
+        r#"SELECT e."_id", e."projectId", e."status", e."pagingStartsAt",
+                  e."onCallDutyPolicyId",
+                  COALESCE(p."isArchived", false) AS policy_is_archived,
+                  e."lastExecutedEscalationRuleId",
+                  e."lastEscalationRuleExecutedAt",
+                  COALESCE(e."executeNextEscalationRuleInMinutes", 0) AS execute_next_mins,
+                  COALESCE(e."pageAgainNumber", 0) AS page_again_num,
+                  COALESCE(e."isObserverPage", false) AS is_observer_page,
+                  e."triggeredByUserId",
+                  (e."testPageRecordKind" IS NOT NULL OR e."userNotificationEventType" = 'Test Page') AS is_test_page,
+                  e."triggeredByIncidentId",
+                  e."triggeredByAlertId",
+                  e."triggeredByIncidentEpisodeId",
+                  e."triggeredByAlertEpisodeId"
+           FROM "OnCallDutyPolicyExecutionLog" e
+           LEFT JOIN "OnCallDutyPolicy" p ON p."_id" = e."onCallDutyPolicyId" AND p."deletedAt" IS NULL
+           WHERE e."deletedAt" IS NULL
+             AND (
+               e."status" IN ('Executing', 'Waiting')
+               OR (e."status" = 'Scheduled' AND e."pagingStartsAt" IS NOT NULL AND e."pagingStartsAt" <= $1)
+             )
+             AND ($2::uuid IS NULL OR e."_id" > $2)
+           ORDER BY e."_id" ASC
+           LIMIT $3"#,
+    )
+    .bind(now)
+    .bind(after)
+    .bind(PAGE_SIZE)
+    .fetch_all(pool)
+    .await
+    .map_err(pg_failed)?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut record = None;
+        for (col, kind) in [
+            ("triggeredByIncidentId", PendingRecordKind::Incident),
+            ("triggeredByAlertId", PendingRecordKind::Alert),
+            (
+                "triggeredByIncidentEpisodeId",
+                PendingRecordKind::IncidentEpisode,
+            ),
+            ("triggeredByAlertEpisodeId", PendingRecordKind::AlertEpisode),
+        ] {
+            if let Some(rid) = row.try_get::<Option<Uuid>, _>(col).map_err(pg_failed)? {
+                record = Some((kind, rid));
+                break;
+            }
+        }
+        out.push(PendingRunRow {
+            id: row.try_get("_id").map_err(pg_failed)?,
+            project_id: row.try_get("projectId").map_err(pg_failed)?,
+            status: row.try_get("status").map_err(pg_failed)?,
+            paging_starts_at: row.try_get("pagingStartsAt").map_err(pg_failed)?,
+            on_call_duty_policy_id: row.try_get("onCallDutyPolicyId").map_err(pg_failed)?,
+            policy_is_archived: row.try_get("policy_is_archived").map_err(pg_failed)?,
+            last_executed_rule_id: row
+                .try_get("lastExecutedEscalationRuleId")
+                .map_err(pg_failed)?,
+            last_rule_executed_at: row
+                .try_get("lastEscalationRuleExecutedAt")
+                .map_err(pg_failed)?,
+            execute_next_in_minutes: i64::from(
+                row.try_get::<i32, _>("execute_next_mins")
+                    .map_err(pg_failed)?,
+            ),
+            page_again_number: row.try_get("page_again_num").map_err(pg_failed)?,
+            is_observer_page: row.try_get("is_observer_page").map_err(pg_failed)?,
+            triggered_by_user_id: row.try_get("triggeredByUserId").map_err(pg_failed)?,
+            is_test_page: row.try_get("is_test_page").map_err(pg_failed)?,
+            record,
+        });
+    }
+    Ok(out)
+}
+
+async fn process_pending_run(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    now: DateTime<Utc>,
+    summary: &mut PendingRunsExecuted,
+) {
+    let run_id_str = run.id.to_string();
+
+    // 1. Archived policy stops paging immediately.
+    if run.policy_is_archived {
+        let msg = if run.status == "Waiting" {
+            POLICY_ARCHIVED_NOT_STARTED_MESSAGE
+        } else {
+            POLICY_ARCHIVED_STOPPED_MESSAGE
+        };
+        match complete_run_in_pg(deps.pool, run.id, &run.status, msg).await {
+            Ok(true) => {
+                forget_level_in_flight(deps.cache, &run_id_str).await;
+                let _ = refresh_on_call_policy_run_message_now(
+                    deps.pool,
+                    run.id,
+                    deps.run_message_config,
+                )
+                .await;
+                summary.ended += 1;
+            }
+            Ok(false) => summary.skipped += 1,
+            Err(err) => {
+                tracing::error!(run_id = %run.id, error = %err, "Failed to stop archived policy run");
+                summary.failed += 1;
+            }
+        }
+        return;
+    }
+
+    // 2. Check underlying record state (for non-test runs).
+    if !run.is_test_page {
+        if let Some((kind, record_id)) = run.record {
+            let ended_only_by_answer = run.page_again_number > 0
+                || run.is_observer_page
+                || run.triggered_by_user_id.is_some();
+            match read_record_lifecycle_state(deps.pool, run.project_id, kind, record_id).await {
+                Ok(RecordLifecycleState::Deleted) => {
+                    let msg = format!(
+                        "Execution stopped because the {} was deleted.",
+                        kind.noun()
+                    );
+                    if finish_handled_run(deps, run, &msg, summary).await {
+                        return;
+                    }
+                }
+                Ok(RecordLifecycleState::Resolved) => {
+                    let msg = format!(
+                        "Execution stopped because the {} is resolved.",
+                        kind.noun()
+                    );
+                    if finish_handled_run(deps, run, &msg, summary).await {
+                        return;
+                    }
+                }
+                Ok(RecordLifecycleState::Acknowledged) if !ended_only_by_answer => {
+                    let msg = format!(
+                        "Execution stopped because the {} is already acknowledged.",
+                        kind.noun()
+                    );
+                    if finish_handled_run(deps, run, &msg, summary).await {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::error!(
+                        run_id = %run.id,
+                        error = %err,
+                        "Failed to read record state for pending on-call execution"
+                    );
+                    summary.failed += 1;
+                    return;
+                }
+            }
+        }
+    }
+
+    // Direct page with no policy has no escalation levels to walk.
+    if run.on_call_duty_policy_id.is_none() {
+        summary.skipped += 1;
+        return;
+    }
+
+    // 3. Handle `Waiting` and due `Scheduled` runs.
+    if run.status == "Waiting" || run.status == "Scheduled" {
+        if run.paging_starts_at.is_some_and(|at| now < at) {
+            summary.skipped += 1;
+            return;
+        }
+        let clock = Arc::new(ManualClock::new(now));
+        let engine = EscalationEngine::new(
+            Arc::clone(&deps.oncall_store),
+            Arc::clone(&deps.dispatcher),
+            clock,
+        );
+        let in_flight = LevelInFlight {
+            rule_id: run
+                .last_executed_rule_id
+                .map(|u| u.to_string())
+                .unwrap_or_default(),
+            started_at: now,
+            heartbeat_at: now,
+            stopped: false,
+            first_user_ids: Vec::new(),
+            scheduled_send: None,
+            page_start: None,
+            page_again: None,
+        };
+        keep_level_in_flight(deps.cache, &run_id_str, &in_flight).await;
+
+        let outcome_res = if run.status == "Waiting" {
+            engine.wake_waiting_execution(&run_id_str).await
+        } else {
+            // Atomically claim Scheduled -> Executing, then advance first level immediately.
+            match promote_scheduled_to_executing(deps.pool, run.id).await {
+                Ok(true) => engine.advance_execution(&run_id_str, None, true).await,
+                Ok(false) => {
+                    forget_level_in_flight(deps.cache, &run_id_str).await;
+                    summary.skipped += 1;
+                    return;
+                }
+                Err(err) => Err(err),
+            }
+        };
+
+        record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
+        return;
+    }
+
+    // 4. Handle `Executing` runs.
+    if let Some(existing) = level_in_flight(deps.cache, &run_id_str).await {
+        if !existing.stopped
+            && (now - existing.heartbeat_at) < Duration::minutes(IN_FLIGHT_HEARTBEAT_WINDOW_MINUTES)
+        {
+            summary.skipped += 1;
+            return;
+        }
+    }
+
+    // Wait check: skip early if the current level's escalation window has not expired yet.
+    if let Some(last_at) = run.last_rule_executed_at {
+        let wait = Duration::minutes(run.execute_next_in_minutes.max(0));
+        if now < last_at + wait {
+            summary.skipped += 1;
+            return;
+        }
+    }
+
+    let in_flight = LevelInFlight {
+        rule_id: run
+            .last_executed_rule_id
+            .map(|u| u.to_string())
+            .unwrap_or_default(),
+        started_at: now,
+        heartbeat_at: now,
+        stopped: false,
+        first_user_ids: Vec::new(),
+        scheduled_send: None,
+        page_start: None,
+        page_again: None,
+    };
+    keep_level_in_flight(deps.cache, &run_id_str, &in_flight).await;
+
+    let clock = Arc::new(ManualClock::new(now));
+    let engine = EscalationEngine::new(
+        Arc::clone(&deps.oncall_store),
+        Arc::clone(&deps.dispatcher),
+        clock,
+    );
+    let outcome_res = engine.advance_execution(&run_id_str, None, false).await;
+    record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
+}
+
+async fn finish_handled_run(
+    deps: &ExecutePendingDeps<'_>,
+    run: &PendingRunRow,
+    msg: &str,
+    summary: &mut PendingRunsExecuted,
+) -> bool {
+    let run_id_str = run.id.to_string();
+    match complete_run_in_pg(deps.pool, run.id, &run.status, msg).await {
+        Ok(true) => {
+            forget_level_in_flight(deps.cache, &run_id_str).await;
+            forget_started_feed(deps.cache, &run_id_str).await;
+            let _ = refresh_on_call_policy_run_message_now(
+                deps.pool,
+                run.id,
+                deps.run_message_config,
+            )
+            .await;
+            summary.ended += 1;
+            true
+        }
+        Ok(false) => {
+            summary.skipped += 1;
+            true
+        }
+        Err(err) => {
+            tracing::error!(run_id = %run.id, error = %err, "Failed to end handled policy run");
+            summary.failed += 1;
+            true
+        }
+    }
+}
+
+async fn record_advance_outcome(
+    deps: &ExecutePendingDeps<'_>,
+    run_id: Uuid,
+    in_flight: &LevelInFlight,
+    now: DateTime<Utc>,
+    outcome_res: Result<crate::escalation::AdvanceOutcome, DomainError>,
+    summary: &mut PendingRunsExecuted,
+) {
+    let run_id_str = run_id.to_string();
+    match outcome_res {
+        Ok(outcome) => {
+            forget_level_in_flight(deps.cache, &run_id_str).await;
+            forget_started_feed(deps.cache, &run_id_str).await;
+            if outcome.claimed {
+                let _ = refresh_on_call_policy_run_message_now(
+                    deps.pool,
+                    run_id,
+                    deps.run_message_config,
+                )
+                .await;
+                if matches!(
+                    outcome.status,
+                    OnCallDutyPolicyStatus::ExecutionCompleted
+                        | OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified
+                        | OnCallDutyPolicyStatus::Error
+                ) {
+                    summary.ended += 1;
+                } else {
+                    summary.advanced += 1;
+                }
+            } else {
+                summary.skipped += 1;
+            }
+        }
+        Err(err) => {
+            tracing::error!(
+                run_id = %run_id,
+                error = %err,
+                "Failed to advance pending on-call policy execution; marking level stopped for retry"
+            );
+            let mut stopped = in_flight.clone();
+            stopped.stopped = true;
+            stopped.heartbeat_at = now;
+            keep_level_in_flight(deps.cache, &run_id_str, &stopped).await;
+            summary.failed += 1;
+        }
+    }
+}
+
+async fn complete_run_in_pg(
+    pool: &PgPool,
+    run_id: Uuid,
+    expected_status: &str,
+    status_message: &str,
+) -> Result<bool, DomainError> {
+    let res = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Execution Completed',
+               "statusMessage" = $3,
+               "pagingStartsAt" = NULL,
+               "version" = "version" + 1,
+               "updatedAt" = now()
+           WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .bind(expected_status)
+    .bind(status_message)
+    .execute(pool)
+    .await
+    .map_err(pg_failed)?;
+    Ok(res.rows_affected() > 0)
+}
+
+async fn promote_scheduled_to_executing(pool: &PgPool, run_id: Uuid) -> Result<bool, DomainError> {
+    let res = sqlx::query(
+        r#"UPDATE "OnCallDutyPolicyExecutionLog"
+           SET "status" = 'Executing',
+               "pagingStartsAt" = NULL,
+               "version" = "version" + 1,
+               "updatedAt" = now()
+           WHERE "_id" = $1 AND "status" = 'Scheduled' AND "deletedAt" IS NULL"#,
+    )
+    .bind(run_id)
+    .execute(pool)
+    .await
+    .map_err(pg_failed)?;
+    Ok(res.rows_affected() > 0)
+}
+
+fn pg_failed(err: sqlx::Error) -> DomainError {
+    tracing::error!(error = %err, "execute_pending_runs: database error");
+    DomainError::ServiceUnavailable(crate::pg::STORE_UNAVAILABLE_MESSAGE.to_string())
+}

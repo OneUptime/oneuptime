@@ -1,17 +1,31 @@
 //! The jobs that run on-call policies' runs (`OnCallDutyPolicyExecutionLog`) on the workers, as
 //! Node's `Jobs/OnCallDutyPolicyExecutionLog` run them (#14051):
 //!
+//! - [`execute_pending`]: `ExecutePendingExecutions`, which advances due policy runs across
+//!   users, teams, schedules, overrides, and policy repeats, wakes off-hours `Waiting` runs,
+//!   stops runs whose records are already handled, coordinates via Valkey `OnCallLevelsInFlight`,
+//!   and refreshes live Slack/Teams messages.
+//! - [`page_again`]: `PageAgainAfterAcknowledgementTimeout`, which recovers stale Valkey
+//!   `PageAgainClaim` entries, atomically claims expired acknowledgement timeouts, and creates
+//!   and dispatches page-again runs (re-paging the acknowledger and current on-call responders).
 //! - [`stuck`]: `TimeoutStuckExecutions`, which hands a run whose start never finished to its
 //!   escalation, and ends a direct page or a test page that never started.
+//! - [`run_message`]: `OnCallPolicyRunMessage.refresh` and [`OnCallWorkspaceMessaging`], a real
+//!   `WorkspaceMessaging` implementation that edits live Slack & Microsoft Teams run messages in
+//!   place with per-run refresh coalescing and SHA-256 `contentHash` deduplication.
 //!
 //! What they keep in Valkey while a run pages is kept under Node's keys, in Node's JSON
 //! ([`in_flight`]), and what they write to a run is written as Node writes it ([`runs`]), so a
 //! run either server's workers started is settled by either. The server runs them through
 //! [`register_executors`] ([`jobs`]).
 
+pub mod execute_pending;
 pub mod in_flight;
 pub mod jobs;
+pub mod page_again;
+pub mod run_message;
 pub mod runs;
 pub mod stuck;
 
 pub use jobs::register_executors;
+pub use run_message::OnCallWorkspaceMessaging;

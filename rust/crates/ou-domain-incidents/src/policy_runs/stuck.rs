@@ -27,6 +27,9 @@ use crate::policy_runs::in_flight::{
     pages_again_in_flight, remember_started_feed, PageAgainClaim, StartedFeedKind,
     StartedFeedPending,
 };
+use crate::policy_runs::run_message::{
+    refresh_on_call_policy_run_message_now, RunMessageConfig,
+};
 use crate::policy_runs::runs::{
     find_stuck_runs, hand_started_run_to_escalation, keep_page_again_start_if_missing,
     page_again_in_flight_of_run, StuckRun,
@@ -193,6 +196,12 @@ async fn settle(
 ) -> Result<Settled, DomainError> {
     if run.is_direct_page() || run.is_test_page() {
         end_in_error(deps.service, run, stuck_in.ended_message(run)).await?;
+        let _ = refresh_on_call_policy_run_message_now(
+            deps.pool,
+            run.id,
+            &RunMessageConfig::default(),
+        )
+        .await;
         return Ok(Settled::Ended);
     }
     let page_again = if in_flight.is_empty() {
@@ -223,6 +232,12 @@ async fn settle(
         };
         remember_started_feed(deps.cache, &run.id.to_string(), &pending).await;
     }
+    let _ = refresh_on_call_policy_run_message_now(
+        deps.pool,
+        run.id,
+        &RunMessageConfig::default(),
+    )
+    .await;
     Ok(Settled::HandedOver)
 }
 
