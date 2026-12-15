@@ -4,7 +4,7 @@
 //! fills a missing `defaultMonitorStatusId` from stored steps or the project's
 //! default operational `MonitorStatus`.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -328,7 +328,7 @@ pub fn assign_monitor_steps_ids(
         if let Some(status_id) = fallback {
             root.insert(
                 "defaultMonitorStatusId".to_string(),
-                json!({ "_type": "ObjectID", "value": status_id }),
+                Value::String(status_id.to_string()),
             );
         }
     }
@@ -337,6 +337,7 @@ pub fn assign_monitor_steps_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn assigns_missing_ids_on_create_and_preserves_them_on_update() {
@@ -399,10 +400,7 @@ mod tests {
         assert!(Uuid::parse_str(&crit_id).is_ok());
         assert!(Uuid::parse_str(&inc_id).is_ok());
         assert!(Uuid::parse_str(&alert_id).is_ok());
-        assert_eq!(
-            created["value"]["defaultMonitorStatusId"],
-            json!({ "_type": "ObjectID", "value": status_id })
-        );
+        assert_eq!(created["value"]["defaultMonitorStatusId"], json!(status_id));
 
         // Resending configuration without IDs preserves all stored IDs on update.
         let mut updated = json!({
@@ -458,9 +456,6 @@ mod tests {
                 ["monitorCriteriaInstanceArray"][0]["value"]["alerts"][0]["id"],
             json!(alert_id)
         );
-        assert_eq!(
-            updated["value"]["defaultMonitorStatusId"],
-            json!({ "_type": "ObjectID", "value": status_id })
-        );
+        assert_eq!(updated["value"]["defaultMonitorStatusId"], json!(status_id));
     }
 }

@@ -1473,7 +1473,10 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("Execution log not found.".to_string()))?;
 
-        if !log.status.is_terminal() {
+        if !log.status.is_terminal()
+            || (log.status == OnCallDutyPolicyStatus::ExecutionCompleted
+                && log.acknowledged_at.is_none())
+        {
             log.status = OnCallDutyPolicyStatus::ExecutionCompleted;
             log.acknowledged_by_user_id = Some(user_id.to_lowercase());
             log.acknowledged_at = Some(now);

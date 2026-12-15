@@ -2751,17 +2751,24 @@ impl OnCallStore for PgOnCallStore {
                    "version", "createdByActorType", "updatedAt"{column})
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                    $19, $20, $21, 1, '{SYSTEM_ACTOR}', now(){value})
-               ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "status" = CASE
+                       WHEN "OnCallDutyPolicyExecutionLog"."acknowledgedAt" IS NOT NULL THEN "OnCallDutyPolicyExecutionLog"."status"
+                       ELSE EXCLUDED."status"
+                   END,
                    "onCallDutyPolicyId" = EXCLUDED."onCallDutyPolicyId",
-                   "statusMessage" = EXCLUDED."statusMessage",
+                   "statusMessage" = CASE
+                       WHEN "OnCallDutyPolicyExecutionLog"."acknowledgedAt" IS NOT NULL THEN "OnCallDutyPolicyExecutionLog"."statusMessage"
+                       ELSE EXCLUDED."statusMessage"
+                   END,
                    "lastExecutedEscalationRuleOrder" = EXCLUDED."lastExecutedEscalationRuleOrder",
                    "lastExecutedEscalationRuleId" = EXCLUDED."lastExecutedEscalationRuleId",
                    "lastEscalationRuleExecutedAt" = EXCLUDED."lastEscalationRuleExecutedAt",
                    "executeNextEscalationRuleInMinutes" = EXCLUDED."executeNextEscalationRuleInMinutes",
                    "onCallPolicyExecutionRepeatCount" = EXCLUDED."onCallPolicyExecutionRepeatCount",
                    "pagingStartsAt" = EXCLUDED."pagingStartsAt",
-                   "acknowledgedByUserId" = EXCLUDED."acknowledgedByUserId",
-                   "acknowledgedAt" = EXCLUDED."acknowledgedAt",
+                   "acknowledgedByUserId" = COALESCE("OnCallDutyPolicyExecutionLog"."acknowledgedByUserId", EXCLUDED."acknowledgedByUserId"),
+                   "acknowledgedAt" = COALESCE("OnCallDutyPolicyExecutionLog"."acknowledgedAt", EXCLUDED."acknowledgedAt"),
                    "createdByUserId" = EXCLUDED."createdByUserId",
                    "testPageWalksEscalation" = EXCLUDED."testPageWalksEscalation",
                    "isObserverPage" = EXCLUDED."isObserverPage",

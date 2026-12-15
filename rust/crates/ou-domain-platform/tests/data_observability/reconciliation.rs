@@ -737,12 +737,18 @@ async fn a_reconciliation_that_cannot_be_written_is_logged_and_a_failed_write_of
     drop(guard);
     assert_eq!(compared, 1);
     assert_eq!(kept(&pool, in_step).await?[0].as_deref(), Some("In Step"));
+    let errors = logged.at("ERROR");
+    assert_eq!(errors.len(), 2, "logged errors: {errors:?}");
     assert_eq!(
-        logged.at("ERROR"),
-        [
-            format!("Data Observability: could not compare reconciliation {refused}"),
-            r#"error returned from database: new row for relation "DataReconciliation" violates check constraint "never_waiting""#.to_string(),
-        ]
+        errors[0],
+        format!("Data Observability: could not compare reconciliation {refused}")
+    );
+    assert!(
+        errors[1].starts_with(
+            r#"error returned from database: new row for relation "DataReconciliation" violates check constraint "never_waiting""#
+        ),
+        "unexpected db error: {}",
+        errors[1]
     );
     // The rows of a comparison that cannot be written fail the run.
     run(

@@ -140,7 +140,7 @@ impl PgProbeWorkStore {
                "updated" AS (
                  UPDATE "NetworkDevice" AS nd
                  SET "lastPolledAt" = $2,
-                     "nextPollAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                     "nextPollAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                      "updatedAt" = CURRENT_TIMESTAMP
                  FROM "due"
                  WHERE nd."_id" = "due"."_id"
@@ -954,7 +954,7 @@ impl PgProbeWorkStore {
                      SET "lastCollectionAt" = $2,
                          "collectionClaimedAt" = $2,
                          "collectionClaimedByProbeId" = $1,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE h."_id" = "due"."_id"
@@ -1123,7 +1123,7 @@ impl PgProbeWorkStore {
                    "claimed" AS (
                      UPDATE "VMwareVCenter" AS v
                      SET "lastCollectionAt" = $2,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE v."_id" = "due"."_id"
@@ -1242,7 +1242,7 @@ impl PgProbeWorkStore {
                    "claimed" AS (
                      UPDATE "XcpNgConnection" AS c
                      SET "lastCollectionAt" = $2,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE c."_id" = "due"."_id"
@@ -1371,7 +1371,7 @@ impl PgProbeWorkStore {
                    "claimed" AS (
                      UPDATE "StorageArrayConnection" AS s
                      SET "lastCollectionAt" = $2,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE s."_id" = "due"."_id"
@@ -1497,7 +1497,7 @@ impl PgProbeWorkStore {
                    "claimed" AS (
                      UPDATE "OpenStackCloud" AS o
                      SET "lastCollectionAt" = $2,
-                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE o."_id" = "due"."_id"
@@ -1642,7 +1642,7 @@ impl PgProbeWorkStore {
                    "claimed" AS (
                      UPDATE "OpenStackCloudCheck" AS c
                      SET "lastApiCheckAt" = $2,
-                         "nextApiCheckAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "nextApiCheckAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"
                      WHERE c."_id" = "due"."_id"
@@ -1717,7 +1717,7 @@ impl PgProbeWorkStore {
                    "claimed" AS (
                      UPDATE "OpenStackCloudCheck" AS c
                      SET "lastLifecycleCheckAt" = $2,
-                         "nextLifecycleCheckAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "nextLifecycleCheckAt" = $2 + make_interval(mins => "due"."intervalMins"::int),
                          "lifecycleRunRequestedAt" = NULL,
                          "updatedAt" = CURRENT_TIMESTAMP
                      FROM "due"

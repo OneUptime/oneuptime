@@ -208,7 +208,7 @@ fn project_records() -> Vec<String> {
         insert("AlertEpisode", "title, \"currentAlertStateId\"", &record(ALERT_EPISODE, &format!("'Disks', '{ALERT_STATE}'"))),
         insert("Incident", "title, slug, \"incidentSeverityId\", \"currentIncidentStateId\"", &record(INCIDENT, &format!("'Outage', 'outage', '{INCIDENT_SEVERITY}', '{INCIDENT_STATE}'"))),
         insert("ServiceLevelObjective", "name, slug, \"targetPercentage\"", &record(SLO, "'API', 'api', 99.9")),
-        insert("MonitorStatus", "name, slug, color, priority", &record(MONITOR_STATUS, "'Operational', 'operational', '#00ff00', 1")),
+        insert("MonitorStatus", "name, slug, color, priority, \"isOperationalState\"", &record(MONITOR_STATUS, "'Operational', 'operational', '#00ff00', 1, TRUE")),
         insert("Monitor", "name, slug, \"monitorType\", \"currentMonitorStatusId\"", &record(MONITOR, &format!("'API', 'api', 'Manual', '{MONITOR_STATUS}'"))),
         insert("MonitorTemplate", "\"templateName\", slug, \"monitorType\"", &record(MONITOR_TEMPLATE, "'Manual', 'manual', 'Manual'")),
         insert("NetworkDeviceOidTemplate", "name, slug", &record(OID_TEMPLATE, "'Cisco', 'cisco'")),
