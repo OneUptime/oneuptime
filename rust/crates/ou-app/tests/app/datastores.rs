@@ -469,14 +469,15 @@ async fn postgres_tls_verification_errors_are_explained_for_operators() -> TestR
         &verify_info,
     )
     .ok_or("expected Expired explanation")?;
-    assert!(expired.contains("certificate has expired (Expired)"), "{expired}");
+    assert!(
+        expired.contains("certificate has expired (Expired)"),
+        "{expired}"
+    );
     assert!(expired.contains("for db.prod.internal."), "{expired}");
 
-    let not_valid_yet = describe_postgres_tls_error_text(
-        "invalid peer certificate: NotValidYet",
-        &verify_info,
-    )
-    .ok_or("expected NotValidYet explanation")?;
+    let not_valid_yet =
+        describe_postgres_tls_error_text("invalid peer certificate: NotValidYet", &verify_info)
+            .ok_or("expected NotValidYet explanation")?;
     assert!(
         not_valid_yet.contains("certificate is not yet valid (NotValidYet)"),
         "{not_valid_yet}"

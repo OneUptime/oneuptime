@@ -171,7 +171,9 @@ impl PostgresTlsInfo {
     pub fn from_settings(settings: &PostgresSettings) -> Self {
         let (has_ca, verify) = match &settings.tls {
             Some(tls) => (
-                tls.ca_pem.as_deref().is_some_and(|ca| !ca.trim().is_empty()),
+                tls.ca_pem
+                    .as_deref()
+                    .is_some_and(|ca| !ca.trim().is_empty()),
                 tls.verify,
             ),
             None => (false, false),
@@ -400,7 +402,11 @@ const RUSTLS_CERT_ERRORS: &[(&str, &str, &str)] = &[
         "certificate signature is invalid",
         "BadSignature",
     ),
-    ("BadEncoding", "certificate encoding is invalid", "BadEncoding"),
+    (
+        "BadEncoding",
+        "certificate encoding is invalid",
+        "BadEncoding",
+    ),
     ("Revoked", "certificate has been revoked", "Revoked"),
     (
         "InvalidPurpose",
