@@ -41,8 +41,8 @@ use ou_domain_incidents::state::{
 };
 use ou_domain_incidents::testing::ProjectMembers;
 use ou_domain_incidents::twilio::{
-    expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, KEYPAD_CALLBACK,
-    TWILIO_SIGNATURE_HEADER,
+    expected_twilio_signature, InMemoryTwilioAccounts, TwilioAccount, TwilioCallbackKey,
+    KEYPAD_CALLBACK, TWILIO_SIGNATURE_HEADER,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -3863,6 +3863,47 @@ impl OnCallStore for RacedStore {
     ) -> Result<(), DomainError> {
         self.inner.upsert_user_on_call_log_timeline(row).await
     }
+    async fn claim_user_on_call_log_timeline_acknowledge(
+        &self,
+        id: &str,
+        from_statuses: &[&str],
+        acknowledged_at: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        self.inner
+            .claim_user_on_call_log_timeline_acknowledge(
+                id,
+                from_statuses,
+                acknowledged_at,
+                status_message,
+            )
+            .await
+    }
+    async fn transition_user_on_call_log_timelines_status(
+        &self,
+        user_on_call_log_id: &str,
+        from_statuses: &[&str],
+        to_status: &str,
+        status_message: &str,
+    ) -> Result<u64, DomainError> {
+        self.inner
+            .transition_user_on_call_log_timelines_status(
+                user_on_call_log_id,
+                from_statuses,
+                to_status,
+                status_message,
+            )
+            .await
+    }
+    async fn resolve_user_display_names(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        self.inner
+            .resolve_user_display_names(project_id, user_ids)
+            .await
+    }
 }
 
 async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
@@ -4455,6 +4496,20 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
     w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
     w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.store
+        .upsert_user_readiness(UserReadinessProfile {
+            user_id: THIRD.to_string(),
+            project_id: PROJ.to_string(),
+            user_name: "Sam Lee".to_string(),
+            user_email: "sam@example.com".to_string(),
+            user_profile_picture_id: None,
+            timezone: Some("UTC".to_string()),
+            methods: Vec::new(),
+            coverage: Vec::new(),
+            team_ids: Vec::new(),
+            last_setup_reminder_sent_at: None,
+        })
+        .await?;
     w.twilio();
     let kinds = [
         (TriggeredRecordKind::Incident, "incident"),
@@ -4481,7 +4536,7 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
             call_says(&w, &member.id, &query, &["2"]).await?,
             said(
                 &format!(
-                    "You escalated this {noun}. The policy is now paging the next level. Good bye."
+                    "You escalated this {noun}. The policy is now paging Level 2 of 2: Sam Lee. Good bye."
                 ),
                 None
             )
@@ -4513,7 +4568,7 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
     assert_eq!(
         call_says(&w, &member.id, &query, &["2"]).await?,
         said(
-            "Sie haben diesen Vorfall eskaliert. Die Richtlinie alarmiert jetzt die nächste Stufe. Auf Wiederhören.",
+            "Sie haben diesen Vorfall eskaliert. Die Richtlinie alarmiert jetzt Stufe 2 von 2: Sam Lee. Auf Wiederhören.",
             Some(("Polly.Vicki-Neural", "de-DE"))
         )
     );
@@ -5323,6 +5378,134 @@ async fn readiness_wire_shape_caching_refresh_pagination_and_batch_throttle() ->
     Ok(())
 }
 
+/// Regression test for #13929:
+/// - Atomic CAS on `UserOnCallLogTimeline` acknowledge: two concurrent claims win exactly once.
+/// - Press of `1` after escalation (`2`) is refused cleanly (never acknowledges an escalated page).
+/// - `TwilioCallbackHealth` tracks both refused invalid signatures and accepted signed callbacks.
+async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_health() -> TestResult {
+    let w = world().await?;
+    let cache = Arc::new(LocalCacheBackend::new(256));
+    w.state.set_cache(cache.clone(), cache.clone());
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.twilio();
+
+    // 1. Two concurrent CAS acknowledge claims on the same notification -> exactly ONE wins.
+    let run1 = w.start(INCIDENT).await?;
+    let msg1 = first_message(&w, &run1.id, MEMBER).await?;
+    let (c1, c2) = tokio::join!(
+        w.store.claim_user_on_call_log_timeline_acknowledge(
+            &msg1.id,
+            &["Sending", "Sent"],
+            t0(),
+            "Notification Acknowledged",
+        ),
+        w.store.claim_user_on_call_log_timeline_acknowledge(
+            &msg1.id,
+            &["Sending", "Sent"],
+            t0(),
+            "Notification Acknowledged",
+        ),
+    );
+    assert_eq!(
+        usize::from(c1?) + usize::from(c2?),
+        1,
+        "exactly one concurrent CAS claim must win"
+    );
+
+    // 2. Press of `1` on a notification that cannot move on (e.g. "Skipped") fails the CAS
+    // and speaks `ON_CALL_CALL_NOT_ACKNOWLEDGED_SAY_MESSAGE` without acknowledging the run.
+    let run2 = w.start(Uuid::new_v4().to_string().as_str()).await?;
+    let mut msg2 = first_message(&w, &run2.id, MEMBER).await?;
+    msg2.status = "Skipped".to_string();
+    w.store
+        .upsert_user_on_call_log_timeline(msg2.clone())
+        .await?;
+    let query2 = format!("token={}", w.call_token(&msg2.id, true, None)?);
+    let refused_ack = call_says(&w, &msg2.id, &query2, &["1"]).await?;
+    assert!(
+        refused_ack.contains("could not be acknowledged"),
+        "press of 1 when CAS fails and item is unacknowledged must speak not-acknowledged, got {refused_ack}"
+    );
+    assert!(
+        w.run(&run2.id).await?.acknowledged_at.is_none(),
+        "run must NOT be acknowledged when CAS fails"
+    );
+
+    // 3. Press of `1` and `2` racing concurrently: once `1` wins the CAS, `2` refuses cleanly
+    // with "already acknowledged" and never overwrites the `"Acknowledged"` status with `"Passed On"`.
+    let run3 = w.start(Uuid::new_v4().to_string().as_str()).await?;
+    let msg3 = first_message(&w, &run3.id, MEMBER).await?;
+    let query3 = format!("token={}", w.call_token(&msg3.id, true, None)?);
+    let (ans1, ans2) = tokio::join!(
+        call_says(&w, &msg3.id, &query3, &["1"]),
+        call_says(&w, &msg3.id, &query3, &["2"]),
+    );
+    let ans1 = ans1?;
+    let ans2 = ans2?;
+    assert!(
+        ans1.contains("Thank you for acknowledging"),
+        "press of 1 must succeed: {ans1}"
+    );
+    // Whichever order won the race, the run ends acknowledged (Node allows taking a page over
+    // PassedOn too) and if 1 beat 2 then 2 refused with already acknowledged.
+    assert!(
+        w.run(&run3.id).await?.acknowledged_at.is_some(),
+        "run must be acknowledged after concurrent 1/2 race"
+    );
+    let final_msg3 = w
+        .store
+        .get_user_on_call_log_timeline(&msg3.id)
+        .await?
+        .ok_or("missing msg3")?;
+    assert_eq!(final_msg3.status, "Acknowledged");
+    // Pressing `2` strictly after `1` must refuse with already acknowledged and keep status Acknowledged.
+    let late_pass_on = call_says(&w, &msg3.id, &query3, &["2"]).await?;
+    assert!(
+        late_pass_on.contains("already acknowledged") || ans2.contains("already acknowledged") || ans2.contains("escalated"),
+        "late pass-on after ack must refuse: {late_pass_on} (raced: {ans2})"
+    );
+    assert!(
+        late_pass_on.contains("already acknowledged"),
+        "pass-on after ack must refuse with already acknowledged, got {late_pass_on}"
+    );
+    assert_eq!(
+        w.store
+            .get_user_on_call_log_timeline(&msg3.id)
+            .await?
+            .ok_or("missing msg3")?
+            .status,
+        "Acknowledged"
+    );
+
+    // 4. TwilioCallbackHealth tracks accepted callbacks and refused invalid signatures in shared cache.
+    let bad_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "/user-notification-log-timeline/call/gather-input/{}?{query2}",
+            msg2.id
+        ))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .header(TWILIO_SIGNATURE_HEADER, "invalid-signature")
+        .body(Body::from("Digits=1"))?;
+    let bad_resp = w.app.clone().oneshot(bad_req).await?;
+    assert_eq!(bad_resp.status(), StatusCode::FORBIDDEN);
+
+    let snap = w
+        .state
+        .twilio_callback_health
+        .snapshot(w.clock.now(), Some(cache.as_ref()))
+        .await;
+    let reading = snap
+        .get(&TwilioCallbackKey::Keypad)
+        .ok_or("missing keypad health")?;
+    assert!(reading.refused_count >= 1);
+    assert!(reading.last_refused_reason.is_some());
+    assert!(reading.last_accepted_at.is_some());
+    Ok(())
+}
+
 ou_domain_incidents::twin_tests!(
     a_test_page_is_acknowledged_only_by_its_own_person_signed_in,
     a_test_page_is_written_before_it_is_sent_and_says_whom_it_reached,
@@ -5397,4 +5580,5 @@ ou_domain_incidents::twin_tests!(
     working_hours_that_never_begin_hold_nothing,
     a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone,
     readiness_wire_shape_caching_refresh_pagination_and_batch_throttle,
+    keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_health,
 );

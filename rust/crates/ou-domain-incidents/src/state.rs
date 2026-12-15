@@ -3459,6 +3459,36 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         row: crate::escalation::UserOnCallLogTimelineRecord,
     ) -> Result<(), DomainError>;
+    /// Atomically transitions a `UserOnCallLogTimeline` row from one of `from_statuses` to
+    /// `"Acknowledged"` (`#13929`). Returns `Ok(true)` iff THIS call won the compare-and-set.
+    async fn claim_user_on_call_log_timeline_acknowledge(
+        &self,
+        id: &str,
+        from_statuses: &[&str],
+        acknowledged_at: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError>;
+    /// Atomically transitions all `UserOnCallLogTimeline` rows of `user_on_call_log_id` currently
+    /// in `from_statuses` to `to_status` (e.g. `"Passed On"` on escalation, `#13929`).
+    async fn transition_user_on_call_log_timelines_status(
+        &self,
+        user_on_call_log_id: &str,
+        from_statuses: &[&str],
+        to_status: &str,
+        status_message: &str,
+    ) -> Result<u64, DomainError> {
+        let _ = (user_on_call_log_id, from_statuses, to_status, status_message);
+        Ok(0)
+    }
+    /// Resolves human-readable display names (`name`, else `email`) for `user_ids` in `project_id`
+    /// (used for spoken pass-on answers & link pages, `#13929` / `#13876`).
+    async fn resolve_user_display_names(
+        &self,
+        _project_id: &str,
+        _user_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        Ok(HashMap::new())
+    }
 }
 
 /// Complete thread-safe in-memory reference implementation of `OnCallStore`.
@@ -4212,6 +4242,74 @@ impl OnCallStore for InMemoryOnCallStore {
             .insert(row.id.clone(), row);
         Ok(())
     }
+
+    async fn claim_user_on_call_log_timeline_acknowledge(
+        &self,
+        id: &str,
+        from_statuses: &[&str],
+        acknowledged_at: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        let mut timelines = self.user_on_call_timelines.write();
+        let Some(row) = timelines.get_mut(&id.to_lowercase()) else {
+            return Ok(false);
+        };
+        if !from_statuses.contains(&row.status.as_str()) {
+            return Ok(false);
+        }
+        row.status = "Acknowledged".to_string();
+        row.status_message = status_message.to_string();
+        row.acknowledged_at = Some(acknowledged_at);
+        Ok(true)
+    }
+
+    async fn transition_user_on_call_log_timelines_status(
+        &self,
+        user_on_call_log_id: &str,
+        from_statuses: &[&str],
+        to_status: &str,
+        status_message: &str,
+    ) -> Result<u64, DomainError> {
+        let mut timelines = self.user_on_call_timelines.write();
+        let mut updated = 0u64;
+        for row in timelines.values_mut() {
+            if row
+                .user_on_call_log_id
+                .eq_ignore_ascii_case(user_on_call_log_id)
+                && from_statuses.contains(&row.status.as_str())
+            {
+                row.status = to_status.to_string();
+                row.status_message = status_message.to_string();
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
+    async fn resolve_user_display_names(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let readiness = self.readiness.read();
+        let mut out = HashMap::new();
+        for uid in user_ids {
+            let key = uid.to_lowercase();
+            if let Some(prof) = readiness.get(&(pid.clone(), key.clone())) {
+                let name = prof.user_name.trim();
+                let display = if !name.is_empty() {
+                    name
+                } else {
+                    prof.user_email.trim()
+                };
+                if !display.is_empty() {
+                    out.insert(key, display.to_string());
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 // ============================================================================
@@ -4245,6 +4343,8 @@ pub struct IncidentsDomainState {
     public_base_url: RwLock<Option<String>>,
     /// The Twilio callbacks this server refused, logged at most once a minute for each kind.
     pub twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog,
+    /// Shared Twilio callback health tracker (`TwilioCallbackHealth`, `#13929`).
+    pub twilio_callback_health: crate::twilio::TwilioCallbackHealth,
     /// UTC clock.
     pub clock: Arc<dyn DomainClock>,
     /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
@@ -4351,6 +4451,7 @@ impl IncidentsDomainState {
             twilio_accounts: RwLock::new(Arc::new(crate::twilio::InMemoryTwilioAccounts::new())),
             public_base_url: RwLock::new(None),
             twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog::default(),
+            twilio_callback_health: crate::twilio::TwilioCallbackHealth::new(),
             clock,
             timeline_engine,
             grouping_engine,

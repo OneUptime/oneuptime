@@ -458,8 +458,19 @@ pub struct PassOnLevelChoice {
     pub name: String,
 }
 
-/// What passing on came to, or would (`OnCallPassOnResult`, without the names and times
-/// Node words its sentences with: the on-call store holds no names).
+/// Escalation rule identity carried on [`PassOnResult`] (`OnCallPassOnRule`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PassOnRuleInfo {
+    /// Escalation rule order (1-based).
+    pub order: i32,
+    /// Escalation rule name (may be empty).
+    #[serde(default)]
+    pub name: String,
+}
+
+/// What passing on came to, or would (`OnCallPassOnResult`, including target level, paged
+/// responder names, still-paged names, and next escalation time, `#13929`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PassOnResult {
@@ -470,6 +481,44 @@ pub struct PassOnResult {
     /// A preview that pages a level now: every level after the person's, the next first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub level_choices: Vec<PassOnLevelChoice>,
+    /// Target or active escalation level (`NextRulePaged`, `PolicyStartedAgain`, `AlreadyEscalated`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<PassOnRuleInfo>,
+    /// Total escalation levels in the policy (for `"Level {order} of {count}"`).
+    #[serde(default)]
+    pub rule_count: usize,
+    /// Display names of people paged on the target level (`NextRulePaged`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paged_names: Vec<String>,
+    /// Display names of people still being paged on this level (`OthersStillPaged`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub still_paged_names: Vec<String>,
+    /// Next escalation rule after the current level (for `OthersStillPaged`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_rule: Option<PassOnRuleInfo>,
+    /// When the policy escalates next if nobody acknowledges (for `OthersStillPaged`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step_at: Option<DateTime<Utc>>,
+    /// Whether this run is a direct page (no policy levels).
+    #[serde(default)]
+    pub is_direct_page: bool,
+}
+
+impl Default for PassOnResult {
+    fn default() -> Self {
+        Self {
+            outcome: PassOnOutcomeKind::PagingStopped,
+            is_preview: false,
+            level_choices: Vec::new(),
+            rule: None,
+            rule_count: 0,
+            paged_names: Vec::new(),
+            still_paged_names: Vec::new(),
+            next_rule: None,
+            next_step_at: None,
+            is_direct_page: false,
+        }
+    }
 }
 
 /// What passing one page on answers (`OnCallPassOnAnswer`): done, with what came of it, or
@@ -1513,11 +1562,22 @@ impl EscalationEngine {
             })
             .await?;
         for mut ul in open_logs {
+            let ul_id = ul.id.clone();
             ul.status = UserNotificationExecutionStatus::PassedOn;
             ul.status_message = Some(PASSED_ON_STATUS_MESSAGE.to_string());
             ul.updated_at = now;
             self.oncall_store
                 .upsert_user_on_call_log(ul.clone())
+                .await?;
+            // Atomically mark pending notification timeline items as "Passed On" (`PASS_ON_MOVES_ON_FROM`
+            // in Node's `OnCallNotificationStatus.ts`: never overwrites "Acknowledged" or "Skipped", #13929).
+            self.oncall_store
+                .transition_user_on_call_log_timelines_status(
+                    &ul_id,
+                    &["Sending", "Sent", "Error", "Not Answered"],
+                    "Passed On",
+                    PASSED_ON_STATUS_MESSAGE,
+                )
                 .await?;
             self.promote_merged_pages_of(&log.project_id, &ul.id)
                 .await?;
@@ -1529,34 +1589,64 @@ impl EscalationEngine {
             PassOnOutcomeKind::OthersStillPaged | PassOnOutcomeKind::AlreadyEscalated => false,
             _ => log.status.is_paging(),
         };
-        let mut outcome = prediction.outcome;
+        let mut final_result = PassOnResult {
+            is_preview: false,
+            level_choices: Vec::new(),
+            ..prediction
+        };
         let mut advance = None;
         if moves {
             let moved = self.advance_execution(&log.id, picked, true).await?;
-            outcome = if !moved.status.is_paging() {
+            let after_log = self.oncall_store.get_execution_log(&log.id).await?;
+            let rules = self
+                .oncall_store
+                .list_escalation_rules(&log.on_call_duty_policy_id)
+                .await?;
+            final_result.rule_count = rules.len();
+            final_result.outcome = if !moved.status.is_paging() {
                 PassOnOutcomeKind::PagingStopped
             } else if !moved.claimed {
                 PassOnOutcomeKind::AlreadyEscalated
-            } else if self
-                .oncall_store
-                .get_execution_log(&log.id)
-                .await?
+            } else if after_log
+                .as_ref()
                 .is_some_and(|after| after.executed_policy_repeats > log.executed_policy_repeats)
             {
                 PassOnOutcomeKind::PolicyStartedAgain
             } else {
                 PassOnOutcomeKind::NextRulePaged
             };
+            let active_rule_id = moved.executed_rule_id.as_deref().or_else(|| {
+                after_log
+                    .as_ref()
+                    .and_then(|a| a.last_executed_escalation_rule_id.as_deref())
+            });
+            final_result.rule = active_rule_id
+                .and_then(|rid| rules.iter().find(|r| r.id.eq_ignore_ascii_case(rid)))
+                .map(|r| PassOnRuleInfo {
+                    order: r.order,
+                    name: r.name.clone(),
+                });
+            if !moved.paged_user_ids.is_empty() {
+                let name_map = self
+                    .oncall_store
+                    .resolve_user_display_names(&log.project_id, &moved.paged_user_ids)
+                    .await
+                    .unwrap_or_default();
+                let mut paged_names: Vec<String> = moved
+                    .paged_user_ids
+                    .iter()
+                    .filter_map(|u| name_map.get(&u.to_lowercase()).cloned())
+                    .collect();
+                paged_names.sort();
+                paged_names.dedup();
+                final_result.paged_names = paged_names;
+            }
             advance = Some(moved);
         }
         Ok(PassOnOutcome {
             execution_log_id: Some(log.id),
             passed_on: true,
-            result: Some(PassOnResult {
-                outcome,
-                is_preview: false,
-                level_choices: Vec::new(),
-            }),
+            result: Some(final_result),
             refusal: None,
             sentence: None,
             advance,
@@ -1648,11 +1738,17 @@ impl EscalationEngine {
         let mut result = PassOnResult {
             outcome: PassOnOutcomeKind::PagingStopped,
             is_preview,
-            level_choices: Vec::new(),
+            ..PassOnResult::default()
         };
         if !log.status.is_paging() {
             return Ok(result);
         }
+        let rules = self
+            .oncall_store
+            .list_escalation_rules(&log.on_call_duty_policy_id)
+            .await?;
+        result.rule_count = rules.len();
+        result.is_direct_page = log.on_call_duty_policy_id.trim().is_empty() || rules.is_empty();
         let lines = self
             .oncall_store
             .list_execution_log_timelines(&log.id)
@@ -1683,18 +1779,57 @@ impl EscalationEngine {
             user.eq_ignore_ascii_case(uid) && (is_still_on_page(status) || *status == "Passed On")
         }) {
             result.outcome = PassOnOutcomeKind::AlreadyEscalated;
+            result.rule = rules
+                .iter()
+                .find(|r| r.id.eq_ignore_ascii_case(current))
+                .map(|r| PassOnRuleInfo {
+                    order: r.order,
+                    name: r.name.clone(),
+                });
             return Ok(result);
         }
-        if on_level.iter().any(|(user, status)| {
-            is_still_on_page(status) && !passed_on.contains(&user.to_lowercase())
-        }) {
+        let still_ids: Vec<String> = on_level
+            .iter()
+            .filter(|(user, status)| {
+                is_still_on_page(status) && !passed_on.contains(&user.to_lowercase())
+            })
+            .map(|(user, _)| (*user).to_lowercase())
+            .collect();
+        if !still_ids.is_empty() {
             result.outcome = PassOnOutcomeKind::OthersStillPaged;
+            let name_map = self
+                .oncall_store
+                .resolve_user_display_names(&log.project_id, &still_ids)
+                .await
+                .unwrap_or_default();
+            let mut names: Vec<String> = still_ids
+                .iter()
+                .filter_map(|u| name_map.get(u).cloned())
+                .collect();
+            names.sort();
+            names.dedup();
+            result.still_paged_names = names;
+            let later = next_rules_after(
+                &rules,
+                log.last_executed_escalation_rule_order,
+                log.last_executed_escalation_rule_id.as_deref(),
+            );
+            result.next_rule = later.first().map(|r| PassOnRuleInfo {
+                order: r.order,
+                name: r.name.clone(),
+            });
+            if log.execute_next_escalation_rule_in_minutes > 0 {
+                if let Some(last_at) = log.last_escalation_rule_executed_at {
+                    result.next_step_at = Some(
+                        last_at
+                            + Duration::minutes(i64::from(
+                                log.execute_next_escalation_rule_in_minutes,
+                            )),
+                    );
+                }
+            }
             return Ok(result);
         }
-        let rules = self
-            .oncall_store
-            .list_escalation_rules(&log.on_call_duty_policy_id)
-            .await?;
         let later = next_rules_after(
             &rules,
             log.last_executed_escalation_rule_order,
@@ -1702,6 +1837,10 @@ impl EscalationEngine {
         );
         if !later.is_empty() {
             result.outcome = PassOnOutcomeKind::NextRulePaged;
+            result.rule = later.first().map(|r| PassOnRuleInfo {
+                order: r.order,
+                name: r.name.clone(),
+            });
             result.level_choices = later
                 .into_iter()
                 .map(|rule| PassOnLevelChoice {
@@ -1718,6 +1857,10 @@ impl EscalationEngine {
             .await?;
         if policy.is_some_and(|policy| may_repeat(&policy, log)) {
             result.outcome = PassOnOutcomeKind::PolicyStartedAgain;
+            result.rule = rules.first().map(|r| PassOnRuleInfo {
+                order: r.order,
+                name: r.name.clone(),
+            });
         }
         Ok(result)
     }

@@ -12,18 +12,18 @@
 //! escalates it, and any other key says so and asks again.
 
 use crate::escalation::{
-    PassOnOutcomeKind, PassOnRefusal, PassOnResult, TriggeredRecordKind,
+    PassOnOutcomeKind, PassOnRefusal, PassOnResult, PassOnRuleInfo, TriggeredRecordKind,
     UserOnCallLogTimelineRecord,
 };
 use crate::page_links::{decode_signed_claims, is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::state::{parse_uuid, DomainError, IncidentsDomainState};
 use crate::twilio::{
-    find_twilio_account_that_signed, is_js_whitespace, js_trim, values_of, TwilioSignatureCheck,
-    TwilioWebhookRequest, KEYPAD_CALLBACK,
+    find_twilio_account_that_signed, is_js_whitespace, js_trim, values_of, TwilioCallbackKey,
+    TwilioSignatureCheck, TwilioWebhookRequest, KEYPAD_CALLBACK,
 };
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Timelike, Utc};
 use ou_i18n::{ServerTranslator, DEFAULT_LANGUAGE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -571,29 +571,150 @@ pub fn call_answer_not_acknowledged(voice: Option<CallVoice>) -> String {
     call_translator(voice).translate_text(CALL_NOT_ACKNOWLEDGED_SENTENCE)
 }
 
+/// Joins 1, 2, 3, or more responder names in `translator`'s language (`joinOnCallPassOnNames`).
+fn join_pass_on_names(names: &[String], translator: &ServerTranslator) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first, second] => translator.translate_template(
+            "{{first}} and {{second}}",
+            &[("first", first), ("second", second)],
+        ),
+        [first, second, third] => translator.translate_template(
+            "{{first}}, {{second}} and {{third}}",
+            &[("first", first), ("second", second), ("third", third)],
+        ),
+        many => {
+            let split = many.len() - 2;
+            let head = many[..split].join(", ");
+            translator.translate_template(
+                "{{first}}, {{second}} and {{third}}",
+                &[
+                    ("first", &head),
+                    ("second", &many[split]),
+                    ("third", &many[split + 1]),
+                ],
+            )
+        }
+    }
+}
+
+/// Formats an escalation level label as Node does (`getOnCallPassOnLevelLabelInLanguage`):
+/// `"Platform leads (Level 2 of 3)"` or `"Level 2 of 3"`.
+fn format_pass_on_level(
+    rule: Option<&PassOnRuleInfo>,
+    rule_count: usize,
+    translator: &ServerTranslator,
+) -> Option<String> {
+    let rule = rule?;
+    if rule.order <= 0 {
+        return None;
+    }
+    let count = rule_count.max(rule.order as usize);
+    let order_s = rule.order.to_string();
+    let count_s = count.to_string();
+    let name = rule.name.trim();
+    let is_generic = name.is_empty() || name.eq_ignore_ascii_case(&format!("Level {}", rule.order));
+    if is_generic {
+        Some(translator.translate_template(
+            "Level {{order}} of {{count}}",
+            &[("order", &order_s), ("count", &count_s)],
+        ))
+    } else {
+        Some(translator.translate_template(
+            "{{name}} (Level {{order}} of {{count}})",
+            &[("name", name), ("order", &order_s), ("count", &count_s)],
+        ))
+    }
+}
+
+/// Formats a UTC timestamp in spoken clock form (`"5:28 AM UTC"`), matching Node's English call
+/// time formatting.
+fn format_pass_on_time(at: DateTime<Utc>) -> String {
+    let (is_pm, hour12) = at.hour12();
+    let am_pm = if is_pm { "PM" } else { "AM" };
+    format!("{hour12}:{:02} {am_pm} UTC", at.minute())
+}
+
 /// What escalating came to, as the call says it (`getOnCallPassOnSentence` and
-/// `describeOnCallPassOnResultInLanguage`). The engine's result names no level, nobody paged
-/// and no time, so each is worded as Node words a result that names none - and somebody still
-/// paged, whom Node always names, is "Someone" in a language other than English.
+/// `describeOnCallPassOnResultInLanguage`, `#13929`): names the target level, who is paged next,
+/// who is still paged, and when the policy moves on next.
 fn pass_on_result_sentence(result: &PassOnResult, translator: &ServerTranslator) -> String {
+    let level = format_pass_on_level(result.rule.as_ref(), result.rule_count, translator);
     match result.outcome {
-        PassOnOutcomeKind::NextRulePaged => {
-            translator.translate_text("The policy is now paging the next level.")
+        PassOnOutcomeKind::NextRulePaged => match level {
+            None => translator.translate_text("The policy is now paging the next level."),
+            Some(lvl) if !result.paged_names.is_empty() => {
+                let names = join_pass_on_names(&result.paged_names, translator);
+                translator.translate_template(
+                    "The policy is now paging {{level}}: {{names}}.",
+                    &[("level", &lvl), ("names", &names)],
+                )
+            }
+            Some(lvl) => translator.translate_template(
+                "The policy is now paging {{level}}.",
+                &[("level", &lvl)],
+            ),
+        },
+        PassOnOutcomeKind::PolicyStartedAgain => match level {
+            Some(lvl) => translator.translate_template(
+                "There was no level after yours, so the policy started over and is paging {{level}} again.",
+                &[("level", &lvl)],
+            ),
+            None => translator.translate_text(
+                "There was no level after yours, so the policy started over and is paging the first level again.",
+            ),
+        },
+        PassOnOutcomeKind::OthersStillPaged => {
+            let still = if result.still_paged_names.is_empty() {
+                if translator.language() == DEFAULT_LANGUAGE {
+                    "Somebody else is still being paged.".to_string()
+                } else {
+                    translator.translate_plural(
+                        "{{names}} is still being paged.",
+                        "{{names}} are still being paged.",
+                        1,
+                        &[("names", &translator.translate_text("Someone"))],
+                    )
+                }
+            } else {
+                let names = join_pass_on_names(&result.still_paged_names, translator);
+                translator.translate_plural(
+                    "{{names}} is still being paged.",
+                    "{{names}} are still being paged.",
+                    result.still_paged_names.len() as i64,
+                    &[("names", &names)],
+                )
+            };
+            if result.is_direct_page {
+                return still;
+            }
+            let Some(next_at) = result.next_step_at else {
+                return still;
+            };
+            let time = format_pass_on_time(next_at);
+            let next_lvl =
+                format_pass_on_level(result.next_rule.as_ref(), result.rule_count, translator);
+            let then = match next_lvl {
+                Some(lvl) => translator.translate_template(
+                    "If nobody acknowledges by {{time}}, the policy pages {{level}} next.",
+                    &[("time", &time), ("level", &lvl)],
+                ),
+                None => translator.translate_template(
+                    "If nobody acknowledges by {{time}}, the policy moves on.",
+                    &[("time", &time)],
+                ),
+            };
+            format!("{still} {then}")
         }
-        PassOnOutcomeKind::PolicyStartedAgain => translator.translate_text(
-            "There was no level after yours, so the policy started over and is paging the first level again.",
-        ),
-        PassOnOutcomeKind::OthersStillPaged if translator.language() == DEFAULT_LANGUAGE => {
-            "Somebody else is still being paged.".to_string()
-        }
-        PassOnOutcomeKind::OthersStillPaged => translator.translate_plural(
-            "{{names}} is still being paged.",
-            "{{names}} are still being paged.",
-            1,
-            &[("names", &translator.translate_text("Someone"))],
-        ),
-        PassOnOutcomeKind::AlreadyEscalated => translator
-            .translate_text("The policy has moved on already and is paging a later level now."),
+        PassOnOutcomeKind::AlreadyEscalated => match level {
+            Some(lvl) => translator.translate_template(
+                "The policy has moved on already and is paging {{level}} now.",
+                &[("level", &lvl)],
+            ),
+            None => translator
+                .translate_text("The policy has moved on already and is paging a later level now."),
+        },
         PassOnOutcomeKind::PagingStopped => translator.translate_text(
             "Nobody else is left to page, so paging stopped. Somebody needs to take it.",
         ),
@@ -681,24 +802,26 @@ fn call_answer<'a>(answers: &'a Map<String, Value>, digit: Option<&str>) -> &'a 
     })
 }
 
-/// Acknowledges the notification the call is about, once, over what its send or its
-/// provider wrote (`recordAcknowledgement`), and so the page (the notification's update
-/// hook). False when the notification had moved on from those already.
+/// Atomically acknowledges the notification the call is about, once, via a compare-and-set on
+/// its status (`ACKNOWLEDGEMENT_MOVES_ON_FROM`, `#13929`), then acknowledges the execution log.
+/// Returns `Ok(true)` iff THIS press won the CAS; concurrent presses of `1` or a press racing an
+/// escalation return `Ok(false)`.
 async fn record_acknowledgement(
     state: &IncidentsDomainState,
     item: &UserOnCallLogTimelineRecord,
 ) -> Result<bool, DomainError> {
-    if !ACKNOWLEDGEMENT_MOVES_ON_FROM.contains(&item.status.as_str()) {
+    let claimed = state
+        .oncall_store
+        .claim_user_on_call_log_timeline_acknowledge(
+            &item.id,
+            &ACKNOWLEDGEMENT_MOVES_ON_FROM,
+            state.clock.now(),
+            NOTIFICATION_ACKNOWLEDGED_MESSAGE,
+        )
+        .await?;
+    if !claimed {
         return Ok(false);
     }
-    let mut acknowledged = item.clone();
-    acknowledged.status = "Acknowledged".to_string();
-    acknowledged.status_message = NOTIFICATION_ACKNOWLEDGED_MESSAGE.to_string();
-    acknowledged.acknowledged_at = Some(state.clock.now());
-    state
-        .oncall_store
-        .upsert_user_on_call_log_timeline(acknowledged)
-        .await?;
     state
         .escalation_engine
         .acknowledge_execution(&item.execution_log_id, &item.user_id)
@@ -819,6 +942,8 @@ pub async fn answer_keypad_press(
     let signed =
         find_twilio_account_that_signed(accounts.as_ref(), &request, Some(&item.project_id))
             .await?;
+    let cache = state.cache_backend();
+    let atomic = state.atomic_cache_backend();
     if let TwilioSignatureCheck::Refused(reason) = signed {
         state.twilio_callback_refusals.record(
             KEYPAD_CALLBACK,
@@ -826,8 +951,22 @@ pub async fn answer_keypad_press(
             &reason,
             now,
         );
+        state
+            .twilio_callback_health
+            .record_refusal(
+                TwilioCallbackKey::Keypad,
+                &reason,
+                now,
+                cache.as_deref(),
+                atomic.as_deref(),
+            )
+            .await;
         return Ok(KeypadAnswer::forbidden());
     }
+    state
+        .twilio_callback_health
+        .record_accepted(TwilioCallbackKey::Keypad, now, cache.as_deref())
+        .await;
 
     let page_token = single_value(&query, PAGE_LINK_TOKEN_PARAM);
     let keypad = match read_keypad_token(&claims, &item_id, page_token, signing_key, now) {
@@ -849,11 +988,20 @@ pub async fn answer_keypad_press(
     }
 
     if digit == Some(ACKNOWLEDGE_DIGIT) {
-        // Not written, and not acknowledged before either - from another of the page's
-        // messages: the call never says a page is acknowledged that goes on paging.
-        if !record_acknowledgement(state, &item).await? && item.acknowledged_at.is_none() {
-            let sentence = call_answer_not_acknowledged(voice);
-            return Ok(KeypadAnswer::twiml(say_twiml(&sentence, voice)));
+        // Atomically compare-and-set the notification status. If THIS press did not win the CAS,
+        // re-read the row so a press racing an escalation ("Passed On") speaks not-acknowledged,
+        // while a duplicate press after an already-completed ack does not run ack again (#13929).
+        if !record_acknowledgement(state, &item).await? {
+            let latest_ack = state
+                .oncall_store
+                .get_user_on_call_log_timeline(&item.id)
+                .await?
+                .and_then(|latest| latest.acknowledged_at)
+                .or(item.acknowledged_at);
+            if latest_ack.is_none() {
+                let sentence = call_answer_not_acknowledged(voice);
+                return Ok(KeypadAnswer::twiml(say_twiml(&sentence, voice)));
+            }
         }
         return Ok(KeypadAnswer::twiml(say_twiml(
             call_answer(&keypad.answers, digit),

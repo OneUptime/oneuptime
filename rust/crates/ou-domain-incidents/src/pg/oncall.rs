@@ -3062,6 +3062,95 @@ impl OnCallStore for PgOnCallStore {
         }
         Ok(())
     }
+
+    async fn claim_user_on_call_log_timeline_acknowledge(
+        &self,
+        id: &str,
+        from_statuses: &[&str],
+        acknowledged_at: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        let Some(row_id) = uuid_of(id) else {
+            return Ok(false);
+        };
+        let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
+        let done = sqlx::query(
+            r#"UPDATE "UserOnCallLogTimeline"
+               SET "status" = 'Acknowledged',
+                   "statusMessage" = $3,
+                   "isAcknowledged" = true,
+                   "acknowledgedAt" = $4,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL
+                 AND "status" = ANY($2)"#,
+        )
+        .bind(row_id)
+        .bind(&allowed)
+        .bind(status_message)
+        .bind(acknowledged_at)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    async fn transition_user_on_call_log_timelines_status(
+        &self,
+        user_on_call_log_id: &str,
+        from_statuses: &[&str],
+        to_status: &str,
+        status_message: &str,
+    ) -> Result<u64, DomainError> {
+        let Some(log_id) = uuid_of(user_on_call_log_id) else {
+            return Ok(0);
+        };
+        let allowed: Vec<String> = from_statuses.iter().map(|s| (*s).to_string()).collect();
+        let done = sqlx::query(
+            r#"UPDATE "UserOnCallLogTimeline"
+               SET "status" = $3,
+                   "statusMessage" = $4,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "userNotificationLogId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "status" = ANY($2)"#,
+        )
+        .bind(log_id)
+        .bind(&allowed)
+        .bind(to_status)
+        .bind(status_message)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(done.rows_affected())
+    }
+
+    async fn resolve_user_display_names(
+        &self,
+        _project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let uuids: Vec<Uuid> = user_ids.iter().filter_map(|s| uuid_of(s)).collect();
+        if uuids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", COALESCE(NULLIF(btrim("name"), ''), NULLIF(btrim("email"), ''), '')
+               FROM "User"
+               WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .filter(|(_, name)| !name.is_empty())
+            .map(|(id, name)| (id.to_string().to_lowercase(), name))
+            .collect())
+    }
 }
 
 #[derive(Clone, Copy)]

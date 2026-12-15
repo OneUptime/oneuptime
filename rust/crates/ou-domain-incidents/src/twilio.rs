@@ -14,10 +14,13 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::{DateTime, SecondsFormat, Utc};
 use hmac::{Hmac, Mac};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use parking_lot::{Mutex, RwLock};
+use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use std::collections::HashMap;
 use std::fmt;
+use std::time::Duration as StdDuration;
 
 /// The header Twilio signs a request in (`TWILIO_SIGNATURE_HEADER`).
 pub const TWILIO_SIGNATURE_HEADER: &str = "x-twilio-signature";
@@ -583,4 +586,298 @@ fn describe_refusal_count(kind: &str, count: u64, since: Option<DateTime<Utc>>) 
     format!(
         "({refused}{since}{last}. Each kind of callback refused is logged at most once a minute, with how many were refused.)"
     )
+}
+
+// ============================================================================
+// TwilioCallbackHealth (#12940 / #13929)
+// ============================================================================
+
+/// Valkey key prefix matching Node's `TWILIO_CALLBACK_HEALTH_KEY_PREFIX`.
+pub const TWILIO_CALLBACK_HEALTH_KEY_PREFIX: &str = "twilio-callbacks";
+/// Window duration read by OneUptime Health: 24 hours (`TWILIO_CALLBACKS_WINDOW_MS`).
+pub const TWILIO_CALLBACKS_WINDOW_SECS: i64 = 24 * 60 * 60;
+/// Hourly bucket duration (`TWILIO_CALLBACK_REFUSALS_WINDOW_MS`).
+pub const TWILIO_CALLBACK_BUCKET_SECS: i64 = 60 * 60;
+/// Minimum interval between Valkey acceptance writes per kind (`TWILIO_CALLBACK_ACCEPTED_REWRITE_MS`).
+pub const TWILIO_CALLBACK_ACCEPTED_REWRITE_SECS: i64 = 60;
+/// Key TTL in Valkey: 48 hours (`2 * TWILIO_CALLBACKS_WINDOW_MS`).
+const TWILIO_CALLBACK_KEY_TTL: StdDuration = StdDuration::from_secs(48 * 60 * 60);
+
+/// One kind of Twilio callback tracked for OneUptime Health (`TwilioCallbackKey`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TwilioCallbackKey {
+    /// SMS delivery status callback.
+    SmsStatus,
+    /// Call status callback.
+    CallStatus,
+    /// Call answering machine detection callback.
+    CallAnsweringMachine,
+    /// On-call call keypad DTMF callback.
+    Keypad,
+}
+
+impl TwilioCallbackKey {
+    /// All tracked callback keys.
+    pub const ALL: [Self; 4] = [
+        Self::SmsStatus,
+        Self::CallStatus,
+        Self::CallAnsweringMachine,
+        Self::Keypad,
+    ];
+
+    /// Stable Valkey / wire identifier matching `TwilioCallbackKey` in Node.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SmsStatus => "smsStatus",
+            Self::CallStatus => "callStatus",
+            Self::CallAnsweringMachine => "callAnsweringMachine",
+            Self::Keypad => "keypad",
+        }
+    }
+}
+
+/// One kind's 24-hour callback health reading (`TwilioCallbackKindReading`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TwilioCallbackKindReading {
+    /// Number of refused callbacks over the last 24 hours.
+    pub refused_count: u64,
+    /// ISO timestamp of the most recent refusal (if any).
+    pub last_refused_at: Option<String>,
+    /// Reason for the most recent refusal (token-free).
+    pub last_refused_reason: Option<String>,
+    /// ISO timestamp of the most recent accepted callback (if any).
+    pub last_accepted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LastEventRecord {
+    at: i64,
+    #[serde(default)]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct CallbackHealthState {
+    // `(kind, hour_bucket) -> refused count`
+    hourly_refusals: HashMap<(TwilioCallbackKey, i64), u64>,
+    last_refusal: HashMap<TwilioCallbackKey, (DateTime<Utc>, String)>,
+    last_acceptance: HashMap<TwilioCallbackKey, DateTime<Utc>>,
+    last_acceptance_flushed: HashMap<TwilioCallbackKey, DateTime<Utc>>,
+}
+
+/// Shared Twilio callback health tracker (`TwilioCallbackHealth` in Node, `#13929`):
+/// records refused and accepted callbacks in memory and mirrors hourly refusal counters and
+/// latest timestamps into Valkey when a cache backend is attached. Never fails its caller.
+#[derive(Debug, Default)]
+pub struct TwilioCallbackHealth {
+    state: Mutex<CallbackHealthState>,
+}
+
+impl TwilioCallbackHealth {
+    /// Creates an empty callback health tracker.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn hour_bucket(at: DateTime<Utc>) -> i64 {
+        at.timestamp().div_euclid(TWILIO_CALLBACK_BUCKET_SECS)
+    }
+
+    /// Valkey key for one kind's refusal counter in a given UTC hour bucket.
+    pub fn refusal_bucket_key(kind: TwilioCallbackKey, hour_bucket: i64) -> String {
+        format!(
+            "{TWILIO_CALLBACK_HEALTH_KEY_PREFIX}-refusals-{}-{hour_bucket}",
+            kind.as_str()
+        )
+    }
+
+    /// Valkey key for one kind's most recent refusal metadata.
+    pub fn last_refusal_key(kind: TwilioCallbackKey) -> String {
+        format!(
+            "{TWILIO_CALLBACK_HEALTH_KEY_PREFIX}-last-refusal-{}",
+            kind.as_str()
+        )
+    }
+
+    /// Valkey key for one kind's most recent acceptance timestamp.
+    pub fn last_accepted_key(kind: TwilioCallbackKey) -> String {
+        format!(
+            "{TWILIO_CALLBACK_HEALTH_KEY_PREFIX}-last-accepted-{}",
+            kind.as_str()
+        )
+    }
+
+    /// Records a refused Twilio callback in memory and mirrors it to Valkey if attached.
+    pub async fn record_refusal(
+        &self,
+        kind: TwilioCallbackKey,
+        reason: &str,
+        now: DateTime<Utc>,
+        cache: Option<&dyn CacheBackend>,
+        atomic: Option<&dyn AtomicCacheBackend>,
+    ) {
+        let bucket = Self::hour_bucket(now);
+        let cutoff_bucket = bucket - (TWILIO_CALLBACKS_WINDOW_SECS / TWILIO_CALLBACK_BUCKET_SECS) - 1;
+        {
+            let mut guard = self.state.lock();
+            guard.hourly_refusals.retain(|(_, b), _| *b >= cutoff_bucket);
+            *guard.hourly_refusals.entry((kind, bucket)).or_insert(0) += 1;
+            guard
+                .last_refusal
+                .insert(kind, (now, reason.to_string()));
+        }
+        if let Some(atomic) = atomic {
+            let key = Self::refusal_bucket_key(kind, bucket);
+            if let Err(err) = atomic
+                .increment_with_expiry(&key, TWILIO_CALLBACK_KEY_TTL)
+                .await
+            {
+                tracing::debug!(error = %err, key = %key, "TwilioCallbackHealth refusal count write skipped");
+            }
+        }
+        if let Some(cache) = cache {
+            let key = Self::last_refusal_key(kind);
+            let payload = serde_json::to_string(&LastEventRecord {
+                at: now.timestamp_millis(),
+                reason: Some(reason.to_string()),
+            });
+            if let Ok(json) = payload {
+                if let Err(err) = cache.set(&key, json, TWILIO_CALLBACK_KEY_TTL).await {
+                    tracing::debug!(error = %err, key = %key, "TwilioCallbackHealth last refusal write skipped");
+                }
+            }
+        }
+    }
+
+    /// Records an accepted Twilio callback in memory and mirrors it to Valkey at most once per
+    /// minute per kind (`TWILIO_CALLBACK_ACCEPTED_REWRITE_MS`).
+    pub async fn record_accepted(
+        &self,
+        kind: TwilioCallbackKey,
+        now: DateTime<Utc>,
+        cache: Option<&dyn CacheBackend>,
+    ) {
+        let should_flush = {
+            let mut guard = self.state.lock();
+            guard.last_acceptance.insert(kind, now);
+            let due = guard
+                .last_acceptance_flushed
+                .get(&kind)
+                .is_none_or(|prev| (now - *prev).num_seconds() >= TWILIO_CALLBACK_ACCEPTED_REWRITE_SECS);
+            if due && cache.is_some() {
+                guard.last_acceptance_flushed.insert(kind, now);
+            }
+            due
+        };
+        if should_flush {
+            if let Some(cache) = cache {
+                let key = Self::last_accepted_key(kind);
+                let payload = serde_json::to_string(&LastEventRecord {
+                    at: now.timestamp_millis(),
+                    reason: None,
+                });
+                if let Ok(json) = payload {
+                    if let Err(err) = cache.set(&key, json, TWILIO_CALLBACK_KEY_TTL).await {
+                        tracing::debug!(error = %err, key = %key, "TwilioCallbackHealth last accepted write skipped");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Reads the 24-hour Twilio callback health snapshot across all callback kinds, preferring
+    /// shared Valkey state when `cache` is attached and falling back to in-process state.
+    pub async fn snapshot(
+        &self,
+        now: DateTime<Utc>,
+        cache: Option<&dyn CacheBackend>,
+    ) -> HashMap<TwilioCallbackKey, TwilioCallbackKindReading> {
+        let cur_bucket = Self::hour_bucket(now);
+        let hours = TWILIO_CALLBACKS_WINDOW_SECS / TWILIO_CALLBACK_BUCKET_SECS;
+        let start_bucket = cur_bucket - hours + 1;
+
+        let mut readings: HashMap<TwilioCallbackKey, TwilioCallbackKindReading> = HashMap::new();
+        for kind in TwilioCallbackKey::ALL {
+            if let Some(cache) = cache {
+                let mut refused_count = 0u64;
+                let mut cache_ok = true;
+                for b in start_bucket..=cur_bucket {
+                    match cache.get(&Self::refusal_bucket_key(kind, b)).await {
+                        Ok(Some(raw)) => {
+                            if let Ok(n) = raw.trim().parse::<u64>() {
+                                refused_count = refused_count.saturating_add(n);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(_) => {
+                            cache_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if cache_ok {
+                    let last_ref = cache
+                        .get(&Self::last_refusal_key(kind))
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|s| serde_json::from_str::<LastEventRecord>(&s).ok());
+                    let last_acc = cache
+                        .get(&Self::last_accepted_key(kind))
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|s| serde_json::from_str::<LastEventRecord>(&s).ok());
+                    readings.insert(
+                        kind,
+                        TwilioCallbackKindReading {
+                            refused_count,
+                            last_refused_at: last_ref
+                                .as_ref()
+                                .and_then(|r| DateTime::from_timestamp_millis(r.at))
+                                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                            last_refused_reason: last_ref.and_then(|r| r.reason),
+                            last_accepted_at: last_acc
+                                .and_then(|r| DateTime::from_timestamp_millis(r.at))
+                                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                        },
+                    );
+                    continue;
+                }
+            }
+
+            // In-process fallback.
+            let guard = self.state.lock();
+            let refused_count: u64 = (start_bucket..=cur_bucket)
+                .filter_map(|b| guard.hourly_refusals.get(&(kind, b)).copied())
+                .sum();
+            let (last_refused_at, last_refused_reason) = guard
+                .last_refusal
+                .get(&kind)
+                .map(|(at, reason)| {
+                    (
+                        Some(at.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                        Some(reason.clone()),
+                    )
+                })
+                .unwrap_or((None, None));
+            let last_accepted_at = guard
+                .last_acceptance
+                .get(&kind)
+                .map(|at| at.to_rfc3339_opts(SecondsFormat::Millis, true));
+            readings.insert(
+                kind,
+                TwilioCallbackKindReading {
+                    refused_count,
+                    last_refused_at,
+                    last_refused_reason,
+                    last_accepted_at,
+                },
+            );
+        }
+        readings
+    }
 }
