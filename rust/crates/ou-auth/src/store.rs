@@ -4,12 +4,17 @@
 
 use crate::crypto_tokens::generate_opaque_token;
 use crate::passkeys::StoredWebAuthnCredential;
+use crate::request_origin::{
+    build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
+    RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
+};
 use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
 use crate::AuthError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// What a simulated outage answers a count of backup codes with.
@@ -227,17 +232,52 @@ pub struct UserSessionRecord {
     pub is_revoked: bool,
     /// Optional user agent.
     pub user_agent: Option<String>,
-    /// Optional IP address.
+    /// Optional IP address (at most 100 chars).
     pub ip_address: Option<String>,
+    /// Optional explicit device name (`deviceName`, at most 100 chars).
+    #[serde(default)]
+    pub device_name: Option<String>,
+    /// Optional explicit device type (`deviceType`, at most 100 chars).
+    #[serde(default)]
+    pub device_type: Option<String>,
+    /// Optional explicit device OS (`deviceOS`, at most 100 chars).
+    #[serde(default)]
+    pub device_os: Option<String>,
+    /// Optional explicit device browser (`deviceBrowser`, at most 100 chars).
+    #[serde(default)]
+    pub device_browser: Option<String>,
     /// Sign-in timestamp.
     pub created_at: DateTime<Utc>,
     /// Last activity timestamp.
     pub last_active_at: DateTime<Utc>,
     /// Whether session recently confirmed re-authentication.
     pub reauthenticated_at: Option<DateTime<Utc>>,
+    /// Per-session sign-in & origin metadata (`UserSession.additionalInfo`).
+    #[serde(default)]
+    pub additional_info: Option<Value>,
     /// The SAML sign-in that gave this session, when one did in a browser.
     #[serde(default)]
     pub saml_sign_in: Option<SamlSessionSignIn>,
+}
+
+/// Full input for creating a `UserSession` with client IP, device metadata,
+/// and per-session sign-in record (`UserSessionService.createSession`).
+#[derive(Debug, Clone)]
+pub struct CreateSessionInput {
+    /// Owning user UUID.
+    pub user_id: String,
+    /// Whether this was a global (non-SSO) sign-in.
+    pub is_global_login: bool,
+    /// Raw `User-Agent` header.
+    pub user_agent: Option<String>,
+    /// Resolved client IP address.
+    pub ip_address: Option<String>,
+    /// Explicit device metadata extracted from headers/body.
+    pub device: RequestDeviceInfo,
+    /// How the session signed in (`additionalInfo`).
+    pub sign_in: Option<SessionSignIn>,
+    /// Request origin (`signInDevice` / `signInLocation` in `additionalInfo`).
+    pub origin: Option<RequestOrigin>,
 }
 
 /// The refresh token is a credential: it is not printed.
@@ -621,6 +661,19 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_agent: Option<String>,
         ip_address: Option<String>,
     ) -> Result<UserSessionRecord, AuthError>;
+    /// Creates a new active `UserSession` with full device, IP, and sign-in metadata.
+    async fn create_session_with_options(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<UserSessionRecord, AuthError> {
+        self.create_session(
+            &input.user_id,
+            input.is_global_login,
+            input.user_agent,
+            input.ip_address,
+        )
+        .await
+    }
     /// Finds a session by ID.
     async fn find_session_by_id(
         &self,
@@ -934,6 +987,16 @@ pub struct SessionRenewal {
     pub reports_activity_while_in_use: bool,
     /// The user agent that renewed it, when it named one.
     pub user_agent: Option<String>,
+    /// The client IP that renewed it, when resolved (`ipAddress`, max 100 chars).
+    pub ip_address: Option<String>,
+    /// Explicit device name sent at renewal (`deviceName`, max 100 chars).
+    pub device_name: Option<String>,
+    /// Explicit device type sent at renewal (`deviceType`, max 100 chars).
+    pub device_type: Option<String>,
+    /// Explicit device OS sent at renewal (`deviceOS`, max 100 chars).
+    pub device_os: Option<String>,
+    /// Explicit device browser sent at renewal (`deviceBrowser`, max 100 chars).
+    pub device_browser: Option<String>,
 }
 
 // ============================================================================
@@ -1293,19 +1356,49 @@ impl IdentityStore for InMemoryIdentityStore {
         user_agent: Option<String>,
         ip_address: Option<String>,
     ) -> Result<UserSessionRecord, AuthError> {
-        let now = Utc::now();
-        let rec = UserSessionRecord {
-            id: Uuid::new_v4().to_string(),
+        self.create_session_with_options(CreateSessionInput {
             user_id: user_id.to_string(),
-            refresh_token: generate_opaque_token(),
-            refresh_token_expires_at: now + ChronoDuration::days(30),
             is_global_login,
-            is_revoked: false,
             user_agent,
             ip_address,
+            device: RequestDeviceInfo::default(),
+            sign_in: None,
+            origin: None,
+        })
+        .await
+    }
+
+    async fn create_session_with_options(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<UserSessionRecord, AuthError> {
+        let now = Utc::now();
+        let additional_info = build_session_additional_info(
+            input.is_global_login,
+            input.sign_in.as_ref(),
+            input.origin.as_ref(),
+        );
+        let reauthenticated_at = read_sign_in_again_reauthenticated_at(Some(&additional_info));
+        let rec = UserSessionRecord {
+            id: Uuid::new_v4().to_string(),
+            user_id: input.user_id,
+            refresh_token: generate_opaque_token(),
+            refresh_token_expires_at: now + ChronoDuration::days(30),
+            is_global_login: input.is_global_login,
+            is_revoked: false,
+            user_agent: input.user_agent,
+            ip_address: truncate_short_text(input.ip_address.as_deref(), SHORT_TEXT_LIMIT),
+            device_name: truncate_short_text(input.device.device_name.as_deref(), SHORT_TEXT_LIMIT),
+            device_type: truncate_short_text(input.device.device_type.as_deref(), SHORT_TEXT_LIMIT),
+            device_os: truncate_short_text(input.device.device_os.as_deref(), SHORT_TEXT_LIMIT),
+            device_browser: truncate_short_text(
+                input.device.device_browser.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ),
             created_at: now,
             last_active_at: now,
-            reauthenticated_at: None,
+            reauthenticated_at,
+            additional_info: Some(additional_info),
             saml_sign_in: None,
         };
         self.inner
@@ -1360,6 +1453,27 @@ impl IdentityStore for InMemoryIdentityStore {
             session.last_active_at = renewal.last_active_at;
             if let Some(user_agent) = &renewal.user_agent {
                 session.user_agent = Some(user_agent.clone());
+            }
+            if let Some(ip) = truncate_short_text(renewal.ip_address.as_deref(), SHORT_TEXT_LIMIT) {
+                session.ip_address = Some(ip);
+            }
+            if let Some(name) =
+                truncate_short_text(renewal.device_name.as_deref(), SHORT_TEXT_LIMIT)
+            {
+                session.device_name = Some(name);
+            }
+            if let Some(kind) =
+                truncate_short_text(renewal.device_type.as_deref(), SHORT_TEXT_LIMIT)
+            {
+                session.device_type = Some(kind);
+            }
+            if let Some(os) = truncate_short_text(renewal.device_os.as_deref(), SHORT_TEXT_LIMIT) {
+                session.device_os = Some(os);
+            }
+            if let Some(browser) =
+                truncate_short_text(renewal.device_browser.as_deref(), SHORT_TEXT_LIMIT)
+            {
+                session.device_browser = Some(browser);
             }
             session.clone()
         }))

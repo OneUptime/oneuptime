@@ -21,6 +21,8 @@ pub mod pg_store;
 pub mod project_sso_confirmation;
 pub mod reauthentication;
 pub mod request_fields;
+pub mod request_origin;
+pub mod request_transport;
 pub mod router;
 pub mod saml;
 pub mod session_length;

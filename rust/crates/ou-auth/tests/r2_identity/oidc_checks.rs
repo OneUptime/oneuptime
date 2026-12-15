@@ -184,6 +184,7 @@ pub async fn start(app: &App, uri: &str) -> Fallible<Started> {
     let request = Request::builder()
         .method(Method::GET)
         .uri(uri)
+        .header(header::HOST, HOST)
         .body(Body::empty())?;
     let (status, headers, _) = app.send(request).await?;
     assert_eq!(status, StatusCode::FOUND, "{uri}");
@@ -231,6 +232,7 @@ pub async fn finish_on_page(
     let request = Request::builder()
         .method(Method::GET)
         .uri(format!("{callback}?code=code-1&state={}", started.state))
+        .header(header::HOST, HOST)
         .header(header::COOKIE, &started.cookie)
         .body(Body::empty())?;
     let (status, headers, body) = app.send(request).await?;

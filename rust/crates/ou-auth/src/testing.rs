@@ -19,8 +19,8 @@ use crate::passkeys::StoredWebAuthnCredential;
 use crate::pg_store::PgIdentityStore;
 use crate::saml::SsoTeamMembershipOutcome;
 use crate::store::{
-    DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings,
-    IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
+    CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
+    GlobalAuthSettings, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
     PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
     ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
     SessionTimes, SsoDomainRecord, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
@@ -481,6 +481,14 @@ impl IdentityStore for TwinStore {
         store
             .create_session(user_id, is_global_login, user_agent, ip_address)
             .await
+    }
+
+    async fn create_session_with_options(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<UserSessionRecord, AuthError> {
+        let store = self.ready().await?;
+        store.create_session_with_options(input).await
     }
 
     async fn find_session_by_id(

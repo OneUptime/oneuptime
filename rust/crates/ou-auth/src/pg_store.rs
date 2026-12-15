@@ -23,10 +23,14 @@
 
 use crate::account_links::hash_link_token;
 use crate::passkeys::StoredWebAuthnCredential;
+use crate::request_origin::{
+    build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
+    RequestDeviceInfo, SHORT_TEXT_LIMIT,
+};
 use crate::saml::{filter_project_teams, GlobalSsoAttachment, SsoTeamMembershipOutcome};
 use crate::store::{
-    DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings,
-    IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
+    CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
+    GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
     PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ProjectSignInRule,
     ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal, TotpAuthenticatorRecord,
     UserRecord, UserSessionRecord,
@@ -72,8 +76,8 @@ const USER_COLUMNS: &str = r#""_id", "email", "name", "timezone", "clockFormat",
     "magicLinkToken", "magicLinkExpires""#;
 
 const SESSION_COLUMNS: &str = r#""_id", "userId", "refreshTokenExpiresAt", "isRevoked",
-    "userAgent", "ipAddress", "createdAt", "lastActiveAt", "additionalInfo",
-    "identityProviderSignOut""#;
+    "userAgent", "ipAddress", "deviceName", "deviceType", "deviceOS", "deviceBrowser",
+    "createdAt", "lastActiveAt", "additionalInfo", "identityProviderSignOut""#;
 
 const WEBAUTHN_COLUMNS: &str =
     r#""_id", "userId", "name", "credentialId", "publicKey", "counter", "transports", "isPasskey""#;
@@ -236,22 +240,29 @@ impl PgIdentityStore {
         let created_at: DateTime<Utc> = row.try_get("createdAt")?;
         let info: Option<Value> = row.try_get("additionalInfo")?;
         let sign_out: Option<Value> = row.try_get("identityProviderSignOut")?;
+        let is_global_login =
+            info.as_ref().and_then(|i| i.get("isGlobalLogin")) != Some(&Value::Bool(false));
+        let reauthenticated_at = read_sign_in_again_reauthenticated_at(info.as_ref());
         Ok(UserSessionRecord {
             id: row.try_get::<Uuid, _>("_id")?.to_string(),
             user_id: row.try_get::<Uuid, _>("userId")?.to_string(),
             refresh_token,
             refresh_token_expires_at: row.try_get("refreshTokenExpiresAt")?,
             // `UserSessionService.isSsoSignIn`: only `false` is single sign-on.
-            is_global_login: info.and_then(|i| i.get("isGlobalLogin").cloned())
-                != Some(Value::Bool(false)),
+            is_global_login,
             is_revoked: row.try_get("isRevoked")?,
             user_agent: row.try_get("userAgent")?,
             ip_address: row.try_get("ipAddress")?,
+            device_name: row.try_get("deviceName")?,
+            device_type: row.try_get("deviceType")?,
+            device_os: row.try_get("deviceOS")?,
+            device_browser: row.try_get("deviceBrowser")?,
             created_at,
             last_active_at: row
                 .try_get::<Option<DateTime<Utc>>, _>("lastActiveAt")?
                 .unwrap_or(created_at),
-            reauthenticated_at: None,
+            reauthenticated_at,
+            additional_info: info,
             saml_sign_in: sign_out.and_then(|record| self.saml_sign_in_of(&record)),
         })
     }
@@ -1074,16 +1085,38 @@ impl IdentityStore for PgIdentityStore {
         user_agent: Option<String>,
         ip_address: Option<String>,
     ) -> Result<UserSessionRecord, AuthError> {
-        let user = id_of(user_id)
+        self.create_session_with_options(CreateSessionInput {
+            user_id: user_id.to_string(),
+            is_global_login,
+            user_agent,
+            ip_address,
+            device: RequestDeviceInfo::default(),
+            sign_in: None,
+            origin: None,
+        })
+        .await
+    }
+
+    async fn create_session_with_options(
+        &self,
+        input: CreateSessionInput,
+    ) -> Result<UserSessionRecord, AuthError> {
+        let user = id_of(&input.user_id)
             .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
         // `UserSessionService.generateRefreshToken` (`ObjectID.generate`).
         let refresh_token = Uuid::new_v4().to_string();
         let expires_at = Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS);
+        let additional_info = build_session_additional_info(
+            input.is_global_login,
+            input.sign_in.as_ref(),
+            input.origin.as_ref(),
+        );
         let sql = format!(
             r#"INSERT INTO "UserSession" ("_id", "userId", "refreshToken",
-               "refreshTokenExpiresAt", "lastActiveAt", "userAgent", "ipAddress", "isRevoked",
+               "refreshTokenExpiresAt", "lastActiveAt", "userAgent", "ipAddress",
+               "deviceName", "deviceType", "deviceOS", "deviceBrowser", "isRevoked",
                "additionalInfo", "version", "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, now(), $5, $6, false, $7, 1, $8, now(), now())
+               VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, false, $11, 1, $12, now(), now())
                RETURNING {SESSION_COLUMNS}"#
         );
         let row = sqlx::query(&sql)
@@ -1091,9 +1124,28 @@ impl IdentityStore for PgIdentityStore {
             .bind(user)
             .bind(self.hash(&refresh_token))
             .bind(expires_at)
-            .bind(user_agent)
-            .bind(ip_address.map(|ip| ip.chars().take(100).collect::<String>()))
-            .bind(json!({ "isGlobalLogin": is_global_login }))
+            .bind(input.user_agent)
+            .bind(truncate_short_text(
+                input.ip_address.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_name.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_type.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_os.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                input.device.device_browser.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(additional_info)
             .bind(SYSTEM_ACTOR)
             .fetch_one(&self.pool)
             .await
@@ -1151,10 +1203,15 @@ impl IdentityStore for PgIdentityStore {
         let sql = format!(
             r#"UPDATE "UserSession" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
                "lastActiveAt" = $3, "userAgent" = COALESCE($4, "userAgent"),
+               "ipAddress" = COALESCE($5, "ipAddress"),
+               "deviceName" = COALESCE($6, "deviceName"),
+               "deviceType" = COALESCE($7, "deviceType"),
+               "deviceOS" = COALESCE($8, "deviceOS"),
+               "deviceBrowser" = COALESCE($9, "deviceBrowser"),
                "additionalInfo" = COALESCE("additionalInfo", '{{}}'::jsonb)
-                   || jsonb_build_object('reportsActivityWhileInUse', $5::boolean),
+                   || jsonb_build_object('reportsActivityWhileInUse', $10::boolean),
                "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $6::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
+               WHERE "_id" = $11::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING {SESSION_COLUMNS}"#
         );
         let row = sqlx::query(&sql)
@@ -1162,6 +1219,26 @@ impl IdentityStore for PgIdentityStore {
             .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
             .bind(renewal.last_active_at)
             .bind(&renewal.user_agent)
+            .bind(truncate_short_text(
+                renewal.ip_address.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_name.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_type.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_os.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
+            .bind(truncate_short_text(
+                renewal.device_browser.as_deref(),
+                SHORT_TEXT_LIMIT,
+            ))
             .bind(renewal.reports_activity_while_in_use)
             .bind(session_id)
             .fetch_optional(&self.pool)

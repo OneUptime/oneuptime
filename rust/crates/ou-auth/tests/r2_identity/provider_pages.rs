@@ -118,7 +118,10 @@ impl Providers {
         uri: &str,
         cookie: Option<&str>,
     ) -> Fallible<(StatusCode, HeaderMap, String)> {
-        let mut request = Request::builder().method(Method::GET).uri(uri);
+        let mut request = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header(header::HOST, HOST);
         if let Some(cookie) = cookie {
             request = request.header(header::COOKIE, cookie);
         }

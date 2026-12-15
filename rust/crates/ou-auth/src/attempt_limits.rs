@@ -67,6 +67,20 @@ impl AttemptLimits {
         }
     }
 
+    /// Number of trusted reverse proxies configured (`TRUSTED_PROXY_HOPS`).
+    pub fn trusted_proxy_hops(&self) -> usize {
+        self.client_ip.trusted_proxy_hops
+    }
+
+    /// Resolves the trusted client IP from headers and optional peer address.
+    pub fn resolve_client_ip(
+        &self,
+        headers: &HeaderMap,
+        peer: Option<std::net::IpAddr>,
+    ) -> Option<String> {
+        self.client_ip.resolve(headers, peer)
+    }
+
     /// The answer to an attempt at `bucket` for `account` from `client` that
     /// is refused, or `None` for one that may go on.
     async fn refusal(
