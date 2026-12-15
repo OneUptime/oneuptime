@@ -673,7 +673,7 @@ async fn requeue_recurring_discovery_scans(
     let now = Utc::now();
     let res = sqlx::query(
         r#"UPDATE "NetworkDeviceDiscoveryScan"
-           SET "nextScanAt" = $1 + make_interval(mins => GREATEST(COALESCE("rescanIntervalInMinutes", 60), 5)),
+           SET "nextScanAt" = $1 + make_interval(mins => GREATEST(COALESCE("rescanIntervalInMinutes", 60), 5)::int),
                "updatedAt" = $1
            WHERE "_id" IN (
                SELECT "_id"

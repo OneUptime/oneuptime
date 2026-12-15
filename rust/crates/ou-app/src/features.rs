@@ -37,7 +37,10 @@ use ou_analytics_api::scope::SnappedWindowCache;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::pg_store::PgIdentityStore;
-use ou_base_api::{AuthResolver, BaseApiConfig, BaseApiRouter, PgAuthResolver};
+use ou_base_api::{
+    attach_permission_hash_headers, permission_snapshot_router, AuthResolver, BaseApiConfig,
+    BaseApiRouter, PgAuthResolver,
+};
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, EnvSource, FeatureSet};
@@ -217,6 +220,7 @@ impl Composition {
                 // The models' hooks announce the access changes they make
                 // through it, as Node's services announce theirs.
                 self.database.access_changes().relay_to(resolver.clone());
+                self.database.permissions().relay_to(resolver.clone());
                 Ok::<_, String>(resolver)
             })
             .await?;
@@ -645,7 +649,13 @@ pub fn mount(context: &Context<'_>) -> (Router, FeatureMounts) {
         }
     }
     crate::enterprise::mount(context, &mut builder);
-    builder.finish()
+    let (router, report) = builder.finish();
+    let resolver: Arc<dyn AuthResolver> = context.auth.clone();
+    let router = router.layer(axum::middleware::from_fn_with_state(
+        resolver,
+        attach_permission_hash_headers,
+    ));
+    (router, report)
 }
 
 /// `/api/runtime-info`: the role, its feature sets, and what they mounted
@@ -909,6 +919,9 @@ const NOT_SERVED_ROUTES: &str =
 /// The CRUD API's name in the report.
 const BASE_API_ROUTER: &str = "ou_base_api::BaseApiRouter (every model's CRUD under /api) on PostgreSQL, telling callers apart with the shared PgAuthResolver";
 
+/// The permission snapshot route's name in the report (#13705).
+const PERMISSION_SNAPSHOT_ROUTER: &str = "ou_base_api::permission_snapshot_router (GET /api/permission-snapshot: signed-in user's global and project permission snapshots with hashes, #13705) on PgAuthResolver";
+
 /// The license answer's name in the report.
 const LICENSE_ROUTER: &str = "ou_app::licensing::router (GET /api/global-config/license: the license, whole to a master admin, as Node's GlobalConfigAPI answers it) on the Enterprise module's license, or the Community Edition's none, telling callers apart with the shared PgAuthResolver";
 
@@ -1039,6 +1052,11 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         feature_set,
         BASE_API_ROUTER,
         not_served::refuse(BaseApiRouter::build(crud), prefix, NOT_SERVED),
+    );
+    builder.mount(
+        feature_set,
+        PERMISSION_SNAPSHOT_ROUTER,
+        Router::new().nest(prefix, permission_snapshot_router(Arc::clone(&resolver))),
     );
     if !NOT_SERVED.is_empty() {
         builder.lacks(

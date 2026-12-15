@@ -253,7 +253,7 @@ impl fmt::Debug for PgRunbookStore {
 
 impl PgRunbookStore {
     /// Creates a new `PgRunbookStore` bound to `pool`, reading `ENCRYPTION_SECRET` and
-    /// `PREVIOUS_ENCRYPTION_SECRET` via `ou_config::EnvSource` when set.
+    /// `ENCRYPTION_SECRET_PREVIOUS` via `ou_config::EnvSource` when set.
     pub fn new(pool: PgPool) -> Self {
         let env = EnvSource::from_process_env().unwrap_or_default();
         let encryption_secret = env
@@ -264,7 +264,6 @@ impl PgRunbookStore {
             .map(ToOwned::to_owned);
         let previous_encryption_secret = env
             .get("ENCRYPTION_SECRET_PREVIOUS")
-            .or_else(|| env.get("PREVIOUS_ENCRYPTION_SECRET"))
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);

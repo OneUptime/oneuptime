@@ -2462,12 +2462,12 @@ async fn a_member_removed_is_refused_from_their_next_request_on_every_server(
         .await
     };
     let refused = list(app_here.clone(), never_a_member.clone()).await?;
+    assert_eq!(refused.0, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
-        refused,
-        (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            json!({ "error": "You do not have permission to read Incident." })
-        )
+        refused.1,
+        json!({
+            "error": "You do not have permission to read incidents. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident."
+        })
     );
     for app in [&app_here, &app_there] {
         assert_eq!(list(app.clone(), member.clone()).await?.0, StatusCode::OK);

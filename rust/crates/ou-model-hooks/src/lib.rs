@@ -30,11 +30,13 @@ pub mod label_and_owner_rules;
 pub mod line_items;
 pub mod metric_type;
 pub mod monitor_probe;
+pub mod monitor_steps_identity;
 pub mod notification_logs;
 pub mod off_hours;
 pub mod owner_picks;
 pub mod recommendation;
 pub mod required_tags;
+pub mod resource_defaults;
 pub mod runbook_execution;
 pub mod runner;
 pub mod runner_job;
@@ -134,6 +136,50 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
             "WorkspaceProjectAuthToken",
             Arc::new(workspace_project_auth_token::WorkspaceProjectAuthTokenHooks),
         ),
+        ("Domain", Arc::new(resource_defaults::DomainHooks)),
+        ("Monitor", Arc::new(resource_defaults::MonitorHooks)),
+        (
+            "ScheduledMaintenance",
+            Arc::new(resource_defaults::ScheduledMaintenanceHooks::new(
+                deps.postgres.clone(),
+            )),
+        ),
+        ("Probe", Arc::new(resource_defaults::ProbeHooks)),
+        (
+            "TelemetryIngestionKey",
+            Arc::new(resource_defaults::TelemetryIngestionKeyHooks),
+        ),
+        (
+            "OnCallDutyPolicyScheduleLayer",
+            Arc::new(resource_defaults::OnCallDutyPolicyScheduleLayerHooks),
+        ),
+        (
+            "OnCallDutyPolicyScheduleLayerUser",
+            Arc::new(resource_defaults::NumberedListAppendHooks::new(&[
+                "onCallDutyPolicyScheduleLayerId",
+            ])),
+        ),
+        (
+            "StatusPageGroup",
+            Arc::new(resource_defaults::NumberedListAppendHooks::new(&[
+                "statusPageId",
+            ])),
+        ),
+        (
+            "StatusPageResource",
+            Arc::new(resource_defaults::NumberedListAppendHooks::new(&[
+                "statusPageId",
+                "statusPageGroupId",
+            ])),
+        ),
+        (
+            "IncidentCustomField",
+            Arc::new(resource_defaults::IncidentCustomFieldHooks),
+        ),
+        (
+            "WorkspaceNotificationRule",
+            Arc::new(resource_defaults::WorkspaceNotificationRuleHooks),
+        ),
     ]
 }
 
@@ -185,6 +231,18 @@ mod tests {
             "TelemetryException",
             "TelemetrySourceMap",
             "WorkspaceProjectAuthToken",
+            // Resource default / identity hooks
+            "Domain",
+            "Monitor",
+            "ScheduledMaintenance",
+            "Probe",
+            "TelemetryIngestionKey",
+            "OnCallDutyPolicyScheduleLayer",
+            "OnCallDutyPolicyScheduleLayerUser",
+            "StatusPageGroup",
+            "StatusPageResource",
+            "IncidentCustomField",
+            "WorkspaceNotificationRule",
             // Remaining state list & archivable value hooks
             "MonitorStatus",
             "ScheduledMaintenanceState",

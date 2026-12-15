@@ -26,12 +26,12 @@ pub const CLOUD_CONNECTION_READ_QUEUE: &str = "CloudConnection:Read";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn build_http_client() -> reqwest::Client {
-    reqwest::Client::builder()
+fn build_http_client() -> Result<reqwest::Client, String> {
+    ou_http_kit::trusting_process_roots(reqwest::Client::builder())
         .timeout(PROBE_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+        .map_err(|e| format!("HTTP client initialization failed: {e}"))
 }
 
 fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
@@ -53,7 +53,7 @@ fn elapsed_ms(started: Instant) -> u64 {
 #[derive(Debug)]
 pub struct LiveControllerProber {
     pool: PgPool,
-    http: reqwest::Client,
+    http: Result<reqwest::Client, String>,
     meraki_base_url: String,
     schema_ready: OnceCell<()>,
 }
@@ -146,8 +146,19 @@ impl ControllerProber for LiveControllerProber {
         };
 
         let url = format!("{}/organizations", self.meraki_base_url);
-        let resp = match self
-            .http
+        let http = match self.http.as_ref() {
+            Ok(client) => client,
+            Err(err) => {
+                return Ok(json!({
+                    "provider": "Meraki",
+                    "status": "fail",
+                    "failureKind": "network",
+                    "message": format!("Could not initialize Meraki HTTP client: {err}"),
+                    "durationMs": elapsed_ms(started),
+                }));
+            }
+        };
+        let resp = match http
             .get(&url)
             .header("X-Cisco-Meraki-API-Key", &api_key)
             .header("Accept", "application/json")
@@ -227,7 +238,7 @@ impl ControllerProber for LiveControllerProber {
 #[derive(Debug)]
 pub struct LiveCloudConnectionClient {
     pool: PgPool,
-    http: reqwest::Client,
+    http: Result<reqwest::Client, String>,
     probe_override_url: Option<String>,
     schema_ready: OnceCell<()>,
 }
@@ -419,7 +430,19 @@ impl CloudConnectionClient for LiveCloudConnectionClient {
 
         let probe_url = self.probe_override_url.as_deref().unwrap_or(&default_url);
         let secret_refs: Vec<&str> = secret_values.iter().map(String::as_str).collect();
-        match self.http.get(probe_url).send().await {
+        let http = match self.http.as_ref() {
+            Ok(client) => client,
+            Err(err) => {
+                return Ok(json!({
+                    "provider": provider,
+                    "status": "fail",
+                    "failureKind": "network",
+                    "message": format!("Could not initialize cloud HTTP client: {err}"),
+                    "durationMs": elapsed_ms(started),
+                }));
+            }
+        };
+        match http.get(probe_url).send().await {
             Ok(resp) => {
                 let code = resp.status().as_u16();
                 let duration_ms = elapsed_ms(started);

@@ -156,6 +156,20 @@ pub(crate) fn tenant_json(project_id: &str, permission: &UserTenantAccessPermiss
     )
 }
 
+/// A member's project snapshot as `JSONFunctions.serialize` writes it for
+/// `GET /api/permission-snapshot` and its `project-permissions-hash` header (#13705).
+pub(crate) fn tenant_snapshot_json(
+    project_id: &str,
+    permission: &UserTenantAccessPermission,
+) -> String {
+    let rows: Vec<String> = permission.permissions.iter().map(permission_json).collect();
+    format!(
+        r#"{{"projectId":{},"permissions":[{}],"isBlockPermission":false,"_type":"UserTenantAccessPermission"}}"#,
+        object_id_json(project_id),
+        rows.join(",")
+    )
+}
+
 /// A person's global set as Valkey keeps it.
 pub(crate) fn global_json(permission: &UserGlobalAccessPermission) -> String {
     let projects: Vec<String> = permission

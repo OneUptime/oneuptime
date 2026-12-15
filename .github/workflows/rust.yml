@@ -359,7 +359,7 @@ jobs:
           trap 'docker rm -f ou-test-minio >/dev/null 2>&1 || true' EXIT
           docker run -d --name ou-test-minio -p 127.0.0.1:19000:9000 \
             -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-            minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+            cgr.dev/chainguard/minio:latest server /data
           for _ in $(seq 1 30); do
             curl -fsS http://127.0.0.1:19000/minio/health/live >/dev/null 2>&1 && break
             sleep 1

@@ -24,8 +24,9 @@ use std::sync::Arc;
 use ou_base_api::{AuthResolver, PgAuthResolver, PgAuthSettings, SubscriptionPlan};
 use ou_config::EnvSource;
 use ou_db_pg::{
-    AccessChangeRelay, HookRegistryError, PgExecutor, PgHookRegistry, PgService, PgServiceConfig,
-    RbacEngine, ReadReplicaRouter, RealtimeEventEmitter, SqlxPgExecutor, WorkflowTriggerEmitter,
+    AccessChangeRelay, HookRegistryError, PermissionRefreshRelay, PgExecutor, PgHookRegistry,
+    PgService, PgServiceConfig, RbacEngine, ReadReplicaRouter, RealtimeEventEmitter,
+    SqlxPgExecutor, WorkflowTriggerEmitter,
 };
 use ou_model_hooks::{DashboardUrl, ModelHookDeps};
 use ou_realtime::{RealtimeBus, RealtimeModelEventEmitter};
@@ -59,7 +60,10 @@ pub fn register_model_hooks(
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
-    ou_domain_core::hooks::register_model_hooks(registry)?;
+    ou_domain_core::hooks::register_model_hooks_with_permissions(
+        registry,
+        deps.permissions.clone(),
+    )?;
     registry.register_additional(
         "Project",
         Arc::new(ou_ai::ProjectAiDailyLimitsHooks::new(deps.billing_enabled)),
@@ -130,6 +134,7 @@ pub struct AppDatabase {
     service: Arc<PgService>,
     realtime_bus: Option<RealtimeBus>,
     access_changes: AccessChangeRelay,
+    permissions: PermissionRefreshRelay,
 }
 
 impl AppDatabase {
@@ -228,6 +233,7 @@ impl AppDatabase {
             service,
             realtime_bus,
             access_changes: deps.access_changes,
+            permissions: deps.permissions,
         })
     }
 
@@ -254,5 +260,12 @@ impl AppDatabase {
     /// server and the others; an announcement before that is said in the log.
     pub fn access_changes(&self) -> AccessChangeRelay {
         self.access_changes.clone()
+    }
+
+    /// The relay the model hooks refresh and invalidate cached user/project
+    /// permission snapshots through: filled by the composition once the shared
+    /// `PgAuthResolver` is built.
+    pub fn permissions(&self) -> PermissionRefreshRelay {
+        self.permissions.clone()
     }
 }

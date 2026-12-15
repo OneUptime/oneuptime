@@ -750,7 +750,7 @@ async fn clickhouse_monitor_log_writes_and_content_redaction() -> TestResult {
             .map(Vec::len),
         Some(1)
     );
-    assert_eq!(body["responseBody"], json!("{\"secret\":\"visible\"}"));
+    assert_eq!(body["responseBody"], json!("{\"secret\":\"[REDACTED]\"}"));
 
     // B) keepResponseContent = false -> bodies, headers & screenshots stripped.
     let mon_strip = seed_monitor(&pool, &store, &seeded, "API", steps, None, false).await?;

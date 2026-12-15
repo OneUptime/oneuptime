@@ -23,8 +23,8 @@ use ou_cache::CacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, HookRegistryError,
-    InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PgHookRegistry, PgRow,
-    PlanType, UpdateBy,
+    InteractionProps, ModelHooks, OnCreate, OnDelete, OnFind, OnUpdate, PermissionRefreshRelay,
+    PermissionRefresher, PgHookRegistry, PgRow, PlanType, UpdateBy,
 };
 use ou_security::malware_scan::MalwareScanner;
 use serde_json::{json, Map, Value};
@@ -68,17 +68,43 @@ pub const TEAM_MEMBER_LIMIT_REACHED_MESSAGE: &str = "You have reached the user l
 /// (`Errors.TeamMemberService.LIMIT_REACHED_FOR_FREE_PLAN`).
 pub const TEAM_MEMBER_LIMIT_REACHED_FOR_FREE_PLAN_MESSAGE: &str = "You have reached the user limit for the free plan. To invite more people, change the plan to Growth in Project Settings > Billing and Invoices > Billing.";
 
+/// Refusal when inviting a user who is already on the same team
+/// (`Errors.TeamMemberService.ALREADY_INVITED`).
+pub const TEAM_MEMBER_ALREADY_INVITED_MESSAGE: &str =
+    "This user has already been invited to this team.";
+
 /// Registers the hooks of `File`, `Project`, `TableView`, `MonitorStatusTimeline`,
-/// and `TeamMember` into `registry`.
+/// `TeamMember`, and `TeamPermission` into `registry`.
 pub fn register_model_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
+    register_model_hooks_with_permissions(registry, PermissionRefreshRelay::new())
+}
+
+/// Same as [`register_model_hooks`], wiring `permissions` so project creation,
+/// team membership changes, and team permission changes refresh or invalidate
+/// cached permission snapshots (`AccessTokenService.refreshUserAllPermissions` /
+/// `TeamMemberService.refreshTokens`).
+pub fn register_model_hooks_with_permissions(
+    registry: &mut PgHookRegistry,
+    permissions: PermissionRefreshRelay,
+) -> Result<(), HookRegistryError> {
     registry.register("File", Arc::new(FileHooks::from_process_env()))?;
-    registry.register("Project", Arc::new(ProjectHooks::default()))?;
+    registry.register(
+        "Project",
+        Arc::new(ProjectHooks::default().with_permissions(permissions.clone())),
+    )?;
     registry.register("TableView", Arc::new(TableViewHooks))?;
     registry.register(
         "MonitorStatusTimeline",
         Arc::new(MonitorStatusTimelineHooks),
     )?;
-    registry.register("TeamMember", Arc::new(TeamMemberHooks::default()))?;
+    registry.register(
+        "TeamMember",
+        Arc::new(TeamMemberHooks::default().with_permissions(permissions.clone())),
+    )?;
+    registry.register(
+        "TeamPermission",
+        Arc::new(TeamPermissionHooks::new(permissions)),
+    )?;
     Ok(())
 }
 
@@ -166,6 +192,7 @@ pub struct ProjectHooks {
     billing_enabled: bool,
     billing_provider: Option<Arc<dyn BillingProvider>>,
     cache: Option<Arc<dyn CacheBackend>>,
+    permissions: PermissionRefreshRelay,
 }
 
 impl std::fmt::Debug for ProjectHooks {
@@ -191,7 +218,15 @@ impl ProjectHooks {
             billing_enabled,
             billing_provider,
             cache,
+            permissions: PermissionRefreshRelay::new(),
         }
+    }
+
+    /// Attaches a `PermissionRefreshRelay` so new project creators immediately see
+    /// their `Owners` team permissions in cached snapshots.
+    pub fn with_permissions(mut self, permissions: PermissionRefreshRelay) -> Self {
+        self.permissions = permissions;
+        self
     }
 }
 
@@ -410,8 +445,12 @@ impl ModelHooks for ProjectHooks {
         Ok(OnUpdate::new(update_by))
     }
 
-    /// Seeds default `UserNotificationSetting` rows for the project creator
-    /// when a project is created (`ProjectService.onCreateSuccess` -> `addDefaultNotificationSettingsForUser`, #14336).
+    /// Seeds default project lookup rows (`MonitorStatus`, `IncidentState`,
+    /// `IncidentSeverity`, `AlertState`, `AlertSeverity`,
+    /// `ScheduledMaintenanceState`, `IncidentPostmortemStatus`, `IncidentRole`,
+    /// `SecurityCasePriority`, `SecurityCaseStatus`), default `Team` / `TeamPermission`
+    /// / creator `TeamMember` rows, and default `UserNotificationSetting` rows
+    /// (`ProjectService.onCreateSuccess`, #14336).
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -422,6 +461,15 @@ impl ModelHooks for ProjectHooks {
         let creator_id = created
             .get("createdByUserId")
             .and_then(ou_db_pg::relation_id::read);
+        if let Some(ref project_id) = project_id {
+            crate::project_defaults::seed_project_defaults(
+                ctx.service,
+                project_id,
+                creator_id.as_deref(),
+                &self.permissions,
+            )
+            .await?;
+        }
         if let (Some(project_id), Some(creator_id)) = (project_id, creator_id) {
             if let Err(err) = seed_default_notification_settings_via_service(
                 ctx.service,
@@ -977,12 +1025,20 @@ impl ModelHooks for MonitorStatusTimelineHooks {
 }
 
 /// `TeamMember`'s Community hooks (Node's `TeamMemberService`):
-/// - Enforces `Project.seatLimit` and the Free-plan 1-seat cap when billing is enabled (#14332).
-/// - Seeds all 55 default `UserNotificationSetting` rows when a membership is created
-///   already accepted or transitions to accepted (#14336).
+/// - Resolves `miscDataProps.email` (or `inviteeEmail`) to an existing or newly
+///   created placeholder `User`, stamping `userId` before insert.
+/// - Enforces duplicate `(userId, teamId)` rejection, `Project.seatLimit`, and
+///   the Free-plan 1-seat cap when billing is enabled (#14332).
+/// - Auto-accepts invitations for users who already hold an accepted membership
+///   in the project; otherwise forces `hasAcceptedInvitation = false` for non-root
+///   / non-master-admin callers.
+/// - Refreshes cached user permissions via [`PermissionRefreshRelay`] on create,
+///   update, and delete, and seeds all 55 default `UserNotificationSetting` rows
+///   when a membership is created already accepted or transitions to accepted (#14336).
 #[derive(Debug, Clone, Default)]
 pub struct TeamMemberHooks {
     billing_enabled: Option<bool>,
+    permissions: PermissionRefreshRelay,
 }
 
 impl TeamMemberHooks {
@@ -990,11 +1046,40 @@ impl TeamMemberHooks {
     pub fn with_billing_enabled(billing_enabled: bool) -> Self {
         Self {
             billing_enabled: Some(billing_enabled),
+            permissions: PermissionRefreshRelay::new(),
         }
+    }
+
+    /// Attaches a `PermissionRefreshRelay` so membership changes immediately update
+    /// cached permission snapshots.
+    pub fn with_permissions(mut self, permissions: PermissionRefreshRelay) -> Self {
+        self.permissions = permissions;
+        self
     }
 }
 
-struct TeamMemberAcceptedPairs(Vec<(String, String)>);
+struct TeamMemberUpdateCarry {
+    pairs: Vec<(String, String)>,
+    became_accepted: bool,
+}
+
+struct TeamMemberDeleteCarry(Vec<(String, String)>);
+
+fn extract_wrapped_text(val: Option<&Value>) -> Option<String> {
+    match val? {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        _ => None,
+    }
+}
 
 fn is_free_plan_for_team_member(project: &PgRow, props: &InteractionProps) -> bool {
     if props.is_master_admin {
@@ -1039,20 +1124,92 @@ impl ModelHooks for TeamMemberHooks {
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        let project_id = create_by
+            .data
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| create_by.props.normalized_tenant_id());
+
+        let team_id = create_by
+            .data
+            .get("teamId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| {
+                create_by
+                    .data
+                    .get("team")
+                    .and_then(ou_db_pg::relation_id::read)
+            });
+
+        let invited_email = extract_wrapped_text(create_by.misc_data_props.get("email"))
+            .or_else(|| extract_wrapped_text(create_by.data.get("inviteeEmail")))
+            .or_else(|| extract_wrapped_text(create_by.data.get("userEmail")))
+            .map(|e| e.to_ascii_lowercase());
+
+        let invited_name = extract_wrapped_text(create_by.misc_data_props.get("name"));
+        if let Some(ref name) = invited_name {
+            if !create_by
+                .data
+                .get("inviteeName")
+                .is_some_and(|v| !v.is_null() && v.as_str().is_some_and(|s| !s.trim().is_empty()))
+            {
+                create_by
+                    .data
+                    .insert("inviteeName".to_string(), Value::String(name.clone()));
+            }
+        }
+
+        let mut target_user_id = create_by
+            .data
+            .get("userId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| {
+                create_by
+                    .data
+                    .get("user")
+                    .and_then(ou_db_pg::relation_id::read)
+            });
+
+        // Look up existing user by email BEFORE seat-limit checks (so refused invites
+        // never leave an orphan User row behind, matching `TeamMemberService.onBeforeCreate`).
+        if target_user_id.is_none() {
+            if let Some(ref email) = invited_email {
+                if let Some(user_table) = find_table("User") {
+                    let mut uq = Map::new();
+                    uq.insert("email".to_string(), Value::String(email.clone()));
+                    let mut uselect = Map::new();
+                    uselect.insert("_id".to_string(), Value::Bool(true));
+                    if let Some(user_row) = ctx
+                        .service
+                        .find_by(
+                            user_table,
+                            uq,
+                            Some(&uselect),
+                            None,
+                            0,
+                            1,
+                            &InteractionProps::root(),
+                            false,
+                        )
+                        .await?
+                        .rows
+                        .into_iter()
+                        .next()
+                    {
+                        target_user_id = user_row.get("_id").and_then(ou_db_pg::relation_id::read);
+                    }
+                }
+            }
+        }
+
         let billing_enabled = self
             .billing_enabled
             .unwrap_or_else(|| ctx.service.rbac().is_billing_enabled);
 
         if billing_enabled {
-            let project_id = create_by
-                .data
-                .get("projectId")
-                .and_then(ou_db_pg::relation_id::read)
-                .or_else(|| create_by.props.normalized_tenant_id());
-
-            if let Some(project_id) = project_id {
+            if let Some(ref project_id) = project_id {
                 if let Some(project_table) = find_table("Project") {
                     let mut pq = Map::new();
                     pq.insert("_id".to_string(), Value::String(project_id.clone()));
@@ -1062,7 +1219,7 @@ impl ModelHooks for TeamMemberHooks {
                     pselect.insert("planName".to_string(), Value::Bool(true));
                     pselect.insert("paymentProviderPlanId".to_string(), Value::Bool(true));
 
-                    let project_opt = if let Ok(pid) = Uuid::parse_str(&project_id) {
+                    let project_opt = if let Ok(pid) = Uuid::parse_str(project_id) {
                         ctx.service
                             .find_one_by_id(
                                 project_table,
@@ -1095,60 +1252,8 @@ impl ModelHooks for TeamMemberHooks {
                         let is_free_plan = is_free_plan_for_team_member(&project, &create_by.props);
 
                         if seat_limit.is_some() || is_free_plan {
-                            let mut target_user_id = create_by
-                                .data
-                                .get("userId")
-                                .and_then(ou_db_pg::relation_id::read)
-                                .or_else(|| {
-                                    create_by
-                                        .data
-                                        .get("user")
-                                        .and_then(ou_db_pg::relation_id::read)
-                                });
-
-                            if target_user_id.is_none() {
-                                if let Some(email) = create_by
-                                    .data
-                                    .get("inviteeEmail")
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    if let Some(user_table) = find_table("User") {
-                                        let mut uq = Map::new();
-                                        uq.insert(
-                                            "email".to_string(),
-                                            Value::String(email.to_ascii_lowercase()),
-                                        );
-                                        let mut uselect = Map::new();
-                                        uselect.insert("_id".to_string(), Value::Bool(true));
-                                        if let Some(user_row) = ctx
-                                            .service
-                                            .find_by(
-                                                user_table,
-                                                uq,
-                                                Some(&uselect),
-                                                None,
-                                                0,
-                                                1,
-                                                &InteractionProps::root(),
-                                                false,
-                                            )
-                                            .await?
-                                            .rows
-                                            .into_iter()
-                                            .next()
-                                        {
-                                            target_user_id = user_row
-                                                .get("_id")
-                                                .and_then(ou_db_pg::relation_id::read);
-                                        }
-                                    }
-                                }
-                            }
-
                             let mut mq = Map::new();
-                            mq.insert("projectId".to_string(), Value::String(project_id));
+                            mq.insert("projectId".to_string(), Value::String(project_id.clone()));
                             let mut mselect = Map::new();
                             mselect.insert("_id".to_string(), Value::Bool(true));
                             mselect.insert("userId".to_string(), Value::Bool(true));
@@ -1199,6 +1304,137 @@ impl ModelHooks for TeamMemberHooks {
             }
         }
 
+        // Create a placeholder User account if invited by email and no account exists yet.
+        if target_user_id.is_none() {
+            if let Some(ref email) = invited_email {
+                if let Some(user_table) = find_table("User") {
+                    let mut user_data = Map::new();
+                    user_data.insert("email".to_string(), Value::String(email.clone()));
+                    user_data.insert("isEmailVerified".to_string(), Value::Bool(false));
+                    user_data.insert("isMasterAdmin".to_string(), Value::Bool(false));
+                    if let Some(ref name) = invited_name {
+                        user_data.insert("name".to_string(), Value::String(name.clone()));
+                    }
+                    let slug_base: String = invited_name
+                        .as_deref()
+                        .unwrap_or_else(|| email.split('@').next().unwrap_or("user"))
+                        .chars()
+                        .map(|c| {
+                            if c.is_ascii_alphanumeric() {
+                                c.to_ascii_lowercase()
+                            } else {
+                                '-'
+                            }
+                        })
+                        .collect::<String>()
+                        .trim_matches('-')
+                        .to_string();
+                    let rand_suffix = Uuid::new_v4().simple().to_string();
+                    let slug = if slug_base.is_empty() {
+                        format!("user-{}", &rand_suffix[..10])
+                    } else {
+                        format!("{slug_base}-{}", &rand_suffix[..10])
+                    };
+                    user_data.insert("slug".to_string(), Value::String(slug));
+                    let created_user = ctx
+                        .service
+                        .create_with(
+                            user_table,
+                            CreateBy::new(user_data, InteractionProps::root()),
+                        )
+                        .await?
+                        .record;
+                    target_user_id = created_user
+                        .get("_id")
+                        .and_then(ou_db_pg::relation_id::read);
+                }
+            }
+        }
+
+        if let Some(ref uid) = target_user_id {
+            create_by
+                .data
+                .insert("userId".to_string(), Value::String(uid.clone()));
+            create_by.data.remove("user");
+        }
+
+        // Reject duplicate (userId, teamId) membership.
+        if let (Some(ref uid), Some(ref tid)) = (&target_user_id, &team_id) {
+            let mut dup_q = Map::new();
+            dup_q.insert("userId".to_string(), Value::String(uid.clone()));
+            dup_q.insert("teamId".to_string(), Value::String(tid.clone()));
+            let mut dup_sel = Map::new();
+            dup_sel.insert("_id".to_string(), Value::Bool(true));
+            let dup = ctx
+                .service
+                .find_by(
+                    ctx.table,
+                    dup_q,
+                    Some(&dup_sel),
+                    None,
+                    0,
+                    1,
+                    &InteractionProps::root(),
+                    false,
+                )
+                .await?;
+            if !dup.rows.is_empty() {
+                return Err(DbError::BadData(
+                    TEAM_MEMBER_ALREADY_INVITED_MESSAGE.to_string(),
+                ));
+            }
+        }
+
+        // Only root and master admins may create pre-accepted invitations for users not
+        // yet in the project; anyone already accepted in the project is auto-accepted
+        // into additional teams.
+        let can_create_accepted = create_by.props.is_root || create_by.props.is_master_admin;
+        if !can_create_accepted {
+            create_by
+                .data
+                .insert("hasAcceptedInvitation".to_string(), Value::Bool(false));
+        }
+        if create_by.data.get("hasAcceptedInvitation") != Some(&Value::Bool(true)) {
+            if let (Some(ref pid), Some(ref uid)) = (&project_id, &target_user_id) {
+                let mut acc_q = Map::new();
+                acc_q.insert("projectId".to_string(), Value::String(pid.clone()));
+                acc_q.insert("userId".to_string(), Value::String(uid.clone()));
+                acc_q.insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+                let mut acc_sel = Map::new();
+                acc_sel.insert("_id".to_string(), Value::Bool(true));
+                let existing_accepted = ctx
+                    .service
+                    .find_by(
+                        ctx.table,
+                        acc_q,
+                        Some(&acc_sel),
+                        None,
+                        0,
+                        1,
+                        &InteractionProps::root(),
+                        false,
+                    )
+                    .await?;
+                if !existing_accepted.rows.is_empty() {
+                    create_by
+                        .data
+                        .insert("hasAcceptedInvitation".to_string(), Value::Bool(true));
+                }
+            }
+        }
+
+        if create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true))
+            && create_by
+                .data
+                .get("invitationAcceptedAt")
+                .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "invitationAcceptedAt".to_string(),
+                Value::String(Utc::now().to_rfc3339()),
+            );
+        }
+
         Ok(OnCreate::new(create_by))
     }
 
@@ -1208,18 +1444,27 @@ impl ModelHooks for TeamMemberHooks {
         _on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        if created.get("hasAcceptedInvitation") == Some(&Value::Bool(true)) {
-            let project_id = created
-                .get("projectId")
-                .and_then(ou_db_pg::relation_id::read);
-            let user_id = created.get("userId").and_then(ou_db_pg::relation_id::read);
-            if let (Some(project_id), Some(user_id)) = (project_id, user_id) {
-                if let Err(err) = seed_default_notification_settings_via_service(
-                    ctx.service,
-                    &project_id,
-                    &user_id,
-                )
+        let project_id = created
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read);
+        let user_id = created.get("userId").and_then(ou_db_pg::relation_id::read);
+        if let (Some(ref project_id), Some(ref user_id)) = (&project_id, &user_id) {
+            if let Err(err) = self
+                .permissions
+                .refresh_permissions_in_project(user_id, project_id)
                 .await
+            {
+                warn!(
+                    project_id = %project_id,
+                    user_id = %user_id,
+                    error = %err,
+                    "failed to refresh permissions after TeamMember creation"
+                );
+            }
+            if created.get("hasAcceptedInvitation") == Some(&Value::Bool(true)) {
+                if let Err(err) =
+                    seed_default_notification_settings_via_service(ctx.service, project_id, user_id)
+                        .await
                 {
                     warn!(
                         project_id = %project_id,
@@ -1238,7 +1483,12 @@ impl ModelHooks for TeamMemberHooks {
         ctx: HookContext<'_>,
         update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
-        if update_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true)) {
+        let became_accepted =
+            update_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true));
+        let affects_permissions = update_by.data.contains_key("hasAcceptedInvitation")
+            || update_by.data.contains_key("teamId")
+            || update_by.data.contains_key("team");
+        if became_accepted || affects_permissions {
             let mut select = Map::new();
             select.insert("_id".to_string(), Value::Bool(true));
             select.insert("projectId".to_string(), Value::Bool(true));
@@ -1270,7 +1520,10 @@ impl ModelHooks for TeamMemberHooks {
                 if !pairs.is_empty() {
                     return Ok(OnUpdate::with_carry_forward(
                         update_by,
-                        CarryForward::new(TeamMemberAcceptedPairs(pairs)),
+                        CarryForward::new(TeamMemberUpdateCarry {
+                            pairs,
+                            became_accepted,
+                        }),
                     ));
                 }
             }
@@ -1284,8 +1537,88 @@ impl ModelHooks for TeamMemberHooks {
         on_update: &mut OnUpdate,
         _updated_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if let Some(TeamMemberAcceptedPairs(pairs)) =
-            on_update.carry_forward.take::<TeamMemberAcceptedPairs>()
+        if let Some(carry) = on_update.carry_forward.take::<TeamMemberUpdateCarry>() {
+            let mut seen: HashSet<(String, String)> = HashSet::new();
+            for (project_id, user_id) in carry.pairs {
+                let key = (
+                    project_id.to_ascii_lowercase(),
+                    user_id.to_ascii_lowercase(),
+                );
+                if !seen.insert(key) {
+                    continue;
+                }
+                if let Err(err) = self
+                    .permissions
+                    .refresh_permissions_in_project(&user_id, &project_id)
+                    .await
+                {
+                    warn!(
+                        project_id = %project_id,
+                        user_id = %user_id,
+                        error = %err,
+                        "failed to refresh permissions after TeamMember update"
+                    );
+                }
+                if carry.became_accepted {
+                    if let Err(err) = seed_default_notification_settings_via_service(
+                        ctx.service,
+                        &project_id,
+                        &user_id,
+                    )
+                    .await
+                    {
+                        warn!(
+                            project_id = %project_id,
+                            user_id = %user_id,
+                            error = %err,
+                            "failed to seed default notification settings on invitation acceptance"
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        select.insert("userId".to_string(), Value::Bool(true));
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let pairs: Vec<(String, String)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let project_id = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+                let user_id = row.get("userId").and_then(ou_db_pg::relation_id::read)?;
+                Some((project_id, user_id))
+            })
+            .collect();
+        if pairs.is_empty() {
+            Ok(OnDelete::new(delete_by))
+        } else {
+            Ok(OnDelete::with_carry_forward(
+                delete_by,
+                CarryForward::new(TeamMemberDeleteCarry(pairs)),
+            ))
+        }
+    }
+
+    async fn on_delete_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(TeamMemberDeleteCarry(pairs)) =
+            on_delete.carry_forward.take::<TeamMemberDeleteCarry>()
         {
             let mut seen: HashSet<(String, String)> = HashSet::new();
             for (project_id, user_id) in pairs {
@@ -1296,21 +1629,209 @@ impl ModelHooks for TeamMemberHooks {
                 if !seen.insert(key) {
                     continue;
                 }
-                if let Err(err) = seed_default_notification_settings_via_service(
-                    ctx.service,
-                    &project_id,
-                    &user_id,
-                )
-                .await
+                if let Err(err) = self
+                    .permissions
+                    .refresh_permissions_in_project(&user_id, &project_id)
+                    .await
                 {
                     warn!(
                         project_id = %project_id,
                         user_id = %user_id,
                         error = %err,
-                        "failed to seed default notification settings on invitation acceptance"
+                        "failed to refresh permissions after TeamMember deletion"
                     );
                 }
             }
+        }
+        Ok(())
+    }
+}
+
+/// `TeamPermission`'s hooks: invalidates cached project permission snapshots for
+/// members of any affected team whenever team permissions are added, updated, or
+/// deleted (`TeamPermissionService`).
+#[derive(Debug, Clone, Default)]
+pub struct TeamPermissionHooks {
+    permissions: PermissionRefreshRelay,
+}
+
+impl TeamPermissionHooks {
+    /// Builds `TeamPermissionHooks` wired to `permissions`.
+    pub fn new(permissions: PermissionRefreshRelay) -> Self {
+        Self { permissions }
+    }
+
+    async fn invalidate_team_members(
+        &self,
+        ctx: HookContext<'_>,
+        project_teams: &[(String, String)],
+    ) {
+        let Some(tm_table) = find_table("TeamMember") else {
+            return;
+        };
+        let mut owned_pairs: Vec<(String, String)> = Vec::new();
+        let mut seen_teams: HashSet<(String, String)> = HashSet::new();
+        for (project_id, team_id) in project_teams {
+            let key = (
+                project_id.to_ascii_lowercase(),
+                team_id.to_ascii_lowercase(),
+            );
+            if !seen_teams.insert(key) {
+                continue;
+            }
+            let mut q = Map::new();
+            q.insert("projectId".to_string(), Value::String(project_id.clone()));
+            q.insert("teamId".to_string(), Value::String(team_id.clone()));
+            let mut select = Map::new();
+            select.insert("userId".to_string(), Value::Bool(true));
+            if let Ok(found) = ctx
+                .service
+                .find_by(
+                    tm_table,
+                    q,
+                    Some(&select),
+                    None,
+                    0,
+                    10_000,
+                    &InteractionProps::root(),
+                    false,
+                )
+                .await
+            {
+                for row in found.rows {
+                    if let Some(uid) = row.get("userId").and_then(ou_db_pg::relation_id::read) {
+                        owned_pairs.push((uid, project_id.clone()));
+                    }
+                }
+            }
+        }
+        if !owned_pairs.is_empty() {
+            let refs: Vec<(&str, &str)> = owned_pairs
+                .iter()
+                .map(|(uid, pid)| (uid.as_str(), pid.as_str()))
+                .collect();
+            self.permissions.forget_permissions_in_projects(&refs).await;
+        }
+    }
+}
+
+struct TeamPermissionTeamsCarry(Vec<(String, String)>);
+
+#[async_trait]
+impl ModelHooks for TeamPermissionHooks {
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        _on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        if let (Some(pid), Some(tid)) = (
+            created
+                .get("projectId")
+                .and_then(ou_db_pg::relation_id::read),
+            created.get("teamId").and_then(ou_db_pg::relation_id::read),
+        ) {
+            self.invalidate_team_members(ctx, &[(pid, tid)]).await;
+        }
+        Ok(created)
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let mut select = Map::new();
+        select.insert("projectId".to_string(), Value::Bool(true));
+        select.insert("teamId".to_string(), Value::Bool(true));
+        if let Ok(found) = ctx
+            .service
+            .find_by(
+                ctx.table,
+                update_by.query.clone(),
+                Some(&select),
+                None,
+                0,
+                1_000,
+                &InteractionProps::root(),
+                false,
+            )
+            .await
+        {
+            let teams: Vec<(String, String)> = found
+                .rows
+                .into_iter()
+                .filter_map(|row| {
+                    let pid = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+                    let tid = row.get("teamId").and_then(ou_db_pg::relation_id::read)?;
+                    Some((pid, tid))
+                })
+                .collect();
+            if !teams.is_empty() {
+                return Ok(OnUpdate::with_carry_forward(
+                    update_by,
+                    CarryForward::new(TeamPermissionTeamsCarry(teams)),
+                ));
+            }
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_update_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_update: &mut OnUpdate,
+        _updated_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(TeamPermissionTeamsCarry(teams)) =
+            on_update.carry_forward.take::<TeamPermissionTeamsCarry>()
+        {
+            self.invalidate_team_members(ctx, &teams).await;
+        }
+        Ok(())
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        mut delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        select.insert("teamId".to_string(), Value::Bool(true));
+        let rows = ctx
+            .service
+            .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &select)
+            .await?;
+        let teams: Vec<(String, String)> = rows
+            .into_iter()
+            .filter_map(|row| {
+                let pid = row.get("projectId").and_then(ou_db_pg::relation_id::read)?;
+                let tid = row.get("teamId").and_then(ou_db_pg::relation_id::read)?;
+                Some((pid, tid))
+            })
+            .collect();
+        if teams.is_empty() {
+            Ok(OnDelete::new(delete_by))
+        } else {
+            Ok(OnDelete::with_carry_forward(
+                delete_by,
+                CarryForward::new(TeamPermissionTeamsCarry(teams)),
+            ))
+        }
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        _deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        if let Some(TeamPermissionTeamsCarry(teams)) =
+            on_delete.carry_forward.take::<TeamPermissionTeamsCarry>()
+        {
+            self.invalidate_team_members(ctx, &teams).await;
         }
         Ok(())
     }

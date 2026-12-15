@@ -437,7 +437,7 @@ async fn page_again_after_ack_timeout(
              AND pol."acknowledgementTimeoutInMinutes" IS NOT NULL
              AND pol."acknowledgementTimeoutInMinutes" > 0
              AND log."acknowledgementTimeoutStartedAt"
-                 + make_interval(mins => pol."acknowledgementTimeoutInMinutes") <= $1"#,
+                 + make_interval(mins => pol."acknowledgementTimeoutInMinutes"::int) <= $1"#,
     )
     .bind(now)
     .execute(&deps.pool)
@@ -661,7 +661,7 @@ async fn send_shift_reminders(
              AND s."nextUserIdOnRoster" IS NOT NULL
              AND s."rosterNextHandoffAt" IS NOT NULL
              AND s."rosterNextHandoffAt" > $1
-             AND s."rosterNextHandoffAt" - make_interval(mins => r."minutesBeforeShift") <= $1
+             AND s."rosterNextHandoffAt" - make_interval(mins => r."minutesBeforeShift"::int) <= $1
            LIMIT $2"#,
     )
     .bind(now)

@@ -710,7 +710,7 @@ impl ProbeIngestQueueConsumer {
                    "collectionSummary" = COALESCE($6, "collectionSummary"),
                    "lastCollectionAt" = $7,
                    "lastSuccessfulCollectionAt" = CASE WHEN $8 THEN $7 ELSE "lastSuccessfulCollectionAt" END,
-                   "nextCollectionAt" = $7 + make_interval(mins => GREATEST(COALESCE("collectionIntervalInMinutes", 2), 1)),
+                   "nextCollectionAt" = $7 + make_interval(mins => GREATEST(COALESCE("collectionIntervalInMinutes", 2), 1)::int),
                    "updatedAt" = NOW(),
                    "version" = "version" + 1
                WHERE "_id" = $1
@@ -874,7 +874,7 @@ impl ProbeIngestQueueConsumer {
                 r#"UPDATE "OpenStackCloudCheck"
                    SET "lastLifecycleCheckAt" = $3,
                        "lifecycleRecords" = COALESCE($4, "lifecycleRecords"),
-                       "nextLifecycleCheckAt" = $3 + make_interval(mins => GREATEST(COALESCE("lifecycleCheckIntervalInMinutes", 60), 1)),
+                       "nextLifecycleCheckAt" = $3 + make_interval(mins => GREATEST(COALESCE("lifecycleCheckIntervalInMinutes", 60), 1)::int),
                        "lifecycleRunRequestedAt" = NULL,
                        "checkError" = $5,
                        "updatedAt" = NOW(),
@@ -903,7 +903,7 @@ impl ProbeIngestQueueConsumer {
                 r#"UPDATE "OpenStackCloudCheck"
                    SET "lastApiCheckAt" = $3,
                        "apiCheckResult" = $4,
-                       "nextApiCheckAt" = $3 + make_interval(mins => GREATEST(COALESCE("apiCheckIntervalInMinutes", 5), 1)),
+                       "nextApiCheckAt" = $3 + make_interval(mins => GREATEST(COALESCE("apiCheckIntervalInMinutes", 5), 1)::int),
                        "checkError" = $5,
                        "updatedAt" = NOW(),
                        "version" = "version" + 1
