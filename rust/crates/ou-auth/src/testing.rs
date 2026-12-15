@@ -25,8 +25,8 @@ use crate::store::{
     GlobalAuthSettings, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
     PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord,
     PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
-    SessionRenewal, SessionTimes, SsoDomainRecord, TotpAuthenticatorRecord, UserRecord,
-    UserSessionRecord, BACKUP_CODES_UNCOUNTED,
+    SessionRenewal, SessionTimes, SignUpInvitationDetails, SsoDomainRecord,
+    TotpAuthenticatorRecord, UserRecord, UserSessionRecord, UserSsoProject, BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -113,6 +113,7 @@ enum Seed {
     SsoDomain(SsoDomainRecord),
     ProjectName(String, String),
     Invitation(InvitationRecord),
+    InvitationWithDetails(InvitationRecord, Option<String>, Option<String>),
     Reseller(String, String, String),
     PrivateResource(PrivateResourceConfig),
     PrivateResourceDetails(PrivateResourceDetails),
@@ -235,6 +236,26 @@ impl TwinStore {
             return self.memory.seed_invitation(invitation);
         }
         self.seed(Seed::Invitation(invitation));
+    }
+
+    pub fn seed_invitation_with_details(
+        &self,
+        invitation: InvitationRecord,
+        inviter_user_id: Option<String>,
+        invitee_name: Option<String>,
+    ) {
+        if self.postgres.is_none() {
+            return self.memory.seed_invitation_with_details(
+                invitation,
+                inviter_user_id,
+                invitee_name,
+            );
+        }
+        self.seed(Seed::InvitationWithDetails(
+            invitation,
+            inviter_user_id,
+            invitee_name,
+        ));
     }
 
     pub fn seed_reseller(&self, id: &str, username: &str, password: &str) {
@@ -382,6 +403,15 @@ impl TwinStore {
                 Seed::SsoDomain(record) => postgres.seed_sso_domain(&record).await,
                 Seed::ProjectName(project, name) => postgres.name_project(&project, &name).await,
                 Seed::Invitation(invitation) => postgres.seed_invitation(&invitation).await,
+                Seed::InvitationWithDetails(invitation, inviter, invitee) => {
+                    postgres
+                        .seed_invitation_with_details(
+                            &invitation,
+                            inviter.as_deref(),
+                            invitee.as_deref(),
+                        )
+                        .await
+                }
                 Seed::Reseller(id, username, password) => {
                     postgres.seed_reseller(&id, &username, &password).await
                 }
@@ -744,6 +774,38 @@ impl IdentityStore for TwinStore {
         self.ready()
             .await?
             .manages_sign_in_with_sso(project_id)
+            .await
+    }
+
+    async fn find_user_sso_projects(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        self.ready()
+            .await?
+            .find_user_sso_projects(user_id, limit)
+            .await
+    }
+
+    async fn find_sign_up_invitation_details(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
+        self.ready()
+            .await?
+            .find_sign_up_invitation_details(user_id)
+            .await
+    }
+
+    async fn accept_project_invitations_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        self.ready()
+            .await?
+            .accept_project_invitations_for_user(project_id, user_id)
             .await
     }
 

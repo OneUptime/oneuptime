@@ -13,14 +13,29 @@
 //! confirmation. Only the invited mailbox is sent the link, and every ask is
 //! answered alike.
 
-use crate::account_links::{has_expired, is_hyphenated_uuid, js_trim};
+use crate::account_links::{
+    has_expired, is_hyphenated_uuid, js_trim, REGISTRATION_LINK_EXPIRY_DAYS,
+};
 use crate::crypto_tokens::TokenSigningKey;
+use crate::oidc::is_valid_email;
 use crate::router::{refresh_all_permissions, IdentityAppState};
+use crate::saml::encode_uri_component;
 use crate::store::{EmailVerificationTokenRecord, IdentityStore, InvitationRecord, UserRecord};
 use crate::{AuthConfig, AuthError};
 use chrono::{Duration, Utc};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
+
+/// Maximum number of SSO projects included in a single `SsoSignInLinks` email
+/// (`MAX_EMAILED_SSO_PROJECTS`, #13904).
+pub const MAX_EMAILED_SSO_PROJECTS: usize = 20;
+
+/// Key in `/signup`'s `miscDataProps` naming the invited project to accept
+/// once the registration token claims the account (`SIGN_UP_INVITATION_PROJECT_KEY`, #13904).
+pub const SIGN_UP_INVITATION_PROJECT_KEY: &str = "invitationProjectId";
+
+/// Purpose string for HMAC-signed, expiring team invitation links (#13904).
+pub const SIGNED_INVITATION_LINK_PURPOSE: &str = "team-member-invitation-link";
 
 /// What a link's signature is made for: nothing else is signed with it
 /// (`INVITATION_SSO_SIGN_IN_PURPOSE`).
@@ -45,12 +60,16 @@ pub enum InvitationSsoSignInOutcome {
     Confirmed,
     /// A self-hosted server asks no mailbox.
     NotNeeded,
+    /// The request did not name an email, a token, and a project as expected.
+    NotAsked,
     /// The request did not name a token, a signature and a project as the server writes them.
     LinkNotAsked,
     /// The signature is not the server's, for this purpose, token and project.
     LinkNotSigned,
     /// The token is not a stored link, or has expired, or its account is gone.
     LinkNotLive,
+    /// No unclaimed account exists at the address (missing or already has a password).
+    NoAccountToClaim,
     /// The account no longer has the address the link was sent to.
     AccountMoved,
     /// The account is blocked.
@@ -77,9 +96,11 @@ impl InvitationSsoSignInOutcome {
         match self {
             Self::Confirmed => "confirmed",
             Self::NotNeeded => "this server signs people in through a project's single sign-on without asking their mailbox",
+            Self::NotAsked => "the request did not name an address, a token and a project",
             Self::LinkNotAsked => "the request did not name a link's token, its signature and a project",
             Self::LinkNotSigned => "the link's signature is not the server's, for this project",
             Self::LinkNotLive => "the link's token is not live for the address",
+            Self::NoAccountToClaim => "no account the link can claim: none at the address, or one that has signed up",
             Self::AccountMoved => "the account's address is no longer the one the link was sent to",
             Self::Blocked => "the account is blocked",
             Self::Administrator => "the account is a OneUptime administrator's",
@@ -350,7 +371,7 @@ fn is_into(invitation: &InvitationRecord, project_id: &str) -> bool {
 /// the account is in or invited to requires single sign-on and manages its
 /// people's sign-in with it. Someone who also belongs to a project that does
 /// not keeps their own sign-in. The account is no administrator's here.
-async fn is_managed_by_projects_once_in(
+pub async fn is_managed_by_projects_once_in(
     store: &dyn IdentityStore,
     user: &UserRecord,
     invitations: &[InvitationRecord],
@@ -368,4 +389,283 @@ async fn is_managed_by_projects_once_in(
         }
     }
     Ok(true)
+}
+
+/// Whether `user`'s existing and invited projects are non-empty and ALL require
+/// SSO-managed sign-in (`SsoManagedSignIn.assertMayChangeLocalSignInFor`, #13904).
+pub async fn is_managed_by_projects_for_user(
+    store: &dyn IdentityStore,
+    user: &UserRecord,
+) -> Result<bool, AuthError> {
+    if user.is_master_admin || store.get_global_settings().await?.is_sso_required {
+        return Ok(false);
+    }
+    let mut projects = store.user_projects(&user.id).await?;
+    let invitations = store.find_pending_invitations(&user.email).await?;
+    projects.extend(invitations.into_iter().map(|i| i.project_id));
+    if projects.is_empty() {
+        return Ok(false);
+    }
+    for project in &projects {
+        if !store.manages_sign_in_with_sso(project).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Mints a registration token stored in `EmailVerificationToken` for 7 days
+/// (`UserRegistrationToken.generateRegistrationToken`, #13904).
+pub async fn mint_registration_token(
+    store: &dyn IdentityStore,
+    user_id: &str,
+    email: &str,
+) -> Result<String, AuthError> {
+    let token = Uuid::new_v4().to_string();
+    let now = Utc::now();
+    store
+        .save_email_verification_token(EmailVerificationTokenRecord {
+            token: token.clone(),
+            user_id: user_id.to_string(),
+            email: email.trim().to_ascii_lowercase(),
+            expires_at: now + Duration::days(REGISTRATION_LINK_EXPIRY_DAYS),
+            created_at: now,
+        })
+        .await?;
+    Ok(token)
+}
+
+/// Mints a `/accounts/register?email=...&token=...` registration link
+/// (`UserRegistrationToken.getRegistrationLink`, #13904).
+pub async fn mint_registration_link(
+    store: &dyn IdentityStore,
+    config: &AuthConfig,
+    user_id: &str,
+    email: &str,
+) -> Result<String, AuthError> {
+    let email_norm = email.trim().to_ascii_lowercase();
+    let token = mint_registration_token(store, user_id, &email_norm).await?;
+    Ok(format!(
+        "{}/accounts/register?email={}&token={token}",
+        config.server_address(),
+        encode_uri_component(&email_norm)
+    ))
+}
+
+/// Read-only check that `token` is a live (non-expired) registration token
+/// belonging to `email` (`UserRegistrationToken.isRegistrationTokenLive`, #13904).
+pub async fn find_live_registration_token(
+    store: &dyn IdentityStore,
+    token: &str,
+    email: &str,
+) -> Result<Option<EmailVerificationTokenRecord>, AuthError> {
+    let token = js_trim(token);
+    let email = js_trim(email);
+    if !is_hyphenated_uuid(token) || !is_valid_email(email) {
+        return Ok(None);
+    }
+    let found = store.find_email_verification_token(token).await?;
+    Ok(found.filter(|rec| {
+        rec.email.eq_ignore_ascii_case(email) && !has_expired(rec.expires_at, Utc::now())
+    }))
+}
+
+/// Verifies `token` is live for `email` and atomically deletes it so concurrent
+/// callers cannot both spend it (`UserRegistrationToken.consumeRegistrationToken`, #13904).
+pub async fn consume_registration_token(
+    store: &dyn IdentityStore,
+    token: &str,
+    email: &str,
+) -> Result<bool, AuthError> {
+    let Some(live) = find_live_registration_token(store, token, email).await? else {
+        return Ok(false);
+    };
+    store.delete_email_verification_token(&live.token).await
+}
+
+/// Takes a sign-up page's registration token as the mailbox's confirmation of
+/// `project_id`'s single sign-on on OneUptime Cloud (`SignUpInvitationUtil.confirmSsoSignIn`, #13904).
+/// Never fails: every request is answered alike and non-confirmed outcomes are
+/// logged by project ID only.
+pub async fn confirm_sign_up_invitation_sso(
+    state: &IdentityAppState,
+    email: &str,
+    token: &str,
+    project_id: &str,
+) -> InvitationSsoSignInOutcome {
+    use InvitationSsoSignInOutcome as Outcome;
+    let checked = check_sign_up_invitation_sso(state, email, token, project_id).await;
+    let outcome = match checked {
+        Ok(Ok(link)) => spend_link(state, link).await,
+        Ok(Err(refused)) => Ok(refused),
+        Err(err) => Err(err),
+    }
+    .unwrap_or_else(|err| {
+        tracing::error!(error = %err, "A sign-up invitation SSO confirmation could not be checked.");
+        Outcome::Failed
+    });
+    if !matches!(outcome, Outcome::Confirmed | Outcome::NotNeeded) {
+        let project_id = js_trim(project_id);
+        let project = if is_hyphenated_uuid(project_id) {
+            format!("project {project_id}")
+        } else {
+            "a project".to_string()
+        };
+        tracing::info!(
+            outcome = %outcome.as_str(),
+            "A sign-up invitation's link did not confirm the single sign-on of {project}: {}.",
+            outcome.as_str()
+        );
+    }
+    outcome
+}
+
+async fn check_sign_up_invitation_sso(
+    state: &IdentityAppState,
+    email: &str,
+    token: &str,
+    project_id: &str,
+) -> Result<Result<CheckedInvitationLink, InvitationSsoSignInOutcome>, AuthError> {
+    use InvitationSsoSignInOutcome as Outcome;
+    if !state.config.is_billing_enabled {
+        return Ok(Err(Outcome::NotNeeded));
+    }
+    let (email, token, project_id) = (js_trim(email), js_trim(token), js_trim(project_id));
+    if !is_valid_email(email) || !is_hyphenated_uuid(token) || !is_hyphenated_uuid(project_id) {
+        return Ok(Err(Outcome::NotAsked));
+    }
+    let store = state.store.as_ref();
+    let Some(live) = find_live_registration_token(store, token, email).await? else {
+        return Ok(Err(Outcome::LinkNotLive));
+    };
+    let Some(user) = store.find_user_by_email(email).await? else {
+        return Ok(Err(Outcome::NoAccountToClaim));
+    };
+    if user.id != live.user_id || !user.password_hash.is_empty() {
+        return Ok(Err(Outcome::NoAccountToClaim));
+    }
+    if user.is_blocked {
+        return Ok(Err(Outcome::Blocked));
+    }
+    if user.is_master_admin {
+        return Ok(Err(Outcome::Administrator));
+    }
+    let project_id = project_id.to_ascii_lowercase();
+    let invitations = store.find_pending_invitations(&user.email).await?;
+    if !invitations.iter().any(|i| is_into(i, &project_id)) {
+        return Ok(Err(Outcome::NoInvitationWaiting));
+    }
+    if !is_managed_by_projects_once_in(store, &user, &invitations, &project_id).await? {
+        return Ok(Err(Outcome::NotManagedBySso));
+    }
+    let has_saml = !store
+        .list_scoped_saml_providers(&project_id)
+        .await?
+        .is_empty();
+    if !has_saml
+        && store
+            .list_scoped_oidc_providers(&project_id)
+            .await?
+            .is_empty()
+    {
+        return Ok(Err(Outcome::NoProjectProvider));
+    }
+    Ok(Ok(CheckedInvitationLink {
+        token: live.token,
+        user,
+        project_id,
+    }))
+}
+
+/// Computes an HMAC-SHA256 signature binding an invitation token, project ID,
+/// and Unix expiry timestamp under `key` (#13904).
+pub fn sign_expiring_invitation_token(
+    key: &TokenSigningKey,
+    token: &str,
+    project_id: &str,
+    expires_at_unix: i64,
+) -> String {
+    let payload = format!(
+        "{SIGNED_INVITATION_LINK_PURPOSE}:{}:{}:{expires_at_unix}",
+        token.trim().to_ascii_lowercase(),
+        project_id.trim().to_ascii_lowercase(),
+    );
+    hex::encode(ou_crypto::derive_purpose_key(key.active_key(), &payload))
+}
+
+/// Verifies an HMAC-signed, expiring invitation link token in constant time (#13904).
+pub fn verify_expiring_invitation_token(
+    key: &TokenSigningKey,
+    token: &str,
+    project_id: &str,
+    expires_at_unix: i64,
+    signature: &str,
+    now_unix: i64,
+) -> bool {
+    let token = js_trim(token);
+    let project_id = js_trim(project_id);
+    let signature = js_trim(signature);
+    if !is_hyphenated_uuid(token)
+        || !is_hyphenated_uuid(project_id)
+        || !is_signature_shape(signature)
+        || expires_at_unix <= now_unix
+    {
+        return false;
+    }
+    let expected = sign_expiring_invitation_token(key, token, project_id, expires_at_unix);
+    bool::from(expected.as_bytes().ct_eq(signature.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_expiring_invitation_token_rejects_tampering_wrong_project_and_expiry() {
+        let key = TokenSigningKey::from_encryption_secret(Some("active-secret-key-for-tests-1234"));
+        let other_key =
+            TokenSigningKey::from_encryption_secret(Some("different-secret-key-for-tests-99"));
+        let token = "11111111-1111-4111-8111-111111111111";
+        let project = "22222222-2222-4222-8222-222222222222";
+        let other_project = "33333333-3333-4333-8333-333333333333";
+        let now = 1_700_000_000;
+        let exp = now + 7 * 86_400;
+
+        let sig = sign_expiring_invitation_token(&key, token, project, exp);
+        assert!(verify_expiring_invitation_token(
+            &key, token, project, exp, &sig, now
+        ));
+        // Tampered expiry
+        assert!(!verify_expiring_invitation_token(
+            &key,
+            token,
+            project,
+            exp + 1,
+            &sig,
+            now
+        ));
+        // Wrong project
+        assert!(!verify_expiring_invitation_token(
+            &key,
+            token,
+            other_project,
+            exp,
+            &sig,
+            now
+        ));
+        // Expired
+        assert!(!verify_expiring_invitation_token(
+            &key, token, project, exp, &sig, exp
+        ));
+        // Tampered signature
+        let mut bad = sig.clone();
+        bad.replace_range(0..1, if bad.starts_with('a') { "b" } else { "a" });
+        assert!(!verify_expiring_invitation_token(
+            &key, token, project, exp, &bad, now
+        ));
+        // Wrong signing key
+        assert!(!verify_expiring_invitation_token(
+            &other_key, token, project, exp, &sig, now
+        ));
+    }
 }

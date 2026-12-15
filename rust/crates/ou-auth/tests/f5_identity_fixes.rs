@@ -508,11 +508,12 @@ async fn an_invitation_never_takes_over_an_existing_account() -> TestResult {
     let (status, headers, body) = app
         .post(
             "/api/identity/sign-up-invitation",
-            json!({ "data": { "token": "invitation-for-admin", "password": "Attacker-Password-1" } }),
+            json!({ "email": "admin@example.com", "token": "invitation-for-admin", "password": "Attacker-Password-1" }),
             &[],
         )
         .await?;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({ "invitation": null }));
     assert!(body.get("token").is_none());
     assert!(headers.get("set-cookie").is_none());
 

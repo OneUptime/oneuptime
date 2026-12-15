@@ -846,30 +846,25 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         email: "invited@example.com".to_string(),
         accepted: false,
     });
-    let (st, _, _) = app
+    let (st, _, sso_ans) = app
         .post_json(
             "/api/identity/sign-up-invitation/sso",
-            json!({ "token": INVITATION }),
+            json!({ "email": "invited@example.com", "token": INVITATION, "projectId": proj_id }),
             &[],
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
-    let (st, _, _) = app
+    assert_eq!(sso_ans, json!({}));
+    let (st, _, inv_ans) = app
         .post_json(
             "/api/identity/sign-up-invitation",
-            json!({ "token": INVITATION, "password": "InvitedPass1!", "name": "Invited" }),
+            json!({ "email": "invited@example.com", "token": INVITATION }),
             &[],
         )
         .await?;
-    // Node's tables keep an invited person as an account already, which
-    // this route, laid out unlike Node's (#13904), takes for one that
-    // signed up.
-    let invited_signs_up = if app.store.postgres().is_some() {
-        StatusCode::BAD_REQUEST
-    } else {
-        StatusCode::OK
-    };
-    assert_eq!(st, invited_signs_up);
+    // Node's /sign-up-invitation is read-only and returns `{ "invitation": ... | null }` (#13904).
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(inv_ans, json!({ "invitation": null }));
     let (st, _, _) = app
         .post_json(
             "/api/identity/invitation-sso-sign-in",
@@ -890,6 +885,16 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
         )
         .await?;
     assert_eq!(st, StatusCode::OK);
+    // Ensure server email is configured so /send-sso-sign-in-links accepts the request (#13904).
+    app.store
+        .set_server_email_config(Some(ou_auth::server_sending::ServerEmailConfig {
+            email_server_type: Some("Custom SMTP".to_string()),
+            smtp_host: Some("smtp.example.com".to_string()),
+            smtp_port: Some(587),
+            smtp_from_email: Some("noreply@example.com".to_string()),
+            smtp_from_name: Some("OneUptime".to_string()),
+            ..Default::default()
+        }));
     let (st, _, _) = app
         .post_json(
             "/api/identity/send-sso-sign-in-links",
@@ -2797,22 +2802,24 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
     // 3. Invitation, forgot/reset/verify/magic-link error & edge paths
-    let (st, _, _) = app
+    let (st, _, ans) = app
         .post_json(
             "/api/identity/sign-up-invitation",
-            json!({"token":"bad","password":"Password1!"}),
+            json!({"email":"bad@example.com","token":"bad"}),
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
-    let (st, _, _) = app
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ans, json!({ "invitation": null }));
+    let (st, _, ans) = app
         .post_json(
             "/api/identity/sign-up-invitation/sso",
-            json!({"token":"bad"}),
+            json!({"email":"bad@example.com","token":"bad","projectId":"bad"}),
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ans, json!({}));
     // Node answers every invitation SSO sign-in alike, a wrong token included.
     let (st, _, _) = app
         .post_json(
@@ -2842,14 +2849,15 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         .await?;
     assert_eq!(st, StatusCode::OK);
     // An account that exists already is never taken over by an invitation.
-    let (st, _, _) = app
+    let (st, _, ans) = app
         .post_json(
             "/api/identity/sign-up-invitation",
-            json!({ "token": EXISTING_INVITATION, "password": "NewPassword1!" }),
+            json!({ "email": "unverified@example.com", "token": EXISTING_INVITATION }),
             &[],
         )
         .await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ans, json!({ "invitation": null }));
 
     // Unknown emails on forgot-password / send-magic-link, invalid reset/verify tokens
     let (st, _, _) = app

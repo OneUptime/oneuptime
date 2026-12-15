@@ -26,6 +26,7 @@ mod sign_up;
 mod sign_up_resend;
 mod sso_confirmation;
 mod sso_discovery;
+mod sso_links_and_sign_up_invitation;
 mod sso_routes;
 mod transport_and_session_metadata;
 mod verification_resend;

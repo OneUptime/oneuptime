@@ -692,6 +692,18 @@ impl PgIdentityStore {
     /// of the account at its address - made for it when there is none, as
     /// inviting an address with no account does.
     pub async fn seed_invitation(&self, invitation: &InvitationRecord) -> Result<(), AuthError> {
+        self.seed_invitation_with_details(invitation, None, None)
+            .await
+    }
+
+    /// An invitation with optional inviter user ID and invitee name
+    /// (`TeamMember.createdByUserId`, `TeamMember.inviteeName`, #13904).
+    pub async fn seed_invitation_with_details(
+        &self,
+        invitation: &InvitationRecord,
+        inviter_user_id: Option<&str>,
+        invitee_name: Option<&str>,
+    ) -> Result<(), AuthError> {
         let project = uuid(&invitation.project_id)?;
         self.ensure_project(project).await?;
         let team = uuid(&invitation.team_id)?;
@@ -721,10 +733,12 @@ impl PgIdentityStore {
                 user
             }
         };
+        let created_by = inviter_user_id.and_then(id_of);
         sqlx::query(
             r#"INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId",
-               "hasAcceptedInvitation", "inviteeEmail", "version", "createdByActorType",
-               "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now(), now())"#,
+               "hasAcceptedInvitation", "inviteeEmail", "createdByUserId", "inviteeName",
+               "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, $9, now(), now())"#,
         )
         .bind(uuid(&invitation.token)?)
         .bind(team)
@@ -732,6 +746,8 @@ impl PgIdentityStore {
         .bind(user)
         .bind(invitation.accepted)
         .bind(&email)
+        .bind(created_by)
+        .bind(invitee_name)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)
         .await

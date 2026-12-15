@@ -38,7 +38,8 @@ use crate::store::{
     GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
     PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
     ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
-    TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    SignUpInvitationDetails, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
+    UserSsoProject,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
 use async_trait::async_trait;
@@ -1839,6 +1840,139 @@ impl IdentityStore for PgIdentityStore {
         .await
         .map_err(failed)?;
         Ok(manages.unwrap_or(false))
+    }
+
+    async fn find_user_sso_projects(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT DISTINCT p."_id", p."name"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+               WHERE tm."userId" = $1
+                 AND tm."hasAcceptedInvitation" = true
+                 AND tm."deletedAt" IS NULL
+                 AND (
+                   EXISTS (
+                     SELECT 1 FROM "ProjectSSO" s
+                     WHERE s."projectId" = p."_id" AND s."isEnabled" = true AND s."deletedAt" IS NULL
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM "ProjectOIDC" o
+                     WHERE o."projectId" = p."_id" AND o."isEnabled" = true AND o."deletedAt" IS NULL
+                   )
+                 )
+               ORDER BY p."name" ASC
+               LIMIT $2"#,
+        )
+        .bind(user)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let project_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_name = text(&row, "name").map_err(failed)?;
+            out.push(UserSsoProject {
+                project_id: project_id.to_string(),
+                project_name,
+            });
+        }
+        Ok(out)
+    }
+
+    async fn find_sign_up_invitation_details(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT tm."projectId",
+                      p."name" AS "projectName",
+                      tm."hasAcceptedInvitation",
+                      tm."inviteeName",
+                      inv."name" AS "inviterName",
+                      inv."email" AS "inviterEmail"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+               LEFT JOIN "User" inv ON inv."_id" = tm."createdByUserId" AND inv."deletedAt" IS NULL
+               WHERE tm."userId" = $1
+                 AND tm."deletedAt" IS NULL
+                 AND trim(COALESCE(p."name", '')) <> ''
+               ORDER BY tm."hasAcceptedInvitation" ASC, tm."createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(user)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let project_name = text(&row, "projectName")
+            .map_err(failed)?
+            .trim()
+            .to_string();
+        if project_name.is_empty() {
+            return Ok(None);
+        }
+        let is_accepted = flag(&row, "hasAcceptedInvitation").map_err(failed)?;
+        let invitee_name: Option<String> = row
+            .try_get::<Option<String>, _>("inviteeName")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let inviter_raw_name: Option<String> = row
+            .try_get::<Option<String>, _>("inviterName")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let inviter_raw_email: Option<String> = row
+            .try_get::<Option<String>, _>("inviterEmail")
+            .map_err(failed)?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(Some(SignUpInvitationDetails {
+            project_id: project_id.to_string(),
+            project_name,
+            inviter_name: inviter_raw_name.or(inviter_raw_email),
+            invitee_name,
+            is_accepted,
+        }))
+    }
+
+    async fn accept_project_invitations_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
+            return Ok(0);
+        };
+        let done = sqlx::query(
+            r#"UPDATE "TeamMember"
+               SET "hasAcceptedInvitation" = true,
+                   "invitationAcceptedAt" = now(),
+                   "updatedAt" = now(),
+                   "version" = "version" + 1
+               WHERE "userId" = $1 AND "projectId" = $2
+                 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL"#,
+        )
+        .bind(user)
+        .bind(project)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(usize::try_from(done.rows_affected()).unwrap_or(0))
     }
 
     async fn save_email_verification_token(

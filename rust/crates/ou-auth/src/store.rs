@@ -450,6 +450,32 @@ impl std::fmt::Debug for OidcProviderConfig {
     }
 }
 
+/// One organization the account has joined that has an enabled Project SAML or
+/// OIDC provider (`SsoSignInLinksEmail.findProjects`, #13904).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserSsoProject {
+    /// Project UUID.
+    pub project_id: String,
+    /// Project display name.
+    pub project_name: String,
+}
+
+/// What a sign-up page an invitation opened may display for an unclaimed
+/// account (`SignUpInvitationUtil.read`, #13904).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignUpInvitationDetails {
+    /// Project UUID.
+    pub project_id: String,
+    /// Non-empty trimmed project display name.
+    pub project_name: String,
+    /// Inviter's display name (or email if they have no name), if known.
+    pub inviter_name: Option<String>,
+    /// Name typed by the inviter for the invitee (`TeamMember.inviteeName`), if set.
+    pub invitee_name: Option<String>,
+    /// Whether the invitation was already accepted automatically.
+    pub is_accepted: bool,
+}
+
 /// Reseller partner credential record (`Reseller` in Node).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ResellerRecord {
@@ -839,6 +865,33 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Whether `project_id` requires single sign-on and manages its people's
     /// sign-in with it (`Project.requireSsoForLogin` and `manageSignInWithSso`).
     async fn manages_sign_in_with_sso(&self, project_id: &str) -> Result<bool, AuthError>;
+    /// Projects `user_id` has joined (accepted invitations only) that have an
+    /// enabled project SAML or OIDC provider, ordered by project name ascending,
+    /// up to `limit` rows (`SsoSignInLinksEmail.findProjects`, #13904).
+    async fn find_user_sso_projects(
+        &self,
+        _user_id: &str,
+        _limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        Ok(Vec::new())
+    }
+    /// Newest pending (else newest accepted) membership with a non-empty project
+    /// name for an unclaimed account (`SignUpInvitationUtil.read`, #13904).
+    async fn find_sign_up_invitation_details(
+        &self,
+        _user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
+        Ok(None)
+    }
+    /// Accepts every pending invitation of `user_id` into `project_id` and
+    /// returns how many memberships were accepted (`acceptForClaimedAccount`, #13904).
+    async fn accept_project_invitations_for_user(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+    ) -> Result<usize, AuthError> {
+        Ok(0)
+    }
 
     /// Stores a link emailed to an account (`EmailVerificationTokenService.create`).
     async fn save_email_verification_token(
@@ -1082,6 +1135,13 @@ pub struct SessionRenewal {
 // In-Memory Reference Store (Full Implementation for Tests & Local Wiring)
 // ============================================================================
 
+#[derive(Debug, Default, Clone)]
+struct InMemoryInvitationMeta {
+    inviter_user_id: Option<String>,
+    invitee_name: Option<String>,
+    seq: u64,
+}
+
 #[derive(Default)]
 struct MemState {
     settings: GlobalAuthSettings,
@@ -1093,6 +1153,8 @@ struct MemState {
     totp_authenticators: Vec<TotpAuthenticatorRecord>,
     backup_codes: Vec<BackupCodeRecord>,
     invitations: HashMap<String, InvitationRecord>,
+    invitation_meta: HashMap<String, InMemoryInvitationMeta>,
+    invitation_seq: u64,
     email_verification_tokens: HashMap<String, EmailVerificationTokenRecord>,
     saml_providers: HashMap<String, SamlProviderConfig>,
     oidc_providers: HashMap<String, OidcProviderConfig>,
@@ -1231,10 +1293,30 @@ impl InMemoryIdentityStore {
 
     /// Seeds a team invitation.
     pub fn seed_invitation(&self, invitation: InvitationRecord) {
-        self.inner
-            .write()
-            .invitations
-            .insert(invitation.token.clone(), invitation);
+        self.seed_invitation_with_details(invitation, None, None);
+    }
+
+    /// Seeds a team invitation with optional inviter user ID and invitee name
+    /// (`TeamMember.createdByUserId`, `TeamMember.inviteeName`, #13904).
+    pub fn seed_invitation_with_details(
+        &self,
+        invitation: InvitationRecord,
+        inviter_user_id: Option<String>,
+        invitee_name: Option<String>,
+    ) {
+        let mut guard = self.inner.write();
+        guard.invitation_seq = guard.invitation_seq.saturating_add(1);
+        let seq = guard.invitation_seq;
+        let token = invitation.token.clone();
+        guard.invitations.insert(token.clone(), invitation);
+        guard.invitation_meta.insert(
+            token,
+            InMemoryInvitationMeta {
+                inviter_user_id,
+                invitee_name,
+                seq,
+            },
+        );
     }
 
     /// Seeds a reseller account.
@@ -1877,6 +1959,153 @@ impl IdentityStore for InMemoryIdentityStore {
             .read()
             .projects_managing_sign_in_with_sso
             .contains(&project_id.to_ascii_lowercase()))
+    }
+
+    async fn find_user_sso_projects(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        let guard = self.inner.read();
+        let mut joined: HashSet<String> = guard
+            .project_members
+            .iter()
+            .filter(|(_, members)| members.contains(user_id))
+            .map(|(pid, _)| pid.clone())
+            .collect();
+        if let Some(user) = guard.users.get(user_id) {
+            let email = user.email.to_lowercase();
+            for inv in guard.invitations.values() {
+                if inv.accepted && inv.email.to_lowercase() == email {
+                    joined.insert(inv.project_id.clone());
+                }
+            }
+        }
+        let mut projects: Vec<UserSsoProject> = joined
+            .into_iter()
+            .filter(|pid| {
+                let has_saml = guard
+                    .saml_providers
+                    .values()
+                    .any(|p| p.is_enabled && p.owner_id.as_deref() == Some(pid.as_str()));
+                let has_oidc = guard
+                    .oidc_providers
+                    .values()
+                    .any(|p| p.is_enabled && p.owner_id.as_deref() == Some(pid.as_str()));
+                has_saml || has_oidc
+            })
+            .map(|pid| {
+                let name = guard
+                    .project_names
+                    .get(&pid.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| "Project".to_string());
+                UserSsoProject {
+                    project_id: pid,
+                    project_name: name,
+                }
+            })
+            .collect();
+        projects.sort_by(|a, b| {
+            a.project_name
+                .cmp(&b.project_name)
+                .then_with(|| a.project_id.cmp(&b.project_id))
+        });
+        projects.truncate(limit);
+        Ok(projects)
+    }
+
+    async fn find_sign_up_invitation_details(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpInvitationDetails>, AuthError> {
+        let guard = self.inner.read();
+        let Some(user) = guard.users.get(user_id) else {
+            return Ok(None);
+        };
+        let email = user.email.to_lowercase();
+        let mut candidates: Vec<(
+            &InvitationRecord,
+            u64,
+            String,
+            Option<&InMemoryInvitationMeta>,
+        )> = guard
+            .invitations
+            .values()
+            .filter(|inv| inv.email.to_lowercase() == email)
+            .filter_map(|inv| {
+                let raw_name = guard
+                    .project_names
+                    .get(&inv.project_id.to_ascii_lowercase())
+                    .map(String::as_str)
+                    .unwrap_or("Project");
+                let trimmed = raw_name.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                let meta = guard.invitation_meta.get(&inv.token);
+                let seq = meta.map_or(0, |m| m.seq);
+                Some((inv, seq, trimmed.to_string(), meta))
+            })
+            .collect();
+        // Prefer pending (`!accepted`) first, then newest (`seq` descending).
+        candidates.sort_by(|a, b| a.0.accepted.cmp(&b.0.accepted).then_with(|| b.1.cmp(&a.1)));
+        let Some((inv, _, project_name, meta)) = candidates.into_iter().next() else {
+            return Ok(None);
+        };
+        let inviter_name = meta
+            .and_then(|m| m.inviter_user_id.as_deref())
+            .and_then(|id| guard.users.get(id))
+            .and_then(|inviter| {
+                let n = inviter.name.trim();
+                if !n.is_empty() {
+                    Some(n.to_string())
+                } else {
+                    let e = inviter.email.trim();
+                    (!e.is_empty()).then(|| e.to_string())
+                }
+            });
+        let invitee_name = meta
+            .and_then(|m| m.invitee_name.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        Ok(Some(SignUpInvitationDetails {
+            project_id: inv.project_id.clone(),
+            project_name,
+            inviter_name,
+            invitee_name,
+            is_accepted: inv.accepted,
+        }))
+    }
+
+    async fn accept_project_invitations_for_user(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, AuthError> {
+        let mut guard = self.inner.write();
+        let Some(email) = guard.users.get(user_id).map(|u| u.email.to_lowercase()) else {
+            return Ok(0);
+        };
+        let mut accepted = 0usize;
+        for inv in guard.invitations.values_mut() {
+            if !inv.accepted
+                && inv.project_id.eq_ignore_ascii_case(project_id)
+                && inv.email.to_lowercase() == email
+            {
+                inv.accepted = true;
+                accepted += 1;
+            }
+        }
+        if accepted > 0 {
+            guard
+                .project_members
+                .entry(project_id.to_string())
+                .or_default()
+                .insert(user_id.to_string());
+        }
+        Ok(accepted)
     }
 
     async fn save_email_verification_token(

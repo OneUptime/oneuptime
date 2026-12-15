@@ -17,6 +17,7 @@ use ou_auth::message_limits::{
 use ou_auth::router::{
     IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
 };
+use ou_auth::server_sending::ServerEmailConfig;
 use ou_auth::sign_up_attempt::{self, SignUpAttemptKind};
 use ou_auth::verification_resend::generate_sign_up_resend_token;
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
@@ -287,10 +288,20 @@ impl Route {
                 };
                 (format!("/api/identity/{name}"), json!({ "data": data }))
             }
-            Self::SsoSignInLinks => (
-                "/api/identity/send-sso-sign-in-links".to_string(),
-                json!({ "data": data }),
-            ),
+            Self::SsoSignInLinks => {
+                app.store.set_server_email_config(Some(ServerEmailConfig {
+                    email_server_type: Some("Custom SMTP".to_string()),
+                    smtp_host: Some("smtp.example.com".to_string()),
+                    smtp_port: Some(587),
+                    smtp_from_email: Some("noreply@example.com".to_string()),
+                    smtp_from_name: Some("OneUptime".to_string()),
+                    ..Default::default()
+                }));
+                (
+                    "/api/identity/send-sso-sign-in-links".to_string(),
+                    json!({ "data": data }),
+                )
+            }
             Self::UnverifiedSignIn => {
                 let mut account = user(email, &password())?;
                 account.is_email_verified = false;

@@ -22,7 +22,7 @@ use crate::account_links::{
 };
 use crate::account_mail::{
     AccountMail, AccountMailKind, AccountMailer, ExtendedAccountMail, ExtendedAccountMailKind,
-    StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
+    SsoSignInProjectLink, StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
@@ -98,6 +98,7 @@ use crate::saml::{
 };
 use crate::server_sending::{
     NoSeatLimit, SeatLimitChecker, REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE,
+    SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE,
 };
 use crate::session_length::{
     access_token_lifetime_in_seconds, decide_renewal, sso_sign_in_lifetime_in_seconds,
@@ -1562,6 +1563,15 @@ async fn handle_signup(
         return Ok(refusal.into_thrown_response());
     }
     let setup_token = first_admin::read_setup_token(&body["miscDataProps"]);
+    let registration_token = field_str(&body["miscDataProps"], "registrationToken")
+        .map(str::trim)
+        .filter(|tok| is_hyphenated_uuid(tok));
+    let invitation_project_id = field_str(
+        &body["miscDataProps"],
+        invitation_sso_sign_in::SIGN_UP_INVITATION_PROJECT_KEY,
+    )
+    .map(str::trim)
+    .filter(|id| is_hyphenated_uuid(id));
     let is_first =
         !state.config.is_billing_enabled && state.store.is_awaiting_first_account().await?;
     let expected_token = settings.first_account_setup_token.as_deref();
@@ -1569,7 +1579,7 @@ async fn handle_signup(
         && setup_token
             .zip(expected_token)
             .is_some_and(|(given, expected)| first_admin::setup_token_matches(expected, given));
-    if settings.disable_signup && !is_creating_first_admin {
+    if settings.disable_signup && !is_creating_first_admin && registration_token.is_none() {
         return Err(AuthError::BadData(SIGN_UP_TURNED_OFF_MESSAGE.to_string()));
     }
     let data = payload_data(&body);
@@ -1593,6 +1603,61 @@ async fn handle_signup(
         is_first,
         attribution,
     };
+
+    // An invitation's registration token proves ownership of the invited mailbox
+    // and claims an unclaimed account directly (`Authentication.ts:1052`, #13904),
+    // even while public sign-up is turned off.
+    if let Some(reg_token) = registration_token {
+        let existing = state.store.find_user_by_email(&account.email).await?;
+        let consumed = invitation_sso_sign_in::consume_registration_token(
+            state.store.as_ref(),
+            reg_token,
+            &account.email,
+        )
+        .await?;
+        if let Some(mut unclaimed) = existing.filter(|u| consumed && u.password_hash.is_empty()) {
+            if unclaimed.is_blocked {
+                return Err(AuthError::BadData(
+                    "This user is blocked. Please contact support.".to_string(),
+                ));
+            }
+            if invitation_sso_sign_in::is_managed_by_projects_for_user(
+                state.store.as_ref(),
+                &unclaimed,
+            )
+            .await?
+            {
+                return Err(AuthError::BadData(
+                    "Your organization manages sign-in with single sign-on (SSO), so this account cannot use a password. Sign in with SSO instead."
+                        .to_string(),
+                ));
+            }
+            let salt = PasswordHash::generate_salt();
+            unclaimed.password_hash =
+                PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
+            unclaimed.password_salt = Some(salt);
+            unclaimed.is_password_generated = false;
+            unclaimed.name = account.name;
+            unclaimed.is_email_verified = true;
+            unclaimed.reset_password_token = None;
+            unclaimed.reset_password_expires_at = None;
+            unclaimed.magic_link_token = None;
+            unclaimed.magic_link_expires_at = None;
+            let saved = state.store.upsert_user(unclaimed).await?;
+            if let Some(project_id) = invitation_project_id {
+                let _ = state
+                    .store
+                    .accept_project_invitations_for_user(project_id, &saved.id)
+                    .await;
+            }
+            let device = extract_device_info(&headers, Some(&body));
+            return sign_up_answer(&state, &saved, &headers, &meta, device).await;
+        }
+    }
+    // A registration token that claimed nothing, while sign-up is turned off.
+    if settings.disable_signup && !is_creating_first_admin {
+        return Err(AuthError::BadData(SIGN_UP_TURNED_OFF_MESSAGE.to_string()));
+    }
 
     let limits = &state.message_limits;
     // `EmailProvedSignUp.isProvedByEmail`: Cloud always proves addresses by
@@ -1982,107 +2047,119 @@ async fn handle_first_account(State(state): State<Arc<IdentityAppState>>) -> Res
     ([(http::header::CACHE_CONTROL, "no-store")], answer).into_response()
 }
 
+/// `POST /sign-up-invitation` (`SignUpInvitationUtil.read`, #13904): read-only
+/// lookup of what an invitation's sign-up page may display (`{ "invitation": ... | null }`),
+/// gated by a live registration token for the invited address. Never spends the
+/// token, never creates an account, and never sets a password.
 async fn handle_sign_up_invitation(
     State(state): State<Arc<IdentityAppState>>,
-    headers: HeaderMap,
-    meta: RequestMeta,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Response {
     let data = payload_data(&body);
-    let inv_token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "invitationToken")),
-        "Invitation Token",
-        None,
-    )?;
-    let inv = state
-        .store
-        .find_invitation(inv_token)
-        .await?
-        .filter(|i| !i.accepted)
-        .ok_or_else(|| AuthError::BadData("Invalid or already used invitation.".to_string()))?;
-
-    let password = request_fields::password(data, "password")?;
-    let name = typed_text(data, "name", TextType::Name).unwrap_or("Invited User");
-
-    // The token proves the invited mailbox, not the right to an account
-    // that is there already: that one signs in as it always does, and its
-    // password is never replaced here (Node's invitation routes set none).
-    if state.store.find_user_by_email(&inv.email).await?.is_some() {
-        return Err(AuthError::BadData(
-            "An account with this email already exists. Sign in to accept the invitation."
-                .to_string(),
-        ));
-    }
-    let salt = PasswordHash::generate_salt();
-    let hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
-    let user = state
-        .store
-        .upsert_user(UserRecord {
-            id: Uuid::new_v4().to_string(),
-            email: inv.email.to_ascii_lowercase(),
-            name: name.to_string(),
-            timezone: None,
-            clock_format: None,
-            profile_pic_id: None,
-            password_hash: hash,
-            password_salt: Some(salt),
-            is_password_generated: false,
-            is_email_verified: true,
-            is_blocked: false,
-            is_master_admin: false,
-            enable_two_factor_auth: false,
-            reset_password_token: None,
-            reset_password_expires_at: None,
-            magic_link_token: None,
-            magic_link_expires_at: None,
-        })
-        .await?;
-    state.store.accept_invitation(inv_token, &user.id).await?;
-    let device = extract_device_info(&headers, Some(&body));
-    finish_login_response(
-        &state,
-        &user,
-        &headers,
-        &meta,
-        device,
-        SessionSignIn::simple(SignInMethod::Password),
-    )
-    .await
+    let email = typed_text(data, "email", TextType::Email)
+        .or_else(|| field_str(&body, "email"))
+        .unwrap_or_default()
+        .trim();
+    let token = field_str(data, "token")
+        .or_else(|| field_str(&body, "token"))
+        .unwrap_or_default()
+        .trim();
+    let invitation = read_sign_up_invitation(&state, email, token)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::warn!(%err, "Could not read sign-up invitation details.");
+            None
+        });
+    let answer = Json(json!({ "invitation": invitation })).into_response();
+    never_cached(answer)
 }
 
+async fn read_sign_up_invitation(
+    state: &IdentityAppState,
+    email: &str,
+    token: &str,
+) -> Result<Option<Value>, AuthError> {
+    let Some(live) =
+        invitation_sso_sign_in::find_live_registration_token(state.store.as_ref(), token, email)
+            .await?
+    else {
+        return Ok(None);
+    };
+    let Some(user) = state.store.find_user_by_email(email).await? else {
+        return Ok(None);
+    };
+    if user.id != live.user_id || !user.password_hash.is_empty() || user.is_blocked {
+        return Ok(None);
+    }
+    let Some(details) = state
+        .store
+        .find_sign_up_invitation_details(&user.id)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let display_name = details.invitee_name.or_else(|| {
+        let trimmed = user.name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    });
+    let sso_sign_in = if user.is_master_admin {
+        None
+    } else {
+        let pending = state.store.find_pending_invitations(&user.email).await?;
+        if invitation_sso_sign_in::is_managed_by_projects_once_in(
+            state.store.as_ref(),
+            &user,
+            &pending,
+            &details.project_id,
+        )
+        .await
+        .unwrap_or(false)
+        {
+            let rule = state
+                .store
+                .find_project_sign_in_rule(&details.project_id)
+                .await
+                .ok()
+                .flatten();
+            let providers =
+                collect_project_sso_providers(state, &details.project_id, rule.as_ref())
+                    .await
+                    .unwrap_or_default();
+            Some(json!({ "providers": providers }))
+        } else {
+            None
+        }
+    };
+    Ok(Some(json!({
+        "projectId": details.project_id,
+        "projectName": details.project_name,
+        "inviterName": details.inviter_name,
+        "name": display_name,
+        "isAccepted": details.is_accepted,
+        "ssoSignIn": sso_sign_in,
+    })))
+}
+
+/// `POST /sign-up-invitation/sso` (`SignUpInvitationUtil.confirmSsoSignIn`, #13904):
+/// on OneUptime Cloud, takes the sign-up page's registration token as mailbox
+/// confirmation for `projectId`'s SSO when the invitee chooses a project SSO
+/// provider. Always answers `200 OK {}` with `Cache-Control: no-store`.
 async fn handle_sign_up_invitation_sso(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
-) -> Result<Response, AuthError> {
+) -> Response {
     let data = payload_data(&body);
-    let inv_token = CredentialGuard::assert_present(
-        field_str(data, "token").or_else(|| field_str(data, "invitationToken")),
-        "Invitation Token",
-        None,
-    )?;
-    let inv = state
-        .store
-        .find_invitation(inv_token)
-        .await?
-        .ok_or_else(|| AuthError::BadData("Invalid invitation token.".to_string()))?;
-    let saml = state
-        .store
-        .list_scoped_saml_providers(&inv.project_id)
-        .await?;
-    let oidc = state
-        .store
-        .list_scoped_oidc_providers(&inv.project_id)
-        .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "projectId": inv.project_id,
-            "email": inv.email,
-            "samlProviders": saml.iter().map(|p| json!({"_id": p.id, "name": p.name})).collect::<Vec<_>>(),
-            "oidcProviders": oidc.iter().map(|p| json!({"_id": p.id, "name": p.name})).collect::<Vec<_>>(),
-        })),
-    )
-        .into_response())
+    let email = typed_text(data, "email", TextType::Email)
+        .or_else(|| field_str(&body, "email"))
+        .unwrap_or_default();
+    let token = field_str(data, "token")
+        .or_else(|| field_str(&body, "token"))
+        .unwrap_or_default();
+    let project_id = field_str(data, "projectId")
+        .or_else(|| field_str(&body, "projectId"))
+        .unwrap_or_default();
+    invitation_sso_sign_in::confirm_sign_up_invitation_sso(&state, email, token, project_id).await;
+    never_cached(empty_success())
 }
 
 /// `POST /invitation-sso-sign-in` (`Authentication.ts`): the project's SSO
@@ -3393,6 +3470,15 @@ async fn project_sign_in_methods(
         );
         return Ok(AuthError::BadData(gone).into_thrown_response());
     };
+    let providers = collect_project_sso_providers(state, project_id, Some(&rule)).await?;
+    Ok(Json(json!({ "ssoProviders": providers })).into_response())
+}
+
+async fn collect_project_sso_providers(
+    state: &IdentityAppState,
+    project_id: &str,
+    rule: Option<&ProjectSignInRule>,
+) -> Result<Vec<SignInProvider>, AuthError> {
     let own_saml = state.store.list_scoped_saml_providers(project_id).await?;
     let own_oidc = state.store.list_scoped_oidc_providers(project_id).await?;
     let global_saml = state.store.list_global_saml_providers().await?;
@@ -3410,8 +3496,9 @@ async fn project_sign_in_methods(
                 .iter()
                 .any(|a| a.is_enabled && a.project_id.eq_ignore_ascii_case(project_id))
     };
+    let required_provider = rule.and_then(|r| r.required_provider_id.as_deref());
     let keep = |mut providers: Vec<SignInProvider>| {
-        if let Some(required) = &rule.required_provider_id {
+        if let Some(required) = required_provider {
             providers.retain(|provider| provider.id.eq_ignore_ascii_case(required));
         }
         providers.sort_by(by_name);
@@ -3432,7 +3519,7 @@ async fn project_sign_in_methods(
     global.extend(sign_in_providers("GlobalOIDC", reaching_oidc.map(oidc_row)));
     let mut providers = keep(own);
     providers.extend(keep(global));
-    Ok(Json(json!({ "ssoProviders": providers })).into_response())
+    Ok(providers)
 }
 
 /// Whether `text` is a UUID as `ObjectID.isValidUUID` reads one: 8, 4, 4,
@@ -3446,25 +3533,97 @@ fn is_uuid(text: &str) -> bool {
             .all(|(group, len)| group.len() == len && group.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// `POST /send-sso-sign-in-links` (`SsoSignInLinks.ts`, #13904): emails an
+/// account the SSO sign-in links of the organizations it has joined (accepted
+/// memberships only) whose own SAML or OIDC providers are enabled. Lookups and
+/// delivery run in the background after the answer so every address receives
+/// the same `200 OK {}` response.
 async fn handle_send_sso_sign_in_links(
     State(state): State<Arc<IdentityAppState>>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let email = request_fields::email(payload_data(&body), "email")?;
+    if state
+        .store
+        .is_email_known_not_set_up()
+        .await
+        .unwrap_or(false)
+    {
+        return Err(AuthError::BadData(
+            SSO_SIGN_IN_LINKS_CANNOT_BE_EMAILED_MESSAGE.to_string(),
+        ));
+    }
     // Counted before anything is looked up, whether or not the address has
     // an account, so a refusal says nothing about one.
-    let limits = &state.message_limits;
-    limits
+    state
+        .message_limits
         .assert_may_send(&client, MessageKind::SsoSignInLinks, email)
         .await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({
-            "message": "If this email belongs to an organization with SSO, we have emailed your sign-in links."
-        })),
-    )
-        .into_response())
+    let email_owned = email.to_string();
+    let origin = meta.origin;
+    let state_bg = state.clone();
+    state.after_answer.run(async move {
+        send_sso_sign_in_links_in_background(&state_bg, &email_owned, &origin).await;
+    });
+    Ok(empty_success())
+}
+
+async fn send_sso_sign_in_links_in_background(
+    state: &IdentityAppState,
+    email: &str,
+    origin: &RequestOrigin,
+) {
+    let user = match state.store.find_user_by_email(email).await {
+        Ok(Some(user)) if !user.is_blocked && !user.is_master_admin => user,
+        Ok(_) => return,
+        Err(error) => {
+            tracing::error!(%error, "The SSO sign-in links were not emailed: the account could not be read.");
+            return;
+        }
+    };
+    let max_projects = invitation_sso_sign_in::MAX_EMAILED_SSO_PROJECTS;
+    let mut projects = match state
+        .store
+        .find_user_sso_projects(&user.id, max_projects + 1)
+        .await
+    {
+        Ok(projects) => projects,
+        Err(error) => {
+            tracing::error!(user_id = %user.id, %error, "The SSO sign-in links were not emailed: projects could not be read.");
+            return;
+        }
+    };
+    if projects.is_empty() {
+        return;
+    }
+    let has_more = projects.len() > max_projects;
+    projects.truncate(max_projects);
+    let server = state.config.server_address();
+    let sso_projects: Vec<SsoSignInProjectLink> = projects
+        .into_iter()
+        .map(|p| SsoSignInProjectLink {
+            project_name: p.project_name.trim().to_string(),
+            sign_in_url: format!("{server}/accounts/sso/{}", p.project_id),
+        })
+        .collect();
+    state
+        .mailer
+        .send_extended(ExtendedAccountMail {
+            kind: ExtendedAccountMailKind::SsoSignInLinks,
+            to: user.email,
+            subject: format!("Your {PRODUCT_NAME} SSO sign-in links"),
+            link: None,
+            home_url: None,
+            resource_name: None,
+            project_id: None,
+            origin: Some(origin.to_email_vars(Utc::now())),
+            status_page_delivery: None,
+            sso_projects,
+            has_more_sso_projects: has_more,
+        })
+        .await;
 }
 
 /// Node's `Reseller.ts`: a reseller partner signs in with the username and
