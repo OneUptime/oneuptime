@@ -12,14 +12,17 @@ use ou_billing::{
 };
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
-    DbError, HookRegistryError, InteractionProps, PgHookRegistry, PgRow, PgService,
-    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    AccessChange, AccessChangeAnnouncer, AccessChangeRelay, DbError, HookRegistryError,
+    InteractionProps, PermissionRefreshRelay, PgHookRegistry, PgRow, PgService, PgServiceConfig,
+    PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
 use ou_domain_core::billing_projects::DIRECT_PLAN_UPDATE_REFUSED_MESSAGE;
 use ou_domain_core::hooks::{
-    register_model_hooks, ProjectHooks, FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE,
-    VIEW_DELETE_REFUSED_MESSAGE, VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
+    register_model_hooks, register_model_hooks_with_relays, ProjectHooks,
+    FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE, NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE,
+    REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE, VIEW_DELETE_REFUSED_MESSAGE,
+    VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
 };
 use ou_domain_core::monitors_probes::{
     MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
@@ -1374,6 +1377,249 @@ async fn project_create_seeds_defaults_and_team_member_resolves_email() -> TestR
         .ok_or("newcomer userId")?;
     assert!(Uuid::parse_str(newcomer_uid).is_ok());
     assert_ne!(newcomer_uid, creator_id.to_string());
+
+    Ok(())
+}
+
+#[derive(Default)]
+struct RecordingAccessAnnouncer {
+    changes: Mutex<Vec<AccessChange>>,
+}
+
+#[async_trait::async_trait]
+impl AccessChangeAnnouncer for RecordingAccessAnnouncer {
+    async fn announce(&self, change: AccessChange) {
+        self.changes.lock().push(change);
+    }
+}
+
+/// `ProjectHooks` refuses turning on `requireSsoForLogin` (or pinning a provider)
+/// when no enabled SSO provider can sign people in to the project, accepts it once
+/// an enabled provider reaches the project (project-level or global), and announces
+/// `SignInRulesChanged` / `ProjectBlockChanged` so `PgAuthResolver` immediately
+/// drops stale cached project standing.
+#[tokio::test]
+async fn project_hooks_enforce_sso_lockout_guard_and_announce_access_changes() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let recorded = Arc::new(RecordingAccessAnnouncer::default());
+    let access_relay = AccessChangeRelay::new();
+    access_relay.relay_to(Arc::clone(&recorded) as Arc<dyn AccessChangeAnnouncer>);
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks_with_relays(&mut hooks, PermissionRefreshRelay::new(), access_relay)?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..Default::default()
+        },
+    );
+
+    // 1. Creating a project with requireSsoForLogin = true without an enabled global provider fails.
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+    let mut create_props = owner(ADA);
+    create_props.tenant_id = None;
+    create_props.is_multi_tenant_request = true;
+    let create_err = svc
+        .create(
+            project_table,
+            json!({ "name": "Locked Out", "requireSsoForLogin": true })
+                .as_object()
+                .cloned()
+                .ok_or("obj")?,
+            &create_props,
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        create_err.err(),
+        Some(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+        ))
+    );
+
+    // 2. Updating Project.requireSsoForLogin = true without any provider is refused.
+    let no_provider = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "requireSsoForLogin": true }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        no_provider,
+        Err(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+        ))
+    );
+
+    // 3. A disabled ProjectSSO still refuses requiring SSO and refuses pinning it.
+    let sso_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ProjectSSO"
+           ("_id", "projectId", "name", "description", "signatureMethod", "digestMethod",
+            "signOnURL", "issuerURL", "publicCertificate", "isEnabled", "version")
+           VALUES ($1, $2::uuid, 'SAML', 'desc', 'RSA-SHA256', 'SHA256',
+                   'https://idp.example.com/saml', 'https://idp.example.com', 'cert', false, 1)"#,
+    )
+    .bind(sso_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let disabled_err = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "requireSsoForLogin": true }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        disabled_err,
+        Err(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+        ))
+    );
+
+    let pinned_disabled = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "requireSsoForLogin": true,
+            "requireSsoWithSsoProviderId": sso_id.to_string(),
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        pinned_disabled,
+        Err(DbError::BadData(
+            REQUIRED_PROVIDER_CANNOT_SIGN_IN_MESSAGE.to_string()
+        ))
+    );
+
+    // 4. Enabling ProjectSSO lets the update succeed AND announces SignInRulesChanged!
+    sqlx::query(r#"UPDATE "ProjectSSO" SET "isEnabled" = true WHERE "_id" = $1"#)
+        .bind(sso_id)
+        .execute(&pool)
+        .await?;
+
+    let enabled_ok = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "requireSsoForLogin": true,
+            "requireSsoWithSsoProviderId": sso_id.to_string(),
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(enabled_ok, Ok(1));
+    assert_eq!(
+        recorded.changes.lock().clone(),
+        vec![AccessChange::SignInRulesChanged {
+            project_id: Some(PROJECT.to_string()),
+        }]
+    );
+
+    // 5. Turning requireSsoForLogin off works even after disabling ProjectSSO, and announces again.
+    sqlx::query(r#"UPDATE "ProjectSSO" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(sso_id)
+        .execute(&pool)
+        .await?;
+    recorded.changes.lock().clear();
+    let turned_off = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "requireSsoForLogin": false,
+            "requireSsoWithSsoProviderId": Value::Null,
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(turned_off, Ok(1));
+    assert_eq!(
+        recorded.changes.lock().clone(),
+        vec![AccessChange::SignInRulesChanged {
+            project_id: Some(PROJECT.to_string()),
+        }]
+    );
+
+    // 6. Restricted GlobalSSO does not reach the project until an enabled GlobalSSOProject attaches it.
+    let global_sso_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "GlobalSSO"
+           ("_id", "name", "description", "signatureMethod", "digestMethod",
+            "signOnURL", "issuerURL", "publicCertificate", "isEnabled",
+            "restrictToAttachedProjects", "version")
+           VALUES ($1, 'Global SAML', 'desc', 'RSA-SHA256', 'SHA256',
+                   'https://idp.example.com/global', 'https://idp.example.com', 'cert', true, true, 1)"#,
+    )
+    .bind(global_sso_id)
+    .execute(&pool)
+    .await?;
+
+    let restricted_unattached = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "requireSsoForLogin": true }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        restricted_unattached,
+        Err(DbError::BadData(
+            NO_SSO_PROVIDER_TO_REQUIRE_MESSAGE.to_string()
+        ))
+    );
+
+    sqlx::query(
+        r#"INSERT INTO "GlobalSSOProject" ("_id", "globalSsoId", "projectId", "isEnabled", "version")
+           VALUES ($1, $2, $3::uuid, true, 1)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(global_sso_id)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let attached_ok = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "requireSsoForLogin": true,
+            "requireSsoWithSsoProviderId": global_sso_id.to_string(),
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(attached_ok, Ok(1));
+
+    // 7. Blocking a project announces ProjectBlockChanged.
+    recorded.changes.lock().clear();
+    let blocked = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "isBlocked": true }),
+        &InteractionProps::root(),
+    )
+    .await?;
+    assert_eq!(blocked, Ok(1));
+    assert_eq!(
+        recorded.changes.lock().clone(),
+        vec![AccessChange::ProjectBlockChanged {
+            project_id: PROJECT.to_string(),
+        }]
+    );
 
     Ok(())
 }
