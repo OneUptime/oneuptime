@@ -3,12 +3,16 @@
 //! no PostgreSQL is set up for tests). Every scenario runs on both, and must pass on both. The
 //! statements are Node's own; what Node writes is read here, and what is written here Node reads.
 
+use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use chrono::{Duration as ChronoDuration, Utc};
+use ou_realtime::collaborative_document::node_type;
 use ou_realtime::postmortem::{ADD_EDIT, INSERT_DOCUMENT, NODE_STATEMENTS};
 use ou_realtime::*;
 use ou_testkit::TestPgDatabase;
-use serde_json::{json, Value};
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,7 +81,13 @@ scenarios!(
     a_postmortem_grows_only_as_large_as_it_may,
     a_long_log_is_folded_into_the_state,
     a_postmortem_of_an_incident_that_is_gone_is_not_opened,
-    a_note_written_before_the_postmortem_opened_is_left_to_node,
+    a_note_written_before_the_postmortem_opened_opens_as_node_makes_it,
+    an_external_note_written_elsewhere_is_merged_on_open_keeping_unsaved_edits,
+    an_edit_records_who_mentioned_whom_first_in_the_session,
+    a_rejoining_page_sending_known_state_is_not_marked_changed,
+    write_back_folds_edits_updates_incident_note_and_merges_external_edits,
+    settle_closes_idle_session_creates_version_feed_and_mention_dispatches,
+    settle_due_documents_sweeps_pending_and_idle_documents,
     a_page_is_handed_what_it_lacks,
     the_rows_node_writes_are_read_and_written_alike,
     a_document_that_cannot_be_read_is_a_failure,
@@ -94,6 +104,25 @@ struct World {
     pool: Option<PgPool>,
     project: Uuid,
     _database: Option<TestPgDatabase>,
+}
+
+#[derive(Debug, Default)]
+struct RecordingMentionNotifier {
+    dispatches: Mutex<Vec<PostmortemMentionDispatch>>,
+}
+
+impl RecordingMentionNotifier {
+    fn dispatches(&self) -> Vec<PostmortemMentionDispatch> {
+        self.dispatches.lock().clone()
+    }
+}
+
+#[async_trait]
+impl PostmortemMentionNotifier for RecordingMentionNotifier {
+    async fn notify(&self, dispatch: &PostmortemMentionDispatch) -> Result<(), String> {
+        self.dispatches.lock().push(dispatch.clone());
+        Ok(())
+    }
 }
 
 impl World {
@@ -137,21 +166,33 @@ impl World {
 
     /// Postmortem documents kept within `limits`.
     fn documents(&self, limits: PostmortemDocumentLimits) -> Documents {
+        let notifier = Arc::new(RecordingMentionNotifier::default());
         match &self.pool {
             None => {
-                let memory = Arc::new(InMemoryPostmortemDocumentStore::with_limits(limits));
+                let memory = Arc::new(
+                    InMemoryPostmortemDocumentStore::with_limits(limits)
+                        .with_mention_notifier(notifier.clone())
+                        .with_dashboard_url("https://oneuptime.test/dashboard"),
+                );
                 Documents {
                     store: memory.clone(),
                     memory: Some(memory),
                     pool: None,
                     project: self.project,
+                    notifier,
                 }
             }
             Some(pool) => Documents {
-                store: Arc::new(PgPostmortemDocumentStore::new(pool.clone()).with_limits(limits)),
+                store: Arc::new(
+                    PgPostmortemDocumentStore::new(pool.clone())
+                        .with_limits(limits)
+                        .with_mention_notifier(notifier.clone())
+                        .with_dashboard_url("https://oneuptime.test/dashboard"),
+                ),
                 memory: None,
                 pool: Some(pool.clone()),
                 project: self.project,
+                notifier,
             },
         }
     }
@@ -171,6 +212,7 @@ struct Documents {
     memory: Option<Arc<InMemoryPostmortemDocumentStore>>,
     pool: Option<PgPool>,
     project: Uuid,
+    notifier: Arc<RecordingMentionNotifier>,
 }
 
 impl Documents {
@@ -203,6 +245,146 @@ impl Documents {
 
     async fn incident(&self, note: &str) -> Result<String, Box<dyn std::error::Error>> {
         self.incident_of(note, false).await
+    }
+
+    /// Simulates an external write to `Incident.postmortemNote` (API, template, AI).
+    async fn update_incident_note(&self, incident: &str, note: &str) -> TestResult {
+        if let Some(memory) = &self.memory {
+            memory.set_incident(incident, Some(note));
+        }
+        if let Some(pool) = &self.pool {
+            sqlx::query(
+                r#"UPDATE "Incident" SET "postmortemNote" = $2, "updatedAt" = now() WHERE "_id" = $1"#,
+            )
+            .bind(Uuid::parse_str(incident)?)
+            .bind(note)
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Reads the current `Incident.postmortemNote`.
+    async fn read_incident_note(
+        &self,
+        incident: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        if let Some(memory) = &self.memory {
+            return Ok(memory.incident_note(incident).unwrap_or_default());
+        }
+        if let Some(pool) = &self.pool {
+            let note: Option<String> =
+                sqlx::query_scalar(r#"SELECT "postmortemNote" FROM "Incident" WHERE "_id" = $1"#)
+                    .bind(Uuid::parse_str(incident)?)
+                    .fetch_one(pool)
+                    .await?;
+            return Ok(note.unwrap_or_default());
+        }
+        Ok(String::new())
+    }
+
+    /// Rewinds `lastEditedAt` to test settle sweeps & idle session closing deterministically.
+    async fn rewind_last_edited_at(&self, incident: &str, at: chrono::DateTime<Utc>) -> TestResult {
+        if let Some(memory) = &self.memory {
+            memory.set_last_edited_at(incident, at);
+        }
+        if let Some(pool) = &self.pool {
+            sqlx::query(
+                r#"UPDATE "IncidentPostmortemDocument" SET "lastEditedAt" = $2 WHERE "incidentId" = $1"#,
+            )
+            .bind(Uuid::parse_str(incident)?)
+            .bind(at)
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn open_for_page(
+        &self,
+        incident: &str,
+        state_vector: &[u8],
+    ) -> Result<
+        Result<PostmortemDocumentOpening, PostmortemDocumentRefusal>,
+        Box<dyn std::error::Error>,
+    > {
+        let project = self.project.to_string();
+        Ok(self
+            .store
+            .open_document_for_page(&project, incident, state_vector)
+            .await)
+    }
+
+    async fn edit_with_known(
+        &self,
+        incident: &str,
+        update: &[u8],
+        editor: Option<&str>,
+        known: Option<&PostmortemDocumentKnownState>,
+    ) -> Result<bool, PostmortemDocumentRefusal> {
+        let project = self.project.to_string();
+        self.store
+            .apply_update_with_known(&project, incident, update, editor, known)
+            .await
+    }
+
+    async fn versions(&self, incident: &str) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        if let Some(memory) = &self.memory {
+            return Ok(memory
+                .versions(incident)
+                .into_iter()
+                .map(|v| {
+                    json!({
+                        "_id": v.id,
+                        "projectId": v.project_id,
+                        "incidentId": v.incident_id,
+                        "markdown": v.markdown,
+                        "kind": v.kind,
+                        "editorUserIds": v.editor_user_ids,
+                        "createdByUserId": v.created_by_user_id,
+                    })
+                })
+                .collect());
+        }
+        if let Some(pool) = &self.pool {
+            let rows: Vec<Value> = sqlx::query_scalar(
+                r#"SELECT row_to_json(v) FROM "IncidentPostmortemVersion" v WHERE "incidentId" = $1 ORDER BY "createdAt" ASC"#,
+            )
+            .bind(Uuid::parse_str(incident)?)
+            .fetch_all(pool)
+            .await?;
+            return Ok(rows);
+        }
+        Ok(Vec::new())
+    }
+
+    async fn feed_items(&self, incident: &str) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        if let Some(memory) = &self.memory {
+            return Ok(memory
+                .feed_items(incident)
+                .into_iter()
+                .map(|f| {
+                    json!({
+                        "_id": f.id,
+                        "projectId": f.project_id,
+                        "incidentId": f.incident_id,
+                        "feedInfoInMarkdown": f.feed_info_in_markdown,
+                        "incidentFeedEventType": f.event_type,
+                        "userId": f.user_id,
+                    })
+                })
+                .collect());
+        }
+        if let Some(pool) = &self.pool {
+            let rows: Vec<Value> = sqlx::query_scalar(
+                r#"SELECT row_to_json(f) FROM "IncidentFeed" f WHERE "incidentId" = $1 ORDER BY "createdAt" ASC"#,
+            )
+            .bind(Uuid::parse_str(incident)?)
+            .fetch_all(pool)
+            .await?;
+            return Ok(rows);
+        }
+        Ok(Vec::new())
     }
 
     /// The document a page holding `state_vector` is handed: what it lacks, and the
@@ -357,6 +539,35 @@ impl Page {
         fragment.remove_range(&mut txn, 0, blocks);
         drop(txn);
         self.doc.transact().encode_state_as_update_v1(&before)
+    }
+
+    /// Appends a paragraph mentioning `mentioned_id` with `label` and `prefix`, returning the edit.
+    fn append_mention_paragraph(&self, prefix: &str, mentioned_id: &str, label: &str) -> Vec<u8> {
+        let before = self.doc.transact().state_vector();
+        let mut doc = ydoc_to_document(&self.doc);
+        let mut mention_attrs = Map::new();
+        mention_attrs.insert("id".to_string(), json!(mentioned_id));
+        mention_attrs.insert("label".to_string(), json!(label));
+        doc.content.push(DocumentNode::with_content(
+            node_type::PARAGRAPH,
+            vec![
+                create_text_node(prefix, Vec::new()),
+                DocumentNode::with_attrs_and_content(node_type::MENTION, mention_attrs, Vec::new()),
+            ],
+        ));
+        apply_document_to_y_fragment(&self.doc, &doc);
+        self.doc.transact().encode_state_as_update_v1(&before)
+    }
+
+    /// Replaces the document's Markdown, returning the incremental Yjs update.
+    fn apply_markdown(&self, markdown: &str) -> Vec<u8> {
+        let before = self.doc.transact().state_vector();
+        apply_markdown_to_ydoc(&self.doc, markdown);
+        self.doc.transact().encode_state_as_update_v1(&before)
+    }
+
+    fn markdown(&self) -> String {
+        ydoc_to_markdown(&self.doc)
     }
 }
 
@@ -656,17 +867,501 @@ async fn a_postmortem_of_an_incident_that_is_gone_is_not_opened(world: &World) -
     Ok(())
 }
 
-async fn a_note_written_before_the_postmortem_opened_is_left_to_node(world: &World) -> TestResult {
+async fn a_note_written_before_the_postmortem_opened_opens_as_node_makes_it(
+    world: &World,
+) -> TestResult {
     let documents = world.documents(PostmortemDocumentLimits::default());
     let incident = documents.incident(NODE_NOTE).await?;
-    // Its document is made from Markdown, which Node alone reads.
+    // Two concurrent first opens of a non-empty note initialize it once and agree on the state (#14115).
+    let (first, second) = tokio::join!(
+        documents.open(&incident, &[]),
+        documents.open(&incident, &[])
+    );
+    let (update, state_vector) = first?.map_err(|r| format!("{r:?}"))?;
+    assert_eq!(second?.map_err(|r| format!("{r:?}"))?.1, state_vector);
+    assert_eq!(xml_of(&update)?, NODE_STATE_XML);
+
+    let page = Page::new();
+    page.take(&update)?;
+    assert_eq!(page.markdown(), NODE_NOTE);
+
+    if let Some(row) = documents.row(&incident).await? {
+        assert_eq!(row["writtenMarkdown"], json!(NODE_NOTE));
+        assert_eq!(row["isWriteBackPending"], json!(false));
+        assert_eq!(row["version"], json!(1));
+    }
+    Ok(())
+}
+
+async fn an_external_note_written_elsewhere_is_merged_on_open_keeping_unsaved_edits(
+    world: &World,
+) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let initial = "## Summary\n\nDisk filled up.\n\n## Impact\n\nPending.";
+    let incident = documents.incident(initial).await?;
+    let page = documents.page(&incident).await?;
+    let alice = Uuid::new_v4().to_string();
+
+    // Unsaved collaborative edit changes Summary.
+    let edit =
+        page.apply_markdown("## Summary\n\nDisk filled up at 09:12.\n\n## Impact\n\nPending.");
     assert_eq!(
-        documents.open(&incident, &[]).await?,
-        Err(PostmortemDocumentRefusal::Failed)
+        documents.edit(&incident, &edit, Some(&alice)).await,
+        Ok(true)
+    );
+
+    // Meanwhile an API / template / AI write changes Impact externally.
+    let external = "## Summary\n\nDisk filled up.\n\n## Impact\n\nCheckouts failed for 20 minutes.";
+    documents.update_incident_note(&incident, external).await?;
+
+    // Next open merges three ways, keeping BOTH our unsaved edit and their external edit (#14115).
+    let opened = documents
+        .open_for_page(&incident, &[])
+        .await?
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(
+        opened.merged_update.is_some(),
+        "external note change must emit a merged_update for existing room peers"
+    );
+    let reopened = Page::new();
+    reopened.take(&STANDARD.decode(&opened.update)?)?;
+    assert_eq!(
+        reopened.markdown(),
+        "## Summary\n\nDisk filled up at 09:12.\n\n## Impact\n\nCheckouts failed for 20 minutes."
+    );
+
+    if let (Some(row), Some(log)) = (
+        documents.row(&incident).await?,
+        documents.log(&incident).await?,
+    ) {
+        assert_eq!(row["writtenMarkdown"], json!(external));
+        assert_eq!(row["pendingEditCount"], json!(0));
+        assert!(log.is_empty());
+        // editingStartedMarkdown was rebased to include the external Impact change.
+        assert_eq!(row["editingStartedMarkdown"], json!(external));
+    }
+    Ok(())
+}
+
+async fn an_edit_records_who_mentioned_whom_first_in_the_session(world: &World) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let incident = documents.incident("## Summary\n\nShared.").await?;
+    let page = documents.page(&incident).await?;
+    let alice = Uuid::new_v4().to_string();
+    let bob = Uuid::new_v4().to_string();
+    let carol = Uuid::new_v4().to_string();
+    let dave = Uuid::new_v4().to_string();
+
+    // Alice mentions Carol first.
+    let edit1 = page.append_mention_paragraph("Owner: ", &carol, "Carol");
+    assert_eq!(
+        documents.edit(&incident, &edit1, Some(&alice)).await,
+        Ok(true)
+    );
+
+    // Bob mentions Carol again AND Dave: Carol stays attributed to Alice; Dave to Bob (#14116).
+    let edit2 = page.append_mention_paragraph("Also: ", &carol, "Carol");
+    assert_eq!(
+        documents.edit(&incident, &edit2, Some(&bob)).await,
+        Ok(true)
+    );
+    let edit3 = page.append_mention_paragraph("Review: ", &dave, "Dave");
+    assert_eq!(
+        documents.edit(&incident, &edit3, Some(&bob)).await,
+        Ok(true)
+    );
+
+    // Follow-up plain edit by Bob preserves mentionedByUserIds.
+    let edit4 = page.write(" Done.")?;
+    assert_eq!(
+        documents.edit(&incident, &edit4, Some(&bob)).await,
+        Ok(true)
+    );
+
+    if let Some(row) = documents.row(&incident).await? {
+        assert_eq!(
+            row["mentionedByUserIds"],
+            json!({
+                carol.to_ascii_lowercase(): alice.to_ascii_lowercase(),
+                dave.to_ascii_lowercase(): bob.to_ascii_lowercase(),
+            })
+        );
+    }
+    if let Some(memory) = &documents.memory {
+        let map = memory.mentioned_by_user_ids(&incident);
+        assert_eq!(
+            map.get(&carol.to_ascii_lowercase()),
+            Some(&alice.to_ascii_lowercase())
+        );
+        assert_eq!(
+            map.get(&dave.to_ascii_lowercase()),
+            Some(&bob.to_ascii_lowercase())
+        );
+    }
+    Ok(())
+}
+
+async fn a_rejoining_page_sending_known_state_is_not_marked_changed(world: &World) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let incident = documents.incident("Line one.\n\nLine two.").await?;
+    let alice = Uuid::new_v4().to_string();
+    let bob = Uuid::new_v4().to_string();
+
+    // First edit deletes "Line two." and writes back so the document holds deletions cleanly.
+    let writer = documents.page(&incident).await?;
+    let del_edit = writer.apply_markdown("Line one.");
+    assert_eq!(
+        documents.edit(&incident, &del_edit, Some(&alice)).await,
+        Ok(true)
+    );
+    let wb = documents
+        .store
+        .write_back(&incident)
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(wb.is_note_written);
+
+    // Page rejoins and receives the server's `known` state (#14117).
+    let opened = documents
+        .open_for_page(&incident, &[])
+        .await?
+        .map_err(|r| format!("{r:?}"))?;
+    let known = opened.known.ok_or("expected known state on open")?;
+    let rejoined = Page::new();
+    rejoined.take(&STANDARD.decode(&opened.update)?)?;
+
+    // Page sends back its diff against server SV (non-empty because deletions travel in Yjs).
+    let server_sv = StateVector::decode_v1(&STANDARD.decode(&opened.state_vector)?)?;
+    let echo = rejoined
+        .doc
+        .transact()
+        .encode_state_as_update_v1(&server_sv);
+    assert!(echo.len() > 2);
+
+    assert_eq!(
+        documents
+            .edit_with_known(&incident, &echo, Some(&bob), Some(&known))
+            .await,
+        Ok(false)
+    );
+    if let (Some(row), Some(log)) = (
+        documents.row(&incident).await?,
+        documents.log(&incident).await?,
+    ) {
+        assert_eq!(row["isWriteBackPending"], json!(false));
+        assert!(log.is_empty());
+    }
+    if let Some(memory) = &documents.memory {
+        assert!(!memory.is_write_back_pending(&incident));
+    }
+
+    // Concurrent case: writer adds text after rejoined opened, rejoined receives it and echoes it
+    // back with its stale `known` -> `is_held_by_document` catches it and still returns Ok(false).
+    let concurrent_edit = writer.write(" Added.")?;
+    assert_eq!(
+        documents
+            .edit(&incident, &concurrent_edit, Some(&alice))
+            .await,
+        Ok(true)
+    );
+    let _ = documents
+        .store
+        .write_back(&incident)
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    rejoined.take(&concurrent_edit)?;
+    assert_eq!(
+        documents
+            .edit_with_known(&incident, &concurrent_edit, Some(&bob), Some(&known))
+            .await,
+        Ok(false)
     );
     if let Some(row) = documents.row(&incident).await? {
-        assert_eq!(row, Value::Null);
+        assert_eq!(row["isWriteBackPending"], json!(false));
     }
+
+    // Genuine new edit by rejoined page IS kept.
+    let real_edit = rejoined.write(" Real change.")?;
+    assert_eq!(
+        documents
+            .edit_with_known(&incident, &real_edit, Some(&bob), Some(&known))
+            .await,
+        Ok(true)
+    );
+    if let Some(row) = documents.row(&incident).await? {
+        assert_eq!(row["isWriteBackPending"], json!(true));
+    }
+    Ok(())
+}
+
+async fn write_back_folds_edits_updates_incident_note_and_merges_external_edits(
+    world: &World,
+) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let incident = documents
+        .incident("## Summary\n\nInitial.\n\n## Next\n\nTodo.")
+        .await?;
+    let page_a = documents.page(&incident).await?;
+    let page_b = documents.page(&incident).await?;
+    let alice = Uuid::new_v4().to_string();
+    let bob = Uuid::new_v4().to_string();
+
+    // Two editors make concurrent edits.
+    let edit_a =
+        page_a.apply_markdown("## Summary\n\nInitial updated by Alice.\n\n## Next\n\nTodo.");
+    assert_eq!(
+        documents.edit(&incident, &edit_a, Some(&alice)).await,
+        Ok(true)
+    );
+    page_b.take(&edit_a)?;
+    let edit_b = page_b.write(" Checked by Bob.")?;
+    assert_eq!(
+        documents.edit(&incident, &edit_b, Some(&bob)).await,
+        Ok(true)
+    );
+
+    // Before write-back, Incident.postmortemNote still holds the initial note.
+    assert_eq!(
+        documents.read_incident_note(&incident).await?,
+        "## Summary\n\nInitial.\n\n## Next\n\nTodo."
+    );
+
+    // Run write_back (#14118, #14085).
+    let wb = documents
+        .store
+        .write_back(&incident)
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(wb.is_note_written);
+    assert!(wb.merged_update.is_none());
+    let expected = "## Summary\n\nInitial updated by Alice.\n\n## Next\n\nTodo. Checked by Bob.";
+    assert_eq!(wb.markdown.as_deref(), Some(expected));
+    assert_eq!(documents.read_incident_note(&incident).await?, expected);
+
+    if let (Some(row), Some(log)) = (
+        documents.row(&incident).await?,
+        documents.log(&incident).await?,
+    ) {
+        assert_eq!(row["isWriteBackPending"], json!(false));
+        assert_eq!(row["writtenMarkdown"], json!(expected));
+        assert_eq!(row["pendingEditCount"], json!(0));
+        assert_eq!(row["pendingEditBytes"], json!(0));
+        assert!(log.is_empty());
+    }
+
+    // Second write_back with no new edits is an idempotent no-op.
+    let noop = documents
+        .store
+        .write_back(&incident)
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(!noop.is_note_written);
+
+    // External note written concurrently with a local edit is merged during write_back.
+    let edit_c = page_b.apply_markdown(
+        "## Summary\n\nInitial updated by Alice twice.\n\n## Next\n\nTodo. Checked by Bob.",
+    );
+    assert_eq!(
+        documents.edit(&incident, &edit_c, Some(&alice)).await,
+        Ok(true)
+    );
+    documents
+        .update_incident_note(
+            &incident,
+            "## Summary\n\nInitial updated by Alice.\n\n## Next\n\nTodo. Checked by Bob.\n\n## Follow-up\n\nFrom API.",
+        )
+        .await?;
+
+    let merged_wb = documents
+        .store
+        .write_back(&incident)
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(merged_wb.is_note_written);
+    assert!(merged_wb.merged_update.is_some());
+    let final_note = documents.read_incident_note(&incident).await?;
+    assert!(
+        final_note.contains("Initial updated by Alice twice."),
+        "{final_note}"
+    );
+    assert!(final_note.contains("## Follow-up"), "{final_note}");
+    assert!(final_note.contains("From API."), "{final_note}");
+    Ok(())
+}
+
+async fn settle_closes_idle_session_creates_version_feed_and_mention_dispatches(
+    world: &World,
+) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let incident = documents.incident("## Summary\n\nStart.").await?;
+    let page = documents.page(&incident).await?;
+    let alice = Uuid::new_v4().to_string();
+    let bob = Uuid::new_v4().to_string();
+    let carol = Uuid::new_v4().to_string();
+
+    // Alice mentions Carol; Bob edits after Alice.
+    let edit1 = page.append_mention_paragraph("Please review ", &carol, "Carol");
+    assert_eq!(
+        documents.edit(&incident, &edit1, Some(&alice)).await,
+        Ok(true)
+    );
+    let edit2 = page.write(" asap.")?;
+    assert_eq!(
+        documents.edit(&incident, &edit2, Some(&bob)).await,
+        Ok(true)
+    );
+
+    // Settling BEFORE idle timeout writes back, but keeps the editing session open.
+    let early = documents
+        .store
+        .settle(&incident, Utc::now() - ChronoDuration::minutes(2))
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(early.write_back.is_note_written);
+    assert!(early.closed_session.is_none());
+    assert!(documents.versions(&incident).await?.is_empty());
+    assert!(documents.feed_items(&incident).await?.is_empty());
+
+    // Once idle time has elapsed, settle closes the session and emits version + feed + mentions.
+    documents
+        .rewind_last_edited_at(&incident, Utc::now() - ChronoDuration::minutes(5))
+        .await?;
+    let settled = documents
+        .store
+        .settle(&incident, Utc::now() - ChronoDuration::minutes(2))
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    let closed = settled.closed_session.ok_or("expected closed session")?;
+    assert_eq!(closed.editor_user_ids, vec![alice.clone(), bob.clone()]);
+    assert_eq!(closed.last_edited_by_user_id.as_deref(), Some(bob.as_str()));
+    assert!(settled.version_id.is_some());
+    assert!(settled.feed_id.is_some());
+
+    // Mention notification credits Alice (who inserted @Carol), NOT Bob (who edited last)!
+    assert_eq!(settled.mention_groups.len(), 1);
+    assert_eq!(
+        settled.mention_groups[0].mentioned_by_user_id.as_deref(),
+        Some(alice.as_str())
+    );
+    assert_eq!(settled.mention_groups[0].user_ids, vec![carol.clone()]);
+    assert!(settled.mention_groups[0].context_text.contains("@Carol"));
+    assert_eq!(documents.notifier.dispatches().len(), 1);
+
+    // Version & feed persisted.
+    let versions = documents.versions(&incident).await?;
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0]["kind"], json!("EditingSession"));
+    assert_eq!(versions[0]["editorUserIds"], json!([alice, bob]));
+    assert_eq!(versions[0]["createdByUserId"], json!(bob));
+
+    let feed = documents.feed_items(&incident).await?;
+    assert_eq!(feed.len(), 1);
+    assert_eq!(feed[0]["incidentFeedEventType"], json!("PostmortemNote"));
+    assert!(feed[0]["feedInfoInMarkdown"]
+        .as_str()
+        .is_some_and(|s| s.contains("Postmortem Note updated")));
+
+    if let Some(row) = documents.row(&incident).await? {
+        assert_eq!(row["editingStartedAt"], Value::Null);
+        assert_eq!(row["editingStartedMarkdown"], Value::Null);
+        assert_eq!(row["editingUserIds"], Value::Null);
+        assert_eq!(row["mentionedByUserIds"], Value::Null);
+        assert_eq!(row["mentionedUserIds"], json!([carol]));
+    }
+
+    // A second session that changes nothing back to where it started creates NO version/feed and
+    // does NOT re-notify Carol.
+    let before_noop_md = page.markdown();
+    let temp = page.write(" temp")?;
+    assert_eq!(documents.edit(&incident, &temp, Some(&bob)).await, Ok(true));
+    let undo = page.apply_markdown(&before_noop_md);
+    assert_eq!(documents.edit(&incident, &undo, Some(&bob)).await, Ok(true));
+    documents
+        .rewind_last_edited_at(&incident, Utc::now() - ChronoDuration::minutes(5))
+        .await?;
+    let second = documents
+        .store
+        .settle(&incident, Utc::now() - ChronoDuration::minutes(2))
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(second.closed_session.is_some());
+    assert!(second.version_id.is_none());
+    assert!(second.feed_id.is_none());
+    assert!(second.mention_groups.is_empty());
+    assert_eq!(documents.versions(&incident).await?.len(), 1);
+    assert_eq!(documents.feed_items(&incident).await?.len(), 1);
+
+    // Clearing the postmortem note writes a "Postmortem Note cleared" feed entry and empty version.
+    let cleared = page.clear();
+    assert_eq!(
+        documents.edit(&incident, &cleared, Some(&alice)).await,
+        Ok(true)
+    );
+    documents
+        .rewind_last_edited_at(&incident, Utc::now() - ChronoDuration::minutes(5))
+        .await?;
+    let cleared_settled = documents
+        .store
+        .settle(&incident, Utc::now() - ChronoDuration::minutes(2))
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(cleared_settled.write_back.is_note_written);
+    assert_eq!(documents.read_incident_note(&incident).await?, "");
+    let feed_after_clear = documents.feed_items(&incident).await?;
+    assert_eq!(feed_after_clear.len(), 2);
+    assert!(feed_after_clear[1]["feedInfoInMarkdown"]
+        .as_str()
+        .is_some_and(|s| s.contains("Postmortem Note cleared")));
+    Ok(())
+}
+
+async fn settle_due_documents_sweeps_pending_and_idle_documents(world: &World) -> TestResult {
+    let documents = world.documents(PostmortemDocumentLimits::default());
+    let overdue_wb = documents.incident("Old.").await?;
+    let fresh = documents.incident("Fresh.").await?;
+    let alice = Uuid::new_v4().to_string();
+
+    let p1 = documents.page(&overdue_wb).await?;
+    let e1 = p1.write(" Updated.")?;
+    assert_eq!(
+        documents.edit(&overdue_wb, &e1, Some(&alice)).await,
+        Ok(true)
+    );
+    documents
+        .rewind_last_edited_at(&overdue_wb, Utc::now() - ChronoDuration::minutes(5))
+        .await?;
+
+    let p2 = documents.page(&fresh).await?;
+    let e2 = p2.write(" Typing.")?;
+    assert_eq!(documents.edit(&fresh, &e2, Some(&alice)).await, Ok(true));
+
+    let now = Utc::now();
+    let results = documents
+        .store
+        .settle_due_documents(
+            now - ChronoDuration::seconds(20),
+            now - ChronoDuration::minutes(2),
+            200,
+        )
+        .await
+        .map_err(|r| format!("{r:?}"))?;
+    assert!(
+        results
+            .iter()
+            .any(|(id, _)| id.eq_ignore_ascii_case(&overdue_wb)),
+        "overdue document must be settled"
+    );
+    assert!(
+        !results
+            .iter()
+            .any(|(id, _)| id.eq_ignore_ascii_case(&fresh)),
+        "freshly edited document must not be swept early"
+    );
+    assert_eq!(
+        documents.read_incident_note(&overdue_wb).await?,
+        "Old. Updated."
+    );
+    assert_eq!(documents.read_incident_note(&fresh).await?, "Fresh.");
     Ok(())
 }
 
