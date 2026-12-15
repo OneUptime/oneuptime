@@ -681,6 +681,18 @@ pub trait ModelHooks: Send + Sync {
     fn lists_checked_by_service(&self, _write: ProjectReferenceWrite<'_>) -> Vec<&'static str> {
         Vec::new()
     }
+
+    /// Whether this table's own `on_before_create` hook takes over its base hook's
+    /// `on_before_create` step (for example, `Incident`'s record hook adds template defaults first
+    /// and then invokes `ou_model_hooks::service_references::check_create_for_table` before taking
+    /// an incident number, #14245).
+    ///
+    /// When `true` on a table's own hooks in [`PgHookRegistry`], `Layered::on_before_create` skips
+    /// `base.on_before_create` while keeping every other base hook method (including
+    /// `relations_checked_by_service`, `lists_checked_by_service`, and `on_before_update`).
+    fn takes_over_base_on_before_create(&self) -> bool {
+        false
+    }
 }
 
 /// Why a model's hooks were not registered.
@@ -858,6 +870,15 @@ impl ModelHooks for Layered {
         ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        if self.own.takes_over_base_on_before_create() {
+            let mut on_create = self.own.on_before_create(ctx, create_by).await?;
+            let own = std::mem::take(&mut on_create.carry_forward);
+            on_create.carry_forward = CarryForward::new(Carried {
+                base: CarryForward::default(),
+                own,
+            });
+            return Ok(on_create);
+        }
         let base = self.base.on_before_create(ctx, create_by).await?;
         let mut on_create = self.own.on_before_create(ctx, base.create_by).await?;
         let own = std::mem::take(&mut on_create.carry_forward);

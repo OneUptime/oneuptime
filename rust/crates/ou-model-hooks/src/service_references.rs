@@ -2533,6 +2533,45 @@ impl ModelHooks for ServiceReferenceHooks {
     }
 }
 
+/// Whether `table_name` has a service-level reference check entry in `TAKEOVERS`.
+pub fn has_takeover(table_name: &str) -> bool {
+    takeover_for(table_name).is_some()
+}
+
+/// Looks up the `Takeover` entry for `table_name`, if any.
+pub(crate) fn takeover_for(table_name: &str) -> Option<&'static Takeover> {
+    TAKEOVERS.iter().find(|entry| entry.table == table_name)
+}
+
+/// Runs the service's own create-time reference check (`ServiceReferenceHooks::on_before_create`)
+/// for `ctx.table` on `create_by` (#14245).
+///
+/// A table whose own `on_before_create` fills in references before checking them (such as
+/// `Incident` applying an `IncidentTemplate` before taking its incident number) overrides
+/// `ModelHooks::takes_over_base_on_before_create` to return `true` and calls this function once
+/// template defaults are applied. No-op for tables not in `TAKEOVERS`.
+pub async fn check_create_for_table(
+    ctx: HookContext<'_>,
+    create_by: &CreateBy,
+) -> Result<(), DbError> {
+    let Some(takeover) = takeover_for(ctx.table.table_name) else {
+        return Ok(());
+    };
+    check_create(ctx, takeover, create_by).await
+}
+
+/// Runs the service's own update-time reference check for `ctx.table` on `update_by`.
+/// No-op for tables not in `TAKEOVERS`.
+pub async fn check_update_for_table(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let Some(takeover) = takeover_for(ctx.table.table_name) else {
+        return Ok(());
+    };
+    check_update(ctx, takeover, update_by).await
+}
+
 /// Puts each service's own reference checks under its table's own hooks in `registry`.
 pub fn register_service_reference_hooks(
     registry: &mut PgHookRegistry,
