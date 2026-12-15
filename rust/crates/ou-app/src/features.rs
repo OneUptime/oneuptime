@@ -199,6 +199,9 @@ impl Composition {
             .enterprise
             .get_or_init(|| async {
                 crate::enterprise::init(module, &enterprise).await.ok();
+                if let Some(licensing) = crate::enterprise::licensing(module, &enterprise) {
+                    self.database.set_licensing(licensing);
+                }
             })
             .await;
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);

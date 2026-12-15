@@ -38,6 +38,7 @@ use sqlx::PgPool;
 use crate::datastores::Datastores;
 use crate::enterprise::{self, EnterpriseModule};
 use crate::keys;
+use crate::licensing::{AppEditionWriteGate, EnterpriseLicensing, LicensingRelay};
 
 /// Registers every crate's model hooks into `registry`, the one the app
 /// hands every `PgService`, with `deps`, what they need beside the service:
@@ -60,9 +61,10 @@ pub fn register_model_hooks(
     ou_domain_incidents::hooks::register_model_hooks(registry, &incidents)?;
     ou_ai::hooks::register_model_hooks(registry)?;
     ou_notifications::model_hooks::register_model_hooks(registry)?;
-    ou_domain_core::hooks::register_model_hooks_with_permissions(
+    ou_domain_core::hooks::register_model_hooks_with_relays(
         registry,
         deps.permissions.clone(),
+        deps.access_changes.clone(),
     )?;
     registry.register_additional(
         "Project",
@@ -135,6 +137,7 @@ pub struct AppDatabase {
     realtime_bus: Option<RealtimeBus>,
     access_changes: AccessChangeRelay,
     permissions: PermissionRefreshRelay,
+    licensing: LicensingRelay,
 }
 
 impl AppDatabase {
@@ -181,10 +184,17 @@ impl AppDatabase {
             });
         let encryption_secret = keys::encryption_secret(env);
         let previous_encryption_secret = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        let licensing = LicensingRelay::new();
+        let edition_gate = Arc::new(AppEditionWriteGate::new(
+            module.is_some(),
+            licensing.clone(),
+        ));
         let base_config = PgServiceConfig {
             encryption_secret: encryption_secret.clone(),
             previous_encryption_secret: previous_encryption_secret.clone(),
-            rbac: RbacEngine::new().with_billing_enabled(billing_enabled),
+            rbac: RbacEngine::new()
+                .with_billing_enabled(billing_enabled)
+                .with_edition_gate(edition_gate),
             replica_router: Arc::new(ReadReplicaRouter::new(false)),
             audit_emitter: enterprise::audit_log_recorder(module, datastores),
             workflow_emitter: None,
@@ -234,6 +244,7 @@ impl AppDatabase {
             realtime_bus,
             access_changes: deps.access_changes,
             permissions: deps.permissions,
+            licensing,
         })
     }
 
@@ -267,5 +278,11 @@ impl AppDatabase {
     /// `PgAuthResolver` is built.
     pub fn permissions(&self) -> PermissionRefreshRelay {
         self.permissions.clone()
+    }
+
+    /// Installs the server's shared [`EnterpriseLicensing`] provider into the
+    /// live edition write gate (`AppEditionWriteGate`) used by `RbacEngine`.
+    pub fn set_licensing(&self, licensing: Arc<dyn EnterpriseLicensing>) {
+        self.licensing.set(licensing);
     }
 }
