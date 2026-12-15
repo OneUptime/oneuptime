@@ -183,6 +183,8 @@ async fn build_stateless_docs_server(
         workers: None,
         realtime: None,
         otlp: None,
+        mcp_broadcaster: None,
+        email_event_secrets: Default::default(),
     });
     for missing in &mounts.not_mounted {
         if missing
