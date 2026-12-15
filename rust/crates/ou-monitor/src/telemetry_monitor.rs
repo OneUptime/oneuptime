@@ -629,7 +629,7 @@ impl TelemetryMonitorEvaluator {
         now: DateTime<Utc>,
         force_unresolved: bool,
     ) -> Result<u64, EvaluationError> {
-        let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
+        let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(
             r#"SELECT COUNT(*)::bigint AS cnt FROM "TelemetryException" WHERE "projectId" = "#,
         );
         qb.push_bind(project_id);

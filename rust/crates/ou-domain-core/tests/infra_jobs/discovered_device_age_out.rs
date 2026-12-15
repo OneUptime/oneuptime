@@ -726,7 +726,7 @@ async fn a_setting_below_the_shortest_choice_removes_nothing() -> TestResult {
 
 /// Makes every write of a device of `project` fail, as a database that refuses it would.
 async fn refuse_writes_of(pool: &PgPool, project: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"CREATE FUNCTION refuse_project() RETURNS trigger LANGUAGE plpgsql AS $$
            BEGIN
              IF NEW."projectId" = '{project}'::uuid THEN
@@ -734,7 +734,7 @@ async fn refuse_writes_of(pool: &PgPool, project: Uuid) -> Result<(), sqlx::Erro
              END IF;
              RETURN NEW;
            END $$"#
-    ))
+    )))
     .execute(pool)
     .await?;
     sqlx::query(

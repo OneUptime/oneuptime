@@ -321,7 +321,7 @@ impl MonitorKeys {
         value: &str,
         monitor_type: &str,
     ) -> Result<Option<PgRow>, sqlx::Error> {
-        sqlx::query(sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(value)
             .bind(monitor_type)
             .fetch_optional(&self.pool)

@@ -1021,9 +1021,9 @@ mod tests {
 
     /// The rows of `table`, as JSON, oldest first.
     async fn rows(pool: &PgPool, table: &str) -> Result<Vec<Value>, sqlx::Error> {
-        sqlx::query_scalar(&format!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT row_to_json(t) FROM public.\"{table}\" t ORDER BY \"createdAt\", \"_id\""
-        ))
+        )))
         .fetch_all(pool)
         .await
     }
@@ -1453,7 +1453,9 @@ mod tests {
              $$ BEGIN NEW.status := 'failed'; NEW.error := 'Disk full.'; RETURN NEW; END $$",
             r#"CREATE TRIGGER ou_test_fail BEFORE INSERT ON "BackupRun" FOR EACH ROW EXECUTE FUNCTION ou_test_fail()"#,
         ] {
-            sqlx::query(statement).execute(&pool).await?;
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&pool)
+                .await?;
         }
         let own = SqlMigration {
             timestamp: 1_900_000_000_001,

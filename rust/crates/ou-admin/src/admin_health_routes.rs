@@ -1541,7 +1541,11 @@ async fn collect_delivery(state: &AdminState) -> Value {
             WHERE "deletedAt" IS NULL AND "createdAt" >= $1
             "#
         );
-        let (sent, failed) = match sqlx::query(&sql).bind(since).fetch_one(pool).await {
+        let (sent, failed) = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(since)
+            .fetch_one(pool)
+            .await
+        {
             Ok(row) => (
                 row.try_get::<i64, _>("sent_cnt").unwrap_or(0),
                 row.try_get::<i64, _>("failed_cnt").unwrap_or(0),

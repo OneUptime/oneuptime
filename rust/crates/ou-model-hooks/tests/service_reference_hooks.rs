@@ -155,7 +155,9 @@ async fn update_check(
 
 async fn seed(pool: &PgPool, statements: &[String]) -> TestResult {
     for sql in statements {
-        sqlx::query(sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }

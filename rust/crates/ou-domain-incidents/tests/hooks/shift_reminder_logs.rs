@@ -13,11 +13,11 @@ const SCHEDULE: &str = "66666666-6666-4666-8666-666666666666";
 
 /// The schedule the claims are about.
 async fn schedule(pool: &sqlx::PgPool) -> TestResult {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone",
                "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{SCHEDULE}', '{PROJECT}', 'Primary', 'primary', 'UTC', 1, 'User', now(), now())"#
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())

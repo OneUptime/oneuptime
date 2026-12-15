@@ -166,11 +166,12 @@ pub(crate) async fn read_record_lifecycle_state(
         ),
     };
 
-    let current_state_opt: Option<Option<Uuid>> = sqlx::query_scalar(record_sql)
-        .bind(record_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(pg_failed)?;
+    let current_state_opt: Option<Option<Uuid>> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(record_sql))
+            .bind(record_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(pg_failed)?;
 
     let Some(state_id_opt) = current_state_opt else {
         return Ok(RecordLifecycleState::Deleted);
@@ -186,7 +187,7 @@ pub(crate) async fn read_record_lifecycle_state(
            FROM "{state_table}"
            WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
     );
-    let rows = sqlx::query(&state_sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(state_sql.as_str()))
         .bind(project_id)
         .fetch_all(pool)
         .await

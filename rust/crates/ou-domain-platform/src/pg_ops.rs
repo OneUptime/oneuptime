@@ -612,7 +612,7 @@ impl PgPlatformStore {
                  AND (f."tokenHash" = $1 OR f."previousTokenHash" = $1)
                LIMIT 1"#
         );
-        let Some(row) = sqlx::query(&sql)
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(token_hash)
             .fetch_optional(self.pool())
             .await
@@ -652,7 +652,7 @@ impl PgPlatformStore {
                          AND ($2::uuid IS NULL OR f."userId" = $2)
                        LIMIT 1"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(project_uuid)
                     .bind(user_uuid)
                     .fetch_optional(self.pool())
@@ -674,7 +674,7 @@ impl PgPlatformStore {
                          AND ($2::uuid IS NULL OR f."onCallDutyPolicyScheduleId" = $2)
                        LIMIT 1"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(project_uuid)
                     .bind(schedule_uuid)
                     .fetch_optional(self.pool())
@@ -688,7 +688,7 @@ impl PgPlatformStore {
                          AND f."projectId" = $1
                        LIMIT 1"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(project_uuid)
                     .fetch_optional(self.pool())
                     .await
@@ -1246,7 +1246,7 @@ impl PgPlatformStore {
                ORDER BY r."createdAt" DESC, r."_id" DESC
                LIMIT $2"#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_uuid)
             .bind(limit_i64)
             .fetch_all(self.pool())
@@ -1270,7 +1270,7 @@ impl PgPlatformStore {
             r#"{TOOL_IMPORT_RUN_SELECT}
                WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(run_uuid)
             .bind(project_uuid)
             .fetch_optional(self.pool())

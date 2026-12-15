@@ -99,7 +99,9 @@ async fn seed(pool: &PgPool) -> TestResult {
         ),
     ];
     for statement in statements {
-        sqlx::query(&statement).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -157,9 +159,9 @@ async fn names_in_order(
     pool: &PgPool,
     table_name: &str,
 ) -> Result<Vec<(String, i16)>, sqlx::Error> {
-    sqlx::query_as(&format!(
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
         r#"SELECT "name", "order" FROM "{table_name}" WHERE "projectId" = '{PROJECT}' AND "deletedAt" IS NULL ORDER BY "order", "name""#
-    ))
+    )))
     .fetch_all(pool)
     .await
 }
@@ -300,10 +302,10 @@ async fn a_delete_names_its_row_and_leaves_one_of_each_built_in() -> TestResult 
 
     // Add a second alert severity so every table has multiple rows matching an unscoped delete
     // (a single-row match is pinned to its _id by keepRowsCallerMayWrite before hooks run).
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "AlertSeverity" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES
         ('c5000000-0000-4000-8000-000000000002', 1, '{PROJECT}', 'Warning', 'warning', '#FFAA00', 2)"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 

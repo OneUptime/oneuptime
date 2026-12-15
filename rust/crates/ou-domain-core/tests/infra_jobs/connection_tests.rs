@@ -96,7 +96,7 @@ async fn insert_test(
         taken = taken_column(kind),
     );
     let id = Uuid::new_v4();
-    let mut query = sqlx::query(&sql)
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(test.status)
         .bind(now - Duration::seconds(test.created))
@@ -137,7 +137,10 @@ async fn outcome(
         table = kind.table
     );
     let (status, error_code, error_message, completed_at, updated_at, secrets_left) =
-        sqlx::query_as(&sql).bind(id).fetch_one(pool).await?;
+        sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
     Ok(Outcome {
         status,
         error_code,

@@ -108,7 +108,9 @@ async fn empty_database() -> Result<Option<(TestPgDatabase, PgPool)>, Box<dyn st
 }
 
 async fn names(pool: &PgPool, sql: &str) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(sql).fetch_all(pool).await
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_all(pool)
+        .await
 }
 
 #[tokio::test]

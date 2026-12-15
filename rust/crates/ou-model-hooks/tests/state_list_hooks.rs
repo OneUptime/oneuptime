@@ -42,14 +42,14 @@ fn owner_props() -> InteractionProps {
 }
 
 async fn setup_service(pool: &PgPool) -> Result<PgService, Box<dyn std::error::Error>> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO \"Project\" (_id, version, name, slug) VALUES ('{PROJECT}', 1, 'StateListCo', 'statelistco')"
-    ))
+    )))
     .execute(pool)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO \"User\" (_id, version, name, email, slug) VALUES ('{USER}', 1, 'Alice', 'alice@example.com', 'alice')"
-    ))
+    )))
     .execute(pool)
     .await?;
 

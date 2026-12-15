@@ -347,7 +347,9 @@ async fn seeded_database(
         .execute(&mut *tx)
         .await?;
     for statement in &statements {
-        sqlx::query(statement).execute(&mut *tx).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     Ok(Some((db, pool)))

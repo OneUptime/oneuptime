@@ -1259,7 +1259,7 @@ impl LiveNotificationDispatcher {
         let initial_msg = target
             .channel
             .sending_message(&target.destination, repeat_number);
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "UserOnCallLogTimeline" (
                    "_id", "projectId", "userId", "userNotificationLogId",
                    "userNotificationRuleId", "onCallDutyPolicyId",
@@ -1274,7 +1274,7 @@ impl LiveNotificationDispatcher {
                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                    'Sending', $15, $16, 1, 'System', now(), now()
                )"#
-        ))
+        )))
         .bind(timeline_id)
         .bind(page.project_id)
         .bind(page.user_id)

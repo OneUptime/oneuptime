@@ -42,7 +42,9 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         ),
     ];
     for statement in statements {
-        sqlx::query(&statement).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -217,7 +219,9 @@ async fn an_sla_added_by_hand_starts_from_its_rule_and_the_timeline() -> TestRes
         ),
     ];
     for statement in statements {
-        sqlx::query(&statement).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&pool)
+            .await?;
     }
     let service = service(&pool)?;
     let slas = find_table("IncidentSla").ok_or("no table")?;
@@ -342,11 +346,11 @@ async fn an_sla_added_by_hand_starts_from_its_rule_and_the_timeline() -> TestRes
 async fn a_role_is_changed_and_deleted_only_as_node_lets_it_be() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
     seed(&pool).await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "IncidentRole" ("_id", "projectId", "name", "slug", "color", "isPrimaryRole", "isDeleteable", "version") VALUES
         ('{SCRIBE}', '{PROJECT}', 'Scribe', 'scribe', '#0000FF', false, true, 1),
         ('{RESPONDER}', '{PROJECT}', 'Responder', 'responder', '#0000FF', false, false, 1)"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let service = service(&pool)?;

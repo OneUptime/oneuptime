@@ -266,8 +266,9 @@ pub async fn connect_pool(config: &PgPoolConfig) -> Result<PgPool, PgError> {
         .acquire_timeout(config.acquire_timeout)
         .after_connect(move |conn, _meta| {
             Box::pin(async move {
+                // `lock_ms` is a numeric u64 from server config, not caller text.
                 let sql = format!("SET lock_timeout = '{lock_ms}ms'");
-                sqlx::query(&sql).execute(conn).await?;
+                sqlx::query(sqlx::AssertSqlSafe(sql)).execute(conn).await?;
                 Ok(())
             })
         })

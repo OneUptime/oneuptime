@@ -707,15 +707,18 @@ mod tests {
             r#"INSERT INTO "ou_jobs" ("queue", "payload") SELECT 'q', '{}' FROM generate_series(1, 3)"#,
             r#"ANALYZE "ou_jobs""#,
         ] {
-            sqlx::query(fill).execute(&pool).await?;
+            sqlx::query(sqlx::AssertSqlSafe(fill))
+                .execute(&pool)
+                .await?;
         }
 
-        let claim: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {CLAIM_NEXT_SQL}"))
-            .bind("q")
-            .bind("worker")
-            .bind(30.0_f64)
-            .fetch_all(&pool)
-            .await?;
+        let claim: Vec<String> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {CLAIM_NEXT_SQL}")))
+                .bind("q")
+                .bind("worker")
+                .bind(30.0_f64)
+                .fetch_all(&pool)
+                .await?;
         let claim = claim.join("\n");
         // An index scan, not a bitmap one: the jobs come in the order taken.
         let in_order = "Index Scan using idx_ou_jobs_ready";
@@ -724,10 +727,11 @@ mod tests {
         assert!(!claim.contains("Sort"), "{claim}");
 
         for reclaim in [RECLAIM_EXHAUSTED_SQL, RECLAIM_REQUEUE_SQL] {
-            let plan: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN {reclaim}"))
-                .bind("q")
-                .fetch_all(&pool)
-                .await?;
+            let plan: Vec<String> =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN {reclaim}")))
+                    .bind("q")
+                    .fetch_all(&pool)
+                    .await?;
             let plan = plan.join("\n");
             assert!(plan.contains("idx_ou_jobs_running"), "{plan}");
             assert!(!plan.contains("Seq Scan"), "{plan}");

@@ -225,7 +225,7 @@ impl ProjectAiStore for PgAiStore {
             ProjectAiDailyLimit::Tokens => MARK_AI_DAILY_TOKEN_LIMIT_REACHED,
             ProjectAiDailyLimit::Spend => MARK_AI_DAILY_SPEND_LIMIT_REACHED,
         };
-        let claimed = sqlx::query(sql)
+        let claimed = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(now)
             .bind(project_id)
             .bind(day_start(now))
@@ -515,7 +515,7 @@ impl AiLogStore for PgAiStore {
         let sql = format!(
             r#"SELECT "log"."modelName" AS "modelName", COALESCE(SUM("log"."totalTokens"), 0) AS "totalTokens", {CACHE_TOKEN_SUMS}, COALESCE(SUM(CASE WHEN "log"."wasBilled" = true THEN "log"."costInUSDCents" ELSE 0 END), 0) AS "billedCostInUSDCents" FROM "LlmLog" AS "log" WHERE "log"."projectId" = $1 AND "log"."createdAt" >= $2 AND "log"."deletedAt" IS NULL GROUP BY "log"."modelName""#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_id)
             .bind(since)
             .fetch_all(&self.pool)
@@ -570,7 +570,7 @@ impl AiLogStore for PgAiStore {
         let sql = format!(
             r#"SELECT "log"."modelName" AS "modelName", COALESCE(SUM("log"."totalTokens"), 0) AS "total", {CACHE_TOKEN_SUMS} FROM "LlmLog" AS "log" WHERE "log"."projectId" = $1 AND "log"."createdAt" >= $2 AND "log"."feature" = ANY($3) {subject_clause} AND "log"."deletedAt" IS NULL GROUP BY "log"."modelName""#
         );
-        let mut statement = sqlx::query(&sql)
+        let mut statement = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(query.project_id)
             .bind(query.since)
             .bind(&query.features);

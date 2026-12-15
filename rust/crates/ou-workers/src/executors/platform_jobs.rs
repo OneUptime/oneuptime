@@ -174,7 +174,7 @@ pub async fn encrypt_credentials_at_rest(
                    ORDER BY "_id" ASC
                    LIMIT $2"#
             );
-            let rows = match sqlx::query(&select_sql)
+            let rows = match sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
                 .bind(format!("{ENCRYPTED_VALUE_PREFIX}%"))
                 .bind(BATCH_LIMIT)
                 .fetch_all(&deps.pool)
@@ -202,7 +202,7 @@ pub async fn encrypt_credentials_at_rest(
                        SET "{col}" = $2, "updatedAt" = NOW()
                        WHERE "_id" = $1 AND "{col}" NOT LIKE $3 AND "deletedAt" IS NULL"#
                 );
-                if let Ok(res) = sqlx::query(&upd)
+                if let Ok(res) = sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
                     .bind(id)
                     .bind(ciphertext)
                     .bind(format!("{ENCRYPTED_VALUE_PREFIX}%"))
@@ -297,7 +297,7 @@ pub async fn record_missed_shown_images(
                ORDER BY "_id" ASC
                LIMIT $1"#
         );
-        let rows = match sqlx::query(&sql)
+        let rows = match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(BATCH_LIMIT)
             .fetch_all(&deps.pool)
             .await
@@ -734,7 +734,7 @@ pub async fn notify_custom_domain_owners(
                ORDER BY "_id" ASC
                LIMIT $2"#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(soon)
             .bind(BATCH_LIMIT)
             .fetch_all(&deps.pool)
@@ -775,7 +775,7 @@ pub async fn notify_custom_domain_owners(
                    SET "certificateNotice" = $2, "updatedAt" = NOW()
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             );
-            let _ = sqlx::query(&upd)
+            let _ = sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
                 .bind(dom_id)
                 .bind(json!({ "message": notice_msg, "notifiedAt": now.to_rfc3339() }))
                 .execute(&deps.pool)
@@ -852,7 +852,7 @@ pub async fn run_custom_domain_cert_job(
 
     match action {
         CustomDomainCertAction::VerifyCname => {
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "_id", "fullDomain"
                    FROM "{table}"
                    WHERE "deletedAt" IS NULL
@@ -860,7 +860,7 @@ pub async fn run_custom_domain_cert_job(
                      AND "fullDomain" IS NOT NULL
                    ORDER BY "_id" ASC
                    LIMIT 50"#
-            ))
+            )))
             .fetch_all(&deps.pool)
             .await
             .map_err(failed)?;
@@ -893,11 +893,11 @@ pub async fn run_custom_domain_cert_job(
                 .await
                 .unwrap_or(false);
                 if has_cert {
-                    let res = sqlx::query(&format!(
+                    let res = sqlx::query(sqlx::AssertSqlSafe(format!(
                         r#"UPDATE "{table}"
                            SET "isCnameVerified" = TRUE, "updatedAt" = NOW()
                            WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                    ))
+                    )))
                     .bind(id)
                     .execute(&deps.pool)
                     .await
@@ -910,7 +910,7 @@ pub async fn run_custom_domain_cert_job(
         CustomDomainCertAction::OrderSsl => {
             // Find CNAME-verified domains without an SSL order yet. If a valid AcmeCertificate
             // already exists, mark ordered + provisioned; otherwise mark ordered for ACME issuance.
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "_id", "fullDomain"
                    FROM "{table}"
                    WHERE "deletedAt" IS NULL
@@ -919,7 +919,7 @@ pub async fn run_custom_domain_cert_job(
                      AND COALESCE("isCustomCertificate", FALSE) = FALSE
                    ORDER BY "_id" ASC
                    LIMIT 25"#
-            ))
+            )))
             .fetch_all(&deps.pool)
             .await
             .map_err(failed)?;
@@ -943,13 +943,13 @@ pub async fn run_custom_domain_cert_job(
                 .await
                 .unwrap_or(false);
 
-                let res = sqlx::query(&format!(
+                let res = sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"UPDATE "{table}"
                        SET "isSslOrdered" = TRUE,
                            "isSslProvisioned" = $2,
                            "updatedAt" = NOW()
                        WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-                ))
+                )))
                 .bind(id)
                 .bind(has_valid_cert)
                 .execute(&deps.pool)
@@ -961,7 +961,7 @@ pub async fn run_custom_domain_cert_job(
         }
         CustomDomainCertAction::CheckOrderStatus => {
             // Reset stale `isSslOrdered = TRUE` domains whose AcmeCertificate is missing or expired.
-            let res = sqlx::query(&format!(
+            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{table}" AS d
                    SET "isSslOrdered" = FALSE,
                        "isSslProvisioned" = FALSE,
@@ -976,7 +976,7 @@ pub async fn run_custom_domain_cert_job(
                            AND LOWER(ac."domain") = LOWER(d."fullDomain")
                            AND (ac."expiresAt" IS NULL OR ac."expiresAt" > $2)
                      )"#
-            ))
+            )))
             .bind(now - ChronoDuration::minutes(30))
             .bind(now)
             .execute(&deps.pool)
@@ -986,7 +986,7 @@ pub async fn run_custom_domain_cert_job(
         }
         CustomDomainCertAction::CheckSslProvisioningStatus => {
             // Reconcile `isSslProvisioned` against valid stored `AcmeCertificate` rows.
-            let res = sqlx::query(&format!(
+            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{table}" AS d
                    SET "isSslProvisioned" = EXISTS (
                            SELECT 1 FROM "AcmeCertificate" ac
@@ -1004,7 +1004,7 @@ pub async fn run_custom_domain_cert_job(
                              AND LOWER(ac."domain") = LOWER(d."fullDomain")
                              AND (ac."expiresAt" IS NULL OR ac."expiresAt" > $1)
                        )"#
-            ))
+            )))
             .bind(now)
             .execute(&deps.pool)
             .await
@@ -1013,7 +1013,7 @@ pub async fn run_custom_domain_cert_job(
         }
         CustomDomainCertAction::RenewCerts => {
             let lead = now + ChronoDuration::days(CERT_RENEWAL_LEAD_DAYS);
-            let res = sqlx::query(&format!(
+            let res = sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{table}" AS d
                    SET "certificateReissueRequestedAt" = $1,
                        "updatedAt" = $1
@@ -1028,7 +1028,7 @@ pub async fn run_custom_domain_cert_job(
                            AND ac."expiresAt" IS NOT NULL
                            AND ac."expiresAt" <= $3
                      )"#
-            ))
+            )))
             .bind(now)
             .bind(now - ChronoDuration::hours(12))
             .bind(lead)

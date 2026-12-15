@@ -146,7 +146,9 @@ async fn seeded() -> Result<Option<(TestPgDatabase, PgPool)>, Box<dyn Error>> {
     let rows = include_str!("fixtures/pg_auth_rows.sql")
         .replace("{{ENCRYPTION_SECRET}}", SECRET)
         .replace("{{PREVIOUS_ENCRYPTION_SECRET}}", PREVIOUS_SECRET);
-    sqlx::raw_sql(&rows).execute(&pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(rows.as_str()))
+        .execute(&pool)
+        .await?;
     Ok(Some((db, pool)))
 }
 
@@ -1177,9 +1179,9 @@ async fn the_master_api_key_answers_as_node_in_every_way_it_is_stored() -> TestR
                 .await?;
             }
             "stored under the previous secret" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"UPDATE "GlobalConfig" SET "masterApiKey" = {hash_under}"#
-                ))
+                )))
                 .bind(PREVIOUS_SECRET)
                 .execute(&pool)
                 .await?;
@@ -1190,9 +1192,9 @@ async fn the_master_api_key_answers_as_node_in_every_way_it_is_stored() -> TestR
                     .await?;
             }
             "with no master admin" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"UPDATE "GlobalConfig" SET "masterApiKey" = {hash_under}"#
-                ))
+                )))
                 .bind(SECRET)
                 .execute(&pool)
                 .await?;
@@ -1214,9 +1216,9 @@ async fn the_master_api_key_answers_as_node_in_every_way_it_is_stored() -> TestR
             node_api_key_answer(&case["node"]),
             "{name}"
         );
-        let (current, written): (bool, bool) = sqlx::query_as(&format!(
+        let (current, written): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"SELECT "masterApiKey" = {hash_under}, "masterApiKey" = upper('5e000000-0000-4000-8000-0000000000ff') FROM "GlobalConfig""#
-        ))
+        )))
         .bind(SECRET)
         .fetch_one(&pool)
         .await?;
@@ -1249,7 +1251,7 @@ fn announced(change: Value) -> String {
 }
 
 async fn run(pool: &PgPool, sql: &str) -> TestResult {
-    sqlx::query(sql).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
     Ok(())
 }
 

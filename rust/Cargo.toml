@@ -98,7 +98,7 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
 ruzstd = "0.8"
-maxminddb = "0.24"
+maxminddb = "0.33"
 md-5 = "0.10"
 minijinja = { version = "2", features = ["builtins", "json", "loop_controls", "macros", "urlencode"] }
 moka = { version = "0.12", features = ["future"] }
@@ -124,7 +124,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2"

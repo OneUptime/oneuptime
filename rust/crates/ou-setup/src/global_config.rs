@@ -347,11 +347,11 @@ async fn update_settings_row(
         .map(|column| format!("{0} = r.{0}", crate::quote_identifier(column)))
         .collect::<Vec<_>>()
         .join(", ");
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE \"GlobalConfig\" AS g SET {columns}, \"version\" = g.\"version\" + 1, \"updatedAt\" = now() \
            FROM jsonb_populate_record(NULL::\"GlobalConfig\", $1::jsonb) AS r \
           WHERE g.\"_id\" = $2"
-    ))
+    )))
     .bind(Value::Object(values.clone()))
     .bind(Uuid::nil())
     .execute(pool)

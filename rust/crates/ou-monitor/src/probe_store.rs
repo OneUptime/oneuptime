@@ -874,7 +874,7 @@ impl PgProbeStore {
         }
         sets.push(r#""updatedAt" = CURRENT_TIMESTAMP"#.to_string());
         let statement = format!(r#"UPDATE "Probe" SET {} WHERE "_id" = $1"#, sets.join(", "));
-        sqlx::query(&statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(id)
             .bind(now_in_ms())
             .bind(reported_version.flatten())
@@ -1148,7 +1148,7 @@ impl PgProbeStore {
         let synthetic = synthetic_claim_limit(synthetic_limit, claim_limit);
 
         let statement = claim_statement(synthetic.is_some());
-        let mut query = sqlx::query(&statement)
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(probe)
             .bind(now)
             .bind(claim_limit)
@@ -1297,7 +1297,7 @@ impl PgProbeStore {
             return Ok(steps);
         }
         let ready = r#"(m."probeMonitorSteps" IS NOT NULL AND m."probeMonitorStepsVersion" = $2)"#;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT m."_id" AS "monitorId",
                  CASE WHEN {ready} THEN m."probeMonitorSteps" END AS "probeMonitorSteps",
                  CASE WHEN {ready} THEN NULL ELSE m."monitorSteps" END AS "monitorSteps",
@@ -1306,7 +1306,7 @@ impl PgProbeStore {
                  CASE WHEN {ready} THEN NULL ELSE m."probeMonitorStepsVersion" END AS "probeMonitorStepsVersion"
                FROM "Monitor" m
                WHERE m."_id" = ANY($1::uuid[])"#
-        ))
+        )))
         .bind(&ids)
         .bind(PROBE_MONITOR_STEPS_VERSION)
         .fetch_all(&self.pool)
@@ -1474,7 +1474,7 @@ impl PgProbeStore {
     ) {
         let statement = set_aside_statement();
         for _ in 0..SET_ASIDE_ROUNDS_PER_CLAIM {
-            let moved = sqlx::query(&statement)
+            let moved = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
                 .bind(probe)
                 .bind(now)
                 .bind(due_before)
@@ -1522,13 +1522,14 @@ impl PgProbeStore {
         let Some(probe) = parse_id(probe_id) else {
             return Ok(None);
         };
-        let next: Option<DateTime<Utc>> = sqlx::query_scalar(&next_due_statement())
-            .bind(probe)
-            .bind(after)
-            .bind(NEXT_DUE_ROWS_READ)
-            .bind(active_statuses())
-            .fetch_one(&self.pool)
-            .await?;
+        let next: Option<DateTime<Utc>> =
+            sqlx::query_scalar(sqlx::AssertSqlSafe(next_due_statement()))
+                .bind(probe)
+                .bind(after)
+                .bind(NEXT_DUE_ROWS_READ)
+                .bind(active_statuses())
+                .fetch_one(&self.pool)
+                .await?;
         Ok(next)
     }
 
@@ -1568,7 +1569,7 @@ impl PgProbeStore {
         let Some(probe) = parse_id(probe_id) else {
             return Ok(0);
         };
-        let monitors: Option<i32> = sqlx::query_scalar(&format!(
+        let monitors: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT COUNT(*)::int AS "count"
                FROM (
                  SELECT 1
@@ -1582,7 +1583,7 @@ impl PgProbeStore {
                  LIMIT $3
                ) AS "pending""#,
             probeable_sql("$4")
-        ))
+        )))
         .bind(probe)
         .bind(due_at)
         .bind(PENDING_PROBE_WORK_COUNT_CAP)
@@ -1595,7 +1596,7 @@ impl PgProbeStore {
             return Ok(monitors.min(PENDING_PROBE_WORK_COUNT_CAP));
         }
 
-        let devices: Option<i32> = sqlx::query_scalar(&format!(
+        let devices: Option<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT COUNT(*)::int AS "count"
                FROM (
                  SELECT 1
@@ -1608,7 +1609,7 @@ impl PgProbeStore {
                  LIMIT $3
                ) AS "pending""#,
             pollable_sql("$4")
-        ))
+        )))
         .bind(probe)
         .bind(due_at)
         .bind(remaining)

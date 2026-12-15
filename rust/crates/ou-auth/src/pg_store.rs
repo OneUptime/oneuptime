@@ -300,7 +300,7 @@ impl PgIdentityStore {
         let sql = format!(
             r#"SELECT {USER_COLUMNS} FROM "User" WHERE {condition} AND "deletedAt" IS NULL"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(value)
             .fetch_optional(&self.pool)
             .await
@@ -327,7 +327,7 @@ impl PgIdentityStore {
                SELECT "_id" FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#,
             binds.len() + 1
         );
-        let mut query = sqlx::query_scalar(&sql);
+        let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()));
         for bind in binds {
             query = query.bind(*bind);
         }
@@ -527,7 +527,7 @@ impl PgIdentityStore {
             r#"{} AND {condition} ORDER BY "createdAt""#,
             table.select(columns)
         );
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()));
         if let Some(bind) = bind {
             query = query.bind(bind);
         }
@@ -543,7 +543,7 @@ impl PgIdentityStore {
         let mut teams = Vec::new();
         if let Some((join, column)) = table.teams {
             let sql = format!(r#"SELECT "teamId" FROM "{join}" WHERE "{column}" = $1"#);
-            for row in sqlx::query(&sql)
+            for row in sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(provider_id)
                 .fetch_all(&self.pool)
                 .await
@@ -562,7 +562,7 @@ impl PgIdentityStore {
                 r#"SELECT "_id", "projectId", "isEnabled" FROM "{projects}"
                    WHERE "{column}" = $1 AND "deletedAt" IS NULL ORDER BY "createdAt""#
             );
-            let rows = sqlx::query(&sql)
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(provider_id)
                 .fetch_all(&self.pool)
                 .await
@@ -577,7 +577,7 @@ impl PgIdentityStore {
                        AND t."deletedAt" IS NULL WHERE j."{project_column}" = $1"#
                 );
                 let mut valid_team_ids = Vec::new();
-                for team in sqlx::query(&sql)
+                for team in sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(attachment_id)
                     .bind(project_id)
                     .fetch_all(&self.pool)
@@ -612,7 +612,7 @@ impl PgIdentityStore {
                 r#"SELECT "singleLogoutURL" FROM "{}" WHERE "_id" = $1"#,
                 table.table
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .fetch_one(&self.pool)
                 .await
@@ -732,12 +732,13 @@ impl PgIdentityStore {
                        LIMIT 1"#,
                     owner = tables.owner,
                 );
-                let row: Option<(bool, Option<DateTime<Utc>>)> = sqlx::query_as(&sql)
-                    .bind(provider_uuid)
-                    .bind(resource_uuid)
-                    .fetch_optional(&self.pool)
-                    .await
-                    .map_err(failed)?;
+                let row: Option<(bool, Option<DateTime<Utc>>)> =
+                    sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind(provider_uuid)
+                        .bind(resource_uuid)
+                        .fetch_optional(&self.pool)
+                        .await
+                        .map_err(failed)?;
                 let Some((is_enabled, sign_ins_ended_at)) = row else {
                     return Ok(false);
                 };
@@ -971,7 +972,7 @@ impl PgIdentityStore {
                ORDER BY "createdAt" DESC"#
         );
         let mut domains = Vec::new();
-        for row in sqlx::query(&sql)
+        for row in sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(resource_id)
             .fetch_all(&self.pool)
             .await
@@ -1419,7 +1420,7 @@ impl IdentityStore for PgIdentityStore {
                VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, false, $11, 1, $12, now(), now())
                RETURNING {SESSION_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
             .bind(user)
             .bind(self.hash(&refresh_token))
@@ -1463,7 +1464,7 @@ impl IdentityStore for PgIdentityStore {
         let sql = format!(
             r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -1481,7 +1482,7 @@ impl IdentityStore for PgIdentityStore {
             r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "refreshToken" = $1
                AND "isRevoked" = false AND "deletedAt" IS NULL LIMIT 1"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(refresh_token))
             .fetch_optional(&self.pool)
             .await
@@ -1514,7 +1515,7 @@ impl IdentityStore for PgIdentityStore {
                WHERE "_id" = $11::uuid AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING {SESSION_COLUMNS}"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(&renewed))
             .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
             .bind(renewal.last_active_at)
@@ -1592,7 +1593,7 @@ impl IdentityStore for PgIdentityStore {
             r#"SELECT {SESSION_COLUMNS} FROM "UserSession" WHERE "userId" = $1
                AND "isRevoked" = false AND "deletedAt" IS NULL ORDER BY "createdAt""#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_all(&self.pool)
             .await
@@ -1685,7 +1686,7 @@ impl IdentityStore for PgIdentityStore {
             r#"SELECT {WEBAUTHN_COLUMNS} FROM "UserWebAuthn" WHERE "userId" = $1
                AND "isVerified" = true AND "deletedAt" IS NULL ORDER BY "createdAt" DESC"#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(user)
             .fetch_all(&self.pool)
             .await
@@ -1704,7 +1705,7 @@ impl IdentityStore for PgIdentityStore {
             r#"SELECT {WEBAUTHN_COLUMNS} FROM "UserWebAuthn" WHERE "credentialId" = $1
                AND "isVerified" = true AND "deletedAt" IS NULL"#
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(credential_id)
             .fetch_optional(&self.pool)
             .await
@@ -1762,7 +1763,7 @@ impl IdentityStore for PgIdentityStore {
             r#"SELECT {TOTP_COLUMNS} FROM "UserTotpAuth" WHERE "userId" = $1
                AND "deletedAt" IS NULL ORDER BY "createdAt" DESC"#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(user)
             .fetch_all(&self.pool)
             .await
@@ -1880,7 +1881,7 @@ impl IdentityStore for PgIdentityStore {
             return Ok(None);
         };
         let sql = format!(r#"{INVITATION_QUERY} AND m."_id" = $1"#);
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -1924,7 +1925,7 @@ impl IdentityStore for PgIdentityStore {
             r#"{INVITATION_QUERY} AND m."hasAcceptedInvitation" = false
                AND lower(COALESCE(u."email", m."inviteeEmail")) = $1 ORDER BY m."createdAt""#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(email.trim().to_lowercase())
             .fetch_all(&self.pool)
             .await
@@ -2222,7 +2223,7 @@ impl IdentityStore for PgIdentityStore {
         );
         let mut found = Vec::new();
         for (project, domains) in projects {
-            let rows = sqlx::query(&sql)
+            let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(project)
                 .bind(&domains)
                 .bind(i64::from(LIMIT_PER_PROJECT))
@@ -2674,7 +2675,7 @@ impl IdentityStore for PgIdentityStore {
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
         };
-        let Some(row) = sqlx::query(sql)
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -2791,7 +2792,7 @@ impl IdentityStore for PgIdentityStore {
             tables.users,
             tables.owner
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(resource)
             .bind(email.trim().to_ascii_lowercase())
             .fetch_optional(&self.pool)
@@ -2816,7 +2817,7 @@ impl IdentityStore for PgIdentityStore {
             tables.user_columns(),
             tables.users
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -2843,7 +2844,7 @@ impl IdentityStore for PgIdentityStore {
             tables.users,
             tables.owner
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(resource)
             .bind(token_hash)
             .fetch_optional(&self.pool)
@@ -2874,7 +2875,7 @@ impl IdentityStore for PgIdentityStore {
             tables.owner,
             tables.user_columns()
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(resource)
             .bind(token_hash)
             .bind(now)
@@ -2929,7 +2930,7 @@ impl IdentityStore for PgIdentityStore {
             owner = tables.owner,
             resource = tables.resource,
         );
-        let done = sqlx::query(&sql)
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(resource)
             .bind(&user.email)
@@ -2970,7 +2971,7 @@ impl IdentityStore for PgIdentityStore {
                AND "passwordSalt" IS NOT DISTINCT FROM $5"#,
             users = private_tables(kind).users,
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(hash)
             .bind(salt)
             .bind(user_id)
@@ -3034,7 +3035,7 @@ impl IdentityStore for PgIdentityStore {
             oidc_col = tables.oidc_col,
             resource = tables.resource,
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
             .bind(resource)
             .bind(user)
@@ -3073,7 +3074,7 @@ impl IdentityStore for PgIdentityStore {
             oidc_col = tables.oidc_col,
             login_code_key = tables.login_code_key,
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(refresh_token))
             .fetch_optional(&self.pool)
             .await
@@ -3116,7 +3117,7 @@ impl IdentityStore for PgIdentityStore {
             sso_col = tables.sso_col,
             oidc_col = tables.oidc_col,
         );
-        let existing_row = sqlx::query(&check_sql)
+        let existing_row = sqlx::query(sqlx::AssertSqlSafe(check_sql.as_str()))
             .bind(session_id)
             .fetch_optional(&self.pool)
             .await
@@ -3155,7 +3156,7 @@ impl IdentityStore for PgIdentityStore {
             sso_col = tables.sso_col,
             oidc_col = tables.oidc_col,
         );
-        let row = sqlx::query(&sql)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(self.hash(&renewed))
             .bind(Utc::now() + ChronoDuration::days(SESSION_IDLE_DAYS))
             .bind(session_id)
@@ -3179,7 +3180,7 @@ impl IdentityStore for PgIdentityStore {
                WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#,
             private_tables(kind).sessions
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(session_id)
             .bind(reason)
             .execute(&self.pool)
@@ -3206,7 +3207,7 @@ impl IdentityStore for PgIdentityStore {
             sessions = tables.sessions,
             session_user = tables.session_user,
         );
-        let done = sqlx::query(&sql)
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(user)
             .bind(reason)
             .execute(&self.pool)
@@ -3226,7 +3227,7 @@ impl IdentityStore for PgIdentityStore {
                    "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
                 private_tables(kind).sessions
             );
-            let done = sqlx::query(&sql)
+            let done = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(id)
                 .execute(&self.pool)
                 .await

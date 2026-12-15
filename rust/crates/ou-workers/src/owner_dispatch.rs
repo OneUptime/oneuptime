@@ -492,7 +492,9 @@ impl OwnerProbeRunner for PgOwnerProbeRunner {
         &self,
         probe: &OwnerNotificationProbe,
     ) -> Result<Vec<OwnerProbeRow>, OwnerDispatchError> {
-        let mut query = sqlx::query(&probe.sql);
+        // `build_owner_notification_probe` writes this SQL from the job list's
+        // table names and binds every timestamp as a `$n` parameter.
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(probe.sql.as_str()));
         for param in &probe.parameters {
             match param {
                 OwnerProbeParam::Timestamp(ts) => {

@@ -80,7 +80,7 @@ impl PgIdentityStore {
         let sessions = private_tables(kind).sessions;
         let sql =
             format!(r#"UPDATE "{sessions}" SET "refreshTokenExpiresAt" = $2 WHERE "_id" = $1"#);
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(uuid(session_id)?)
             .bind(expires_at)
             .execute(&self.pool)
@@ -98,7 +98,7 @@ impl PgIdentityStore {
             "FormPrivateUser",
         ] {
             let sql = format!(r#"DELETE FROM "{table}" WHERE "_id" = $1"#);
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(user)
                 .execute(&self.pool)
                 .await
@@ -341,9 +341,9 @@ impl PgIdentityStore {
         ];
         for (table, column, providers) in joins {
             for provider in providers {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "{table}" ("{column}", "domainId") VALUES ($1, $2)"#
-                ))
+                )))
                 .bind(uuid(provider)?)
                 .bind(domain)
                 .execute(&self.pool)
@@ -371,9 +371,9 @@ impl PgIdentityStore {
     pub async fn keep_to_attached_projects(&self, provider_id: &str) -> Result<(), AuthError> {
         let provider = uuid(provider_id)?;
         for table in ["GlobalSSO", "GlobalOIDC"] {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{table}" SET "restrictToAttachedProjects" = true WHERE "_id" = $1"#
-            ))
+            )))
             .bind(provider)
             .execute(&self.pool)
             .await
@@ -425,7 +425,7 @@ impl PgIdentityStore {
     ) -> Result<(String, String, Uuid), AuthError> {
         for (table, column) in OWNER_TABLES {
             let sql = format!(r#"SELECT "projectId" FROM "{table}" WHERE "_id" = $1"#);
-            let project: Option<Uuid> = sqlx::query_scalar(&sql)
+            let project: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(owner)
                 .fetch_optional(&self.pool)
                 .await
@@ -457,7 +457,7 @@ impl PgIdentityStore {
                        "singleLogoutURL" = EXCLUDED."singleLogoutURL",
                        "signOutOfIdentityProvider" = EXCLUDED."signOutOfIdentityProvider""#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(id)
                     .bind(&provider.name)
                     .bind(&provider.description)
@@ -510,7 +510,7 @@ impl PgIdentityStore {
                        'RSA-SHA256', 'SHA256', $4, $5, $6, $7{sign_out_values}, 1, now(), now())
                        ON CONFLICT ("_id") DO UPDATE SET {updates}{sign_out_updates}"#
                 );
-                let mut query = sqlx::query(&sql)
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(id)
                     .bind(&provider.name)
                     .bind(&provider.description)
@@ -568,7 +568,7 @@ impl PgIdentityStore {
                "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'name',
                $10{owner_values}, 1, now(), now()) ON CONFLICT ("_id") DO UPDATE SET {updates}"#
         );
-        let query = sqlx::query(&sql)
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(&provider.name)
             .bind(&provider.description)
@@ -613,7 +613,7 @@ impl PgIdentityStore {
         (join, column): (&str, &str),
     ) -> Result<(), AuthError> {
         let sql = format!(r#"DELETE FROM "{join}" WHERE "{column}" = $1"#);
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(provider)
             .execute(&self.pool)
             .await
@@ -621,7 +621,7 @@ impl PgIdentityStore {
         for team in team_ids.iter().filter_map(|team| id_of(team)) {
             self.ensure_team(project, team).await?;
             let sql = format!(r#"INSERT INTO "{join}" ("{column}", "teamId") VALUES ($1, $2)"#);
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(provider)
                 .bind(team)
                 .execute(&self.pool)
@@ -641,13 +641,13 @@ impl PgIdentityStore {
             r#"DELETE FROM "{project_teams}" WHERE "{project_column}" IN
                (SELECT "_id" FROM "{projects}" WHERE "{column}" = $1)"#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(provider)
             .execute(&self.pool)
             .await
             .map_err(failed)?;
         let sql = format!(r#"DELETE FROM "{projects}" WHERE "{column}" = $1"#);
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(provider)
             .execute(&self.pool)
             .await
@@ -660,7 +660,7 @@ impl PgIdentityStore {
                 r#"INSERT INTO "{projects}" ("_id", "{column}", "projectId", "isEnabled",
                    "version", "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, 1, now(), now())"#
             );
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(attachment_id)
                 .bind(provider)
                 .bind(project)
@@ -677,7 +677,7 @@ impl PgIdentityStore {
                 let sql = format!(
                     r#"INSERT INTO "{project_teams}" ("{project_column}", "teamId") VALUES ($1, $2)"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(attachment_id)
                     .bind(team)
                     .execute(&self.pool)
@@ -952,9 +952,9 @@ impl PgIdentityStore {
             PrivateResourceKind::Form => ("Form", "FormDomain", "formId"),
         };
         // The domain is the project's that owns the page.
-        let project: Uuid = sqlx::query_scalar(&format!(
+        let project: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "projectId" FROM "{owner}" WHERE "_id" = $1"#
-        ))
+        )))
         .bind(resource)
         .fetch_one(&self.pool)
         .await
@@ -979,7 +979,7 @@ impl PgIdentityStore {
                "isCustomCertificate", "isCnameVerified", "version", "createdAt", "updatedAt")
                VALUES ($1, $8, $3, $2, '', $4, 'cname', $5, $6, $7, 1, now(), now())"#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
             .bind(resource)
             .bind(domain)

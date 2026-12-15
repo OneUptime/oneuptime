@@ -15,9 +15,9 @@ async fn the_users_are_read_a_page_at_a_time_and_the_deleted_are_not() -> TestRe
         return Ok(());
     };
     for (n, deleted_at) in [(1, "NULL"), (2, "NULL"), (3, "NULL"), (4, "now()")] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO \"User\" (_id, version, email, slug, \"deletedAt\") VALUES ('00000000-0000-4000-8000-00000000000{n}', 1, 'user{n}@acme.test', 'user{n}', {deleted_at})"
-        ))
+        )))
         .execute(&pool)
         .await?;
     }

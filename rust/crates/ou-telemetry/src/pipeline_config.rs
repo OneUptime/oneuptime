@@ -491,7 +491,10 @@ async fn read_drop_filters(
     table: &'static str,
 ) -> Result<Vec<DropFilterRule>, ConfigReadError> {
     let sql = list_sql(DROP_FILTER_COLUMNS, table, r#""projectId" = $1"#);
-    let rows = sqlx::query(&sql).bind(project).fetch_all(&pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(project)
+        .fetch_all(&pool)
+        .await?;
     let mut filters = Vec::new();
     for row in &rows {
         filters.extend(drop_filter(row)?);
@@ -524,11 +527,11 @@ async fn read_pipeline_rows(
     processor_table: &str,
     pipeline_column: &str,
 ) -> Result<(Vec<PgRow>, HashMap<String, Vec<ProcessorRow>>), ConfigReadError> {
-    let pipelines = sqlx::query(&list_sql(
+    let pipelines = sqlx::query(sqlx::AssertSqlSafe(list_sql(
         PIPELINE_COLUMNS,
         pipeline_table,
         r#""projectId" = $1"#,
-    ))
+    )))
     .bind(project)
     .fetch_all(pool)
     .await?;
@@ -540,11 +543,11 @@ async fn read_pipeline_rows(
     let columns = format!(
         r#"name, "processorType" AS processor_type, configuration, "{pipeline_column}"::text AS pipeline_id"#
     );
-    let all = sqlx::query(&list_sql(
+    let all = sqlx::query(sqlx::AssertSqlSafe(list_sql(
         &columns,
         processor_table,
         &format!(r#""{pipeline_column}" = ANY($1)"#),
-    ))
+    )))
     .bind(&ids)
     .fetch_all(pool)
     .await?;
@@ -558,7 +561,12 @@ async fn read_pipeline_rows(
         );
         let mut each = Vec::new();
         for id in &ids {
-            each.extend(sqlx::query(&one).bind(id).fetch_all(pool).await?);
+            each.extend(
+                sqlx::query(sqlx::AssertSqlSafe(one.as_str()))
+                    .bind(id)
+                    .fetch_all(pool)
+                    .await?,
+            );
         }
         each
     };
@@ -936,7 +944,10 @@ async fn read_metric_rules(
         "MetricPipelineRule",
         r#""projectId" = $1"#,
     );
-    let rows = sqlx::query(&sql).bind(project).fetch_all(&pool).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(project)
+        .fetch_all(&pool)
+        .await?;
     let mut rules = Vec::new();
     for row in &rows {
         rules.extend(metric_rule(row)?);

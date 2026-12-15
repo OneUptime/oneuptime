@@ -485,8 +485,9 @@ pub async fn apply_baseline(
         let mut tx = conn.begin().await?;
         (&mut *tx).execute(TRANSACTION_SETTINGS).await?;
         for (offset, statement) in chunk.iter().enumerate() {
+            // Bundled schema baseline statements ship inside the binary.
             (&mut *tx)
-                .execute(statement.as_str())
+                .execute(sqlx::AssertSqlSafe(statement.as_str()))
                 .await
                 .map_err(|err| PgError::BaselineStatement {
                     index: next + offset,

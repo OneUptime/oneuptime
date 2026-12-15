@@ -510,7 +510,7 @@ async fn clear(pool: &PgPool) -> Result<(), sqlx::Error> {
         tx = pool.begin().await?;
     }
     for table in WRITTEN_TABLES {
-        sqlx::query(&format!(r#"DELETE FROM "{table}""#))
+        sqlx::query(sqlx::AssertSqlSafe(format!(r#"DELETE FROM "{table}""#)))
             .execute(&mut *tx)
             .await?;
     }
@@ -946,7 +946,7 @@ async fn seed_providers(
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                "description" = EXCLUDED."description", "isEnabled" = EXCLUDED."isEnabled""#
         };
-        sqlx::query(statement)
+        sqlx::query(sqlx::AssertSqlSafe(statement))
             .bind(id)
             .bind(project)
             .bind(name)

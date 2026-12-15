@@ -191,9 +191,9 @@ async fn rules_of(pool: &sqlx::PgPool) -> Result<Vec<(String, i32)>, sqlx::Error
 #[tokio::test]
 async fn an_escalation_rule_is_the_policy_s_next_level_unless_placed() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version") VALUES ('{POLICY}', '{PROJECT}', 'Primary', 'primary', 1)"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let service = service(&pool)?;
@@ -287,7 +287,9 @@ async fn a_page_starts_scheduled_unless_merged_into_an_open_one() -> TestResult 
             r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "statusMessage", "status", "version") VALUES ('{STEP}', '{PROJECT}', '{RUN}', 'Incident Created', 'Paging', 'Executing', 1)"#
         ),
     ] {
-        sqlx::query(&statement).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&pool)
+            .await?;
     }
     let service = service(&pool)?;
     let pages = find_table("UserOnCallLog").ok_or("no table")?;
@@ -353,7 +355,9 @@ async fn a_run_waits_or_is_scheduled_and_an_archived_policy_s_pages_no_one() -> 
             r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "isArchived", "version") VALUES ('{ARCHIVED_POLICY}', '{PROJECT}', 'Retired', 'retired', true, 1)"#
         ),
     ] {
-        sqlx::query(&statement).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&pool)
+            .await?;
     }
     let service = service(&pool)?;
     let runs = find_table("OnCallDutyPolicyExecutionLog").ok_or("no table")?;
@@ -540,24 +544,24 @@ async fn a_page_s_status_is_its_step_s_unless_the_step_says_more() -> TestResult
         "Executing",
         "Executing",
     ];
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "status", "statusMessage", "userNotificationEventType", "version") VALUES ('{RUN}', '{PROJECT}', 'Executing', 'Running', 'Incident Created', 1)"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     for (at, status) in steps_now.iter().enumerate() {
         let n = u8::try_from(at + 1)?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId", "onCallDutyPolicyExecutionLogId", "userNotificationEventType", "statusMessage", "status", "version") VALUES ('{}', '{PROJECT}', '{RUN}', 'Incident Created', 'Paging', '{status}', 1)"#,
             step(n)
-        ))
+        )))
         .execute(&pool)
         .await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId", "userNotificationEventType", "statusMessage", "status", "version") VALUES ('{}', '{PROJECT}', '{USER_A}', '{RUN}', '{}', 'Incident Created', 'Paging', 'Executing', 1)"#,
             page(n),
             step(n)
-        ))
+        )))
         .execute(&pool)
         .await?;
     }

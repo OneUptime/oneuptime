@@ -781,9 +781,9 @@ async fn issue_14213_paused_monitors_record_not_evaluated_and_preserve_arrivals(
                 .await?;
         }
         let key = give_incoming_key(&pool, mid, &secret).await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "Monitor" SET "{column}" = true WHERE "_id" = $1"#
-        ))
+        )))
         .bind(mid)
         .execute(&pool)
         .await?;

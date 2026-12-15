@@ -244,7 +244,10 @@ impl Drop for TestPgDatabase {
 /// Runs one statement on the admin database over a connection of its own.
 pub async fn execute_admin(admin_url: &str, statement: &str) -> Result<(), TestkitError> {
     let mut conn = PgConnection::connect(admin_url).await?;
-    sqlx::raw_sql(statement).execute(&mut conn).await?;
+    // Test admin DDL (CREATE/DROP DATABASE with quoted identifiers) from testkit.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+        .execute(&mut conn)
+        .await?;
     conn.close().await?;
     Ok(())
 }

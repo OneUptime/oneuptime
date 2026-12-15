@@ -324,9 +324,9 @@ async fn seed_group(pool: &PgPool, group: &MonitorGroupRecord) -> Result<(), Dom
     .await
     .map_err(sql)?;
     for held in ["MonitorGroupResource", "MonitorGroupLabel"] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"DELETE FROM "{held}" WHERE "monitorGroupId" = $1"#
-        ))
+        )))
         .bind(id)
         .execute(pool)
         .await

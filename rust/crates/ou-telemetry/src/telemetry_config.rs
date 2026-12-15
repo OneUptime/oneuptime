@@ -1087,7 +1087,9 @@ pub fn pg_project_set_read(pool: PgPool, table: &str) -> ProjectSetRead {
         let pool = pool.clone();
         let sql = Arc::clone(&sql);
         async move {
-            let ids: Vec<Option<String>> = sqlx::query_scalar(&sql).fetch_all(&pool).await?;
+            let ids: Vec<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .fetch_all(&pool)
+                .await?;
             Ok(ids
                 .into_iter()
                 .flatten()

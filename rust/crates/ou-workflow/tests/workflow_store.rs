@@ -93,7 +93,10 @@ async fn seed_workflow(pool: &PgPool, project: &str, columns: Value) -> Fallible
     let sql = format!(
         "INSERT INTO \"Workflow\" ({names}) SELECT {names} FROM jsonb_populate_record(NULL::\"Workflow\", $1)"
     );
-    sqlx::query(&sql).bind(&row).execute(pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(&row)
+        .execute(pool)
+        .await?;
     Ok(id)
 }
 

@@ -36,7 +36,9 @@ async fn seed(pool: &PgPool) -> Result<(), sqlx::Error> {
         format!("INSERT INTO \"User\" (_id, version, email, slug) VALUES ('{OWNER}', 1, 'owner@example.com', 'owner')"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -265,7 +267,9 @@ async fn seed_notifications(pool: &PgPool) -> Result<(), sqlx::Error> {
         statements.push(format!("INSERT INTO \"UserOnCallLogTimeline\" (_id, version, \"projectId\", \"onCallDutyPolicyExecutionLogId\", \"onCallDutyPolicyExecutionLogTimelineId\", \"userId\", \"userNotificationLogId\", status, \"statusMessage\", \"userNotificationEventType\") VALUES ('{notification}', 1, '{PROJECT}', '{POLICY_LOG}', '{POLICY_LOG_TIMELINE}', '{OWNER}', '{USER_LOG}', 'Sending', 'Sending the notification', {event})"));
     }
     for sql in statements {
-        sqlx::query(&sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     Ok(())
 }
@@ -300,7 +304,7 @@ impl ModelHooks for NotificationHooks {
         self.queries.lock().push(update_by.query.clone());
         let meanwhile = self.meanwhile.lock().take();
         if let Some((pool, sql)) = meanwhile {
-            sqlx::query(&sql)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .execute(&pool)
                 .await
                 .map_err(|error| DbError::Database(error.to_string()))?;
@@ -396,9 +400,9 @@ async fn a_conditional_update_writes_its_row_only_while_the_row_holds_what_it_na
     assert_eq!(notification(&pool, NOTIFICATION).await?, late);
 
     // A deleted row is no row to write, whatever it holds.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE \"UserOnCallLogTimeline\" SET \"deletedAt\" = now() WHERE _id = '{NOTIFICATION}'"
-    ))
+    )))
     .execute(&pool)
     .await?;
     let count = service

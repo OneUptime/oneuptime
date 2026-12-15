@@ -514,9 +514,9 @@ async fn give_key(
 }
 
 async fn set_flag(pool: &PgPool, monitor: Uuid, column: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "Monitor" SET "{column}" = true WHERE "_id" = $1"#
-    ))
+    )))
     .bind(monitor)
     .execute(pool)
     .await?;
@@ -806,9 +806,9 @@ async fn refuse_writes(pool: &PgPool, tables: &[&str]) -> Result<(), sqlx::Error
     .execute(pool)
     .await?;
     for table in tables {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"CREATE TRIGGER "refuse_{table}" BEFORE UPDATE ON "{table}" FOR EACH ROW EXECUTE FUNCTION refuse_row()"#
-        ))
+        )))
         .execute(pool)
         .await?;
     }

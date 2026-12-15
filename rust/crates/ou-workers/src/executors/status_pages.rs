@@ -921,7 +921,7 @@ async fn timeout_stuck_subscriber_notifications(
             status = spec.status_col,
         );
 
-        let rows = sqlx::query(&select_sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(select_sql.as_str()))
             .bind(cutoff)
             .bind(MAX_STUCK_PER_TABLE)
             .fetch_all(&deps.pool)
@@ -955,7 +955,7 @@ async fn timeout_stuck_subscriber_notifications(
                 status = spec.status_col,
                 msg_col = spec.message_col,
             );
-            let res = sqlx::query(&update_sql)
+            let res = sqlx::query(sqlx::AssertSqlSafe(update_sql.as_str()))
                 .bind(id)
                 .bind(version)
                 .bind(msg)

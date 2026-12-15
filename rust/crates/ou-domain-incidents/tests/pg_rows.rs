@@ -91,7 +91,7 @@ fn at(y: i32, m: u32, d: u32, h: u32) -> Result<DateTime<Utc>, Box<dyn std::erro
 /// A project, its people, an incident's states and severity, as Node's sign-up and project
 /// creation write them.
 async fn node_writes_a_project(pool: &PgPool) -> TestResult {
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "User" ("_id", "name", "email", "slug", "version", "createdByActorType",
                "createdAt", "updatedAt")
            VALUES ('{ADA}', 'Ada Lovelace', 'ada@example.com', 'ada-lovelace-1a2b', 1, 'System', now(), now()),
@@ -116,7 +116,7 @@ async fn node_writes_a_project(pool: &PgPool) -> TestResult {
            VALUES (gen_random_uuid(), '{TEAM}', '{PROJECT}', '{ADA}', true, now(), 1, 'User', now(), now()),
                   (gen_random_uuid(), '{TEAM}', '{PROJECT}', '{GRACE}', true, now(), 1, 'User', now() + interval '1 second', now()),
                   (gen_random_uuid(), '{TEAM}', '{PROJECT}', '{INVITED}', false, NULL, 1, 'User', now() + interval '2 seconds', now());"#
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())
@@ -126,7 +126,7 @@ async fn node_writes_a_project(pool: &PgPool) -> TestResult {
 /// was declared in, the status page it told, its owner, the line of its first state, and a
 /// note.
 async fn node_writes_an_incident(pool: &PgPool) -> TestResult {
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "Incident" ("_id", "projectId", "title", "description", "slug",
                "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
                "incidentNumberWithPrefix", "declaredAt", "rootCause", "isVisibleOnStatusPage",
@@ -146,7 +146,7 @@ async fn node_writes_an_incident(pool: &PgPool) -> TestResult {
                "version", "createdByActorType", "createdByUserId", "createdAt", "updatedAt")
            VALUES ('{NOTE}', '{PROJECT}', '{INCIDENT}', 'Rolled back.', '2026-06-01T10:05:00Z', 1, 'User',
                '{ADA}', '2026-06-01T10:05:00Z', '2026-06-01T10:05:00Z');"#
-    ))
+    )))
     .execute(pool)
     .await?;
     Ok(())
@@ -436,31 +436,31 @@ async fn a_schedule_node_wrote_is_read_by_rust_and_rust_s_is_node_s() -> TestRes
     node_writes_a_project(&pool).await?;
     // OnCallDutyPolicyScheduleLayerService.create: its rotation and hours as their database
     // transformers keep them, and its people in their order.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone",
                "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{SCHEDULE}', '{PROJECT}', 'Primary', 'primary', 'UTC', 1, 'User', now(), now())"#
-    ))
+    )))
     .execute(&pool)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "projectId", "onCallDutyPolicyScheduleId",
                "name", "order", "startsAt", "handOffTime", "rotation", "restrictionTimes", "version",
                "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{LAYER}', '{PROJECT}', '{SCHEDULE}', 'Weekdays', 1, '2026-06-01T00:00:00Z',
                '2026-06-01T00:00:00Z', $1, $2, 1, 'User', now(), now())"#
-    ))
+    )))
     .bind(node_rotation())
     .bind(node_restriction())
     .execute(&pool)
     .await?;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "projectId", "onCallDutyPolicyScheduleId",
                "onCallDutyPolicyScheduleLayerId", "userId", "order", "version", "createdByActorType",
                "createdAt", "updatedAt")
            VALUES ('b01a2b3c-4d5e-4f6a-8b7c-8d9e0f1a2b3c', '{PROJECT}', '{SCHEDULE}', '{LAYER}', '{ADA}', 1, 1, 'User', now(), now()),
                   ('b02a2b3c-4d5e-4f6a-8b7c-8d9e0f1a2b3c', '{PROJECT}', '{SCHEDULE}', '{LAYER}', '{GRACE}', 2, 1, 'User', now(), now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -538,7 +538,7 @@ async fn a_project_s_members_are_its_teams_members_invited_ones_too() -> TestRes
 async fn a_policy_and_its_rule_node_wrote_are_read_by_rust() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(database().await?);
     node_writes_a_project(&pool).await?;
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug",
                "repeatPolicyIfNoOneAcknowledges", "repeatPolicyIfNoOneAcknowledgesNoOfTimes",
                "version", "createdByActorType", "createdAt", "updatedAt")
@@ -552,7 +552,7 @@ async fn a_policy_and_its_rule_node_wrote_are_read_by_rust() -> TestResult {
            INSERT INTO "OnCallDutyPolicyEscalationRuleTeam" ("_id", "projectId", "onCallDutyPolicyId",
                "onCallDutyPolicyEscalationRuleId", "teamId", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES (gen_random_uuid(), '{PROJECT}', '{POLICY}', '{RULE}', '{TEAM}', 1, 'User', now(), now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let store = PgOnCallStore::new(pool.clone(), SECRET.to_string(), None);
@@ -639,7 +639,7 @@ async fn a_maintenance_event_s_states_and_lines_and_every_feed_are_node_s() -> T
     node_writes_a_project(&pool).await?;
     // ScheduledMaintenanceStateService and ScheduledMaintenanceService.create, an alert and
     // the episodes their services write.
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "ScheduledMaintenanceState" ("_id", "projectId", "name", "slug", "color", "order",
                "isScheduledState", "isOngoingState", "isResolvedState", "version", "createdByActorType",
                "createdAt", "updatedAt")
@@ -666,7 +666,7 @@ async fn a_maintenance_event_s_states_and_lines_and_every_feed_are_node_s() -> T
            INSERT INTO "AlertEpisode" ("_id", "projectId", "title", "currentAlertStateId", "version",
                "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{ALERT_EPISODE}', '{PROJECT}', 'CPU storm', '{ALERT_CREATED}', 1, 'System', now(), now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let store = PgIncidentsStore::new(pool.clone());
@@ -795,9 +795,9 @@ async fn a_maintenance_event_s_states_and_lines_and_every_feed_are_node_s() -> T
         store
             .append_feed_items(vec![state_change(&id, record_kind, record_id)?])
             .await?;
-        let stored: String = sqlx::query_scalar(&format!(
+        let stored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT "{event}" FROM "{table}" WHERE "{record}" = $1::uuid"#
-        ))
+        )))
         .bind(record_id)
         .fetch_one(&pool)
         .await?;
@@ -900,13 +900,13 @@ async fn an_incident_s_action_items_calls_and_approvals_are_node_s() -> TestResu
     );
 
     // A call OneUptime AI is reading, and where it posted what it read before.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "IncidentVideoCall" ("_id", "projectId", "incidentId", "provider", "title",
                "joinUrl", "transcript", "transcriptSource", "callSummaryStatus", "callSummaryPosts",
                "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{CALL}', '{PROJECT}', '{INCIDENT}', 'Zoom', 'Bridge', 'https://zoom.example/j/1',
                'Ada: it is the deploy.', 'Upload', 'Pending', $1, 1, 'User', now(), now())"#
-    ))
+    )))
     .bind(node_call_posts())
     .execute(&pool)
     .await?;
@@ -983,12 +983,12 @@ async fn an_incident_s_action_items_calls_and_approvals_are_node_s() -> TestResu
     store
         .upsert_approval_policy(NoteKind::IncidentPublicNote, policy)
         .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "IncidentPublicNote" ("_id", "projectId", "incidentId", "note", "isPublished",
                "approvalStatus", "version", "createdByActorType", "createdByUserId", "createdAt", "updatedAt")
            VALUES ('{PUBLIC_NOTE}', '{PROJECT}', '{INCIDENT}', 'We are on it.', false, 'WaitingForApproval',
                1, 'User', '{INVITED}', now(), now())"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let decided = |order: u32,
@@ -1059,21 +1059,21 @@ async fn a_monitor_s_criteria_name_its_policies_and_severity_as_node_s_do() -> T
     node_writes_a_project(&pool).await?;
     let fixture: Value = serde_json::from_str(include_str!("../fixtures/node_monitor_steps.json"))?;
     // MonitorService.create, with the criteria the Dashboard gives an API monitor.
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority",
                "isOperationalState", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('a1000000-0000-4000-8000-000000000001', '{PROJECT}', 'Operational', 'operational',
                '#16a34a', 1, true, 1, 'System', now(), now());
            "#
-    ))
+    )))
     .execute(&pool)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "monitorSteps",
                "currentMonitorStatusId", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{NODE_MONITOR}', '{PROJECT}', 'Checkout API', 'checkout-api', 'API', $1,
                'a1000000-0000-4000-8000-000000000001', 1, 'User', now(), now())"#
-    ))
+    )))
     .bind(&fixture["monitorSteps"])
     .execute(&pool)
     .await?;
@@ -1194,11 +1194,11 @@ fn clock(hour: u32) -> WallClockTime {
 async fn layers_keep_every_rotation_and_their_hours_as_node_does() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(database().await?);
     node_writes_a_project(&pool).await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone",
                "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{SCHEDULE}', '{PROJECT}', 'Primary', 'primary', 'Europe/Berlin', 1, 'User', now(), now())"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let older_spelling = json!({"_type": "RestrictionTimes", "value": {"restictionType": "Daily",
@@ -1255,26 +1255,26 @@ async fn layers_keep_every_rotation_and_their_hours_as_node_does() -> TestResult
         ),
     ];
     for (order, (id, rotation, restriction)) in layers.iter().enumerate() {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "projectId", "onCallDutyPolicyScheduleId",
                    "name", "order", "startsAt", "handOffTime", "rotation", "restrictionTimes", "version",
                    "createdByActorType", "createdAt", "updatedAt")
                VALUES ('{id}', '{PROJECT}', '{SCHEDULE}', 'Layer', $1, '2026-06-01T00:00:00Z',
                    '2026-06-01T00:00:00Z', $2, $3, 1, 'User', now(), now())"#
-        ))
+        )))
         .bind(i32::try_from(order)? + 1)
         .bind(rotation)
         .bind(restriction)
         .execute(&pool)
         .await?;
     }
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "projectId", "onCallDutyPolicyScheduleId",
                "onCallDutyPolicyScheduleLayerId", "userId", "order", "version", "createdByActorType",
                "createdAt", "updatedAt")
            VALUES ('b01a2b3c-4d5e-4f6a-8b7c-8d9e0f1a2b3c', '{PROJECT}', '{SCHEDULE}', '{LAYER}', '{ADA}', 1, 1,
                'User', now(), now())"#
-    ))
+    )))
     .execute(&pool)
     .await?;
 
@@ -1417,7 +1417,7 @@ async fn a_ladder_step_names_the_number_node_s_rules_page() -> TestResult {
     let (_db, pool) = ou_testkit::or_skip!(database().await?);
     node_writes_a_project(&pool).await?;
     // UserSmsService.create and PagingLadderService: Ada's two numbers, her ladder pages one.
-    sqlx::raw_sql(&format!(
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserSMS" ("_id", "projectId", "userId", "phone", "isVerified", "verificationCode",
                "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES ('{SMS_1}', '{PROJECT}', '{ADA}', '+14155550101', true, '123456', 1, 'User', now(), now()),
@@ -1426,7 +1426,7 @@ async fn a_ladder_step_names_the_number_node_s_rules_page() -> TestResult {
                "notifyAfterMinutes", "incidentSeverityId", "version", "createdByActorType", "createdAt", "updatedAt")
            VALUES (gen_random_uuid(), '{PROJECT}', '{ADA}', 'When incident on-call policy is executed',
                '{SMS_2}', 5, '{SEV1}', 1, 'User', now(), now());"#
-    ))
+    )))
     .execute(&pool)
     .await?;
     let store = PgOnCallStore::new(pool.clone(), SECRET.to_string(), None);

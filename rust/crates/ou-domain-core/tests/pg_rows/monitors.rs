@@ -197,9 +197,9 @@ async fn label_rows(
     column: &str,
     owner: &str,
 ) -> Result<Vec<Uuid>, Box<dyn std::error::Error>> {
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "labelId" FROM "{table}" WHERE "{column}" = $1 ORDER BY "labelId""#
-    ))
+    )))
     .bind(id(owner)?)
     .fetch_all(pool)
     .await?)
@@ -248,7 +248,7 @@ async fn clear(pool: &PgPool) -> TestResult {
         .execute(&mut *tx)
         .await?;
     for table in WRITTEN_TABLES {
-        sqlx::query(&format!(r#"DELETE FROM "{table}""#))
+        sqlx::query(sqlx::AssertSqlSafe(format!(r#"DELETE FROM "{table}""#)))
             .execute(&mut *tx)
             .await?;
     }

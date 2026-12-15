@@ -185,7 +185,8 @@ async fn write_changes(
         "UPDATE \"{table_name}\" SET \"{column}\" = $1, \"updatedAt\" = CURRENT_TIMESTAMP WHERE \"_id\" = $2::uuid"
     );
     for change in changes {
-        sqlx::query(&statement)
+        // `table_name` and `column` come from static table descriptors; values are bound.
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
             .bind(change.value)
             .bind(&change.id)
             .execute(pool)

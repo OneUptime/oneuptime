@@ -1714,13 +1714,13 @@ mod tests {
     /// `ms` pass for the runs: every time they hold moves back by as much.
     async fn age(pool: &PgPool, ms: i64) -> Result<(), sqlx::Error> {
         let back = format!("interval '{ms} milliseconds'");
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"DO $$ BEGIN IF to_regclass('public."BackupRun"') IS NOT NULL THEN
                  UPDATE public."BackupRun" SET "createdAt" = "createdAt" - {back},
                    "startedAt" = "startedAt" - {back}, "heartbeatAt" = "heartbeatAt" - {back},
                    "finishedAt" = "finishedAt" - {back};
                END IF; END $$"#
-        ))
+        )))
         .execute(pool)
         .await?;
         Ok(())
@@ -1734,10 +1734,10 @@ mod tests {
 
     /// The worker takes the run, saying what it is at (`steps`).
     async fn claim(pool: &PgPool, steps: Option<&str>) -> Result<(), sqlx::Error> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "BackupRun" SET status = 'running', "startedAt" = now(), "heartbeatAt" = now(), steps = $1::jsonb
                 WHERE status = 'queued' AND _id = {OURS}"#
-        ))
+        )))
         .bind(steps)
         .execute(pool)
         .await?;
@@ -1746,9 +1746,9 @@ mod tests {
 
     /// The worker says it is still at work on the run.
     async fn beat(pool: &PgPool) -> Result<(), sqlx::Error> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "BackupRun" SET "heartbeatAt" = now() WHERE status = 'running' AND _id = {OURS}"#
-        ))
+        )))
         .execute(pool)
         .await?;
         Ok(())
@@ -1762,12 +1762,12 @@ mod tests {
         error: Option<&str>,
         last_migration: Option<&str>,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "BackupRun" SET status = $1, error = $2, "finishedAt" = now(),
                  manifest = CASE WHEN $3::text IS NULL THEN NULL
                    ELSE jsonb_build_object('postgres', jsonb_build_object('lastMigration', $3::text)) END
                 WHERE _id = {OURS}"#
-        ))
+        )))
         .bind(status)
         .bind(error)
         .bind(last_migration)
@@ -1805,7 +1805,7 @@ mod tests {
     }
 
     async fn run_sql(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error> {
-        sqlx::query(sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await?;
         Ok(())
     }
 

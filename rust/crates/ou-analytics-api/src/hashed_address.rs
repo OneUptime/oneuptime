@@ -405,7 +405,11 @@ pub async fn project_is_hashing_addresses(
                  AND "patternType" = 'ipAddress'
                  AND "scrubAction" = 'hash'"#
         );
-        match sqlx::query(&sql).bind(project_uuid).fetch_one(pool).await {
+        match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(project_uuid)
+            .fetch_one(pool)
+            .await
+        {
             Ok(row) => row.try_get::<i64, _>("cnt").unwrap_or(0) > 0,
             Err(err) => {
                 tracing::debug!(

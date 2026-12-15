@@ -101,7 +101,7 @@ async fn seed_rules(
     let Some((table, column)) = rule_target(kind) else {
         return Ok(());
     };
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "UserNotificationRule" ("projectId", "userId", "{column}", "ruleType",
            "notifyAfterMinutes", "repeatEveryMinutes", "version", "createdAt", "updatedAt")
            SELECT c."projectId", c."userId", c."_id",
@@ -109,7 +109,7 @@ async fn seed_rules(
            FROM "{table}" c, generate_series(1, $2 - (SELECT COUNT(*) FROM "UserNotificationRule"
              r WHERE r."{column}" = $1))
            WHERE c."_id" = $1"#
-    ))
+    )))
     .bind(uuid(id)?)
     .bind(i64::from(count))
     .execute(pool)
@@ -157,7 +157,7 @@ async fn seed_testable(
         }
         _ => return Err(DomainError::BadData(format!("no {} channels", record.kind))),
     };
-    sqlx::query(statement)
+    sqlx::query(sqlx::AssertSqlSafe(statement))
         .bind(id)
         .bind(project)
         .bind(user)

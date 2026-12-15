@@ -410,11 +410,11 @@ impl Seeded {
     ) -> Result<(Uuid, String), sqlx::Error> {
         let monitor = Uuid::new_v4();
         let key = Uuid::new_v4().to_string();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "{column}", "{column}Hash")
                VALUES ($1, 1, $2, $3, $3, $4,
                        (SELECT "_id" FROM "MonitorStatus" WHERE "projectId" = $2 LIMIT 1), $5, $6)"#
-        ))
+        )))
         .bind(monitor)
         .bind(project)
         .bind(format!("monitor-{monitor}"))
@@ -474,7 +474,10 @@ impl Seeded {
     }
 
     async fn run(&self, sql: &str, id: Uuid) -> Result<(), sqlx::Error> {
-        sqlx::query(sql).bind(id).execute(&self.pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 }

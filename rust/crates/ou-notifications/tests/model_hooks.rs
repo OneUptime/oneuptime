@@ -45,7 +45,9 @@ fn member() -> InteractionProps {
 /// How many rows of `table` are not deleted.
 async fn count(pool: &PgPool, table: &str) -> Result<i64, sqlx::Error> {
     let sql = format!("SELECT count(*) FROM \"{table}\" WHERE \"deletedAt\" IS NULL");
-    let (count,): (i64,) = sqlx::query_as(&sql).fetch_one(pool).await?;
+    let (count,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .fetch_one(pool)
+        .await?;
     Ok(count)
 }
 
@@ -110,7 +112,9 @@ async fn links_are_read_and_written_as_nodes_service_reads_and_writes_them() -> 
         format!("INSERT INTO \"WorkspaceUserAuthToken\" (_id, version, \"projectId\", \"userId\", \"authToken\", \"workspaceUserId\", \"workspaceType\", \"miscData\", \"createdByUserId\") VALUES ('{TYPED_IN_LINK}', 1, '{PROJECT}', '{USER}', '', 'U2', 'Slack', '{{}}', '{USER}')"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&pool)
+            .await?;
     }
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(&mut hooks)?;
@@ -222,7 +226,9 @@ async fn a_link_that_goes_takes_its_chats_notification_methods_in_its_project() 
         format!("INSERT INTO \"UserMattermost\" (_id, version, \"projectId\", \"userId\", \"mattermostUserId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{USER}', 'M1')"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&pool)
+            .await?;
     }
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(&mut hooks)?;

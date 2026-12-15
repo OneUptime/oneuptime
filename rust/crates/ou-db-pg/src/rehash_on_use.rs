@@ -100,7 +100,7 @@ impl RehashOnUse {
             r#"DELETE FROM {} WHERE "credentialTable" = $1 AND "credentialColumn" = $2 AND "credentialId" = $3::uuid"#,
             quote_identifier(PENDING_REHASH_TABLE)
         );
-        let taken_off = sqlx::query(&statement)
+        let taken_off = sqlx::query(sqlx::AssertSqlSafe(statement))
             .bind(table)
             .bind(column)
             .bind(record_id)
@@ -134,7 +134,7 @@ impl RehashOnUse {
             r#"UPDATE {} SET {quoted} = $1 WHERE "_id" = $2::uuid AND {quoted} = $3"#,
             quote_identifier(table)
         );
-        let replaced = sqlx::query(&statement)
+        let replaced = sqlx::query(sqlx::AssertSqlSafe(statement))
             .bind(current_hash)
             .bind(record_id)
             .bind(previous_hash)

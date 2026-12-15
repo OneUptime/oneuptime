@@ -716,7 +716,9 @@ async fn seed_live_pg_and_ch() -> Result<
                ('22222222-2222-4000-8000-000000000014', 1, '{p}', '{WATCHLIST_1}', '192.0.2.55', '2020-01-01T00:00:00Z')"#
         ),
     ] {
-        sqlx::query(&stmt).execute(&mut *tx).await?;
+        sqlx::query(sqlx::AssertSqlSafe(stmt.as_str()))
+            .execute(&mut *tx)
+            .await?;
     }
 
     // TelemetrySourceMapContent (gzipped) + two TelemetrySourceMap rows (one compressed, one inline)

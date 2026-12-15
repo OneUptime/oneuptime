@@ -87,7 +87,7 @@ impl PgPlatformStore {
                        ORDER BY "createdAt" DESC, "_id" DESC
                        LIMIT 1"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(rec_uuid)
                     .bind(&canonical)
                     .fetch_optional(self.pool())
@@ -251,7 +251,7 @@ impl PgPlatformStore {
             let exists_sql = format!(
                 r#"SELECT EXISTS(SELECT 1 FROM "{table}" WHERE "_id" = $1 AND "deletedAt" IS NULL)"#
             );
-            target_exists = sqlx::query_scalar::<_, bool>(&exists_sql)
+            target_exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(exists_sql.as_str()))
                 .bind(rec_uuid)
                 .fetch_one(&mut *tx)
                 .await
@@ -279,7 +279,7 @@ impl PgPlatformStore {
                        ORDER BY "createdAt" DESC, "_id" DESC
                        LIMIT 1"#
                 );
-                sqlx::query_scalar(&sql)
+                sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(rec_uuid)
                     .bind(&canonical)
                     .fetch_optional(&mut *tx)
@@ -1158,7 +1158,7 @@ impl PgPlatformStore {
             r#"{SECURITY_CASE_SELECT}
                WHERE c."_id" = $1 AND c."projectId" = $2 AND c."deletedAt" IS NULL"#
         );
-        let Some(row) = sqlx::query(&sql)
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(case_uuid)
             .bind(project_uuid)
             .fetch_optional(self.pool())
@@ -1185,7 +1185,7 @@ impl PgPlatformStore {
                WHERE c."projectId" = $1 AND c."deletedAt" IS NULL
                ORDER BY c."createdAt" ASC, c."_id" ASC"#
         );
-        let rows = sqlx::query(&sql)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_uuid)
             .fetch_all(self.pool())
             .await

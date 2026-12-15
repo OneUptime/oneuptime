@@ -469,7 +469,9 @@ pub async fn insert_unchecked(pool: &sqlx::PgPool, statement: &str) -> TestResul
     sqlx::query("SET session_replication_role = replica")
         .execute(&mut *connection)
         .await?;
-    sqlx::query(statement).execute(&mut *connection).await?;
+    sqlx::query(sqlx::AssertSqlSafe(statement))
+        .execute(&mut *connection)
+        .await?;
     sqlx::query("SET session_replication_role = DEFAULT")
         .execute(&mut *connection)
         .await?;

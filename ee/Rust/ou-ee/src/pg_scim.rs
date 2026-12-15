@@ -538,7 +538,7 @@ impl PgScimStore {
                    "updatedAt" = NOW()
                WHERE _id = $1 AND "deletedAt" IS NULL"#
         };
-        sqlx::query(sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(conn.id)
             .bind(&conn.oauth_client_secret_hash)
             .bind(conn.oauth_client_secret_expires_at)

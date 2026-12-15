@@ -102,9 +102,9 @@ impl ModelHooks for RecordStateHooks {
                 RecordKind::Incident => "IncidentState",
                 RecordKind::Alert => "AlertState",
             };
-            let created: Option<Uuid> = sqlx::query_scalar(&format!(
+            let created: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "_id" FROM "{state_table}" WHERE "projectId" = $1 AND "isCreatedState" = true LIMIT 1"#
-            ))
+            )))
             .bind(Self::id_in(&create_by.data, "projectId"))
             .fetch_optional(&self.pool)
             .await
@@ -123,11 +123,11 @@ impl ModelHooks for RecordStateHooks {
         created: PgRow,
     ) -> Result<PgRow, DbError> {
         if let Some((kind, true)) = Self::kind_of(ctx.table.table_name) {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{}" SET "{}" = $1 WHERE "_id" = $2"#,
                 kind.table(),
                 kind.current_state_column()
-            ))
+            )))
             .bind(Self::id_in(&created, kind.timeline_state_column()))
             .bind(Self::id_in(&created, kind.timeline_record_column()))
             .execute(&self.pool)

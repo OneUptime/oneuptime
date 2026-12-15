@@ -74,7 +74,9 @@ pub async fn write_unchecked(pool: &PgPool, sql: &str) -> Result<(), sqlx::Error
     sqlx::query("SET session_replication_role = replica")
         .execute(&mut *conn)
         .await?;
-    sqlx::query(sql).execute(&mut *conn).await?;
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("RESET session_replication_role")
         .execute(&mut *conn)
         .await?;

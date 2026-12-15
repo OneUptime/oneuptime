@@ -232,7 +232,7 @@ pub async fn resolve_resource_owners(
                    AND m."deletedAt" IS NULL
              )"#
     );
-    let explicit: Vec<Uuid> = sqlx::query_scalar(&sql)
+    let explicit: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .bind(resource_id)
         .fetch_all(pool)
@@ -262,7 +262,7 @@ async fn owners_reached_by_on_call_page(
              AND "deletedAt" IS NULL
              AND "status" IN ('Sent', 'Acknowledged', 'Passed On', 'Not Answered', 'Calling')"#
     );
-    sqlx::query_scalar::<_, Uuid>(&sql)
+    sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(project_id)
         .bind(resource_id)
         .fetch_all(pool)
@@ -388,7 +388,7 @@ async fn execute_owner_job(
                            LIMIT $2
                        )"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(now)
                     .bind(BATCH_LIMIT)
                     .execute(&deps.pool)
@@ -411,7 +411,7 @@ async fn execute_owner_job(
                            LIMIT $2
                        )"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(now)
                     .bind(BATCH_LIMIT)
                     .execute(&deps.pool)
@@ -435,7 +435,7 @@ async fn execute_owner_job(
                            LIMIT $3
                        )"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(now)
                     .bind(created_before)
                     .bind(BATCH_LIMIT)
@@ -465,7 +465,7 @@ async fn execute_owner_job(
                            LIMIT $3
                        )"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(now)
                     .bind(held_before)
                     .bind(BATCH_LIMIT)
@@ -490,7 +490,7 @@ async fn execute_owner_job(
                            LIMIT $2
                        )"#
                 );
-                sqlx::query(&sql)
+                sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                     .bind(now)
                     .bind(BATCH_LIMIT)
                     .execute(&deps.pool)

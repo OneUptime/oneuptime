@@ -384,9 +384,9 @@ async fn refuses_checks_node_refuses() -> TestResult {
         ("disableActiveMonitoring", refusals::MONITOR_DISABLED),
         ("isArchived", refusals::MONITOR_ARCHIVED),
     ] {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "Monitor" SET "{column}" = true WHERE "_id" = $1"#
-        ))
+        )))
         .bind(monitor_id)
         .execute(&pool)
         .await?;

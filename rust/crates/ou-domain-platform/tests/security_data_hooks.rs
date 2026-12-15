@@ -213,7 +213,7 @@ async fn database() -> Setup<(TestPgDatabase, PgPool)> {
         let sql = format!(
             r#"INSERT INTO "{table}" ("_id", "version", "projectId", "name", "slug", "color", "order") VALUES ($1::uuid, 1, $2::uuid, $3, $3, '#3b82f6', 1)"#
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(PROJECT)
             .bind(name)
@@ -305,7 +305,10 @@ impl Harness {
     async fn row(&self, table: &str, id: &str) -> Result<PgRow, Box<dyn std::error::Error>> {
         let sql =
             format!(r#"SELECT row_to_json(t)::jsonb FROM "{table}" t WHERE "_id" = $1::uuid"#);
-        let (row,): (Value,) = sqlx::query_as(&sql).bind(id).fetch_one(&self.pool).await?;
+        let (row,): (Value,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await?;
         Ok(object(row))
     }
 

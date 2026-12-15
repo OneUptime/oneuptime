@@ -424,7 +424,7 @@ async fn delete_stale_by_last_seen(
                LIMIT $2
            )"#
     );
-    let res = sqlx::query(&sql)
+    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(cutoff)
         .bind(BATCH_LIMIT)
         .execute(&deps.pool)
@@ -457,7 +457,7 @@ async fn mark_stale_collectors_disconnected(
                LIMIT $2
            )"#
     );
-    let res = sqlx::query(&sql)
+    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(cutoff)
         .bind(BATCH_LIMIT)
         .execute(&deps.pool)
@@ -493,7 +493,7 @@ async fn expire_connection_tests(
                LIMIT $3
            )"#
     );
-    let res = sqlx::query(&sql)
+    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(now)
         .bind(cutoff)
         .bind(BATCH_LIMIT)
@@ -529,7 +529,7 @@ async fn advance_due_connections(
                LIMIT $3
            )"#
     );
-    let res = sqlx::query(&sql)
+    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(now)
         .bind(next_pull)
         .bind(BATCH_LIMIT)
@@ -561,7 +561,7 @@ async fn mark_single_connection_read(
                "updatedAt" = $2
            WHERE "_id" = $1 AND "deletedAt" IS NULL"#
     );
-    let res = sqlx::query(&sql)
+    let res = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
         .bind(id)
         .bind(now)
         .execute(&deps.pool)

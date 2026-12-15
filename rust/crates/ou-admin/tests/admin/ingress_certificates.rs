@@ -130,7 +130,7 @@ impl Installation {
              CASE WHEN $9 THEN now() END)",
             row.kind.table()
         );
-        sqlx::query(&sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(Uuid::new_v4())
             .bind(Uuid::new_v4())
             .bind(Uuid::new_v4())

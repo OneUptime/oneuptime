@@ -51,7 +51,7 @@ impl PgIncidentsStore {
     }
 
     async fn one(&self, sql: &str, id: Uuid) -> Result<Option<Value>, DomainError> {
-        sqlx::query_scalar::<_, Value>(sql)
+        sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -59,7 +59,7 @@ impl PgIncidentsStore {
     }
 
     async fn all(&self, sql: &str, id: Uuid) -> Result<Vec<Value>, DomainError> {
-        sqlx::query_scalar::<_, Value>(sql)
+        sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_all(&self.pool)
             .await
@@ -963,18 +963,18 @@ async fn replace_links(
     owner_id: Uuid,
     ids: &[Uuid],
 ) -> Result<(), DomainError> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DELETE FROM "{table}" WHERE "{owner}" = $1 AND NOT ("{link}" = ANY($2))"#
-    ))
+    )))
     .bind(owner_id)
     .bind(ids)
     .execute(&mut **tx)
     .await
     .map_err(failed)?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" ("{owner}", "{link}") SELECT $1, x FROM unnest($2::uuid[]) x
            ON CONFLICT DO NOTHING"#
-    ))
+    )))
     .bind(owner_id)
     .bind(ids)
     .execute(&mut **tx)
@@ -995,22 +995,22 @@ async fn replace_owners(
     owner_id: Uuid,
     ids: &[Uuid],
 ) -> Result<(), DomainError> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DELETE FROM "{table}" WHERE "{owner}" = $1 AND NOT ("{link}" = ANY($2))"#
-    ))
+    )))
     .bind(owner_id)
     .bind(ids)
     .execute(&mut **tx)
     .await
     .map_err(failed)?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" ("_id", "projectId", "{link}", "{owner}", "version",
                "createdByActorType", "createdAt", "updatedAt")
            SELECT gen_random_uuid(), $3, x.id, $1, 1, '{SYSTEM_ACTOR}', {IN_ORDER}, {IN_ORDER}
            FROM unnest($2::uuid[]) WITH ORDINALITY AS x(id, n)
            WHERE NOT EXISTS (SELECT 1 FROM "{table}" o WHERE o."{owner}" = $1 AND o."{link}" = x.id
                AND o."deletedAt" IS NULL)"#
-    ))
+    )))
     .bind(owner_id)
     .bind(ids)
     .bind(project_id)
@@ -1133,10 +1133,10 @@ impl IncidentsStore for PgIncidentsStore {
         for (kind, _) in NUMBER_KINDS {
             let config = project.sequences.get(&kind).unwrap_or(&none);
             let (counter, starts_at, prefix) = sequence_columns(kind);
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "Project" SET "{counter}" = $2, "{starts_at}" = $3, "{prefix}" = $4
                    WHERE "_id" = $1"#
-            ))
+            )))
             .bind(id)
             .bind(i32::try_from(config.counter).unwrap_or(i32::MAX))
             .bind(
@@ -1162,11 +1162,11 @@ impl IncidentsStore for PgIncidentsStore {
         let not_found = || DomainError::NotFound("Project not found.".to_string());
         let id = uuid_of(project_id).ok_or_else(not_found)?;
         let (counter, starts_at, prefix) = sequence_columns(kind);
-        let taken: Option<(i32, Option<String>)> = sqlx::query_as(&format!(
+        let taken: Option<(i32, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "Project" SET "{counter}" = GREATEST("{counter}" + 1, COALESCE("{starts_at}", 0))
                WHERE "_id" = $1 AND "deletedAt" IS NULL
                RETURNING "{counter}" AS "counter", "{prefix}" AS "prefix""#
-        ))
+        )))
         .bind(id)
         .fetch_optional(&self.pool)
         .await
@@ -1210,7 +1210,7 @@ impl IncidentsStore for PgIncidentsStore {
         } else {
             ("", "")
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{table}" ("_id", "projectId", "name", "color", "order", "{created}",
                    "{acknowledged}", "isResolvedState", "version", "createdByActorType",
                    "createdAt", "updatedAt"{slug_column})
@@ -1225,7 +1225,7 @@ impl IncidentsStore for PgIncidentsStore {
             table = t.table,
             created = t.created,
             acknowledged = t.acknowledged,
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&state.name, 100))
@@ -1273,7 +1273,7 @@ impl IncidentsStore for PgIncidentsStore {
             states = st.table,
             created = st.created,
         );
-        let rows = sqlx::query_scalar::<_, Value>(&sql)
+        let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(kind)
             .fetch_all(&self.pool)
@@ -1284,7 +1284,7 @@ impl IncidentsStore for PgIncidentsStore {
 
     async fn save_timeline_row(&self, row: StateTimelineRow) -> Result<(), DomainError> {
         let tl = timeline_table(row.record_kind);
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{table}" ("_id", "projectId", "{record}", "{state}", "startsAt",
                    "endsAt", "deletedAt", "version", "createdByActorType", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, $7, 1, '{SYSTEM_ACTOR}', now(), now())
@@ -1295,7 +1295,7 @@ impl IncidentsStore for PgIncidentsStore {
             table = tl.table,
             record = tl.record,
             state = tl.state,
-        ))
+        )))
         .bind(id_to_write(&row.id)?)
         .bind(id_to_write(&row.project_id)?)
         .bind(id_to_write(&row.record_id)?)
@@ -1319,11 +1319,11 @@ impl IncidentsStore for PgIncidentsStore {
             return Ok(false);
         };
         let tl = timeline_table(record_kind);
-        let done = sqlx::query(&format!(
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"DELETE FROM "{table}" WHERE "_id" = $1 AND "{record}" = $2"#,
             table = tl.table,
             record = tl.record,
-        ))
+        )))
         .bind(row_id)
         .bind(record_id)
         .execute(&self.pool)
@@ -1355,7 +1355,7 @@ impl IncidentsStore for PgIncidentsStore {
             parent = tl.parent,
             column = tl.parent_state,
         );
-        let query = sqlx::query(&sql)
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id_to_write(record_id)?)
             .bind(id_to_write(state_id)?);
         let query = if is_episode {
@@ -1400,7 +1400,7 @@ impl IncidentsStore for PgIncidentsStore {
             .map(|page| page.to_lowercase())
             .collect();
         let mut tx = self.begin().await?;
-        sqlx::query(
+        sqlx::query(sqlx::AssertSqlSafe(
             r#"INSERT INTO "Incident" ("_id", "projectId", "title", "description", "slug",
                    "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
                    "incidentNumberWithPrefix", "declaredAt", "rootCause", "postmortemNote",
@@ -1421,9 +1421,8 @@ impl IncidentsStore for PgIncidentsStore {
                    "statusPagesNotifiedOnCreation" = EXCLUDED."statusPagesNotifiedOnCreation",
                    "isPrivate" = EXCLUDED."isPrivate", "version" = "Incident"."version" + 1,
                    "updatedAt" = now()"#
-                .replace("{SYSTEM}", SYSTEM_ACTOR)
-                .as_str(),
-        )
+                .replace("{SYSTEM}", SYSTEM_ACTOR),
+        ))
         .bind(id)
         .bind(project_id)
         .bind(fit(&incident.title, 500))
@@ -1546,7 +1545,7 @@ impl IncidentsStore for PgIncidentsStore {
         let id = id_to_write(&alert.id)?;
         let project_id = id_to_write(&alert.project_id)?;
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "Alert" ("_id", "projectId", "title", "description",
                    "currentAlertStateId", "alertSeverityId", "alertNumber",
                    "alertNumberWithPrefix", "monitorId", "seriesFingerprint", "isPrivate",
@@ -1564,7 +1563,7 @@ impl IncidentsStore for PgIncidentsStore {
                    "seriesFingerprint" = EXCLUDED."seriesFingerprint",
                    "isPrivate" = EXCLUDED."isPrivate", "version" = "Alert"."version" + 1,
                    "updatedAt" = now()"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&alert.title, 500))
@@ -1694,7 +1693,7 @@ impl IncidentsStore for PgIncidentsStore {
             rule = t.rule,
             last = t.last_added,
         );
-        let query = sqlx::query(&sql)
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(project_id)
             .bind(fit(&episode.title, 500))
@@ -1753,10 +1752,10 @@ impl IncidentsStore for PgIncidentsStore {
         let (Some(project_id), Some(record_id)) = (uuid_of(project_id), uuid_of(record_id)) else {
             return Ok(Vec::new());
         };
-        let rows = sqlx::query_scalar::<_, Value>(&member_select(
+        let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(member_select(
             kind,
             r#"m."projectId" = $1 AND m."{record}" = $2"#,
-        ))
+        )))
         .bind(project_id)
         .bind(record_id)
         .fetch_all(&self.pool)
@@ -1788,7 +1787,7 @@ impl IncidentsStore for PgIncidentsStore {
         let episode_id = id_to_write(&member.episode_id)?;
         let record_id = id_to_write(&member.record_id)?;
         let mut tx = self.begin().await?;
-        let added = sqlx::query(&format!(
+        let added = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{members}" ("_id", "projectId", "{episode}", "{record}", "addedAt",
                    "isFirstMembership", "version", "createdByActorType", "createdAt", "updatedAt")
                SELECT $1, $2, $3, $4, $5, NOT EXISTS (SELECT 1 FROM "{members}" f
@@ -1798,7 +1797,7 @@ impl IncidentsStore for PgIncidentsStore {
             members = t.members,
             episode = t.member_episode,
             record = t.member_record,
-        ))
+        )))
         .bind(id_to_write(&member.id)?)
         .bind(id_to_write(&member.project_id)?)
         .bind(episode_id)
@@ -1808,18 +1807,18 @@ impl IncidentsStore for PgIncidentsStore {
         .await
         .map_err(failed)?;
         if added.rows_affected() > 0 {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{records}" SET "{record_episode}" = $1, "updatedAt" = now(),
                        "version" = "version" + 1 WHERE "_id" = $2 AND "deletedAt" IS NULL"#,
                 records = t.record_table,
                 record_episode = t.record_episode,
-            ))
+            )))
             .bind(episode_id)
             .bind(record_id)
             .execute(&mut *tx)
             .await
             .map_err(failed)?;
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"UPDATE "{table}" SET "{count}" = (SELECT COUNT(*) FROM "{members}" m
                        WHERE m."{episode}" = $1 AND m."deletedAt" IS NULL),
                        "{last}" = GREATEST(COALESCE("{last}", $2), $2), "updatedAt" = now(),
@@ -1830,7 +1829,7 @@ impl IncidentsStore for PgIncidentsStore {
                 members = t.members,
                 episode = t.member_episode,
                 last = t.last_added,
-            ))
+            )))
             .bind(episode_id)
             .bind(member.added_at)
             .execute(&mut *tx)
@@ -1864,7 +1863,7 @@ impl IncidentsStore for PgIncidentsStore {
     }
 
     async fn upsert_file(&self, file: FileRecord) -> Result<(), DomainError> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "File" ("_id", "projectId", "name", "fileType", "file", "slug",
                    "version", "createdByActorType", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, 1, '{SYSTEM_ACTOR}', now(), now())
@@ -1872,7 +1871,7 @@ impl IncidentsStore for PgIncidentsStore {
                    "name" = EXCLUDED."name", "fileType" = EXCLUDED."fileType",
                    "file" = EXCLUDED."file", "version" = "File"."version" + 1,
                    "updatedAt" = now()"#
-        ))
+        )))
         .bind(id_to_write(&file.id)?)
         .bind(optional_id(Some(&file.project_id))?)
         .bind(fit(&file.name, 100))
@@ -1955,7 +1954,7 @@ impl IncidentsStore for PgIncidentsStore {
             table = t.table,
             parent = t.parent,
         );
-        let query = sqlx::query(&sql)
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id)
             .bind(id_to_write(&note.project_id)?)
             .bind(id_to_write(&note.parent_id)?)
@@ -2037,11 +2036,11 @@ impl IncidentsStore for PgIncidentsStore {
         };
         for step in steps {
             let step_id = Uuid::new_v4();
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "PublicNoteApprovalStep" ("_id", "projectId", "eventType", "name",
                        "order", "version", "createdByActorType", "createdAt", "updatedAt")
                    VALUES ($1, $2, $3, $4, $5, 1, '{SYSTEM_ACTOR}', now(), now())"#
-            ))
+            )))
             .bind(step_id)
             .bind(project_id)
             .bind(event_type)
@@ -2141,7 +2140,7 @@ impl IncidentsStore for PgIncidentsStore {
             PublicNoteApprovalStatus::Approved => "Approved",
             PublicNoteApprovalStatus::Rejected => "Rejected",
         };
-        let done = sqlx::query(&format!(
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE "{table}" SET "approvalStatus" = $2,
                    "approval" = jsonb_set($3::jsonb, '{{submittedAt}}', COALESCE(
                        CASE WHEN "approval"->>'submittedByUserId' IS NOT DISTINCT FROM $4
@@ -2149,7 +2148,7 @@ impl IncidentsStore for PgIncidentsStore {
                    "updatedAt" = now(), "version" = "version" + 1
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
             table = t.table
-        ))
+        )))
         .bind(note_id)
         .bind(status)
         .bind(round)
@@ -2174,7 +2173,7 @@ impl IncidentsStore for PgIncidentsStore {
             } else {
                 item.event_type.clone()
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "{table}" ("_id", "projectId", "{record}", "feedInfoInMarkdown",
                        "{event}", "displayColor", "userId", "postedAt", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -2182,7 +2181,7 @@ impl IncidentsStore for PgIncidentsStore {
                 table = feed.table,
                 record = feed.record,
                 event = feed.event_type,
-            ))
+            )))
             .bind(id_to_write(&item.id)?)
             .bind(id_to_write(&item.project_id)?)
             .bind(id_to_write(&item.record_id)?)
@@ -2270,7 +2269,7 @@ impl IncidentsStore for PgIncidentsStore {
         item: PostmortemActionItemRecord,
     ) -> Result<(), DomainError> {
         let status = if item.is_completed { "Done" } else { "Open" };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "IncidentPostmortemActionItem" ("_id", "projectId", "incidentId",
                    "title", "dueDate", "status", "closedAt", "version", "createdByActorType",
                    "createdAt", "updatedAt")
@@ -2281,7 +2280,7 @@ impl IncidentsStore for PgIncidentsStore {
                    "closedAt" = CASE WHEN EXCLUDED."status" = 'Done'
                        THEN COALESCE("IncidentPostmortemActionItem"."closedAt", now()) END,
                    "version" = "IncidentPostmortemActionItem"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id_to_write(&item.id)?)
         .bind(id_to_write(&item.project_id)?)
         .bind(id_to_write(&item.incident_id)?)
@@ -2334,7 +2333,7 @@ impl IncidentsStore for PgIncidentsStore {
         .await
         .map_err(failed)?
         .flatten();
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "IncidentVideoCall" ("_id", "projectId", "incidentId", "provider",
                    "title", "joinUrl", "transcript", "transcriptSource", "transcriptAddedAt",
                    "callSummaryStatus", "callSummary", "callSummaryUpdatedAt",
@@ -2358,7 +2357,7 @@ impl IncidentsStore for PgIncidentsStore {
                    "rootCauseSuggestionReviewedByUserId" = EXCLUDED."rootCauseSuggestionReviewedByUserId",
                    "callSummaryPosts" = EXCLUDED."callSummaryPosts",
                    "version" = "IncidentVideoCall"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id)
         .bind(id_to_write(&call.project_id)?)
         .bind(id_to_write(&call.incident_id)?)
@@ -2484,7 +2483,7 @@ impl IncidentsStore for PgIncidentsStore {
 
         match spec.insert_kind {
             ResourceInsertKind::Monitor => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "description",
                            "monitorType", "currentMonitorStatusId", "version", "createdByActorType",
                            "createdAt", "updatedAt")
@@ -2497,7 +2496,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "description" = EXCLUDED."description",
                            "isArchived" = false, "deletedAt" = NULL,
                            "version" = "Monitor"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(&name)
@@ -2514,7 +2513,7 @@ impl IncidentsStore for PgIncidentsStore {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map_or_else(|| fit(&entry.name, 100), |s| fit(s, 100));
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "NetworkDevice" ("_id", "projectId", "name", "slug",
                            "description", "hostname", "version", "createdByActorType",
                            "createdAt", "updatedAt")
@@ -2524,7 +2523,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "hostname" = EXCLUDED."hostname",
                            "isArchived" = false, "deletedAt" = NULL,
                            "version" = "NetworkDevice"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(&name)
@@ -2537,7 +2536,7 @@ impl IncidentsStore for PgIncidentsStore {
             }
             ResourceInsertKind::DatabaseServer => {
                 let db_identifier = id.to_string();
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "DatabaseServer" ("_id", "projectId", "name", "slug",
                            "description", "databaseIdentifier", "dbSystem", "version",
                            "createdByActorType", "createdAt", "updatedAt")
@@ -2546,7 +2545,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "description" = EXCLUDED."description",
                            "isArchived" = false, "deletedAt" = NULL,
                            "version" = "DatabaseServer"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(&name)
@@ -2564,7 +2563,7 @@ impl IncidentsStore for PgIncidentsStore {
                 } else {
                     ""
                 };
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "{table}" ("_id", "projectId", "name", "slug", "description",
                            "{ident_col}", "version", "createdByActorType", "createdAt", "updatedAt")
                        VALUES ($1, $2, $3, $4, $5, $6, 1, '{SYSTEM_ACTOR}', now(), now())
@@ -2573,7 +2572,7 @@ impl IncidentsStore for PgIncidentsStore {
                            {archived_set}"deletedAt" = NULL,
                            "version" = "{table}"."version" + 1, "updatedAt" = now()"#,
                     table = spec.table,
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(&name)
@@ -2590,7 +2589,7 @@ impl IncidentsStore for PgIncidentsStore {
                 } else {
                     ""
                 };
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "{table}" ("_id", "projectId", "name", "slug", "description",
                            "version", "createdByActorType", "createdAt", "updatedAt")
                        VALUES ($1, $2, $3, $4, $5, 1, '{SYSTEM_ACTOR}', now(), now())
@@ -2599,7 +2598,7 @@ impl IncidentsStore for PgIncidentsStore {
                            {archived_set}"deletedAt" = NULL,
                            "version" = "{table}"."version" + 1, "updatedAt" = now()"#,
                     table = spec.table,
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(&name)
@@ -2678,7 +2677,7 @@ impl IncidentsStore for PgIncidentsStore {
         let project_id = id_to_write(&monitor.project_id)?;
         let steps = monitor_steps_json(&monitor)?;
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType",
                    "monitorSteps", "currentMonitorStatusId", "version", "createdByActorType",
                    "createdAt", "updatedAt")
@@ -2688,7 +2687,7 @@ impl IncidentsStore for PgIncidentsStore {
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                    "monitorType" = EXCLUDED."monitorType", "monitorSteps" = EXCLUDED."monitorSteps",
                    "version" = "Monitor"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&monitor.name, 100))
@@ -2707,7 +2706,7 @@ impl IncidentsStore for PgIncidentsStore {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "StatusPageResource" ("_id", "projectId", "statusPageId", "monitorId",
                    "displayName", "order", "version", "createdByActorType", "createdAt", "updatedAt")
                SELECT gen_random_uuid(), $2, x, $1, $3, (SELECT COALESCE(MAX(r."order"), 0) + 1
@@ -2715,7 +2714,7 @@ impl IncidentsStore for PgIncidentsStore {
                    now(), now()
                FROM unnest($4::uuid[]) x WHERE NOT EXISTS (SELECT 1 FROM "StatusPageResource" r
                    WHERE r."statusPageId" = x AND r."monitorId" = $1 AND r."deletedAt" IS NULL)"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&monitor.name, 100))
@@ -2776,7 +2775,7 @@ impl IncidentsStore for PgIncidentsStore {
     /// counts are read from its subscribers (`StatusPageSubscriber`), which this does not
     /// write.
     async fn upsert_status_page(&self, page: StatusPageSummary) -> Result<(), DomainError> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "slug",
                    "sendSubscriberNotifications", "version", "createdByActorType", "createdAt",
                    "updatedAt")
@@ -2784,7 +2783,7 @@ impl IncidentsStore for PgIncidentsStore {
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                    "sendSubscriberNotifications" = EXCLUDED."sendSubscriberNotifications",
                    "version" = "StatusPage"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id_to_write(&page.id)?)
         .bind(id_to_write(&page.project_id)?)
         .bind(fit(&page.name, 100))
@@ -2988,12 +2987,13 @@ impl IncidentsStore for PgIncidentsStore {
                ) q
                ORDER BY q."createdAt" DESC, q."_id" ASC"#
         );
-        let raw_rows: Vec<Value> = sqlx::query_scalar::<_, Value>(&sql)
-            .bind(project_id)
-            .bind(record_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
+        let raw_rows: Vec<Value> =
+            sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(project_id)
+                .bind(record_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
         let rows: Vec<WhoWasToldRow> = decode_all(raw_rows)?;
         let record_id_str = record_id.to_string();
         Ok(rows
@@ -3075,7 +3075,7 @@ impl IncidentsStore for PgIncidentsStore {
         let channel_key = entry.channel.trim().to_ascii_lowercase();
         match channel_key.as_str() {
             "email" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "EmailLog" ("_id", "projectId", "incidentId", "alertId",
                            "toEmail", "subject", "status", "version", "createdByActorType",
                            "createdAt", "updatedAt")
@@ -3083,7 +3083,7 @@ impl IncidentsStore for PgIncidentsStore {
                        ON CONFLICT ("_id") DO UPDATE SET "toEmail" = EXCLUDED."toEmail",
                            "status" = EXCLUDED."status", "deletedAt" = NULL,
                            "version" = "EmailLog"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3096,7 +3096,7 @@ impl IncidentsStore for PgIncidentsStore {
                 .map_err(failed)?;
             }
             "sms" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "SmsLog" ("_id", "projectId", "incidentId", "alertId",
                            "toNumber", "status", "smsCostInUSDCents", "version",
                            "createdByActorType", "createdAt", "updatedAt")
@@ -3104,7 +3104,7 @@ impl IncidentsStore for PgIncidentsStore {
                        ON CONFLICT ("_id") DO UPDATE SET "toNumber" = EXCLUDED."toNumber",
                            "status" = EXCLUDED."status", "deletedAt" = NULL,
                            "version" = "SmsLog"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3117,7 +3117,7 @@ impl IncidentsStore for PgIncidentsStore {
                 .map_err(failed)?;
             }
             "call" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "CallLog" ("_id", "projectId", "incidentId", "alertId",
                            "toNumber", "callData", "status", "callCostInUSDCents", "version",
                            "createdByActorType", "createdAt", "updatedAt")
@@ -3125,7 +3125,7 @@ impl IncidentsStore for PgIncidentsStore {
                        ON CONFLICT ("_id") DO UPDATE SET "toNumber" = EXCLUDED."toNumber",
                            "status" = EXCLUDED."status", "deletedAt" = NULL,
                            "version" = "CallLog"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3138,7 +3138,7 @@ impl IncidentsStore for PgIncidentsStore {
                 .map_err(failed)?;
             }
             "push" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "PushNotificationLog" ("_id", "projectId", "incidentId",
                            "alertId", "title", "deviceName", "status", "version",
                            "createdByActorType", "createdAt", "updatedAt")
@@ -3146,7 +3146,7 @@ impl IncidentsStore for PgIncidentsStore {
                        ON CONFLICT ("_id") DO UPDATE SET "deviceName" = EXCLUDED."deviceName",
                            "status" = EXCLUDED."status", "deletedAt" = NULL,
                            "version" = "PushNotificationLog"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3159,7 +3159,7 @@ impl IncidentsStore for PgIncidentsStore {
                 .map_err(failed)?;
             }
             "whatsapp" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "WhatsAppLog" ("_id", "projectId", "incidentId", "alertId",
                            "toNumber", "status", "whatsAppCostInUSDCents", "version",
                            "createdByActorType", "createdAt", "updatedAt")
@@ -3167,7 +3167,7 @@ impl IncidentsStore for PgIncidentsStore {
                        ON CONFLICT ("_id") DO UPDATE SET "toNumber" = EXCLUDED."toNumber",
                            "status" = EXCLUDED."status", "deletedAt" = NULL,
                            "version" = "WhatsAppLog"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3180,7 +3180,7 @@ impl IncidentsStore for PgIncidentsStore {
                 .map_err(failed)?;
             }
             "telegram" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "TelegramLog" ("_id", "projectId", "incidentId", "alertId",
                            "toChatId", "status", "telegramCostInUSDCents", "version",
                            "createdByActorType", "createdAt", "updatedAt")
@@ -3188,7 +3188,7 @@ impl IncidentsStore for PgIncidentsStore {
                        ON CONFLICT ("_id") DO UPDATE SET "toChatId" = EXCLUDED."toChatId",
                            "status" = EXCLUDED."status", "deletedAt" = NULL,
                            "version" = "TelegramLog"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3201,7 +3201,7 @@ impl IncidentsStore for PgIncidentsStore {
                 .map_err(failed)?;
             }
             "webhook" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "WebhookLog" ("_id", "projectId", "incidentId", "alertId",
                            "webhookUrl", "status", "version", "createdByActorType",
                            "createdAt", "updatedAt")
@@ -3209,7 +3209,7 @@ impl IncidentsStore for PgIncidentsStore {
                        ON CONFLICT ("_id") DO UPDATE SET "webhookUrl" = EXCLUDED."webhookUrl",
                            "status" = EXCLUDED."status", "deletedAt" = NULL,
                            "version" = "WebhookLog"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3222,7 +3222,7 @@ impl IncidentsStore for PgIncidentsStore {
                 .map_err(failed)?;
             }
             _ => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "WorkspaceNotificationLog" ("_id", "projectId", "incidentId",
                            "alertId", "workspaceType", "channelName", "actionType", "status",
                            "version", "createdByActorType", "createdAt", "updatedAt")
@@ -3231,7 +3231,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "channelName" = EXCLUDED."channelName",
                            "status" = EXCLUDED."status", "deletedAt" = NULL,
                            "version" = "WorkspaceNotificationLog"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3641,7 +3641,7 @@ impl IncidentsStore for PgIncidentsStore {
         let summary_short = fit(&entry.summary, 500);
         match entry.kind.trim().to_ascii_lowercase().as_str() {
             "investigation" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "humanVerdict",
                            "modelName", "analysisTldr", "triggeredByIncidentId", "triggeredByAlertId",
                            "version", "createdByActorType", "createdAt", "updatedAt")
@@ -3654,7 +3654,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "triggeredByAlertId" = EXCLUDED."triggeredByAlertId",
                            "deletedAt" = NULL,
                            "version" = "AIRun"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(&outcome)
@@ -3668,7 +3668,7 @@ impl IncidentsStore for PgIncidentsStore {
                 .map_err(failed)?;
             }
             "fixtask" | "pullrequest" | "codefix" => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "AIRun" ("_id", "projectId", "runType", "status", "humanVerdict",
                            "modelName", "analysisTldr", "title", "triggeredByIncidentId",
                            "triggeredByAlertId", "version", "createdByActorType", "createdAt", "updatedAt")
@@ -3682,7 +3682,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "triggeredByAlertId" = EXCLUDED."triggeredByAlertId",
                            "deletedAt" = NULL,
                            "version" = "AIRun"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(&outcome)
@@ -3701,7 +3701,7 @@ impl IncidentsStore for PgIncidentsStore {
                 } else {
                     outcome.clone()
                 };
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "AutoRemediationSuggestion" ("_id", "projectId", "incidentId",
                            "alertId", "status", "executionMode", "verificationStatus",
                            "rationaleMarkdown", "ruleNameSnapshot", "version", "createdByActorType",
@@ -3714,7 +3714,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "ruleNameSnapshot" = EXCLUDED."ruleNameSnapshot",
                            "deletedAt" = NULL,
                            "version" = "AutoRemediationSuggestion"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(incident_id)
@@ -3747,7 +3747,7 @@ impl IncidentsStore for PgIncidentsStore {
                 if !model.is_empty() {
                     payload.insert("model".to_string(), json!(model));
                 }
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "RunnerJob" ("_id", "projectId", "stepId", "status", "script",
                            "timeoutInMs", "claimDeadlineAt", "stepType", "payload", "origin",
                            "version", "createdByActorType", "createdAt", "updatedAt")
@@ -3757,7 +3757,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "script" = EXCLUDED."script", "payload" = EXCLUDED."payload",
                            "deletedAt" = NULL,
                            "version" = "RunnerJob"."version" + 1, "updatedAt" = now()"#
-                ))
+                )))
                 .bind(id)
                 .bind(project_id)
                 .bind(&status)

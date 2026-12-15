@@ -50,7 +50,9 @@ async fn seeded(pool: &PgPool) -> Result<PgService, Box<dyn std::error::Error>> 
         format!("INSERT INTO \"CloudCostGroup\" (_id, version, \"projectId\", \"cloudCostViewId\", name, \"order\") VALUES ('{GROUP}', 1, '{PROJECT}', '{VIEW}', 'Payments', 1)"),
     ];
     for sql in statements {
-        sqlx::query(&sql).execute(pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(pool)
+            .await?;
     }
     let mut hooks = PgHookRegistry::new();
     register_model_hooks(&mut hooks, &ModelHookDeps::default())?;
@@ -130,7 +132,10 @@ async fn text_of(
     id: Uuid,
 ) -> Result<Option<String>, sqlx::Error> {
     let sql = format!("SELECT \"{column}\"::text FROM \"{table}\" WHERE _id = $1");
-    let (text,): (Option<String>,) = sqlx::query_as(&sql).bind(id).fetch_one(pool).await?;
+    let (text,): (Option<String>,) = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
     Ok(text)
 }
 
@@ -461,7 +466,9 @@ async fn a_required_tag_is_one_rule_a_key_and_scope() -> TestResult {
     let many = format!(
         "INSERT INTO \"CloudRequiredTag\" (_id, version, \"projectId\", \"tagKey\") SELECT gen_random_uuid(), 1, '{PROJECT}', 'cost-' || n FROM generate_series(1, 150) n"
     );
-    sqlx::query(&many).execute(&pool).await?;
+    sqlx::query(sqlx::AssertSqlSafe(many.as_str()))
+        .execute(&pool)
+        .await?;
     create(&service, tags, of_project(json!({"tagKey": "cost"}))).await?;
     let cost_again = of_project(json!({"tagKey": "COST"}));
     assert_eq!(create_refusal(&service, tags, cost_again).await?, duplicate);

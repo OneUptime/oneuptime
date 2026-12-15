@@ -68,7 +68,12 @@ impl MySqlSession {
     pub(crate) async fn execute(&mut self, sql: &str, timeout: Duration) -> Result<(), DbError> {
         let connection = self.connection.as_mut().ok_or_else(closed)?;
         // The connection's own (boxed) futures, as in `postgres.rs`.
-        match tokio::time::timeout(timeout, connection.execute(sqlx::raw_sql(sql))).await {
+        match tokio::time::timeout(
+            timeout,
+            connection.execute(sqlx::raw_sql(sqlx::AssertSqlSafe(sql))),
+        )
+        .await
+        {
             Ok(Ok(_)) => Ok(()),
             Ok(Err(error)) => Err(mysql_error(error, &self.host, self.port)),
             Err(_) => {
@@ -88,7 +93,7 @@ impl MySqlSession {
     ) -> Result<Vec<JsRow>, DbError> {
         let connection = self.connection.as_mut().ok_or_else(closed)?;
         let read = async move {
-            let mut stream = connection.fetch(sqlx::raw_sql(sql));
+            let mut stream = connection.fetch(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)));
             let mut rows = Vec::new();
             while let Some(row) = stream.try_next().await? {
                 rows.push(mysql_row(&row));

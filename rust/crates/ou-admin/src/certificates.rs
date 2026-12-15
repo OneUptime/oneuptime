@@ -308,7 +308,9 @@ impl CertificateRows for PgCertificateRows {
             "\"fullDomain\", \"customCertificate\", \"customCertificateKey\"",
         );
         let rows: Vec<(Option<String>, Option<String>, Option<String>)> =
-            sqlx::query_as(&sql).fetch_all(&self.pool).await?;
+            sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .fetch_all(&self.pool)
+                .await?;
         rows.into_iter()
             .map(|(full_domain, certificate, key)| {
                 Ok(UploadedCertificateRow {
@@ -325,7 +327,9 @@ impl CertificateRows for PgCertificateRows {
         kind: CustomDomainKind,
     ) -> Result<Vec<Option<String>>, CertificateReadError> {
         let sql = uploaded_sql(kind, "\"fullDomain\"");
-        Ok(sqlx::query_scalar(&sql).fetch_all(&self.pool).await?)
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+            .fetch_all(&self.pool)
+            .await?)
     }
 
     async fn acme_certificates_after(

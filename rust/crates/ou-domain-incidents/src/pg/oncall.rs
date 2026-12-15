@@ -287,7 +287,7 @@ impl PgOnCallStore {
     }
 
     async fn all(&self, sql: &str, id: Uuid) -> Result<Vec<Value>, DomainError> {
-        sqlx::query_scalar::<_, Value>(sql)
+        sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_all(&self.pool)
             .await
@@ -295,7 +295,7 @@ impl PgOnCallStore {
     }
 
     async fn one(&self, sql: &str, id: Uuid) -> Result<Option<Value>, DomainError> {
-        sqlx::query_scalar::<_, Value>(sql)
+        sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
             .bind(id)
             .fetch_optional(&self.pool)
             .await
@@ -499,7 +499,7 @@ impl PgOnCallStore {
         .map_err(failed)?;
         for (layer, layer_id) in layers.iter().zip(&layer_ids) {
             let tz = parse_tz(layer.config.timezone.as_deref().or(timezone));
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "OnCallDutyPolicyScheduleLayer" ("_id", "projectId",
                        "onCallDutyPolicyScheduleId", "name", "order", "startsAt", "handOffTime",
                        "rotation", "restrictionTimes", "holidayCalendarId", "version",
@@ -511,7 +511,7 @@ impl PgOnCallStore {
                        "restrictionTimes" = EXCLUDED."restrictionTimes",
                        "holidayCalendarId" = EXCLUDED."holidayCalendarId",
                        "version" = "OnCallDutyPolicyScheduleLayer"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(layer_id)
             .bind(project_id)
             .bind(schedule_id)
@@ -540,7 +540,7 @@ impl PgOnCallStore {
             .await
             .map_err(failed)?;
             for (user, row_id) in layer.layer_users.iter().zip(&user_ids) {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "OnCallDutyPolicyScheduleLayerUser" ("_id", "projectId",
                            "onCallDutyPolicyScheduleId", "onCallDutyPolicyScheduleLayerId", "userId",
                            "order", "version", "createdByActorType", "createdAt", "updatedAt")
@@ -550,7 +550,7 @@ impl PgOnCallStore {
                            "onCallDutyPolicyScheduleLayerId" = EXCLUDED."onCallDutyPolicyScheduleLayerId",
                            "version" = "OnCallDutyPolicyScheduleLayerUser"."version" + 1,
                            "updatedAt" = now()"#
-                ))
+                )))
                 .bind(row_id)
                 .bind(project_id)
                 .bind(schedule_id)
@@ -586,12 +586,13 @@ impl PgOnCallStore {
         user_id: Uuid,
     ) -> Result<BTreeMap<String, BTreeSet<String>>, DomainError> {
         let selects: Vec<String> = METHOD_TABLES.iter().map(MethodTable::usable).collect();
-        let rows: Vec<(String, String)> = sqlx::query_as(&selects.join(" UNION ALL "))
-            .bind(project_id)
-            .bind(user_id)
-            .fetch_all(&self.pool)
-            .await
-            .map_err(failed)?;
+        let rows: Vec<(String, String)> =
+            sqlx::query_as(sqlx::AssertSqlSafe(selects.join(" UNION ALL ")))
+                .bind(project_id)
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
         let mut usable: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (channel, id) in rows {
             usable.entry(channel).or_default().insert(id);
@@ -613,10 +614,10 @@ impl PgOnCallStore {
             Some(next) => format!(r#" AND "pageNextInRotation" = {next}"#),
             None => String::new(),
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"DELETE FROM "{table}" WHERE "onCallDutyPolicyEscalationRuleId" = $1
                AND NOT ("{column}" = ANY($2)){way}"#
-        ))
+        )))
         .bind(rule_id)
         .bind(ids)
         .execute(&mut **tx)
@@ -626,7 +627,7 @@ impl PgOnCallStore {
             Some(next) => (r#", "pageNextInRotation""#.to_string(), format!(", {next}")),
             None => (String::new(), String::new()),
         };
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{table}" ("_id", "projectId", "onCallDutyPolicyId",
                    "onCallDutyPolicyEscalationRuleId", "{column}", "version", "createdByActorType",
                    "createdAt", "updatedAt"{way_column})
@@ -634,7 +635,7 @@ impl PgOnCallStore {
                FROM unnest($2::uuid[]) WITH ORDINALITY AS x(id, n)
                WHERE NOT EXISTS (SELECT 1 FROM "{table}" o WHERE o."onCallDutyPolicyEscalationRuleId" = $1
                    AND o."{column}" = x.id AND o."deletedAt" IS NULL{way})"#
-        ))
+        )))
         .bind(rule_id)
         .bind(ids)
         .bind(id_to_write(&rule.project_id)?)
@@ -655,21 +656,21 @@ async fn replace_owner_teams(
     owner_id: Uuid,
     ids: &[Uuid],
 ) -> Result<(), DomainError> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DELETE FROM "{table}" WHERE "{owner}" = $1 AND NOT ("teamId" = ANY($2))"#
-    ))
+    )))
     .bind(owner_id)
     .bind(ids)
     .execute(&mut **tx)
     .await
     .map_err(failed)?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{table}" ("_id", "projectId", "teamId", "{owner}", "version",
                "createdByActorType", "createdAt", "updatedAt")
            SELECT gen_random_uuid(), $3, x.id, $1, 1, '{SYSTEM_ACTOR}', {IN_ORDER}, {IN_ORDER}
            FROM unnest($2::uuid[]) WITH ORDINALITY AS x(id, n) WHERE NOT EXISTS (SELECT 1 FROM "{table}" o
                WHERE o."{owner}" = $1 AND o."teamId" = x.id AND o."deletedAt" IS NULL)"#
-    ))
+    )))
     .bind(owner_id)
     .bind(ids)
     .bind(project_id)
@@ -1295,7 +1296,7 @@ impl OnCallStore for PgOnCallStore {
         let id = id_to_write(&policy.id)?;
         let project_id = id_to_write(&policy.project_id)?;
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug",
                    "repeatPolicyIfNoOneAcknowledges", "repeatPolicyIfNoOneAcknowledgesNoOfTimes",
                    "version", "createdByActorType", "createdAt", "updatedAt")
@@ -1304,7 +1305,7 @@ impl OnCallStore for PgOnCallStore {
                    "repeatPolicyIfNoOneAcknowledges" = EXCLUDED."repeatPolicyIfNoOneAcknowledges",
                    "repeatPolicyIfNoOneAcknowledgesNoOfTimes" = EXCLUDED."repeatPolicyIfNoOneAcknowledgesNoOfTimes",
                    "version" = "OnCallDutyPolicy"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&policy.name, 100))
@@ -1366,7 +1367,7 @@ impl OnCallStore for PgOnCallStore {
 
     async fn upsert_escalation_rule(&self, rule: EscalationRuleRecord) -> Result<(), DomainError> {
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "projectId", "onCallDutyPolicyId",
                    "name", "order", "escalateAfterInMinutes", "version", "createdByActorType",
                    "createdAt", "updatedAt")
@@ -1374,7 +1375,7 @@ impl OnCallStore for PgOnCallStore {
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name", "order" = EXCLUDED."order",
                    "escalateAfterInMinutes" = EXCLUDED."escalateAfterInMinutes",
                    "version" = "OnCallDutyPolicyEscalationRule"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id_to_write(&rule.id)?)
         .bind(id_to_write(&rule.project_id)?)
         .bind(id_to_write(&rule.on_call_duty_policy_id)?)
@@ -1442,10 +1443,10 @@ impl OnCallStore for PgOnCallStore {
             "OnCallDutyPolicyEscalationRuleTeam",
             "OnCallDutyPolicyEscalationRuleSchedule",
         ] {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"DELETE FROM "{table}" WHERE "onCallDutyPolicyEscalationRuleId" = $1
                    AND "onCallDutyPolicyId" = $2"#
-            ))
+            )))
             .bind(rule_id)
             .bind(policy_id)
             .execute(&mut *tx)
@@ -1492,7 +1493,7 @@ impl OnCallStore for PgOnCallStore {
         let id = id_to_write(&schedule.id)?;
         let project_id = id_to_write(&schedule.project_id)?;
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone",
                    "coversOnlyActiveHours", "rosterOffHoursUntil", "version", "createdByActorType",
                    "createdAt", "updatedAt")
@@ -1502,7 +1503,7 @@ impl OnCallStore for PgOnCallStore {
                    "coversOnlyActiveHours" = EXCLUDED."coversOnlyActiveHours",
                    "rosterOffHoursUntil" = EXCLUDED."rosterOffHoursUntil",
                    "version" = "OnCallDutyPolicySchedule"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&schedule.name, 100))
@@ -1534,7 +1535,7 @@ impl OnCallStore for PgOnCallStore {
         .await
         .map_err(failed)?;
         if !owner_users.is_empty() {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "OnCallDutyPolicyScheduleOwnerUser" (
                        "_id", "projectId", "onCallDutyPolicyScheduleId", "userId",
                        "isOwnerNotified", "version", "createdByActorType", "createdAt", "updatedAt"
@@ -1545,7 +1546,7 @@ impl OnCallStore for PgOnCallStore {
                        SELECT 1 FROM "OnCallDutyPolicyScheduleOwnerUser" o
                        WHERE o."onCallDutyPolicyScheduleId" = $2 AND o."userId" = x.id AND o."deletedAt" IS NULL
                    )"#
-            ))
+            )))
             .bind(project_id)
             .bind(id)
             .bind(&owner_users)
@@ -1740,7 +1741,7 @@ impl OnCallStore for PgOnCallStore {
     }
 
     async fn upsert_override(&self, ov: StoredUserOverride) -> Result<(), DomainError> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "onCallDutyPolicyId",
                    "overrideUserId", "routeAlertsToUserId", "startsAt", "endsAt", "version",
                    "createdByActorType", "createdAt", "updatedAt")
@@ -1750,7 +1751,7 @@ impl OnCallStore for PgOnCallStore {
                    "routeAlertsToUserId" = EXCLUDED."routeAlertsToUserId",
                    "startsAt" = EXCLUDED."startsAt", "endsAt" = EXCLUDED."endsAt",
                    "version" = "OnCallDutyPolicyUserOverride"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id_to_write(&ov.id)?)
         .bind(id_to_write(&ov.project_id)?)
         .bind(optional_id(ov.record.on_call_duty_policy_id.as_deref())?)
@@ -1785,7 +1786,7 @@ impl OnCallStore for PgOnCallStore {
     }
 
     async fn upsert_time_log(&self, log: OnCallTimeLogRecord) -> Result<(), DomainError> {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicyTimeLog" ("_id", "projectId", "userId",
                    "onCallDutyPolicyId", "startsAt", "endsAt", "version", "createdByActorType",
                    "createdAt", "updatedAt")
@@ -1794,7 +1795,7 @@ impl OnCallStore for PgOnCallStore {
                    "onCallDutyPolicyId" = EXCLUDED."onCallDutyPolicyId",
                    "startsAt" = EXCLUDED."startsAt", "endsAt" = EXCLUDED."endsAt",
                    "version" = "OnCallDutyPolicyTimeLog"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id_to_write(&log.id)?)
         .bind(id_to_write(&log.project_id)?)
         .bind(id_to_write(&log.user_id)?)
@@ -1827,13 +1828,13 @@ impl OnCallStore for PgOnCallStore {
         let project_id = id_to_write(&team.project_id)?;
         let members = ids_to_write(&team.member_user_ids)?;
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version",
                    "createdByActorType", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, 1, '{SYSTEM_ACTOR}', $5, $5)
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                    "version" = "Team"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&team.name, 100))
@@ -1848,14 +1849,14 @@ impl OnCallStore for PgOnCallStore {
             .execute(&mut *tx)
             .await
             .map_err(failed)?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId",
                    "hasAcceptedInvitation", "invitationAcceptedAt", "version", "createdByActorType",
                    "createdAt", "updatedAt")
                SELECT gen_random_uuid(), $1, $2, x.id, true, now(), 1, '{SYSTEM_ACTOR}', {IN_ORDER}, {IN_ORDER}
                FROM unnest($3::uuid[]) WITH ORDINALITY AS x(id, n) WHERE NOT EXISTS (SELECT 1 FROM "TeamMember" m
                    WHERE m."teamId" = $1 AND m."userId" = x.id AND m."deletedAt" IS NULL)"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(&members)
@@ -1951,7 +1952,7 @@ impl OnCallStore for PgOnCallStore {
             .map(|tz| fit(tz, 100));
 
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "User" ("_id", "name", "email", "slug", "timezone", "version",
                    "createdByActorType", "createdAt", "updatedAt")
                VALUES ($1, NULLIF($2, ''), $3, $4, $5, 1, '{SYSTEM_ACTOR}', now(), now())
@@ -1961,7 +1962,7 @@ impl OnCallStore for PgOnCallStore {
                    "timezone" = EXCLUDED."timezone",
                    "deletedAt" = NULL,
                    "version" = "User"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(user_id)
         .bind(&name)
         .bind(&email)
@@ -1973,7 +1974,7 @@ impl OnCallStore for PgOnCallStore {
 
         // Ensure accepted TeamMember rows in this project.
         if profile.team_ids.is_empty() {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "TeamMember" ("_id", "projectId", "userId",
                        "hasAcceptedInvitation", "invitationAcceptedAt", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -1983,7 +1984,7 @@ impl OnCallStore for PgOnCallStore {
                        WHERE m."projectId" = $1 AND m."userId" = $2
                          AND m."hasAcceptedInvitation" = true AND m."deletedAt" IS NULL
                    )"#
-            ))
+            )))
             .bind(project_id)
             .bind(user_id)
             .execute(&mut *tx)
@@ -1992,7 +1993,7 @@ impl OnCallStore for PgOnCallStore {
         } else {
             let team_ids = ids_to_write(&profile.team_ids)?;
             for team_id in team_ids {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "TeamMember" ("_id", "teamId", "projectId", "userId",
                            "hasAcceptedInvitation", "invitationAcceptedAt", "version",
                            "createdByActorType", "createdAt", "updatedAt")
@@ -2002,7 +2003,7 @@ impl OnCallStore for PgOnCallStore {
                            WHERE m."teamId" = $1 AND m."projectId" = $2 AND m."userId" = $3
                              AND m."deletedAt" IS NULL
                        )"#
-                ))
+                )))
                 .bind(team_id)
                 .bind(project_id)
                 .bind(user_id)
@@ -2088,14 +2089,14 @@ impl OnCallStore for PgOnCallStore {
             .map_err(failed)?;
             if existing.is_none() {
                 if cell.is_opt_out {
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId",
                                "ruleType", "notifyAfterMinutes", "incidentSeverityId",
                                "alertSeverityId", "isOptOut", "version", "createdByActorType",
                                "createdAt", "updatedAt")
                            VALUES (gen_random_uuid(), $1, $2, $3, 0, $4, $5, true, 1,
                                '{SYSTEM_ACTOR}', now(), now())"#
-                    ))
+                    )))
                     .bind(project_id)
                     .bind(user_id)
                     .bind(fit(&cell.rule_type, 100))
@@ -2105,14 +2106,14 @@ impl OnCallStore for PgOnCallStore {
                     .await
                     .map_err(failed)?;
                 } else if let Some((col, mid)) = first_method {
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId",
                                "ruleType", "notifyAfterMinutes", "incidentSeverityId",
                                "alertSeverityId", "isOptOut", "{col}", "version",
                                "createdByActorType", "createdAt", "updatedAt")
                            VALUES (gen_random_uuid(), $1, $2, $3, 0, $4, $5, false, $6, 1,
                                '{SYSTEM_ACTOR}', now(), now())"#
-                    ))
+                    )))
                     .bind(project_id)
                     .bind(user_id)
                     .bind(fit(&cell.rule_type, 100))
@@ -2123,14 +2124,14 @@ impl OnCallStore for PgOnCallStore {
                     .await
                     .map_err(failed)?;
                 } else {
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId",
                                "ruleType", "notifyAfterMinutes", "incidentSeverityId",
                                "alertSeverityId", "isOptOut", "version", "createdByActorType",
                                "createdAt", "updatedAt")
                            VALUES (gen_random_uuid(), $1, $2, $3, 0, $4, $5, false, 1,
                                '{SYSTEM_ACTOR}', now(), now())"#
-                    ))
+                    )))
                     .bind(project_id)
                     .bind(user_id)
                     .bind(fit(&cell.rule_type, 100))
@@ -2235,13 +2236,13 @@ impl OnCallStore for PgOnCallStore {
             })
             .collect();
         let rule_types: Vec<&str> = LADDER_RULE_TYPES.iter().map(|(name, _)| *name).collect();
-        let rows: Vec<Value> = sqlx::query_scalar(&format!(
+        let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"SELECT DISTINCT jsonb_build_object('wait', r."notifyAfterMinutes",
                    'method', CASE {} END)
                FROM "UserNotificationRule" r WHERE r."projectId" = $1 AND r."userId" = $2
                AND r."ruleType" = ANY($3) AND r."deletedAt" IS NULL AND NOT r."isOptOut""#,
             columns.join(" ")
-        ))
+        )))
         .bind(project_id)
         .bind(user_id)
         .bind(&rule_types)
@@ -2319,11 +2320,11 @@ impl OnCallStore for PgOnCallStore {
                     step.method_type
                 ))
             })?;
-            let methods: Vec<Uuid> = sqlx::query_scalar(&format!(
+            let methods: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT u.id::uuid FROM ({}) u WHERE $3::uuid IS NULL OR u.id::uuid = $3
                    ORDER BY u.id"#,
                 table.usable()
-            ))
+            )))
             .bind(project_id)
             .bind(user_id)
             .bind(optional_id(step.method_id.as_deref())?)
@@ -2337,14 +2338,14 @@ impl OnCallStore for PgOnCallStore {
                     } else {
                         ("AlertSeverity", "alertSeverityId")
                     };
-                    sqlx::query(&format!(
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
                         r#"INSERT INTO "UserNotificationRule" ("_id", "projectId", "userId", "ruleType",
                                "notifyAfterMinutes", "{severity_column}", "{column}", "version",
                                "createdByActorType", "createdAt", "updatedAt")
                            SELECT gen_random_uuid(), $1, $2, $3, $4, s."_id", $5, 1, '{SYSTEM_ACTOR}', now(), now()
                            FROM "{severities}" s WHERE s."projectId" = $1 AND s."deletedAt" IS NULL"#,
                         column = table.column,
-                    ))
+                    )))
                     .bind(project_id)
                     .bind(user_id)
                     .bind(rule_type)
@@ -2379,7 +2380,7 @@ impl OnCallStore for PgOnCallStore {
             .and_then(|v| i32::try_from(v).ok());
 
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{rule_table}" (
                    "_id", "projectId", "name", "isEnabled", "whenToPage", "pageAs",
                    "workingHours", "workingHoursTimezone", "workingHoursHolidayCalendarId",
@@ -2395,7 +2396,7 @@ impl OnCallStore for PgOnCallStore {
                    "aiHoldTimeInMinutes" = EXCLUDED."aiHoldTimeInMinutes",
                    "version" = "{rule_table}"."version" + 1,
                    "updatedAt" = now()"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&rule.name, 100))
@@ -2409,19 +2410,19 @@ impl OnCallStore for PgOnCallStore {
         .await
         .map_err(failed)?;
 
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"DELETE FROM "{join_table}" WHERE "{fk_col}" = $1"#
-        ))
+        )))
         .bind(id)
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
 
         for pid in policy_ids {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "{join_table}" ("{fk_col}", "onCallDutyPolicyId")
                    VALUES ($1, $2) ON CONFLICT DO NOTHING"#
-            ))
+            )))
             .bind(id)
             .bind(pid)
             .execute(&mut *tx)
@@ -2508,7 +2509,7 @@ impl OnCallStore for PgOnCallStore {
                  )
                ORDER BY r."name", r."_id""#
         );
-        let raw: Vec<Value> = sqlx::query_scalar(&sql)
+        let raw: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(project_uuid)
             .bind(policy_uuid)
             .fetch_all(&self.pool)
@@ -2579,7 +2580,7 @@ impl OnCallStore for PgOnCallStore {
             .filter(|url| !url.is_empty())
             .map(|url| ou_crypto::encrypt(url, &self.encryption_secret));
         let mut tx = self.begin().await?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "HolidayCalendar" ("_id", "projectId", "name", "calendarUrl", "calendarHost",
                    "lastReadAt", "lastReadAttemptAt", "lastReadError", "lastReadHttpStatus",
                    "nextReadAt", "version", "createdByActorType", "createdAt", "updatedAt")
@@ -2591,7 +2592,7 @@ impl OnCallStore for PgOnCallStore {
                    "lastReadHttpStatus" = EXCLUDED."lastReadHttpStatus",
                    "nextReadAt" = EXCLUDED."nextReadAt",
                    "version" = "HolidayCalendar"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(fit(&calendar.name, 100))
@@ -2628,7 +2629,7 @@ impl OnCallStore for PgOnCallStore {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "Holiday" ("_id", "projectId", "holidayCalendarId", "name", "startsOn",
                    "endsOn", "isFromCalendarLink", "version", "createdByActorType", "createdAt", "updatedAt")
                SELECT gen_random_uuid(), $2, $1, x.name, x.starts, x.ends, $5, 1, '{SYSTEM_ACTOR}', now(), now()
@@ -2636,7 +2637,7 @@ impl OnCallStore for PgOnCallStore {
                WHERE NOT EXISTS (SELECT 1 FROM "Holiday" h WHERE h."holidayCalendarId" = $1
                    AND h."name" = x.name AND h."startsOn" = x.starts AND h."endsOn" = x.ends
                    AND h."deletedAt" IS NULL)"#
-        ))
+        )))
         .bind(id)
         .bind(project_id)
         .bind(&names)
@@ -2766,7 +2767,7 @@ impl OnCallStore for PgOnCallStore {
                    "isObserverPage" = EXCLUDED."isObserverPage",
                    "version" = "OnCallDutyPolicyExecutionLog"."version" + 1, "updatedAt" = now()"#
         );
-        let query = sqlx::query(&sql)
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(id_to_write(&log.id)?)
             .bind(id_to_write(&log.project_id)?)
             .bind(optional_id(Some(&log.on_call_duty_policy_id))?)
@@ -2854,7 +2855,7 @@ impl OnCallStore for PgOnCallStore {
         row: ExecutionLogTimelineRecord,
     ) -> Result<(), DomainError> {
         let rule_name = row.escalation_rule_id.as_deref().and_then(uuid_of);
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "OnCallDutyPolicyExecutionLogTimeline" ("_id", "projectId",
                    "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
                    "onCallDutyPolicyEscalationRuleId", "escalationRuleOrder", "escalationRuleName",
@@ -2867,7 +2868,7 @@ impl OnCallStore for PgOnCallStore {
                    e."triggeredByAlertId", e."triggeredByIncidentEpisodeId", e."triggeredByAlertEpisodeId",
                    1, '{SYSTEM_ACTOR}', $10, $10
                FROM "OnCallDutyPolicyExecutionLog" e WHERE e."_id" = $4"#
-        ))
+        )))
         .bind(id_to_write(&row.id)?)
         .bind(id_to_write(&row.project_id)?)
         .bind(optional_id(Some(&row.on_call_duty_policy_id))?)
@@ -2956,7 +2957,7 @@ impl OnCallStore for PgOnCallStore {
     /// person (`onCallDutyPolicyExecutionLogTimelineId`): the run's latest line about them.
     async fn upsert_user_on_call_log(&self, log: UserOnCallLogRecord) -> Result<(), DomainError> {
         let status = status_text(log.status)?;
-        let done = sqlx::query(&format!(
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "UserOnCallLog" ("_id", "projectId", "userId", "onCallDutyPolicyId",
                    "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyEscalationRuleId",
                    "onCallDutyPolicyExecutionLogTimelineId", "status", "statusMessage",
@@ -2982,7 +2983,7 @@ impl OnCallStore for PgOnCallStore {
                    "acknowledgedAt" = EXCLUDED."acknowledgedAt",
                    "acknowledgedByUserId" = EXCLUDED."acknowledgedByUserId",
                    "version" = "UserOnCallLog"."version" + 1, "updatedAt" = EXCLUDED."updatedAt""#
-        ))
+        )))
         .bind(id_to_write(&log.id)?)
         .bind(id_to_write(&log.project_id)?)
         .bind(id_to_write(&log.user_id)?)
@@ -3036,7 +3037,7 @@ impl OnCallStore for PgOnCallStore {
         &self,
         row: UserOnCallLogTimelineRecord,
     ) -> Result<(), DomainError> {
-        let done = sqlx::query(&format!(
+        let done = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "UserOnCallLogTimeline" ("_id", "projectId", "userId", "userNotificationLogId",
                    "onCallDutyPolicyId", "onCallDutyPolicyExecutionLogId",
                    "onCallDutyPolicyExecutionLogTimelineId", "onCallDutyPolicyEscalationRuleId",
@@ -3055,7 +3056,7 @@ impl OnCallStore for PgOnCallStore {
                    "isAcknowledged" = EXCLUDED."isAcknowledged",
                    "acknowledgedAt" = EXCLUDED."acknowledgedAt",
                    "version" = "UserOnCallLogTimeline"."version" + 1, "updatedAt" = now()"#
-        ))
+        )))
         .bind(id_to_write(&row.id)?)
         .bind(id_to_write(&row.project_id)?)
         .bind(id_to_write(&row.user_id)?)
@@ -3236,7 +3237,7 @@ async fn upsert_readiness_method(
         "UserPush" => {
             let device_name = fit(raw_ident, 100);
             let token = method_id.to_string();
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "UserPush" ("_id", "projectId", "userId", "deviceToken",
                        "deviceType", "deviceName", "isVerified", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -3245,7 +3246,7 @@ async fn upsert_readiness_method(
                        "deviceName" = CASE WHEN $7 THEN "UserPush"."deviceName" ELSE EXCLUDED."deviceName" END,
                        "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
                        "version" = "UserPush"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(project_id)
             .bind(user_id)
@@ -3263,7 +3264,7 @@ async fn upsert_readiness_method(
             } else {
                 fit(raw_ident, 100)
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "UserEmail" ("_id", "projectId", "userId", "email",
                        "isVerified", "isAddedByAdmin", "verificationCode", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -3273,7 +3274,7 @@ async fn upsert_readiness_method(
                        "isVerified" = EXCLUDED."isVerified",
                        "isAddedByAdmin" = EXCLUDED."isAddedByAdmin", "deletedAt" = NULL,
                        "version" = "UserEmail"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(project_id)
             .bind(user_id)
@@ -3292,7 +3293,7 @@ async fn upsert_readiness_method(
                 fit(raw_ident, 30)
             };
             let tbl = table.table;
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "{tbl}" ("_id", "projectId", "userId", "phone",
                        "isVerified", "isAddedByAdmin", "verificationCode", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -3302,7 +3303,7 @@ async fn upsert_readiness_method(
                        "isVerified" = EXCLUDED."isVerified",
                        "isAddedByAdmin" = EXCLUDED."isAddedByAdmin", "deletedAt" = NULL,
                        "version" = "{tbl}"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(project_id)
             .bind(user_id)
@@ -3316,7 +3317,7 @@ async fn upsert_readiness_method(
         }
         "UserTelegram" => {
             let handle = fit(raw_ident, 100);
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "UserTelegram" ("_id", "projectId", "userId",
                        "telegramUserHandle", "isVerified", "verificationCode", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -3325,7 +3326,7 @@ async fn upsert_readiness_method(
                        "telegramUserHandle" = CASE WHEN $6 THEN "UserTelegram"."telegramUserHandle" ELSE EXCLUDED."telegramUserHandle" END,
                        "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
                        "version" = "UserTelegram"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(project_id)
             .bind(user_id)
@@ -3338,7 +3339,7 @@ async fn upsert_readiness_method(
         }
         "UserSlack" => {
             let handle = fit(raw_ident, 100);
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "UserSlack" ("_id", "projectId", "userId", "slackUserName",
                        "isVerified", "version", "createdByActorType", "createdAt", "updatedAt")
                    VALUES ($1, $2, $3, NULLIF($4, ''), $5, 1, '{SYSTEM_ACTOR}', now(), now())
@@ -3346,7 +3347,7 @@ async fn upsert_readiness_method(
                        "slackUserName" = CASE WHEN $6 THEN "UserSlack"."slackUserName" ELSE EXCLUDED."slackUserName" END,
                        "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
                        "version" = "UserSlack"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(project_id)
             .bind(user_id)
@@ -3359,7 +3360,7 @@ async fn upsert_readiness_method(
         }
         "UserMicrosoftTeams" => {
             let handle = fit(raw_ident, 100);
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "UserMicrosoftTeams" ("_id", "projectId", "userId",
                        "microsoftTeamsUserName", "isVerified", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -3368,7 +3369,7 @@ async fn upsert_readiness_method(
                        "microsoftTeamsUserName" = CASE WHEN $6 THEN "UserMicrosoftTeams"."microsoftTeamsUserName" ELSE EXCLUDED."microsoftTeamsUserName" END,
                        "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
                        "version" = "UserMicrosoftTeams"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(project_id)
             .bind(user_id)
@@ -3381,7 +3382,7 @@ async fn upsert_readiness_method(
         }
         "UserMattermost" => {
             let handle = fit(raw_ident, 100);
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "UserMattermost" ("_id", "projectId", "userId",
                        "mattermostUserName", "isVerified", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -3390,7 +3391,7 @@ async fn upsert_readiness_method(
                        "mattermostUserName" = CASE WHEN $6 THEN "UserMattermost"."mattermostUserName" ELSE EXCLUDED."mattermostUserName" END,
                        "isVerified" = EXCLUDED."isVerified", "deletedAt" = NULL,
                        "version" = "UserMattermost"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(project_id)
             .bind(user_id)
@@ -3407,7 +3408,7 @@ async fn upsert_readiness_method(
             } else {
                 fit(raw_ident, 100)
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "UserWebhook" ("_id", "projectId", "userId", "name",
                        "webhookUrl", "version", "createdByActorType", "createdAt", "updatedAt")
                    VALUES ($1, $2, $3, $4, 'https://example.com/webhook', 1, '{SYSTEM_ACTOR}', now(), now())
@@ -3415,7 +3416,7 @@ async fn upsert_readiness_method(
                        "name" = CASE WHEN $5 THEN "UserWebhook"."name" ELSE EXCLUDED."name" END,
                        "deletedAt" = NULL,
                        "version" = "UserWebhook"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(project_id)
             .bind(user_id)
@@ -3431,7 +3432,7 @@ async fn upsert_readiness_method(
             } else {
                 fit(raw_ident, 100)
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO "CustomNotificationChannel" ("_id", "name", "secret",
                        "isEnabled", "pageEveryoneByDefault", "version",
                        "createdByActorType", "createdAt", "updatedAt")
@@ -3440,7 +3441,7 @@ async fn upsert_readiness_method(
                        "name" = CASE WHEN $3 THEN "CustomNotificationChannel"."name" ELSE EXCLUDED."name" END,
                        "isEnabled" = true, "deletedAt" = NULL,
                        "version" = "CustomNotificationChannel"."version" + 1, "updatedAt" = now()"#
-            ))
+            )))
             .bind(method_id)
             .bind(&name)
             .bind(is_masked)
@@ -3699,7 +3700,7 @@ impl PgOnCallStore {
             if ids.is_empty() {
                 continue;
             }
-            let rows: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 r#"SELECT sub.method_id, sub.status
                    FROM (
                        SELECT t."{col}" AS method_id, t."status",
@@ -3715,7 +3716,7 @@ impl PgOnCallStore {
                          AND t."status" IN ('Sent', 'Error', 'Not Answered', 'Acknowledged', 'Passed On', 'Success')
                    ) sub
                    WHERE sub.rn <= $3"#
-            ))
+            )))
             .bind(project_id)
             .bind(ids)
             .bind(i64::try_from(UNDELIVERED_FAILED_PAGE_COUNT).unwrap_or(3))

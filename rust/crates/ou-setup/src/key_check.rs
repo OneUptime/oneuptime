@@ -410,16 +410,16 @@ async fn sample_column(
     column: &str,
 ) -> Result<Vec<String>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "SET LOCAL statement_timeout = {KEY_CHECK_SAMPLE_STATEMENT_TIMEOUT_MS}"
-    ))
+    )))
     .execute(&mut *tx)
     .await?;
     let column = quote_identifier(column);
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {column}::text AS \"value\" FROM {} WHERE {column}::text LIKE '{ENCRYPTED_VALUE_PREFIX}%' LIMIT {KEY_CHECK_SAMPLE_PER_COLUMN}",
         quote_identifier(table)
-    ))
+    )))
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -616,10 +616,10 @@ async fn read_rotation_check(pool: &PgPool, secret: &str) -> Result<Option<Strin
 /// it first.
 async fn end_rotation(pool: &PgPool, rotation_check: &str) -> Result<Option<u64>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let removed: i64 = sqlx::query_scalar(&format!(
+    let removed: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH \"removed\" AS (DELETE FROM {} RETURNING 1) SELECT count(*) AS \"count\" FROM \"removed\"",
         quote_identifier(PENDING_REHASH_TABLE)
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await?;
     let ended: i64 = sqlx::query_scalar(
@@ -869,9 +869,9 @@ mod tests {
         // Another process, with another key, wrote its check first: theirs
         // is the one read back, and this key does not read it.
         let theirs = encrypt(ENCRYPTION_KEY_CHECK_TEXT, "key-two");
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "CREATE OR REPLACE FUNCTION ou_test_blank() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN NEW.\"keyCheck\" := '{theirs}'; RETURN NEW; END $body$",
-        ))
+        )))
         .execute(&pool)
         .await?;
         sqlx::query("DELETE FROM \"InstanceEncryptionKeyCheck\"")
@@ -906,18 +906,20 @@ mod tests {
         let list = "INSERT INTO \"EncryptionSecretPendingRehash\" (\"version\", \"credentialTable\", \"credentialColumn\", \"credentialId\") VALUES (1, 'User', 'password', uuid_generate_v4())";
 
         // Nothing listed: said as info.
-        sqlx::query(set_rotation)
+        sqlx::query(sqlx::AssertSqlSafe(set_rotation))
             .bind(&new_check)
             .execute(&pool)
             .await?;
         let ended = check_at_boot(&pool, &key, InstallKind::Unknown, false).await?;
         assert_eq!(ended.rotation, Some(RotationEndOutcome::Ended));
         // Values still listed: forgotten, and warned of.
-        sqlx::query(set_rotation)
+        sqlx::query(sqlx::AssertSqlSafe(set_rotation))
             .bind(&new_check)
             .execute(&pool)
             .await?;
-        sqlx::query(list).execute(&pool).await?;
+        sqlx::query(sqlx::AssertSqlSafe(list))
+            .execute(&pool)
+            .await?;
         assert_eq!(
             end_rotation_if_over(&pool, &key).await,
             RotationEndOutcome::Ended
@@ -937,7 +939,7 @@ mod tests {
             RotationEndOutcome::NothingToEnd
         );
         // A rotation check the key does not read is no finished rotation.
-        sqlx::query(set_rotation)
+        sqlx::query(sqlx::AssertSqlSafe(set_rotation))
             .bind(encrypt(ENCRYPTION_KEY_CHECK_TEXT, "key-one"))
             .execute(&pool)
             .await?;
@@ -947,7 +949,7 @@ mod tests {
         );
 
         // Another process ended it first.
-        sqlx::query(set_rotation)
+        sqlx::query(sqlx::AssertSqlSafe(set_rotation))
             .bind(&new_check)
             .execute(&pool)
             .await?;

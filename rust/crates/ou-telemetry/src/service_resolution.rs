@@ -619,7 +619,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
         // and trimmed.
         let same_text = same_text(service_name);
         for sql in [FIND_BY_TELEMETRY_NAME_SQL, FIND_BY_NAME_SQL] {
-            let row: Option<ServiceRow> = sqlx::query_as(sql)
+            let row: Option<ServiceRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
                 .bind(project_id)
                 .bind(&same_text)
                 .fetch_optional(&self.pool)
@@ -683,7 +683,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             NonServiceResourceKind::KubernetesCluster => FIND_K8S_CLUSTER_SQL,
             NonServiceResourceKind::RumApplication => FIND_RUM_APP_SQL,
         };
-        if let Some(row) = sqlx::query_as::<_, ServiceRow>(find_sql)
+        if let Some(row) = sqlx::query_as::<_, ServiceRow>(sqlx::AssertSqlSafe(find_sql))
             .bind(project_id)
             .bind(&lookup_key)
             .fetch_optional(&self.pool)
@@ -774,7 +774,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             Ok(row) => Ok(Some(resolution_of(row))),
             Err(_) => {
                 // Race with another replica creating the same resource: re-select.
-                let found: Option<ServiceRow> = sqlx::query_as(find_sql)
+                let found: Option<ServiceRow> = sqlx::query_as(sqlx::AssertSqlSafe(find_sql))
                     .bind(project_id)
                     .bind(&lookup_key)
                     .fetch_optional(&self.pool)
@@ -846,7 +846,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
                 r#"UPDATE "RumApplication" SET "lastSeenAt" = CURRENT_TIMESTAMP, "otelCollectorStatus" = 'connected' WHERE _id = $1::uuid AND "deletedAt" IS NULL"#
             }
         };
-        let _ = sqlx::query(touch_sql)
+        let _ = sqlx::query(sqlx::AssertSqlSafe(touch_sql))
             .bind(resource_id)
             .execute(&self.pool)
             .await;
@@ -872,7 +872,7 @@ impl TelemetryServiceStore for PgTelemetryServiceStore {
             }
         };
         for label_id in self.ensure_label_ids(project_id, labels).await {
-            let _ = sqlx::query(join_sql)
+            let _ = sqlx::query(sqlx::AssertSqlSafe(join_sql))
                 .bind(resource_id)
                 .bind(&label_id)
                 .execute(&self.pool)

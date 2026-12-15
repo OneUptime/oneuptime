@@ -140,7 +140,10 @@ impl PgCustomDomainLookup {
             kind.page_column(),
             kind.table()
         );
-        let rows = sqlx::query(&sql).bind(domain).fetch_all(&self.pool).await?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .bind(domain)
+            .fetch_all(&self.pool)
+            .await?;
         rows.iter().map(custom_domain_row).collect()
     }
 }

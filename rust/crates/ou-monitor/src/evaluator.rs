@@ -2072,7 +2072,7 @@ impl PgMonitorEvaluator {
         let key_column = key.map_or("NULL::text".to_string(), |key| {
             format!(r#""{}""#, key.column())
         });
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"SELECT "projectId", "name", "description", "slug", "monitorType", "monitorSteps",
                       "monitoringInterval",
                       "currentMonitorStatusId", "firstMeasuredAt", "minimumProbeAgreement",
@@ -2082,7 +2082,7 @@ impl PgMonitorEvaluator {
                       "disableActiveMonitoringBecauseOfManualIncident",
                       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent"
                FROM "Monitor" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        ))
+        )))
         .bind(monitor_id)
         .fetch_optional(&self.pool)
         .await?

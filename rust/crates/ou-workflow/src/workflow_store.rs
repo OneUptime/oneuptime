@@ -344,7 +344,7 @@ impl PgWorkflowStore {
             "SELECT \"_id\"::text FROM \"Workflow\" WHERE \"{}\" = $1 AND \"deletedAt\" IS NULL LIMIT 1",
             key.column
         );
-        let id: Option<String> = sqlx::query_scalar(&sql)
+        let id: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&presented)
             .fetch_optional(&self.pool)
             .await
@@ -587,7 +587,7 @@ impl WorkflowStore for PgWorkflowStore {
              AND ($3::uuid IS NULL OR \"_id\" > $3::uuid) ORDER BY \"_id\" LIMIT $4"
         );
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        sqlx::query_scalar(&sql)
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(status_text(status))
             .bind(cutoff)
             .bind(after)
