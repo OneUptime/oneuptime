@@ -7,6 +7,7 @@
 pub mod auth;
 mod js;
 pub mod markdown_files;
+pub mod permission_snapshot;
 pub mod pg_auth;
 pub mod record_ownership;
 pub mod router;
@@ -25,6 +26,11 @@ pub use auth::{
 pub use markdown_files::{
     PgMarkdownFilesResolver, MARKDOWN_FILES_MAX_COUNT, MARKDOWN_FILES_MAX_REFERENCES,
     MARKDOWN_FILES_MAX_TOTAL_SIZE_IN_BYTES, MARKDOWN_FILE_MAX_SIZE_IN_BYTES,
+};
+pub use permission_snapshot::{
+    attach_permission_hash_headers, permission_snapshot_router, serialize_global_snapshot,
+    serialize_project_snapshot, SerializedPermissionSnapshot, GLOBAL_PERMISSIONS_HASH_HEADER,
+    PERMISSION_SNAPSHOT_ROUTE, PROJECT_PERMISSIONS_HASH_HEADER,
 };
 pub use pg_auth::{
     AccessChange, AccessChangeAnnouncer, AuthClock, PgAuthResolver, PgAuthSettings,

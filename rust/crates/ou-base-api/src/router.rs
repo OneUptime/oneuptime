@@ -19,8 +19,8 @@ use axum::Router;
 use ou_crypto::extract_inline_image_tokens;
 use ou_db_pg::{
     has_markdown_columns, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
-    DatabaseRequestType, DbError, InteractionProps, OwnerTableRegistry, PgExecutor, PgHooks,
-    PgService, PgServiceConfig, ReadReplicaRouter,
+    CreateBy, DatabaseRequestType, DbError, InteractionProps, OwnerTableRegistry, PgExecutor,
+    PgHooks, PgService, PgServiceConfig, ReadReplicaRouter,
 };
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
 use ou_wire::{
@@ -623,11 +623,13 @@ async fn handle_create(
     data.remove("_id");
     data.remove("id");
 
-    match state
-        .service
-        .create(table, data, &props, initial_left_out)
-        .await
-    {
+    let mut create_by = CreateBy::new(data, props);
+    create_by.fields_left_out = initial_left_out;
+    if let Some(misc) = body.get("miscDataProps").and_then(Value::as_object) {
+        create_by.misc_data_props = misc.clone();
+    }
+
+    match state.service.create_with(table, create_by).await {
         Ok(res) => {
             let refs: Vec<&str> = res.fields_left_out.iter().map(String::as_str).collect();
             let mut extra_headers = Vec::new();

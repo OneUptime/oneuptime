@@ -15,7 +15,7 @@
 mod access;
 mod api_keys;
 mod cache;
-mod permissions;
+pub(crate) mod permissions;
 mod sso;
 mod standing;
 
