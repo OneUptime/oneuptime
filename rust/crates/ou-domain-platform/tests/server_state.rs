@@ -598,23 +598,48 @@ async fn data_sources_and_imports_are_refused_rather_than_made_up() -> TestResul
         assert!(msg.contains(expected_substring), "{data_source_id}: {msg}");
     }
 
+    // `for_server` mounts `LiveImporterClient`: uploads run the real Uptime Kuma
+    // parser and Grafana OnCall enforces the SSRF egress guard rather than "not served".
+    let bad_upload = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/upload",
+        &owner,
+        &json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
+    )
+    .await?;
+    assert_eq!(bad_upload.status, StatusCode::OK);
+    let bad_upload_json = bad_upload.json()?;
+    assert_eq!(bad_upload_json["status"], "Failed");
+    assert_eq!(
+        bad_upload_json["error"],
+        "This file is not an Uptime Kuma backup: it has no list of monitors."
+    );
+
+    let blocked_grafana = send_json(
+        &router,
+        Method::POST,
+        "/api/tool-import/read",
+        &owner,
+        &json!({
+            "source": "GrafanaOnCall",
+            "apiKey": "write-only-secret",
+            "apiUrl": "http://127.0.0.1:9000/oncall"
+        }),
+    )
+    .await?;
+    assert_eq!(blocked_grafana.status, StatusCode::OK);
+    let blocked_grafana_json = blocked_grafana.json()?;
+    assert_eq!(blocked_grafana_json["status"], "Failed");
+    assert!(
+        blocked_grafana_json["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("egress guard"),
+        "{blocked_grafana_json}"
+    );
+
     let refused = "Importing from other tools is not served by this OneUptime server yet.";
-    for (path, body) in [
-        (
-            "/api/tool-import/read",
-            json!({ "source": "PagerDuty", "apiKey": "write-only" }),
-        ),
-        (
-            "/api/tool-import/upload",
-            json!({ "source": "UptimeKuma", "fileName": "backup.json", "content": "{}" }),
-        ),
-    ] {
-        let run = send_json(&router, Method::POST, path, &owner, &body).await?;
-        assert_eq!(run.status, StatusCode::OK, "{path}");
-        let run = run.json()?;
-        assert_eq!(run["status"], "Failed", "{path}");
-        assert_eq!(run["error"], refused, "{path}");
-    }
     let importing = NotServed::default()
         .import_selected(
             ToolImportSource::PagerDuty,

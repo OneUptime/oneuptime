@@ -1952,7 +1952,15 @@ async fn tool_import_start_run(
 
     match state
         .importer_client
-        .import_selected(run.source, &selected_keys, invite_team_id)
+        .import_selected_for_run(
+            &project_id,
+            &run.id,
+            &user_id,
+            run.source,
+            run.preview.as_ref(),
+            &selected_keys,
+            invite_team_id,
+        )
         .await
     {
         Ok((report, counts)) => {

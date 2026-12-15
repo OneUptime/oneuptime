@@ -1873,6 +1873,24 @@ pub trait ImporterClient: Send + Sync + fmt::Debug {
         selected_keys: &[String],
         invite_team_id: Option<&str>,
     ) -> Result<(Value, ToolImportOutcomeCounts), String>;
+
+    /// Imports selected keys in the context of a specific project/run/user and
+    /// its stored preview snapshot (defaults to [`Self::import_selected`] for
+    /// in-memory or stub implementations).
+    #[allow(clippy::too_many_arguments)]
+    async fn import_selected_for_run(
+        &self,
+        _project_id: &str,
+        _run_id: &str,
+        _user_id: &str,
+        source: ToolImportSource,
+        _preview: Option<&Value>,
+        selected_keys: &[String],
+        invite_team_id: Option<&str>,
+    ) -> Result<(Value, ToolImportOutcomeCounts), String> {
+        self.import_selected(source, selected_keys, invite_team_id)
+            .await
+    }
 }
 
 /// Trait-based persistence store backing all Wave 5, Wave 6, and Phase 5.9 engines.
@@ -3714,6 +3732,17 @@ impl PlatformDomainState {
             Arc::new(LiveDataSourceExecutor::from_config_and_env(&config, env));
         let oauth_provider =
             Arc::new(crate::video_call_oauth::LiveVideoCallOAuthProvider::from_env(env));
+        let mut import_warnings = Vec::new();
+        let block_private_imports = env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            is_billing_enabled,
+            false,
+            &mut import_warnings,
+        );
+        let importer_client = Arc::new(crate::live_tool_import::LiveImporterClient::for_server(
+            store.pg_pool().cloned(),
+            block_private_imports,
+        ));
         let notifier = Arc::new(LiveSubscriberNotifier::from_env(
             store.pg_pool().cloned(),
             env,
@@ -3725,8 +3754,8 @@ impl PlatformDomainState {
             store.clone(),
             data_source_executor,
             oauth_provider,
-            not_served.clone(),
             not_served,
+            importer_client,
         )
         .with_rate_limits(rate_limits, env)
         .with_subscriber_notifier(notifier);
