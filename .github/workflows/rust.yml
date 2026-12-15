@@ -375,6 +375,10 @@ jobs:
               "$@"
           }
           rclone_minio rclone/rclone:1.68.2 --config=/dev/null mkdir minio:oneuptime-backups
+          # Reuse the already-pulled mirror.gcr.io/library/postgres:15 as postgres:15 so
+          # backup.sh/restore.sh can leave IMAGE_REGISTRY empty (mirror.gcr.io/library
+          # only mirrors Docker Hub library/* images, not rclone/rclone:1.68.2).
+          docker tag mirror.gcr.io/library/postgres:15 postgres:15
 
           # 1) backup.sh -> MinIO -> download -> oneuptime restore
           mkdir -p "$RUNNER_TEMP/offsite-sh-src" "$RUNNER_TEMP/offsite-sh-dl"
@@ -387,8 +391,7 @@ jobs:
             BACKUP_OFFSITE_ENDPOINT=http://127.0.0.1:19000 \
             BACKUP_OFFSITE_REGION=us-east-1 \
             BACKUP_OFFSITE_ACCESS_KEY_ID=minioadmin \
-            BACKUP_OFFSITE_SECRET_ACCESS_KEY=minioadmin \
-            IMAGE_REGISTRY=mirror.gcr.io/library > config.env
+            BACKUP_OFFSITE_SECRET_ACCESS_KEY=minioadmin > config.env
           sql 'DELETE FROM "BackupCheck"; INSERT INTO "BackupCheck" VALUES (10), (20)'
           bash ./backup.sh
           rclone_minio --volume="$RUNNER_TEMP/offsite-sh-dl:/dl" \
@@ -408,8 +411,7 @@ jobs:
             BACKUP_OFFSITE_ENDPOINT=http://127.0.0.1:19000 \
             BACKUP_OFFSITE_REGION=us-east-1 \
             BACKUP_OFFSITE_ACCESS_KEY_ID=minioadmin \
-            BACKUP_OFFSITE_SECRET_ACCESS_KEY=minioadmin \
-            IMAGE_REGISTRY=mirror.gcr.io/library > config.env
+            BACKUP_OFFSITE_SECRET_ACCESS_KEY=minioadmin > config.env
           sql 'DELETE FROM "BackupCheck"; INSERT INTO "BackupCheck" VALUES (30), (40)'
           "$oneuptime" backup
           rclone_minio --volume="$RUNNER_TEMP/offsite-rs-dl:/dl" \
