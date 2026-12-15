@@ -29,7 +29,7 @@ use axum::{Json, Router};
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::server_products::ProductKey;
-use ou_db_pg::DatabaseRequestType;
+use ou_db_pg::{DatabaseRequestType, PlanType};
 use ou_security::{
     FormRateLimit, FormRateLimitBucket, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
     RateLimitDecision, SameOriginRequest,
@@ -3176,15 +3176,16 @@ static LISTING_MONITORS: Unserved = Unserved::thrown(
     "Finding the status pages that list a monitor is not served by this OneUptime server yet.",
 );
 
-/// `StatusPageAPI`'s `/test-email-report` (`TestSendAccess.assertMaySendTestOfSetting`;
-/// the plan it asks for, and what it checks of the body and the page, are
-/// not).
+/// `StatusPageAPI`'s `/test-email-report` (`TestSendAccess.assertMaySendTestOfSetting`:
+/// checks `StatusPages` product switch, signed-in member, writable credential,
+/// `StatusPage.isReportEnabled` Growth plan, and `StatusPage` update permission).
 static TEST_EMAIL_REPORT: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
         Check::ProductOn(ProductKey::StatusPages),
         Check::Member,
         Check::CanWrite,
+        Check::OnPlan(PlanType::Growth),
         Check::Permitted(
             Permissions::Of(Model::Table("StatusPage"), DatabaseRequestType::Update),
             "You do not have permission to send this status page's report.",

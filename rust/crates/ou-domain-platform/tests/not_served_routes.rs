@@ -226,7 +226,7 @@ fn session_holding(
     resolver().add_project(ProjectAuthState {
         project_id: project_id.to_string(),
         is_blocked: false,
-        current_plan: None,
+        current_plan: Some(ou_db_pg::PlanType::Enterprise),
         is_subscription_unpaid: false,
         requires_sso: false,
     });
@@ -308,7 +308,6 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
             mattermost_refused("You do not have permission to send test notifications in this project."),
             mattermost_refused(NOT_AUTHORIZED_FOR_PROJECT),
         ),
-        Route::get("/api/mattermost/auth/user").answers(mattermost(), mattermost(), mattermost(), mattermost()),
         Route::post("/api/mattermost/interactive").answers(
             Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
             Answer::Json(StatusCode::OK, json!({ "ephemeral_text": MATTERMOST_NOT_SERVED })),
@@ -360,7 +359,9 @@ async fn the_dashboard_integration_and_topology_routes_refuse_as_node_then_as_no
         Route::post(format!("/api/rule-run/MonitorLabelRule/{}/run", Uuid::new_v4())).answers(
             not_served("Running a rule is not served by this OneUptime server yet."),
             credentials_required(),
-            not_served("Running a rule is not served by this OneUptime server yet."),
+            not_authorized(
+                "You do not have permission to edit this rule, which running it requires.",
+            ),
             not_served("Running a rule is not served by this OneUptime server yet."),
         ),
     ];

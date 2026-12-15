@@ -11,16 +11,16 @@
 //!
 //! Not asked here, so answered with the route's refusal instead:
 //! - what Node checks of the request's body, path or query, and the checks
-//!   that read a record, the project's plan, or a rule type's permissions.
+//!   that read a record.
 //!
-//! Server product switches (`ServerProductRoutes.refuseWhileOff*`) ARE
-//! enforced via [`Check::ProductOn`], [`Check::RuleTableProductOn`], and
-//! [`Check::DataSecurityActionProducts`], returning HTTP 403
-//! (`ProductSwitchedOffException`) in `getProductOffMessage`'s words while
-//! the server has switched a route's product off.
+//! Server product switches (`ServerProductRoutes.refuseWhileOff*`), project
+//! plan gates (`Check::OnPlan` / `checkFeatureIsOnPlan` / `TestSendAccess`),
+//! and per-rule-type `RuleRunPermission` (`Check::RuleRunPermission`) ARE
+//! enforced ahead of the route's refusal.
 
+use crate::rule_run_permission::assert_can_run_rule;
 use crate::state::PlatformDomainState;
-use crate::{PlatformError, RequestHeaders};
+use crate::{check_feature_is_on_plan, PlatformError, RequestHeaders};
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -33,7 +33,7 @@ use ou_db_pg::table_permission::{
 };
 use ou_db_pg::{
     find_table, operational_wildcard_for, DatabaseRequestType, DbError, HeldPermissions,
-    InteractionProps, RbacEngine, UserType, OPERATIONAL_RESOURCE_WILDCARDS,
+    InteractionProps, PlanType, RbacEngine, UserType, OPERATIONAL_RESOURCE_WILDCARDS,
 };
 use ou_schema_ir::find_ch_table;
 use ou_wire::ExceptionCode;
@@ -280,6 +280,15 @@ pub enum Check {
     /// `ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.dataSecurityAction)`:
     /// refuses while Data Security (or Code, for AI code-fix actions) is off.
     DataSecurityActionProducts,
+    /// `BillingPermissions.checkFeatureIsOnPlan` / `TestSendAccess`: refuses with
+    /// HTTP 402 (`PaymentRequiredException`) when billing is enabled and the
+    /// project's plan is unpaid or below the required tier, or HTTP 422 when
+    /// the plan cannot be confirmed.
+    OnPlan(PlanType),
+    /// `RuleRun.ts` + `RuleRunPermission.assertCanRun`: validates `ruleType`
+    /// (`400 "This rule type cannot be run."`) and enforces per-rule-type
+    /// project-wide permissions on the rule, target resource, and owner joins.
+    RuleRunPermission,
 }
 
 /// A read of a PostgreSQL model's records that a route makes with the
@@ -599,14 +608,17 @@ impl Check {
             }
             Self::OneProjectAtATime(message) => one_project_at_a_time(props, message),
             Self::Reads(read) => reads(props, read),
-            // Product switch checks require async state access and run in `ask_with_state`.
-            Self::ProductOn(_) | Self::RuleTableProductOn | Self::DataSecurityActionProducts => {
-                Ok(())
-            }
+            // Checks requiring live state or path parameters run in `ask_with_state`.
+            Self::ProductOn(_)
+            | Self::RuleTableProductOn
+            | Self::DataSecurityActionProducts
+            | Self::OnPlan(_)
+            | Self::RuleRunPermission => Ok(()),
         }
     }
 
-    /// Asks the check with live server state (supporting async server product switches).
+    /// Asks the check with live server state (supporting async server product switches,
+    /// project plan gates, and per-rule-type `RuleRunPermission`).
     async fn ask_with_state(
         self,
         asked: Asked<'_>,
@@ -638,6 +650,15 @@ impl Check {
                         .map_err(Refusal::Middleware)?;
                 }
                 Ok(())
+            }
+            Self::OnPlan(required) => {
+                check_feature_is_on_plan(&state.config, asked.props, required)
+                    .map_err(|(code, message)| Refusal::Route(code, message))
+            }
+            Self::RuleRunPermission => {
+                let rule_type = params.get("ruleType").map_or("", |s| s.trim());
+                assert_can_run_rule(rule_type, asked.props)
+                    .map_err(|(code, message)| Refusal::Route(code, message))
             }
             other => other.ask(asked),
         }

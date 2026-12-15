@@ -21,7 +21,9 @@ use crate::state::{
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_base_api::SubscriptionPlan;
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::PlanType;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -42,6 +44,8 @@ pub struct PgPlatformStore {
     encryption_secret: String,
     previous_encryption_secret: Option<String>,
     ch_client: Option<ClickHouseClient>,
+    is_billing_enabled: bool,
+    subscription_plans: Vec<SubscriptionPlan>,
 }
 
 impl PgPlatformStore {
@@ -57,7 +61,36 @@ impl PgPlatformStore {
             encryption_secret: config.encryption_secret.clone(),
             previous_encryption_secret: config.previous_encryption_secret.clone(),
             ch_client,
+            is_billing_enabled: config.is_billing_enabled,
+            subscription_plans: config.subscription_plans.clone(),
         }
+    }
+
+    /// Evaluates whether a project row satisfies `required` when billing is enabled.
+    pub(crate) fn project_satisfies_plan(
+        &self,
+        required: PlanType,
+        plan_id: Option<&str>,
+        subscription_status: Option<&str>,
+        metered_status: Option<&str>,
+    ) -> bool {
+        if !self.is_billing_enabled || required == PlanType::Free {
+            return true;
+        }
+        let unpaid = [subscription_status, metered_status]
+            .into_iter()
+            .flatten()
+            .any(|s| {
+                matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "past_due" | "unpaid" | "canceled" | "incomplete" | "incomplete_expired"
+                )
+            });
+        if unpaid {
+            return false;
+        }
+        crate::state::resolve_plan_type_from_list(&self.subscription_plans, plan_id)
+            .is_some_and(|plan| plan.satisfies(required))
     }
 
     /// Attaches a ClickHouse client for reading `SloHistory` event buckets.

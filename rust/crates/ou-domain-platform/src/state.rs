@@ -8,6 +8,8 @@ use crate::status_page_subscribers::LiveSubscriberNotifier;
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use ou_base_api::SubscriptionPlan;
+use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
 use ou_db_ch::ClickHouseConfig;
 use ou_db_pg::server_products::{
@@ -17,7 +19,8 @@ use ou_db_pg::server_products::{
 };
 use ou_db_pg::{
     find_table, operational_wildcard_for, AuditEmitter, DatabaseRequestType, PgService,
-    PgServiceConfig, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor, WorkflowTriggerEmitter,
+    PgServiceConfig, PlanType, RbacEngine, RealtimeEventEmitter, SqlxPgExecutor,
+    WorkflowTriggerEmitter,
 };
 use ou_security::{
     ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
@@ -192,6 +195,8 @@ pub struct PlatformConfig {
     pub now_override: RwLock<Option<DateTime<Utc>>>,
     /// Optional ClickHouse client configuration (`for_server` populates this from env).
     pub clickhouse: Option<ClickHouseConfig>,
+    /// Subscription plans defined by `SUBSCRIPTION_PLAN_*` environment variables.
+    pub subscription_plans: Vec<SubscriptionPlan>,
 }
 
 impl Default for PlatformConfig {
@@ -217,6 +222,7 @@ impl Default for PlatformConfig {
             process_liveness_error: RwLock::new(None),
             now_override: RwLock::new(None),
             clickhouse: None,
+            subscription_plans: Vec::new(),
         }
     }
 }
@@ -281,8 +287,20 @@ impl PlatformConfig {
             clickhouse: Some(clickhouse_config_from_settings(
                 &DatastoreConfig::from_env(env).clickhouse,
             )),
+            subscription_plans: subscription_plans_from_env(env),
             ..Self::default()
         }
+    }
+
+    /// Attaches subscription plans (for tests or explicit billing config).
+    pub fn with_subscription_plans(mut self, plans: Vec<SubscriptionPlan>) -> Self {
+        self.subscription_plans = plans;
+        self
+    }
+
+    /// Resolves a project's `paymentProviderPlanId` to a [`PlanType`].
+    pub fn resolve_plan_type(&self, plan_id: Option<&str>) -> Option<PlanType> {
+        resolve_plan_type_from_list(&self.subscription_plans, plan_id)
     }
 
     /// Attaches a ClickHouse client configuration (for tests or server wiring).
@@ -310,6 +328,37 @@ impl PlatformConfig {
     pub fn is_calendar_feed_disabled(&self) -> bool {
         self.disable_on_call_calendar_feed.load(Ordering::SeqCst)
     }
+}
+
+/// Reads the standard `SUBSCRIPTION_PLAN_*` entries from `env`.
+pub fn subscription_plans_from_env(env: &EnvSource) -> Vec<SubscriptionPlan> {
+    const PLAN_KEYS: &[&str] = &[
+        "SUBSCRIPTION_PLAN_FREE",
+        "SUBSCRIPTION_PLAN_BASIC",
+        "SUBSCRIPTION_PLAN_GROWTH",
+        "SUBSCRIPTION_PLAN_SCALE",
+        "SUBSCRIPTION_PLAN_ENTERPRISE",
+    ];
+    let pairs = PLAN_KEYS
+        .iter()
+        .filter_map(|&key| env.get_non_empty(key).map(|value| (key.to_string(), value)));
+    SubscriptionPlan::from_env(pairs)
+}
+
+/// Resolves a `Project.paymentProviderPlanId` against configured `plans` (falling
+/// back to parsing direct plan names when no plan catalog is configured).
+pub fn resolve_plan_type_from_list(
+    plans: &[SubscriptionPlan],
+    plan_id: Option<&str>,
+) -> Option<PlanType> {
+    let plan_id = plan_id.map(str::trim).filter(|s| !s.is_empty())?;
+    if let Some(found) = plans
+        .iter()
+        .find(|p| p.monthly_plan_id == plan_id || p.yearly_plan_id == plan_id)
+    {
+        return PlanType::parse(&found.name);
+    }
+    PlanType::parse(plan_id)
 }
 
 // ============================================================================
@@ -3570,6 +3619,9 @@ pub struct PlatformDomainState {
     pub workflow_emitter: Option<Arc<dyn WorkflowTriggerEmitter>>,
     /// Optional realtime event emitter (`RealtimeEventEmitter`) for subscriber/domain writes.
     pub realtime_emitter: Option<Arc<dyn RealtimeEventEmitter>>,
+    /// Cache backend holding single-use `WorkspaceOAuthState` entries
+    /// (`workspace-oauth-state-{sha256}`).
+    pub oauth_state_cache: Arc<dyn AtomicCacheBackend>,
 }
 
 impl fmt::Debug for PlatformDomainState {
@@ -3632,6 +3684,7 @@ impl PlatformDomainState {
             audit_emitter: None,
             workflow_emitter: None,
             realtime_emitter: None,
+            oauth_state_cache: Arc::new(LocalCacheBackend::new(4096)),
         }
     }
 
@@ -3694,6 +3747,12 @@ impl PlatformDomainState {
             tracing::warn!(key = %warning.key, "{}", warning.message);
         }
         state
+    }
+
+    /// Overrides the OAuth state cache backend (e.g. with Valkey in HA or tests).
+    pub fn with_oauth_state_cache(mut self, cache: Arc<dyn AtomicCacheBackend>) -> Self {
+        self.oauth_state_cache = cache;
+        self
     }
 
     /// Overrides the data source executor (for tests or custom connector setups).

@@ -9,6 +9,7 @@ use crate::state::{
     ToolImportRunRecord, ToolImportRunStatus, ToolImportSource,
 };
 use chrono::{DateTime, Duration, Utc};
+use ou_db_pg::PlanType;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -476,6 +477,8 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       COALESCE(f."rotatedAt", f."updatedAt") AS "rotatedAt",
                       f."updatedAt", f."lastFetchedAt", f."lastFetchedClient",
                       f."fetchCount", f."lastRenderTruncated",
+                      p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
+                      p."paymentProviderMeteredSubscriptionStatus",
                       EXISTS (
                           SELECT 1 FROM "TeamMember" tm
                           WHERE tm."projectId" = f."projectId"
@@ -483,7 +486,8 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                             AND tm."hasAcceptedInvitation" = true
                             AND tm."deletedAt" IS NULL
                       ) AS "ownerIsProjectMember"
-               FROM "UserOnCallCalendarFeed" f"#
+               FROM "UserOnCallCalendarFeed" f
+               LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
         }
         CalendarFeedKind::OnCallSchedule => {
             r#"SELECT f."_id", f."projectId", NULL::uuid AS "userId",
@@ -494,10 +498,13 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       COALESCE(f."rotatedAt", f."updatedAt") AS "rotatedAt",
                       f."updatedAt", f."lastFetchedAt", f."lastFetchedClient",
                       f."fetchCount", f."lastRenderTruncated",
+                      p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
+                      p."paymentProviderMeteredSubscriptionStatus",
                       true AS "ownerIsProjectMember"
                FROM "OnCallDutyPolicyScheduleCalendarFeed" f
                LEFT JOIN "OnCallDutyPolicySchedule" s
-                 ON s."_id" = f."onCallDutyPolicyScheduleId" AND s."deletedAt" IS NULL"#
+                 ON s."_id" = f."onCallDutyPolicyScheduleId" AND s."deletedAt" IS NULL
+               LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
         }
         CalendarFeedKind::OnCallProject => {
             r#"SELECT f."_id", f."projectId", NULL::uuid AS "userId", NULL::uuid AS "scheduleId",
@@ -507,6 +514,8 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       COALESCE(f."rotatedAt", f."updatedAt") AS "rotatedAt",
                       f."updatedAt", f."lastFetchedAt", f."lastFetchedClient",
                       f."fetchCount", f."lastRenderTruncated",
+                      p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
+                      p."paymentProviderMeteredSubscriptionStatus",
                       true AS "ownerIsProjectMember"
                FROM "ProjectOnCallCalendarFeed" f
                LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
@@ -520,6 +529,8 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
                       COALESCE(f."rotatedAt", f."updatedAt") AS "rotatedAt",
                       f."updatedAt", f."lastFetchedAt", f."lastFetchedClient",
                       f."fetchCount", false AS "lastRenderTruncated",
+                      p."paymentProviderPlanId", p."paymentProviderSubscriptionStatus",
+                      p."paymentProviderMeteredSubscriptionStatus",
                       true AS "ownerIsProjectMember"
                FROM "ScheduledMaintenanceCalendarFeed" f
                LEFT JOIN "Project" p ON p."_id" = f."projectId" AND p."deletedAt" IS NULL"#
@@ -528,12 +539,28 @@ fn calendar_feed_select(kind: CalendarFeedKind) -> &'static str {
 }
 
 fn calendar_feed_of(
+    store: &PgPlatformStore,
     kind: CalendarFeedKind,
     row: &PgRow,
 ) -> Result<CalendarFeedRecord, sqlx::Error> {
     let past_i32: i32 = row.try_get("pastDays")?;
     let future_i32: i32 = row.try_get("futureDays")?;
     let fetch_i32: i32 = row.try_get("fetchCount")?;
+    let plan_id: Option<String> = row.try_get("paymentProviderPlanId")?;
+    let sub_status: Option<String> = row.try_get("paymentProviderSubscriptionStatus")?;
+    let metered_status: Option<String> = row.try_get("paymentProviderMeteredSubscriptionStatus")?;
+    let required_plan = match kind {
+        CalendarFeedKind::OnCallUser
+        | CalendarFeedKind::OnCallSchedule
+        | CalendarFeedKind::OnCallProject => PlanType::Growth,
+        CalendarFeedKind::ScheduledMaintenanceProject => PlanType::Free,
+    };
+    let plan_enabled = store.project_satisfies_plan(
+        required_plan,
+        plan_id.as_deref(),
+        sub_status.as_deref(),
+        metered_status.as_deref(),
+    );
     Ok(CalendarFeedRecord {
         id: id_text(row, "_id")?,
         kind,
@@ -546,7 +573,7 @@ fn calendar_feed_of(
             .map(|u| u.to_string()),
         calendar_name: row.try_get("calendarName")?,
         is_enabled: row.try_get("isEnabled")?,
-        plan_enabled: true,
+        plan_enabled,
         owner_is_project_member: row.try_get("ownerIsProjectMember")?,
         // Stored already encrypted by ical_shortlink_import_ops — read verbatim!
         encrypted_token: row
@@ -593,7 +620,7 @@ impl PgPlatformStore {
         else {
             return Ok(None);
         };
-        let record = calendar_feed_of(kind, &row).map_err(failed)?;
+        let record = calendar_feed_of(self, kind, &row).map_err(failed)?;
         let matched_previous = record.token_hash != token_hash;
         Ok(Some((record, matched_previous)))
     }
@@ -669,7 +696,7 @@ impl PgPlatformStore {
             }
         };
         row.as_ref()
-            .map(|r| calendar_feed_of(kind, r))
+            .map(|r| calendar_feed_of(self, kind, r))
             .transpose()
             .map_err(failed)
     }

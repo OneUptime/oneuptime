@@ -3,6 +3,7 @@
 //! `MattermostAPI`, `VideoCallConnectionAPI`, `VideoCallOAuthAPI` (Zoom, Google Meet,
 //! Microsoft Teams), and `TopologyAPI` & telemetry dependency/status/receiving-gaps/rule-run routes.
 
+use crate::oauth_state;
 use crate::state::{
     verify_and_upgrade_master_password, DashboardRecord, DataSourceQueryRequest,
     PlatformDomainState,
@@ -23,6 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
 use ou_db_pg::server_products::ProductKey;
+use ou_db_pg::PlanType;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -226,10 +228,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
             "/mattermost/account-suggestion",
             refusing(MethodFilter::GET, &MATTERMOST_OF_A_MEMBER),
         )
-        .route(
-            "/mattermost/auth/user",
-            refusing(MethodFilter::GET, &MATTERMOST_SIGN_IN_CALLBACK),
-        )
+        .route("/mattermost/auth/user", get(mattermost_auth_user))
         .route(
             "/mattermost/default-team",
             refusing(MethodFilter::PUT, &MATTERMOST_DEFAULT_TEAM),
@@ -720,6 +719,14 @@ async fn dashboard_home_overview(
 // VideoCall OAuth Handlers (Zoom / Google Meet / MS Teams)
 // ============================================================================
 
+async fn mattermost_auth_user(
+    State(state): State<Arc<PlatformDomainState>>,
+    headers: axum::http::HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    oauth_state::handle_mattermost_auth_user(&state, &headers, &query).await
+}
+
 fn validate_video_provider(provider: &str) -> Result<&str, PlatformError> {
     match provider {
         "zoom" | "google-meet" | "microsoft-teams" => Ok(provider),
@@ -841,21 +848,18 @@ static MATTERMOST_DEFAULT_TEAM: Unserved = Unserved::sent(
 /// `/account-suggestion` and `/sign-in-link`.
 static MATTERMOST_OF_A_MEMBER: Unserved = Unserved::sent(&[Check::Member], MATTERMOST_NOT_SERVED);
 
-/// `/mattermost/channels/test` (`TestSendAccess.assertMaySendTest`; the
-/// plan it asks for is not).
+/// `/mattermost/channels/test` (`TestSendAccess.assertMaySendTest`:
+/// member, writable credential, `WorkspaceNotificationRule` Growth plan,
+/// create permission).
 static MATTERMOST_TEST_SEND: Unserved = Unserved::sent(
     &[
         Check::Member,
         Check::CanWrite,
+        Check::OnPlan(PlanType::Growth),
         Check::CanCreate("WorkspaceNotificationRule", TEST_NOTIFICATION_REFUSED),
     ],
     MATTERMOST_NOT_SERVED,
 );
-
-/// `/mattermost/auth/user`, where Mattermost sends a person back after they
-/// sign in. Node sends them on to the page they came from, with what went
-/// wrong; this answers it as the video call sign-in callbacks are answered.
-static MATTERMOST_SIGN_IN_CALLBACK: Unserved = Unserved::sent(&[], MATTERMOST_NOT_SERVED);
 
 /// `/mattermost/interactive`: a press of a button in Mattermost.
 static MATTERMOST_PRESS: Unserved = Unserved {
@@ -1051,10 +1055,13 @@ static RECEIVING_GAPS: Unserved = Unserved::thrown(
     "Receiving gaps are not served by this OneUptime server yet.",
 );
 
-/// `/rule-run/:ruleType/:ruleId/run`. What it asks next - that the rule
-/// type is one that runs, and the permissions that type takes
-/// (`RuleRunPermission`) - is not asked here.
+/// `/rule-run/:ruleType/:ruleId/run`: enforces product switch, tenant scope,
+/// `RuleRunType` validation, and `RuleRunPermission.assertCanRun` per rule type.
 static RULE_RUN: Unserved = Unserved::thrown(
-    &[Check::RuleTableProductOn, Check::TenantScoped],
+    &[
+        Check::RuleTableProductOn,
+        Check::TenantScoped,
+        Check::RuleRunPermission,
+    ],
     "Running a rule is not served by this OneUptime server yet.",
 );

@@ -11,7 +11,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims};
-use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
 use ou_domain_platform::state::*;
 use ou_domain_platform::testing::TwinStore;
 use ou_domain_platform::{build_router, PlatformAuth, PlatformError};
@@ -190,7 +190,7 @@ fn register_project(project_id: &str) {
     resolver().add_project(ProjectAuthState {
         project_id: project_id.to_string(),
         is_blocked: false,
-        current_plan: None,
+        current_plan: Some(PlanType::Enterprise),
         is_subscription_unpaid: false,
         requires_sso: false,
     });

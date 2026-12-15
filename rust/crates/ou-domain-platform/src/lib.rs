@@ -24,6 +24,7 @@ pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
 pub mod node_rows;
 pub mod not_served;
+pub mod oauth_state;
 mod pg_content;
 mod pg_forms_security;
 mod pg_ops;
@@ -32,6 +33,7 @@ mod pg_status_page;
 pub mod pg_store;
 mod pg_subscribers;
 pub mod request_transport;
+pub mod rule_run_permission;
 pub mod security_data;
 pub mod security_data_hooks;
 pub mod slo;
@@ -48,7 +50,10 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 pub use caller::{PlatformAuth, RequestHeaders};
-use ou_db_pg::DatabaseRequestType;
+use ou_db_pg::{
+    plan_required_message, DatabaseRequestType, InteractionProps, PlanType,
+    SUBSCRIPTION_UNPAID_MESSAGE,
+};
 use ou_security::{
     canonicalize_ip, get_embedded_ipv4, PublicDashboardRateLimitBucket, RateLimitDecision,
 };
@@ -58,6 +63,57 @@ use state::{CallerPrincipal, CredentialKind, PlatformDomainState};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use thiserror::Error;
+
+/// Exact message returned when a project's plan cannot be confirmed while billing is enabled
+/// (`CallerPlan.PLAN_UNKNOWN_MESSAGE`).
+pub const PLAN_UNKNOWN_MESSAGE: &str = "OneUptime could not confirm which plan this project is on, so nothing was changed. Please try again in a moment.";
+
+/// Enforces `checkFeatureIsOnPlan` / `TestSendAccess`: returns HTTP 402
+/// (`PaymentRequiredException`) when `is_billing_enabled` is true and the
+/// project's subscription is unpaid or below `required`, or HTTP 422
+/// (`NotAuthorizedException`) when the project's plan is unknown.
+/// Root and master-admin callers are never held to a plan.
+pub fn check_feature_is_on_plan(
+    config: &state::PlatformConfig,
+    props: &InteractionProps,
+    required: PlanType,
+) -> Result<(), (ExceptionCode, String)> {
+    if !config.is_billing_enabled || props.is_root || props.is_master_admin {
+        return Ok(());
+    }
+    if required == PlanType::Free {
+        return Ok(());
+    }
+    let Some(plan) = props.current_plan else {
+        return Err((
+            ExceptionCode::NotAuthorizedException,
+            PLAN_UNKNOWN_MESSAGE.to_string(),
+        ));
+    };
+    if props.is_subscription_unpaid {
+        return Err((
+            ExceptionCode::PaymentRequiredException,
+            SUBSCRIPTION_UNPAID_MESSAGE.to_string(),
+        ));
+    }
+    if plan.satisfies(required) {
+        return Ok(());
+    }
+    Err((
+        ExceptionCode::PaymentRequiredException,
+        plan_required_message(required),
+    ))
+}
+
+/// Enforces [`check_feature_is_on_plan`] returning a [`PlatformError`].
+pub fn assert_on_plan(
+    config: &state::PlatformConfig,
+    props: &InteractionProps,
+    required: PlanType,
+) -> Result<(), PlatformError> {
+    check_feature_is_on_plan(config, props, required)
+        .map_err(|(code, message)| PlatformError::Refused { code, message })
+}
 
 /// `PublicDashboardRateLimit.getMiddleware` for a master password route
 /// (`bucket` is `MasterPassword` or `StatusPageMasterPassword`), ahead of
