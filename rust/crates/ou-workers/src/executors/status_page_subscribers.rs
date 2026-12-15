@@ -2984,17 +2984,21 @@ async fn build_status_page_report_vars(
     let mut report_resources: Vec<Value> = Vec::new();
     let mut report_rows: Vec<Value> = Vec::new();
     let mut total_incident_count: i64 = 0;
+    let mut uptime_sum: f64 = 0.0;
+    let mut measured_count: usize = 0;
+    let mut total_down_secs: f64 = 0.0;
 
     for (_res_id, display_name, monitor_id_opt) in &resource_rows {
         let name = display_name
             .clone()
             .unwrap_or_else(|| "Resource".to_string());
-        let (uptime_str, downtime_str) = if let Some(monitor_id) = monitor_id_opt {
-            let down_secs: f64 = if downtime_status_ids.is_empty() {
-                0.0
-            } else {
-                sqlx::query_scalar::<_, Option<f64>>(
-                    r#"SELECT COALESCE(SUM(
+        let (uptime_str, downtime_str, not_monitored_text) =
+            if let Some(monitor_id) = monitor_id_opt {
+                let down_secs: f64 = if downtime_status_ids.is_empty() {
+                    0.0
+                } else {
+                    sqlx::query_scalar::<_, Option<f64>>(
+                        r#"SELECT COALESCE(SUM(
                            EXTRACT(EPOCH FROM (
                                LEAST(COALESCE("endsAt", $3), $3) - GREATEST("startsAt", $2)
                            ))
@@ -3005,39 +3009,49 @@ async fn build_status_page_report_vars(
                          AND "monitorStatusId" = ANY($4::uuid[])
                          AND "startsAt" < $3
                          AND COALESCE("endsAt", $3) > $2"#,
+                    )
+                    .bind(monitor_id)
+                    .bind(start_at)
+                    .bind(end_at)
+                    .bind(&downtime_status_ids)
+                    .fetch_one(pool)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0.0)
+                    .max(0.0)
+                };
+                let clamped_down = down_secs.min(total_secs);
+                let up_pct = ((total_secs - clamped_down) / total_secs * 100.0).clamp(0.0, 100.0);
+                uptime_sum += up_pct;
+                measured_count += 1;
+                total_down_secs += clamped_down;
+                let down_mins = (clamped_down / 60.0).round() as i64;
+                let hrs = down_mins / 60;
+                let mins = down_mins % 60;
+                (format!("{up_pct:.2}%"), format!("{hrs}h {mins}m"), None)
+            } else {
+                (
+                    "\u{2014}".to_string(),
+                    "\u{2014}".to_string(),
+                    Some("Not monitored"),
                 )
-                .bind(monitor_id)
-                .bind(start_at)
-                .bind(end_at)
-                .bind(&downtime_status_ids)
-                .fetch_one(pool)
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(0.0)
-                .max(0.0)
             };
-            let up_pct =
-                ((total_secs - down_secs.min(total_secs)) / total_secs * 100.0).clamp(0.0, 100.0);
-            let down_mins = (down_secs / 60.0).round() as i64;
-            let hrs = down_mins / 60;
-            let mins = down_mins % 60;
-            (format!("{up_pct:.2}%"), format!("{hrs}h {mins}m"))
-        } else {
-            ("100.00%".to_string(), "0h 0m".to_string())
-        };
 
-        let item = json!({
-            "isGroup": false,
-            "name": name,
-            "depth": 0,
-            "indentInPixels": 0,
-            "uptimePercentAsString": uptime_str,
-            "downtimeInHoursAndMinutes": downtime_str,
-            "totalIncidentCount": 0,
-        });
-        report_resources.push(item.clone());
-        report_rows.push(item);
+        let mut item = Map::new();
+        item.insert("isGroup".to_string(), json!(false));
+        item.insert("name".to_string(), json!(name));
+        item.insert("depth".to_string(), json!(0));
+        item.insert("indentInPixels".to_string(), json!(0));
+        item.insert("uptimePercentAsString".to_string(), json!(uptime_str));
+        item.insert("downtimeInHoursAndMinutes".to_string(), json!(downtime_str));
+        item.insert("totalIncidentCount".to_string(), json!(0));
+        if let Some(txt) = not_monitored_text {
+            item.insert("notMonitoredText".to_string(), json!(txt));
+        }
+        let item_val = Value::Object(item);
+        report_resources.push(item_val.clone());
+        report_rows.push(item_val);
     }
 
     let monitor_ids: Vec<Uuid> = resource_rows
@@ -3066,6 +3080,49 @@ async fn build_status_page_report_vars(
         .unwrap_or(0);
     }
 
+    let has_resources = !resource_rows.is_empty();
+    let has_uptime = measured_count > 0;
+    let avg_uptime_str = if has_uptime {
+        format!("{:.2}%", uptime_sum / (measured_count as f64))
+    } else {
+        "\u{2014}".to_string()
+    };
+    let total_down_mins = (total_down_secs / 60.0).round() as i64;
+    let total_downtime_str = format!("{}h {}m", total_down_mins / 60, total_down_mins % 60);
+    let report_start_date = start_at.format("%b %-d, %Y").to_string();
+    let report_end_date = end_at.format("%b %-d, %Y").to_string();
+    let report_period_name = format!("{report_start_date} \u{2013} {report_end_date}");
+
+    build_status_page_report_template_vars(
+        page,
+        &report_period_name,
+        &report_start_date,
+        &report_end_date,
+        &avg_uptime_str,
+        &total_downtime_str,
+        total_incident_count,
+        has_resources,
+        has_uptime,
+        report_resources,
+        report_rows,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_status_page_report_template_vars(
+    page: &LoadedStatusPage,
+    report_period_name: &str,
+    report_start_date: &str,
+    report_end_date: &str,
+    average_uptime_percent: &str,
+    total_downtime_in_hours_and_minutes: &str,
+    total_incidents: i64,
+    has_resources: bool,
+    has_uptime: bool,
+    report_resources: Vec<Value>,
+    report_rows: Vec<Value>,
+) -> Map<String, Value> {
+    let total_resources = report_resources.len();
     let mut vars = Map::new();
     vars.insert("statusPageName".to_string(), json!(page.name));
     vars.insert("statusPageUrl".to_string(), json!(page.url));
@@ -3075,29 +3132,182 @@ async fn build_status_page_report_vars(
         json!(if page.is_public { "true" } else { "false" }),
     );
     vars.insert(
+        "hasResources".to_string(),
+        json!(if has_resources { "true" } else { "false" }),
+    );
+    vars.insert(
+        "hasUptime".to_string(),
+        json!(if has_uptime { "true" } else { "false" }),
+    );
+    vars.insert(
         "subscriberEmailNotificationFooterText".to_string(),
         json!(page.footer_text),
     );
-    vars.insert(
-        "reportPeriod".to_string(),
-        json!(format!(
-            "{} to {}",
-            start_at.format("%Y-%m-%d"),
-            end_at.format("%Y-%m-%d")
-        )),
-    );
+    vars.insert("reportPeriod".to_string(), json!(report_period_name));
     vars.insert(
         "report".to_string(),
         json!({
+            "reportPeriodName": report_period_name,
+            "averageUptimePercent": average_uptime_percent,
+            "reportStartDate": report_start_date,
+            "reportEndDate": report_end_date,
+            "reportTimezone": "UTC",
+            "totalDowntimeInHoursAndMinutes": total_downtime_in_hours_and_minutes,
+            "totalIncidents": total_incidents,
+            "totalResources": total_resources,
             "resources": report_resources,
             "rows": report_rows,
             "hasGroups": false,
-            "hasResources": !resource_rows.is_empty(),
-            "hasUptime": !resource_rows.is_empty(),
-            "totalIncidentCount": total_incident_count,
-            "totalResources": resource_rows.len(),
         }),
     );
+    vars
+}
+
+fn escape_rollup_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn rollup_category_for_event(event_type: &str) -> &'static str {
+    let lower = event_type.to_ascii_lowercase();
+    if lower.contains("incident") {
+        "Incidents"
+    } else if lower.contains("alert") {
+        "Alerts"
+    } else if lower.contains("monitor") {
+        "Monitors"
+    } else if lower.contains("maintenance") {
+        "Scheduled Maintenance"
+    } else if lower.contains("on-call") || lower.contains("on call") || lower.contains("shift") {
+        "On-Call"
+    } else {
+        "Notifications"
+    }
+}
+
+/// Builds the exact template variables consumed by `NotificationRollup.hbs`.
+pub fn build_email_rollup_template_vars(
+    project_id: Uuid,
+    project_name: &str,
+    dashboard_base_url: &str,
+    total_count: usize,
+    items: &[(String, String, Option<String>)],
+) -> Map<String, Value> {
+    let base = dashboard_base_url.trim_end_matches('/');
+    let project_home_link = format!("{base}/dashboard/{project_id}");
+    let preferences_link =
+        format!("{base}/dashboard/{project_id}/user-settings/notification-settings");
+    let escaped_project = escape_rollup_html(project_name);
+    let noun = if total_count == 1 {
+        "notification"
+    } else {
+        "notifications"
+    };
+    let rollup_title = format!("{total_count} {noun} in {project_name}");
+    let rollup_intro_html = format!(
+        "Here is a summary of recent notifications for <strong>{escaped_project}</strong>."
+    );
+    let summary_count = format!("{total_count} {noun}");
+    let summary_window = format!("Last {EMAIL_ROLLUP_FLUSH_AFTER_MINUTES} minutes");
+
+    let mut category_order: Vec<&'static str> = Vec::new();
+    let mut category_totals: std::collections::HashMap<&'static str, usize> =
+        std::collections::HashMap::new();
+    for (ev, _, _) in items {
+        let cat = rollup_category_for_event(ev);
+        if !category_totals.contains_key(cat) {
+            category_order.push(cat);
+        }
+        *category_totals.entry(cat).or_insert(0) += 1;
+    }
+
+    let category_counts = category_order
+        .iter()
+        .map(|cat| {
+            let c = category_totals.get(cat).copied().unwrap_or(0);
+            format!("{c} {cat}")
+        })
+        .collect::<Vec<_>>()
+        .join(" \u{00b7} ");
+
+    let rendered_slice = &items[..items.len().min(EMAIL_ROLLUP_MAX_ROWS_RENDERED)];
+    let mut rows: Vec<Value> = Vec::with_capacity(rendered_slice.len());
+    for cat in &category_order {
+        let cat_count = category_totals.get(cat).copied().unwrap_or(0);
+        let mut first_in_section = true;
+        for (ev, subj, link_opt) in rendered_slice {
+            if rollup_category_for_event(ev) != *cat {
+                continue;
+            }
+            let link = link_opt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("");
+            let has_link = !link.is_empty();
+            rows.push(json!({
+                "isSectionStart": if first_in_section { "true" } else { "false" },
+                "sectionLabel": cat,
+                "sectionCount": format!("{cat_count}"),
+                "rowBackground": "#ffffff",
+                "hasLink": if has_link { "true" } else { "false" },
+                "link": link,
+                "title": subj,
+                "hasDetails": "false",
+                "hasSeverity": "false",
+                "hasSeverityColor": "false",
+                "hasCurrentState": "false",
+                "hasCurrentStateColor": "false",
+                "metaLabel": ev,
+            }));
+            first_in_section = false;
+        }
+    }
+
+    let omitted = total_count.saturating_sub(rows.len());
+    let has_more = omitted > 0;
+    let more_text_html = if has_more {
+        format!(
+            "And <strong>{omitted}</strong> more {} in <strong>{escaped_project}</strong>.",
+            if omitted == 1 {
+                "notification"
+            } else {
+                "notifications"
+            }
+        )
+    } else {
+        String::new()
+    };
+
+    let mut vars = Map::new();
+    vars.insert("projectName".to_string(), json!(project_name));
+    vars.insert("rollupTitle".to_string(), json!(rollup_title));
+    vars.insert("rollupIntroHtml".to_string(), json!(rollup_intro_html));
+    vars.insert("summaryCount".to_string(), json!(summary_count));
+    vars.insert("summaryWindow".to_string(), json!(summary_window));
+    vars.insert("categoryCounts".to_string(), json!(category_counts));
+    vars.insert("rows".to_string(), Value::Array(rows));
+    vars.insert(
+        "hasMore".to_string(),
+        json!(if has_more { "true" } else { "false" }),
+    );
+    vars.insert("moreTextHtml".to_string(), json!(more_text_html));
+    vars.insert("projectHomeLink".to_string(), json!(project_home_link));
+    vars.insert(
+        "preferencesHtml".to_string(),
+        json!("You received this digest because owner email notifications are enabled for your account in this project."),
+    );
+    vars.insert("preferencesLink".to_string(), json!(preferences_link));
     vars
 }
 
@@ -3280,24 +3490,18 @@ pub async fn flush_due_email_rollups(
         .unwrap_or_else(|| "OneUptime".to_string());
 
         let count = filtered.len();
-        let rows_val: Vec<Value> = filtered
+        let rollup_items: Vec<(String, String, Option<String>)> = filtered
             .iter()
-            .take(EMAIL_ROLLUP_MAX_ROWS_RENDERED)
-            .map(|(_, ev, subj, link)| {
-                json!({
-                    "eventType": ev,
-                    "subject": subj,
-                    "viewLink": link.clone().unwrap_or_default(),
-                })
-            })
+            .map(|(_, ev, subj, link)| (ev.clone(), subj.clone(), link.clone()))
             .collect();
-
         let subject = format!("[{project_name}] {count} notifications rolled up");
-        let mut vars = Map::new();
-        vars.insert("projectName".to_string(), json!(project_name));
-        vars.insert("subject".to_string(), json!(subject));
-        vars.insert("totalCount".to_string(), json!(count));
-        vars.insert("items".to_string(), Value::Array(rows_val));
+        let vars = build_email_rollup_template_vars(
+            project_id,
+            &project_name,
+            &deps.public_base_url(),
+            count,
+            &rollup_items,
+        );
 
         let envelope = EmailEnvelope {
             subject,
@@ -3351,9 +3555,22 @@ pub async fn flush_due_email_rollups(
         if deadline.has_passed() {
             break;
         }
-        let mut vars = Map::new();
-        vars.insert("totalCount".to_string(), json!(item_count));
-        vars.insert("items".to_string(), Value::Array(Vec::new()));
+        let project_name: String = sqlx::query_scalar(
+            r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&deps.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "OneUptime".to_string());
+        let vars = build_email_rollup_template_vars(
+            project_id,
+            &project_name,
+            &deps.public_base_url(),
+            usize::try_from(item_count.max(0)).unwrap_or(0),
+            &[],
+        );
         let envelope = EmailEnvelope {
             subject: format!("{item_count} notifications rolled up"),
             is_subject_literal: true,
@@ -3412,6 +3629,7 @@ async fn finalize_rollup_batch(
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use ou_notifications::email_templates::render_email_template;
 
     #[test]
     fn custom_email_template_escapes_plain_values_and_keeps_safe_html() {
@@ -3989,6 +4207,96 @@ mod tests {
             email_log_count, 4,
             "incident + reminder + report + rollup emails should all succeed and log in EmailLog"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn status_page_subscriber_report_template_renders_full_sections(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let page = LoadedStatusPage {
+            id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            name: "Acme Status".to_string(),
+            is_public: true,
+            url: "https://status.acme.test".to_string(),
+            logo_url: String::new(),
+            footer_text: "Thank you for subscribing.".to_string(),
+            default_language: "en".to_string(),
+            smtp_config_id: None,
+            call_sms_config_id: None,
+            send_subscriber_notifications: true,
+            allow_choose_resources: true,
+            allow_choose_event_types: true,
+            limit_to_private_users: false,
+            allowed_email_domains: Vec::new(),
+        };
+        let row = json!({
+            "isGroup": false,
+            "name": "Payments API",
+            "depth": 0,
+            "indentInPixels": 0,
+            "uptimePercentAsString": "99.92%",
+            "downtimeInHoursAndMinutes": "0h 15m",
+            "totalIncidentCount": 2,
+        });
+        let vars = build_status_page_report_template_vars(
+            &page,
+            "Apr 1, 2026 \u{2013} Apr 8, 2026",
+            "Apr 1, 2026",
+            "Apr 8, 2026",
+            "99.92%",
+            "0h 15m",
+            2,
+            true,
+            true,
+            vec![row.clone()],
+            vec![row],
+        );
+        let html = render_email_template("StatusPageSubscriberReport.hbs", &Value::Object(vars))?;
+        assert!(html.contains("Uptime Report: Acme Status"));
+        assert!(html.contains("99.92%"));
+        assert!(html.contains("0h 15m"));
+        assert!(html.contains("Payments API"));
+        assert!(html.contains("Per-resource breakdown"));
+        assert!(html.contains("Apr 1, 2026"));
+        Ok(())
+    }
+
+    #[test]
+    fn notification_rollup_template_renders_sections_links_and_escaped_html(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let project_id = Uuid::new_v4();
+        let items = vec![
+            (
+                "Incident Created".to_string(),
+                "DB Latency Spike".to_string(),
+                Some("https://oneuptime.test/dashboard/inc/1".to_string()),
+            ),
+            (
+                "Alert Created".to_string(),
+                "High CPU on node-1".to_string(),
+                None,
+            ),
+        ];
+        let vars = build_email_rollup_template_vars(
+            project_id,
+            "Acme <Prod>",
+            "https://oneuptime.test",
+            5,
+            &items,
+        );
+        let html = render_email_template("NotificationRollup.hbs", &Value::Object(vars))?;
+        assert!(html.contains("5 notifications in Acme &lt;Prod&gt;"));
+        assert!(html.contains("<strong>Acme &lt;Prod&gt;</strong>"));
+        assert!(html.contains("1 Incidents"));
+        assert!(html.contains("1 Alerts"));
+        assert!(html.contains("DB Latency Spike"));
+        assert!(html.contains("https://oneuptime.test/dashboard/inc/1"));
+        assert!(html.contains("High CPU on node-1"));
+        assert!(html.contains("And <strong>3</strong> more notifications"));
+        assert!(html.contains(&format!(
+            "https://oneuptime.test/dashboard/{project_id}/user-settings/notification-settings"
+        )));
         Ok(())
     }
 }
