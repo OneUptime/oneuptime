@@ -14,6 +14,7 @@ pub mod pg_store;
 pub mod projects;
 pub mod reauthentication;
 pub mod server_config;
+pub mod shown_image_access;
 pub mod state;
 pub mod users;
 

@@ -564,11 +564,17 @@ async fn may_view_private_image(
     let Some(in_project) = session_in(state, headers, qp, Some(project_id)).await else {
         return false;
     };
-    let is_shown = file
-        .readable_record_project_ids
-        .iter()
-        .any(|pid| pid.eq_ignore_ascii_case(project_id));
-    in_project.tenant_access(project_id).is_some() && (is_uploader || is_shown)
+    if in_project.tenant_access(project_id).is_none() {
+        return false;
+    }
+    if is_uploader {
+        return true;
+    }
+    state
+        .store
+        .can_caller_view_shown_image(file, project_id, &in_project, state.config.billing_enabled)
+        .await
+        .unwrap_or(false)
 }
 
 /// The request's own session, read in `project` or in none - never in the
@@ -658,7 +664,13 @@ async fn download_custom_field_file(
 
     let Some(record) = state
         .store
-        .get_custom_field_record(&project_id, &kind_norm, &record_id)
+        .get_custom_field_record_for_caller(
+            &project_id,
+            &kind_norm,
+            &record_id,
+            &props,
+            state.config.billing_enabled,
+        )
         .await?
     else {
         return Err(not_found());

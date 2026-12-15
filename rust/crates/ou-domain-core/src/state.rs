@@ -14,7 +14,7 @@ use ou_base_api::AuthResolver;
 use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
-use ou_db_pg::PlanType;
+use ou_db_pg::{InteractionProps, PlanType};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
     InMemoryRateLimitStore, SystemClock,
@@ -2530,6 +2530,35 @@ pub trait SettingsStore: Send + Sync {
         record_kind: &str,
         record_id: &str,
     ) -> Result<Option<CustomFieldRecordEntry>, DomainError>;
+    /// Evaluates whether a private inline image of `project_id` is currently
+    /// shown to the caller by at least one record they may read (Node's
+    /// `ShownImageAccess.isShownTo`, #14161).
+    async fn can_caller_view_shown_image(
+        &self,
+        file: &StoredFileRecord,
+        project_id: &str,
+        _props: &InteractionProps,
+        _billing_enabled: bool,
+    ) -> Result<bool, DomainError> {
+        Ok(file
+            .readable_record_project_ids
+            .iter()
+            .any(|pid| pid.eq_ignore_ascii_case(project_id)))
+    }
+    /// Reads a custom-field record as the caller, applying full table, column
+    /// (`customFields`), label, owned-record, and privacy RBAC (Node's
+    /// `CustomFieldFileAPI.download`, #14162).
+    async fn get_custom_field_record_for_caller(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+        _props: &InteractionProps,
+        _billing_enabled: bool,
+    ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+        self.get_custom_field_record(project_id, record_kind, record_id)
+            .await
+    }
     /// Fetches a custom field definition entry for `option-usage`.
     async fn get_custom_field_definition(
         &self,

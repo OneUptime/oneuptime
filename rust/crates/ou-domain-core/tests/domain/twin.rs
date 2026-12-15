@@ -55,7 +55,7 @@ const COPY_WAIT_SECONDS: u64 = 240;
 
 /// Every table the store and the seeds write, rows that refer to others
 /// first: what a test leaves behind.
-const WRITTEN_TABLES: [&str; 73] = [
+const WRITTEN_TABLES: &[&str] = &[
     "ServerEmailLog",
     "AlertSeverity",
     "UserNotificationRule",
@@ -98,6 +98,7 @@ const WRITTEN_TABLES: [&str; 73] = [
     "SecurityCaseCustomField",
     "ServiceCustomField",
     "AcmeChallenge",
+    "ShownImage",
     "MonitorStatusTimeline",
     "MonitorProbe",
     "MonitorLabel",

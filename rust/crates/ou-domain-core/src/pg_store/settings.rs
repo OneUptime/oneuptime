@@ -20,6 +20,7 @@ use super::{
     failed, flag, id_of, nonempty, required_id, text, uuid_text, PgCoreStore,
     GITHUB_CONNECT_STATE_KEY_PREFIX, STORE_UNAVAILABLE_MESSAGE, SYSTEM_ACTOR,
 };
+use crate::shown_image_access;
 use crate::state::{
     AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldCopier,
     CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry, DomainRecord,
@@ -28,6 +29,7 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::Utc;
+use ou_db_pg::InteractionProps;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -449,6 +451,46 @@ impl SettingsStore for PgCoreStore {
             return Ok(None);
         };
         self.custom_field_record(kind, project, record).await
+    }
+
+    async fn can_caller_view_shown_image(
+        &self,
+        file: &StoredFileRecord,
+        project_id: &str,
+        props: &InteractionProps,
+        billing_enabled: bool,
+    ) -> Result<bool, DomainError> {
+        shown_image_access::is_shown_to(
+            self.pool(),
+            self.encryption_secret.as_deref().unwrap_or_default(),
+            self.previous_encryption_secret.as_deref(),
+            billing_enabled,
+            file,
+            project_id,
+            props,
+        )
+        .await
+    }
+
+    async fn get_custom_field_record_for_caller(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+        props: &InteractionProps,
+        billing_enabled: bool,
+    ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+        shown_image_access::read_custom_field_record_for_caller(
+            self.pool(),
+            self.encryption_secret.as_deref().unwrap_or_default(),
+            self.previous_encryption_secret.as_deref(),
+            billing_enabled,
+            project_id,
+            record_kind,
+            record_id,
+            props,
+        )
+        .await
     }
 
     async fn get_custom_field_definition(

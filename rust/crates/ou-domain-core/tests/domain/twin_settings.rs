@@ -15,7 +15,7 @@
 //! sent are kept here too, as Node keeps no record of them.
 
 use super::{key, sql, Seed, TwinStore};
-use ou_db_pg::Slug;
+use ou_db_pg::{InteractionProps, Slug};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldDefinitionEntry,
@@ -124,8 +124,11 @@ fn refused(err: sqlx::Error) -> DomainError {
     sql(err)
 }
 
-/// A file as `FileService` keeps an upload.
+/// A file as `FileService` keeps an upload, plus real `Incident` + `ShownImage`
+/// rows for every existing project listed in `readable_record_project_ids` so
+/// `domain_on_postgres` exercises real `ShownImageAccess` through `PgService`.
 async fn seed_file(pool: &PgPool, file: &StoredFileRecord) -> Result<(), DomainError> {
+    let file_id = uuid(&file.id)?;
     sqlx::query(
         r#"INSERT INTO "File" ("_id", "projectId", "createdByUserId", "imageAccessToken",
            "isPublic", "name", "fileType", "file", "slug", "version", "createdAt", "updatedAt")
@@ -135,7 +138,7 @@ async fn seed_file(pool: &PgPool, file: &StoredFileRecord) -> Result<(), DomainE
            "imageAccessToken" = EXCLUDED."imageAccessToken", "isPublic" = EXCLUDED."isPublic",
            "name" = EXCLUDED."name", "fileType" = EXCLUDED."fileType", "file" = EXCLUDED."file""#,
     )
-    .bind(uuid(&file.id)?)
+    .bind(file_id)
     .bind(file.project_id.as_deref().map(uuid).transpose()?)
     .bind(file.uploader_user_id.as_deref().map(uuid).transpose()?)
     .bind(&file.image_access_token)
@@ -147,6 +150,78 @@ async fn seed_file(pool: &PgPool, file: &StoredFileRecord) -> Result<(), DomainE
     .execute(pool)
     .await
     .map_err(refused)?;
+
+    sqlx::query(r#"DELETE FROM "ShownImage" WHERE "fileId" = $1"#)
+        .bind(file_id)
+        .execute(pool)
+        .await
+        .map_err(refused)?;
+
+    if let Some(token) = file.image_access_token.as_deref().filter(|t| !t.is_empty()) {
+        for pid in &file.readable_record_project_ids {
+            let Ok(project) = uuid(pid) else {
+                continue;
+            };
+            let exists: bool =
+                sqlx::query_scalar(r#"SELECT EXISTS(SELECT 1 FROM "Project" WHERE "_id" = $1)"#)
+                    .bind(project)
+                    .fetch_one(pool)
+                    .await
+                    .map_err(refused)?;
+            if !exists {
+                continue;
+            }
+            let mut made = Vec::new();
+            for table in ["IncidentState", "IncidentSeverity"] {
+                let id: Uuid = sqlx::query_scalar(&format!(
+                    r#"WITH made AS (
+                         INSERT INTO "{table}" ("projectId", "name", "slug", "color", "order",
+                           "version", "createdAt", "updatedAt")
+                         SELECT $1, 'Seeded', $2, '#e74c3c', 1, 1, now(), now()
+                         WHERE NOT EXISTS (SELECT 1 FROM "{table}" WHERE "projectId" = $1)
+                         RETURNING "_id")
+                       SELECT "_id" FROM made
+                       UNION ALL SELECT "_id" FROM "{table}" WHERE "projectId" = $1
+                       LIMIT 1"#
+                ))
+                .bind(project)
+                .bind(Slug::get_slug(table, Some(100)))
+                .fetch_one(pool)
+                .await
+                .map_err(refused)?;
+                made.push(id);
+            }
+            let incident_id = Uuid::new_v4();
+            let description = format!("![{}](/file/image/access-token/{token})", file.name);
+            sqlx::query(
+                r#"INSERT INTO "Incident" ("_id", "projectId", "title", "description", "slug",
+                   "currentIncidentStateId", "incidentSeverityId", "version", "createdAt",
+                   "updatedAt")
+                   VALUES ($1, $2, 'Shown image host', $3, $4, $5, $6, 1, now(), now())"#,
+            )
+            .bind(incident_id)
+            .bind(project)
+            .bind(&description)
+            .bind(Slug::get_slug("shown-image-host", Some(100)))
+            .bind(made.first().copied())
+            .bind(made.get(1).copied())
+            .execute(pool)
+            .await
+            .map_err(refused)?;
+            sqlx::query(
+                r#"INSERT INTO "ShownImage" ("projectId", "fileId", "recordTableName",
+                   "recordId", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, 'Incident', $3, 1, now(), now())
+                   ON CONFLICT ("fileId", "recordTableName", "recordId") DO NOTHING"#,
+            )
+            .bind(project)
+            .bind(file_id)
+            .bind(incident_id)
+            .execute(pool)
+            .await
+            .map_err(refused)?;
+        }
+    }
     Ok(())
 }
 
@@ -387,7 +462,6 @@ impl TwinStore {
             .and_then(|w| w.settings.files.get(&key(&file.id)).cloned())
         {
             file.is_icon = seeded.is_icon;
-            file.readable_record_project_ids = seeded.readable_record_project_ids;
         }
         file
     }
@@ -440,6 +514,71 @@ impl SettingsStore for TwinStore {
             if let Some(seeded) = seeded {
                 entry.allowed_reader_user_ids = seeded.allowed_reader_user_ids;
                 entry.custom_fields_readable = seeded.custom_fields_readable;
+            }
+            entry
+        }))
+    }
+
+    async fn can_caller_view_shown_image(
+        &self,
+        file: &StoredFileRecord,
+        project_id: &str,
+        props: &InteractionProps,
+        billing_enabled: bool,
+    ) -> Result<bool, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .can_caller_view_shown_image(file, project_id, props, billing_enabled)
+                .await;
+        };
+        pg.can_caller_view_shown_image(file, project_id, props, billing_enabled)
+            .await
+    }
+
+    async fn get_custom_field_record_for_caller(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+        props: &InteractionProps,
+        billing_enabled: bool,
+    ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .get_custom_field_record_for_caller(
+                    project_id,
+                    record_kind,
+                    record_id,
+                    props,
+                    billing_enabled,
+                )
+                .await;
+        };
+        let entry = pg
+            .get_custom_field_record_for_caller(
+                project_id,
+                record_kind,
+                record_id,
+                props,
+                billing_enabled,
+            )
+            .await?;
+        Ok(entry.map(|mut entry| {
+            let seeded = self.written().and_then(|w| {
+                w.settings
+                    .records
+                    .get(&record_key(project_id, record_kind, record_id))
+                    .cloned()
+            });
+            if let Some(seeded) = seeded {
+                if seeded.allowed_reader_user_ids.is_some() {
+                    entry.allowed_reader_user_ids = seeded.allowed_reader_user_ids;
+                }
+                if !seeded.custom_fields_readable {
+                    entry.custom_fields_readable = false;
+                }
             }
             entry
         }))
