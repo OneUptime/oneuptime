@@ -19,6 +19,7 @@ use crate::attribution::SignUpAttribution;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::pg_store::PgIdentityStore;
 use crate::saml::SsoTeamMembershipOutcome;
+use crate::server_sending::ServerEmailConfig;
 use crate::store::{
     CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
     GlobalAuthSettings, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
@@ -102,6 +103,7 @@ macro_rules! twin_tests {
 #[derive(Debug)]
 enum Seed {
     Settings(GlobalAuthSettings),
+    ServerEmail(Option<ServerEmailConfig>),
     Project(String, Vec<String>, Option<usize>),
     ManagesSso(String),
     Saml(SamlProviderConfig),
@@ -154,6 +156,13 @@ impl TwinStore {
         self.is_config_down
             .store(settings.simulate_config_outage, Ordering::SeqCst);
         self.seed(Seed::Settings(settings));
+    }
+
+    pub fn set_server_email_config(&self, config: Option<ServerEmailConfig>) {
+        if self.postgres.is_none() {
+            return self.memory.set_server_email_config(config);
+        }
+        self.seed(Seed::ServerEmail(config));
     }
 
     pub fn seed_project(&self, project_id: &str, team_ids: Vec<String>, seat_limit: Option<usize>) {
@@ -334,6 +343,9 @@ impl TwinStore {
         for seed in seeds {
             let written = match seed {
                 Seed::Settings(settings) => postgres.seed_global_settings(&settings).await,
+                Seed::ServerEmail(config) => {
+                    postgres.seed_server_email_config(config.as_ref()).await
+                }
                 Seed::Project(project, teams, seats) => {
                     postgres.seed_project(&project, &teams, seats).await
                 }
@@ -401,6 +413,20 @@ impl IdentityStore for TwinStore {
             ));
         }
         self.ready().await?.get_global_settings().await
+    }
+
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
+        if self.is_postgres_down(&self.is_config_down) {
+            return Ok(false);
+        }
+        self.ready().await?.can_send_email_publicly().await
+    }
+
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
+        if self.is_postgres_down(&self.is_config_down) {
+            return Ok(false);
+        }
+        self.ready().await?.is_email_known_not_set_up().await
     }
 
     async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {

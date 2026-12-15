@@ -2,18 +2,29 @@
 //! (#13897): every address gets the same answer, and then the email its
 //! case calls for.
 
-use crate::common::{user, App, TestResult, HOST, SECRET};
+use crate::common::{user, App, NoFetcher, TestResult, HOST, SECRET};
+use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{DateTime, Duration, Utc};
-use ou_auth::account_mail::{AccountMail, AccountMailKind};
-use ou_auth::router::{EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore};
+use ou_auth::account_mail::{AccountMail, AccountMailKind, InMemoryAccountMailer};
+use ou_auth::passkeys::InMemoryChallengeStore;
+use ou_auth::router::{
+    build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
+    IdentityStore,
+};
+use ou_auth::server_sending::{
+    SeatLimitChecker, ServerEmailConfig, REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE,
+};
 use ou_auth::verification_resend::verify_sign_up_resend_token;
 use ou_auth::{
-    exposes_verification_code_for_e2e, AuthConfig, HttpProtocol, EXPOSE_VERIFICATION_CODE_SETTING,
+    exposes_verification_code_for_e2e, AuthConfig, AuthError, HttpProtocol,
+    EXPOSE_VERIFICATION_CODE_SETTING,
 };
 use ou_config::EnvSource;
 use serde_json::{json, Value};
+use std::sync::Arc;
+use tower::ServiceExt;
 
 const SERVER: &str = "https://oneuptime.example.com";
 const TOKEN: &str = "6f1e2d3c-4b5a-4c9d-8e7f-0a1b2c3d4e5f";
@@ -743,6 +754,159 @@ async fn while_sso_is_required_no_account_is_made_with_a_password() -> TestResul
     Ok(())
 }
 
+/// On a self-hosted server whose email can send publicly (`ServerSendingStatus`),
+/// the very first account still signs up immediately (becoming master admin),
+/// while every subsequent sign-up uses email-proved verification — and falls
+/// back to immediate sign-in if email is recorded as failing and never worked (#13938).
+async fn self_hosted_with_configured_email_proves_address_by_email_except_first_admin() -> TestResult
+{
+    let app = App::new()?;
+    let smtp = ServerEmailConfig {
+        email_server_type: Some("Custom SMTP".to_string()),
+        smtp_host: Some("smtp.example.com".to_string()),
+        smtp_port: Some(587),
+        smtp_from_email: Some("noreply@example.com".to_string()),
+        smtp_from_name: Some("OneUptime".to_string()),
+        ..Default::default()
+    };
+    app.store.set_server_email_config(Some(smtp.clone()));
+
+    // 1. Very first account signs up immediately as master admin, verified.
+    let (status, _, first) = app
+        .post("/api/identity/signup", sign_up("admin@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["isMasterAdmin"], true);
+    assert_eq!(first["isEmailVerified"], true);
+    assert!(app.outbox().await?.is_empty());
+
+    // 2. Subsequent sign-up proves address by email, creating an unverified user.
+    let (status, _, second) = app
+        .post("/api/identity/signup", sign_up("ada@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["_miscData"]["emailVerificationRequired"], true);
+    assert!(second["_miscData"]["verificationEmailResendToken"]
+        .as_str()
+        .is_some_and(|t| !t.is_empty()));
+    let mail = app.outbox().await?;
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0].kind, AccountMailKind::SignUpWelcome);
+    let ada = app.account("ada@example.com").await?;
+    assert!(!ada.is_email_verified);
+
+    // 3. Taken address gets the exact same email-verification-required answer (no enumeration).
+    let (status, _, dup) = app
+        .post("/api/identity/signup", sign_up("admin@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{dup}");
+    assert_eq!(dup["_miscData"]["emailVerificationRequired"], true);
+    let mail = app.outbox().await?;
+    assert_eq!(mail.len(), 2);
+    assert_eq!(mail[1].kind, AccountMailKind::AccountAlreadyExists);
+
+    // 4. When email is failing and never worked, self-hosted falls back to immediate sign-in.
+    let mut failing = smtp;
+    failing.server_sending_health = Some(json!({
+        "email": { "failingSince": "2026-12-14T10:00:00Z" }
+    }));
+    app.store.set_server_email_config(Some(failing));
+    let (status, _, third) = app
+        .post("/api/identity/signup", sign_up("grace@example.com"))
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    assert_eq!(third["isEmailVerified"], true);
+    assert!(third.get("_miscData").is_none());
+    Ok(())
+}
+
+/// On a self-hosted server known to have no email set up, signing up with an
+/// unclaimed invited account's address refuses with Node's registration link
+/// message (`REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE`, #13938).
+async fn self_hosted_without_email_refuses_unclaimed_account_with_registration_link_message(
+) -> TestResult {
+    let app = App::new()?;
+    app.store
+        .set_server_email_config(Some(ServerEmailConfig::default()));
+    let mut invited = user("invited@example.com", &password())?;
+    invited.password_hash = String::new();
+    invited.password_salt = None;
+    app.store.upsert_user(invited).await?;
+
+    let (status, _, answer) = app
+        .post("/api/identity/signup", sign_up("invited@example.com"))
+        .await?;
+    assert_eq!(
+        (status, answer),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "message": REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE })
+        )
+    );
+    assert!(app.outbox().await?.is_empty());
+    Ok(())
+}
+
+#[derive(Debug)]
+struct FullSeatLimit(&'static str);
+
+#[async_trait]
+impl SeatLimitChecker for FullSeatLimit {
+    async fn assert_seat_available_for_new_user(&self) -> Result<(), AuthError> {
+        Err(AuthError::BadData(self.0.to_string()))
+    }
+}
+
+/// Enterprise license seat limit check refuses sign-ups on both the
+/// email-proved path (thrown before answer) and the immediate self-hosted path
+/// (before create), creating no account and sending no email (#13938).
+async fn enterprise_seat_limit_refuses_signup_on_both_email_proved_and_immediate_paths(
+) -> TestResult {
+    let seat_msg = "Your OneUptime Enterprise license has reached its user seat limit.";
+    for is_billing in [true, false] {
+        let mut config = AuthConfig::new(HOST, HttpProtocol::Https, SECRET);
+        config.is_billing_enabled = is_billing;
+        let store = ou_auth::testing::store(&config);
+        let mailer = Arc::new(InMemoryAccountMailer::new());
+        let state = IdentityAppState::new(
+            config,
+            store.clone(),
+            Arc::new(InMemoryChallengeStore::new()),
+            Arc::new(NoFetcher),
+        )?
+        .with_mailer(mailer.clone())
+        .with_seat_limit_checker(Arc::new(FullSeatLimit(seat_msg)));
+        let router = build_identity_router(Arc::new(state));
+
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/identity/signup")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&sign_up(
+                "seat@example.com",
+            ))?))?;
+        let resp = router.oneshot(req).await?;
+        let status = resp.status();
+        let bytes = http_body_util::BodyExt::collect(resp.into_body())
+            .await?
+            .to_bytes();
+        let answer: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        let expected = if is_billing {
+            json!({ "error": seat_msg })
+        } else {
+            json!({ "message": seat_msg })
+        };
+        assert_eq!(answer, expected);
+        assert!(store
+            .find_user_by_email("seat@example.com")
+            .await?
+            .is_none());
+        assert!(mailer.sent().is_empty());
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     while_sso_is_required_no_account_is_made_with_a_password,
     a_password_the_rule_refuses_makes_no_account,
@@ -761,4 +925,7 @@ ou_auth::twin_tests!(
     signing_in_before_verifying_mails_a_fresh_link,
     a_link_is_resent_for_no_address_alone,
     a_sign_up_whose_account_cannot_be_saved_is_answered_alike_and_sends_nothing,
+    self_hosted_with_configured_email_proves_address_by_email_except_first_admin,
+    self_hosted_without_email_refuses_unclaimed_account_with_registration_link_message,
+    enterprise_seat_limit_refuses_signup_on_both_email_proved_and_immediate_paths,
 );

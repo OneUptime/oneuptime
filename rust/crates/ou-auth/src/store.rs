@@ -10,6 +10,10 @@ use crate::request_origin::{
     RequestDeviceInfo, RequestOrigin, SessionSignIn, SHORT_TEXT_LIMIT,
 };
 use crate::saml::{GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::server_sending::{
+    can_send_email_publicly as eval_can_send_email_publicly,
+    is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
+};
 use crate::AuthError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -611,6 +615,16 @@ impl std::fmt::Debug for PrivateSessionRecord {
 pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     /// Reads global authentication settings (returns `Err` on simulated/real outage -> fail-closed!).
     async fn get_global_settings(&self) -> Result<GlobalAuthSettings, AuthError>;
+    /// Whether this server's email channel is set up and able to send publicly
+    /// (`ServerSendingStatus.canSendEmailPublicly`, #13938).
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
+        Ok(false)
+    }
+    /// Whether this server's email channel is positively known to be not set up
+    /// (`ServerSendingStatus.isEmailKnownNotSetUp`, #13938, #13904).
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
+        Ok(false)
+    }
     /// Whether the server awaits its first account: it has neither an
     /// account nor a project (`UserService.isAwaitingFirstAccount`), so the
     /// next account to sign up becomes its admin.
@@ -1053,6 +1067,7 @@ struct MemState {
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
     user_attributions: HashMap<String, SignUpAttribution>,
+    server_email_config: Option<ServerEmailConfig>,
     is_session_revocation_down: bool,
     is_account_store_down: bool,
     is_backup_code_store_down: bool,
@@ -1086,6 +1101,12 @@ impl InMemoryIdentityStore {
     /// Updates global auth settings.
     pub fn set_global_settings(&self, settings: GlobalAuthSettings) {
         self.inner.write().settings = settings;
+    }
+
+    /// Configures server email settings (`GlobalConfig` email columns) for
+    /// `ServerSendingStatus` checks (`#13938`, `#13904`).
+    pub fn set_server_email_config(&self, config: Option<ServerEmailConfig>) {
+        self.inner.write().server_email_config = config;
     }
 
     /// Registers a project's valid team IDs and optional seat limit.
@@ -1264,6 +1285,30 @@ impl IdentityStore for InMemoryIdentityStore {
             ));
         }
         Ok(cfg)
+    }
+
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        if guard.settings.simulate_config_outage {
+            return Ok(false);
+        }
+        let env = ou_config::EnvSource::new();
+        Ok(eval_can_send_email_publicly(
+            guard.server_email_config.as_ref(),
+            &env,
+        ))
+    }
+
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
+        let guard = self.inner.read();
+        if guard.settings.simulate_config_outage {
+            return Ok(false);
+        }
+        let env = ou_config::EnvSource::new();
+        Ok(eval_is_email_known_not_set_up(
+            guard.server_email_config.as_ref(),
+            &env,
+        ))
     }
 
     async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {

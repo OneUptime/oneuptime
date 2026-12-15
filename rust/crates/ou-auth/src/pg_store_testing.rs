@@ -2,6 +2,7 @@
 //! the in-memory store's `seed_*` stand for, written as Node keeps them.
 
 use super::{failed, id_of, private_tables, PgIdentityStore, SYSTEM_ACTOR};
+use crate::server_sending::ServerEmailConfig;
 use crate::store::{
     GlobalAuthSettings, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
     PrivateResourceKind, SamlProviderConfig, SessionTimes, SsoDomainRecord,
@@ -131,6 +132,116 @@ impl PgIdentityStore {
         .await
         .map_err(failed)?;
         *self.first_account_setup_token.write() = settings.first_account_setup_token.clone();
+        Ok(())
+    }
+
+    /// Seeds `GlobalConfig`'s email columns and `serverSendingHealth` for
+    /// `ServerSendingStatus` tests (`#13938`, `#13904`).
+    pub async fn seed_server_email_config(
+        &self,
+        config: Option<&ServerEmailConfig>,
+    ) -> Result<(), AuthError> {
+        let Some(cfg) = config else {
+            sqlx::query(
+                r#"UPDATE "GlobalConfig" SET "emailServerType" = NULL, "smtpHost" = NULL,
+                   "smtpPort" = NULL, "smtpUsername" = NULL, "smtpPassword" = NULL,
+                   "smtpFromEmail" = NULL, "smtpFromName" = NULL, "smtpTransportType" = 'SMTP',
+                   "smtpAuthType" = 'Username and Password', "smtpClientId" = NULL,
+                   "smtpClientSecret" = NULL, "smtpTokenUrl" = NULL, "sendgridApiKey" = NULL,
+                   "sendgridFromEmail" = NULL, "sendgridFromName" = NULL,
+                   "amazonSesAuthenticationType" = NULL, "amazonSesAccessKeyId" = NULL,
+                   "amazonSesSecretAccessKey" = NULL, "amazonSesRegion" = NULL,
+                   "amazonSesFromEmail" = NULL, "mailgunApiKey" = NULL, "mailgunDomain" = NULL,
+                   "mailgunFromEmail" = NULL, "postmarkServerToken" = NULL,
+                   "postmarkFromEmail" = NULL, "resendApiKey" = NULL, "resendFromEmail" = NULL,
+                   "serverSendingHealth" = NULL WHERE "_id" = $1"#,
+            )
+            .bind(Uuid::nil())
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+            return Ok(());
+        };
+        sqlx::query(
+            r#"INSERT INTO "GlobalConfig" ("_id", "emailServerType", "smtpTransportType",
+               "smtpAuthType", "smtpHost", "smtpPort", "smtpUsername", "smtpPassword",
+               "smtpFromEmail", "smtpFromName", "smtpClientId", "smtpClientSecret",
+               "smtpTokenUrl", "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
+               "amazonSesAuthenticationType", "amazonSesAccessKeyId",
+               "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
+               "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
+               "postmarkServerToken", "postmarkFromEmail",
+               "resendApiKey", "resendFromEmail", "serverSendingHealth",
+               "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+               $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, 1,
+               now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET
+               "emailServerType" = EXCLUDED."emailServerType",
+               "smtpTransportType" = EXCLUDED."smtpTransportType",
+               "smtpAuthType" = EXCLUDED."smtpAuthType",
+               "smtpHost" = EXCLUDED."smtpHost",
+               "smtpPort" = EXCLUDED."smtpPort",
+               "smtpUsername" = EXCLUDED."smtpUsername",
+               "smtpPassword" = EXCLUDED."smtpPassword",
+               "smtpFromEmail" = EXCLUDED."smtpFromEmail",
+               "smtpFromName" = EXCLUDED."smtpFromName",
+               "smtpClientId" = EXCLUDED."smtpClientId",
+               "smtpClientSecret" = EXCLUDED."smtpClientSecret",
+               "smtpTokenUrl" = EXCLUDED."smtpTokenUrl",
+               "sendgridApiKey" = EXCLUDED."sendgridApiKey",
+               "sendgridFromEmail" = EXCLUDED."sendgridFromEmail",
+               "sendgridFromName" = EXCLUDED."sendgridFromName",
+               "amazonSesAuthenticationType" = EXCLUDED."amazonSesAuthenticationType",
+               "amazonSesAccessKeyId" = EXCLUDED."amazonSesAccessKeyId",
+               "amazonSesSecretAccessKey" = EXCLUDED."amazonSesSecretAccessKey",
+               "amazonSesRegion" = EXCLUDED."amazonSesRegion",
+               "amazonSesFromEmail" = EXCLUDED."amazonSesFromEmail",
+               "mailgunApiKey" = EXCLUDED."mailgunApiKey",
+               "mailgunDomain" = EXCLUDED."mailgunDomain",
+               "mailgunFromEmail" = EXCLUDED."mailgunFromEmail",
+               "postmarkServerToken" = EXCLUDED."postmarkServerToken",
+               "postmarkFromEmail" = EXCLUDED."postmarkFromEmail",
+               "resendApiKey" = EXCLUDED."resendApiKey",
+               "resendFromEmail" = EXCLUDED."resendFromEmail",
+               "serverSendingHealth" = EXCLUDED."serverSendingHealth""#,
+        )
+        .bind(Uuid::nil())
+        .bind(&cfg.email_server_type)
+        .bind(cfg.smtp_transport_type.as_deref().unwrap_or("SMTP"))
+        .bind(
+            cfg.smtp_auth_type
+                .as_deref()
+                .unwrap_or("Username and Password"),
+        )
+        .bind(&cfg.smtp_host)
+        .bind(cfg.smtp_port)
+        .bind(&cfg.smtp_username)
+        .bind(&cfg.smtp_password)
+        .bind(&cfg.smtp_from_email)
+        .bind(&cfg.smtp_from_name)
+        .bind(&cfg.smtp_client_id)
+        .bind(&cfg.smtp_client_secret)
+        .bind(&cfg.smtp_token_url)
+        .bind(&cfg.sendgrid_api_key)
+        .bind(&cfg.sendgrid_from_email)
+        .bind(&cfg.sendgrid_from_name)
+        .bind(&cfg.amazon_ses_authentication_type)
+        .bind(&cfg.amazon_ses_access_key_id)
+        .bind(&cfg.amazon_ses_secret_access_key)
+        .bind(&cfg.amazon_ses_region)
+        .bind(&cfg.amazon_ses_from_email)
+        .bind(&cfg.mailgun_api_key)
+        .bind(&cfg.mailgun_domain)
+        .bind(&cfg.mailgun_from_email)
+        .bind(&cfg.postmark_server_token)
+        .bind(&cfg.postmark_from_email)
+        .bind(&cfg.resend_api_key)
+        .bind(&cfg.resend_from_email)
+        .bind(&cfg.server_sending_health)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
         Ok(())
     }
 

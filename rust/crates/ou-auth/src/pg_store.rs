@@ -29,6 +29,10 @@ use crate::request_origin::{
     RequestDeviceInfo, SHORT_TEXT_LIMIT,
 };
 use crate::saml::{filter_project_teams, GlobalSsoAttachment, SsoTeamMembershipOutcome};
+use crate::server_sending::{
+    can_send_email_publicly as eval_can_send_email_publicly,
+    is_email_known_not_set_up as eval_is_email_known_not_set_up, ServerEmailConfig,
+};
 use crate::store::{
     CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
     GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
@@ -902,6 +906,64 @@ impl PgIdentityStore {
             self.host
         ))
     }
+    /// Reads server email settings and `serverSendingHealth` from `GlobalConfig`.
+    async fn read_server_email_config(&self) -> Result<Option<ServerEmailConfig>, AuthError> {
+        let row = sqlx::query(
+            r#"SELECT "emailServerType", "smtpTransportType", "smtpAuthType",
+               "smtpHost", "smtpPort", "smtpUsername", "smtpPassword",
+               "smtpFromEmail", "smtpFromName", "smtpClientId", "smtpClientSecret",
+               "smtpTokenUrl", "sendgridApiKey", "sendgridFromEmail", "sendgridFromName",
+               "amazonSesAuthenticationType", "amazonSesAccessKeyId",
+               "amazonSesSecretAccessKey", "amazonSesRegion", "amazonSesFromEmail",
+               "mailgunApiKey", "mailgunDomain", "mailgunFromEmail",
+               "postmarkServerToken", "postmarkFromEmail",
+               "resendApiKey", "resendFromEmail", "serverSendingHealth"
+               FROM "GlobalConfig" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(Uuid::nil())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let opt = |col: &str| -> Result<Option<String>, AuthError> {
+            row.try_get::<Option<String>, _>(col).map_err(failed)
+        };
+        let dec = |col: &str| -> Result<Option<String>, AuthError> {
+            Ok(opt(col)?.map(|v| self.decrypt(v)))
+        };
+        Ok(Some(ServerEmailConfig {
+            email_server_type: opt("emailServerType")?,
+            smtp_transport_type: opt("smtpTransportType")?,
+            smtp_auth_type: opt("smtpAuthType")?,
+            smtp_host: opt("smtpHost")?,
+            smtp_port: row.try_get("smtpPort").map_err(failed)?,
+            smtp_username: opt("smtpUsername")?,
+            smtp_password: dec("smtpPassword")?,
+            smtp_from_email: opt("smtpFromEmail")?,
+            smtp_from_name: opt("smtpFromName")?,
+            smtp_client_id: opt("smtpClientId")?,
+            smtp_client_secret: dec("smtpClientSecret")?,
+            smtp_token_url: opt("smtpTokenUrl")?,
+            sendgrid_api_key: dec("sendgridApiKey")?,
+            sendgrid_from_email: opt("sendgridFromEmail")?,
+            sendgrid_from_name: opt("sendgridFromName")?,
+            amazon_ses_authentication_type: opt("amazonSesAuthenticationType")?,
+            amazon_ses_access_key_id: opt("amazonSesAccessKeyId")?,
+            amazon_ses_secret_access_key: dec("amazonSesSecretAccessKey")?,
+            amazon_ses_region: opt("amazonSesRegion")?,
+            amazon_ses_from_email: opt("amazonSesFromEmail")?,
+            mailgun_api_key: dec("mailgunApiKey")?,
+            mailgun_domain: opt("mailgunDomain")?,
+            mailgun_from_email: opt("mailgunFromEmail")?,
+            postmark_server_token: dec("postmarkServerToken")?,
+            postmark_from_email: opt("postmarkFromEmail")?,
+            resend_api_key: dec("resendApiKey")?,
+            resend_from_email: opt("resendFromEmail")?,
+            server_sending_health: row.try_get("serverSendingHealth").map_err(failed)?,
+        }))
+    }
 }
 
 // ============================================================================
@@ -933,6 +995,28 @@ impl IdentityStore for PgIdentityStore {
             first_account_setup_token: self.first_account_setup_token.read().clone(),
             disable_magic_link_login: read("disableMagicLinkLogin")?,
         })
+    }
+
+    async fn can_send_email_publicly(&self) -> Result<bool, AuthError> {
+        let env = ou_config::EnvSource::new();
+        match self.read_server_email_config().await {
+            Ok(config) => Ok(eval_can_send_email_publicly(config.as_ref(), &env)),
+            Err(error) => {
+                tracing::warn!(%error, "Could not read server email sending status.");
+                Ok(false)
+            }
+        }
+    }
+
+    async fn is_email_known_not_set_up(&self) -> Result<bool, AuthError> {
+        let env = ou_config::EnvSource::new();
+        match self.read_server_email_config().await {
+            Ok(config) => Ok(eval_is_email_known_not_set_up(config.as_ref(), &env)),
+            Err(error) => {
+                tracing::warn!(%error, "Could not read whether server email is set up.");
+                Ok(false)
+            }
+        }
     }
 
     async fn is_awaiting_first_account(&self) -> Result<bool, AuthError> {

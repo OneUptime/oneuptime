@@ -94,6 +94,9 @@ use crate::saml::{
     SAML_SIGN_OUT_REQUEST_REFUSED_TITLE, SAML_STATUS_REQUESTER, SAML_STATUS_RESPONDER,
     SAML_STATUS_SUCCESS,
 };
+use crate::server_sending::{
+    NoSeatLimit, SeatLimitChecker, REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE,
+};
 use crate::session_length::{
     access_token_lifetime_in_seconds, decide_renewal, sso_sign_in_lifetime_in_seconds,
     NoSessionLengths, Renewal, RenewalReport, SessionEndReason, SessionFacts, SessionLengthSource,
@@ -177,6 +180,9 @@ pub struct IdentityAppState {
     /// Operator-configured CDN geolocation header names
     /// (`TRUSTED_GEO_*_HEADER`): none are read unless configured.
     pub trusted_geo_headers: TrustedGeoHeaderNames,
+    /// Enterprise seat-limit check run before creating a new user (`#13938`):
+    /// a no-op until set with [`IdentityAppState::with_seat_limit_checker`].
+    pub seat_limit_checker: Arc<dyn SeatLimitChecker>,
 }
 
 impl IdentityAppState {
@@ -202,7 +208,14 @@ impl IdentityAppState {
             message_limits: Arc::new(MessageLimits::default()),
             permissions: PermissionRefreshRelay::new(),
             trusted_geo_headers: TrustedGeoHeaderNames::from_env(&env),
+            seat_limit_checker: Arc::new(NoSeatLimit),
         })
+    }
+
+    /// The same state, enforcing Enterprise license seat limits with `checker`.
+    pub fn with_seat_limit_checker(mut self, checker: Arc<dyn SeatLimitChecker>) -> Self {
+        self.seat_limit_checker = checker;
+        self
     }
 
     /// The same state, reading CDN location headers from `headers`.
@@ -1580,7 +1593,26 @@ async fn handle_signup(
     };
 
     let limits = &state.message_limits;
-    if state.config.is_billing_enabled {
+    // `EmailProvedSignUp.isProvedByEmail`: Cloud always proves addresses by
+    // email; a self-hosted server does so once email can send publicly, except
+    // for its very first account (which becomes its admin).
+    let is_proved_by_email = if state.config.is_billing_enabled {
+        true
+    } else if is_first {
+        false
+    } else {
+        state.store.can_send_email_publicly().await.unwrap_or(false)
+    };
+    if is_proved_by_email {
+        // Enterprise seat limit: a fact about the server, checked before the
+        // answer alike for every address (`Authentication.ts:1096`).
+        if let Err(refusal) = state
+            .seat_limit_checker
+            .assert_seat_available_for_new_user()
+            .await
+        {
+            return Ok(refusal.into_thrown_response());
+        }
         assert_fits_an_account(data, ColumnRefusal::BeforeAnswer)?;
         // Every sign-up here emails its address once, whichever email it is,
         // so it is counted before the answer, alike for every address.
@@ -1621,10 +1653,34 @@ async fn handle_signup(
         return Ok((StatusCode::OK, Json(answer)).into_response());
     }
 
-    if state.store.find_user_by_email(email).await?.is_some() {
-        return Err(AuthError::BadData(
-            "User with this email already exists.".to_string(),
-        ));
+    if let Some(existing) = state.store.find_user_by_email(email).await? {
+        if !existing.password_hash.is_empty() {
+            return Err(AuthError::BadData(
+                "User with this email already exists.".to_string(),
+            ));
+        }
+        // Unclaimed invited account without an invitation link on a server
+        // that does not prove addresses by email (`signUpWithoutProvingTheAddress`).
+        if state
+            .store
+            .is_email_known_not_set_up()
+            .await
+            .unwrap_or(false)
+        {
+            return Err(AuthError::BadData(
+                REGISTRATION_LINK_CANNOT_BE_EMAILED_MESSAGE.to_string(),
+            ));
+        }
+        let _permit = limits
+            .assert_may_send(&client, MessageKind::SignUpEmail, email)
+            .await?;
+        let mail = complete_registration_mail(&state, &existing).await?;
+        state.mailer.send(mail).await;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "_miscData": { "registrationEmailSent": true } })),
+        )
+            .into_response());
     }
     // A new account's sign-up is counted first, so nothing is made for one
     // that is refused; one that makes nothing gives the address its count
@@ -1637,6 +1693,10 @@ async fn handle_signup(
             first_admin::assert_setup_token(expected, setup_token)?;
         }
         assert_fits_an_account(data, ColumnRefusal::AtCreate)?;
+        state
+            .seat_limit_checker
+            .assert_seat_available_for_new_user()
+            .await?;
         create_account(&state, &account, true).await
     };
     let user = given_back_unless_made(&state, permit, made.await).await?;
