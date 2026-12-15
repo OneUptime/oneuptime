@@ -612,3 +612,113 @@ async fn workflow_job_executor_runs_pg_queued_workflow_end_to_end_on_worker_runt
 
     Ok(())
 }
+
+#[tokio::test]
+async fn live_integration_backend_enforces_13926_credential_loading_and_ssrf_pinning() -> TestResult
+{
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug) VALUES ($1, 1, 'Handoff 13926', 'handoff-13926')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let (slack_base, slack_log) =
+        start_capture_server(r#"{"ok":true,"ts":"123.456","channel":"C12345678"}"#).await?;
+
+    // 1. Caller-supplied bot-token is NEVER used for Slack connected channels (#13926).
+    let backend = LiveIntegrationBackend::new()
+        .with_slack_client(Arc::new(ou_notifications::slack::SlackClient::new(
+            &slack_base,
+            false,
+        )))
+        .with_pg_workspace_auth(pool.clone())
+        .with_dns_lookup(Arc::new(FixedLoopbackDns));
+    let no_connection = backend
+        .execute_integration(
+            "slack-send-message-to-channel",
+            &project_id.to_string(),
+            &json_map(json!({
+                "channel-id": "C12345678",
+                "bot-token": "xoxb-attacker-supplied",
+                "text": "must not use caller token"
+            })),
+        )
+        .await;
+    assert!(
+        no_connection.is_err(),
+        "caller-supplied bot-token must never be trusted when project has no saved Slack auth"
+    );
+    assert!(slack_log.lock().is_empty());
+
+    // 2. Saving WorkspaceProjectAuthToken in PostgreSQL lets the server load the real bot token.
+    sqlx::query(
+        r#"INSERT INTO "WorkspaceProjectAuthToken"
+           (_id, version, "projectId", "workspaceType", "workspaceProjectId", "authToken", "miscData")
+           VALUES ($1, 1, $2, 'Slack', 'T12345', 'xoxb-db-saved-token', '{}'::jsonb)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+    let delivered = backend
+        .execute_integration(
+            "slack-send-message-to-channel",
+            &project_id.to_string(),
+            &json_map(json!({
+                "channel-id": "#C12345678",
+                "bot-token": "xoxb-attacker-supplied",
+                "text": "uses db token only"
+            })),
+        )
+        .await?;
+    assert_eq!(delivered["delivered"], true);
+    assert_eq!(slack_log.lock().len(), 1);
+
+    // 3. Caller-supplied resolved_ips cannot bypass SSRF validation on send-webhook or chat webhooks.
+    let ssrf_attempt = backend
+        .execute_integration(
+            "send-webhook",
+            &project_id.to_string(),
+            &json_map(json!({
+                "url": "http://169.254.169.254/latest/meta-data/",
+                "resolved_ips": ["93.184.216.34"],
+                "resolvedIps": ["93.184.216.34"],
+                "payload": { "test": true }
+            })),
+        )
+        .await;
+    assert!(
+        ssrf_attempt.is_err(),
+        "caller-supplied resolved_ips must be ignored and SSRF-blocked"
+    );
+
+    // 4. Malformed Telegram bot token is refused without quoting the credential in the error.
+    let bad_tg_token = "123456:secret/../../admin?evil=1";
+    let bad_tg = backend
+        .execute_integration(
+            "telegram-send-message-to-chat",
+            &project_id.to_string(),
+            &json_map(json!({
+                "bot-token": bad_tg_token,
+                "chat-id": "-1001",
+                "text": "hello"
+            })),
+        )
+        .await;
+    let err_msg = bad_tg.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(
+        err_msg.contains("Telegram Bot Token is not in a valid format"),
+        "unexpected error: {err_msg}"
+    );
+    assert!(
+        !err_msg.contains(bad_tg_token),
+        "error message must never quote the raw bot token: {err_msg}"
+    );
+
+    Ok(())
+}

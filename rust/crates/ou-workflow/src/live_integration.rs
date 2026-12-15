@@ -32,11 +32,72 @@ use ou_notifications::voice_sms::{
 };
 use ou_sandbox::DnsLookup;
 use serde_json::{json, Map, Value};
+use sqlx::PgPool;
 use url::Url;
 use uuid::Uuid;
 
 use crate::components::{default_dns_lookup, IntegrationBackend};
 use crate::types::WorkflowError;
+
+/// Server-side loader for a project's saved `WorkspaceProjectAuthToken` (Slack / Microsoft Teams),
+/// ensuring connected workspace credentials are loaded from the database rather than caller args
+/// (Wave 2 handoff `#13926`).
+#[async_trait]
+pub trait WorkspaceAuthLoader: Send + Sync {
+    /// Returns the saved OAuth bot token for `(project_id, workspace_type)` if connected.
+    async fn load_auth_token(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<String>, WorkflowError>;
+}
+
+/// PostgreSQL-backed [`WorkspaceAuthLoader`] querying `"WorkspaceProjectAuthToken"`.
+#[derive(Clone)]
+pub struct PgWorkspaceAuthLoader {
+    pool: PgPool,
+}
+
+impl fmt::Debug for PgWorkspaceAuthLoader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgWorkspaceAuthLoader")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PgWorkspaceAuthLoader {
+    /// Creates a new PostgreSQL workspace auth loader.
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl WorkspaceAuthLoader for PgWorkspaceAuthLoader {
+    async fn load_auth_token(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<String>, WorkflowError> {
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return Ok(None);
+        };
+        let row: Option<(Option<String>,)> = sqlx::query_as(
+            "SELECT \"authToken\" FROM \"WorkspaceProjectAuthToken\" \
+             WHERE \"projectId\" = $1 AND \"workspaceType\" = $2 AND \"deletedAt\" IS NULL \
+             ORDER BY \"createdAt\" DESC LIMIT 1",
+        )
+        .bind(project_uuid)
+        .bind(workspace_type)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| WorkflowError::Internal(format!("Workspace auth lookup failed: {e}")))?;
+        Ok(row
+            .and_then(|(tok,)| tok)
+            .map(|t| t.trim().to_owned())
+            .filter(|t| !t.is_empty()))
+    }
+}
 
 /// Production [`IntegrationBackend`] executing real outbound Email, SMS, Voice Call, Slack,
 /// Microsoft Teams, Discord, Telegram, Mattermost, and Webhook workflow steps with SSRF checks.
@@ -48,8 +109,10 @@ pub struct LiveIntegrationBackend {
     twilio_client: Option<Arc<TwilioClient>>,
     /// Optional Call & SMS Gateway client used as fallback when `twilio_client` is absent.
     gateway_client: Option<Arc<CallAndSmsGatewayClient>>,
-    /// Optional Slack API client for `bot-token` + `channel-id` messages.
+    /// Optional Slack API client for connected-workspace channel messages.
     slack_client: Option<Arc<SlackClient>>,
+    /// Optional server-side loader for `WorkspaceProjectAuthToken` credentials (`#13926`).
+    workspace_auth: Option<Arc<dyn WorkspaceAuthLoader>>,
     /// Optional Telegram Bot API client for `telegram-send-message-to-chat`.
     telegram_client: Option<Arc<TelegramClient>>,
     /// SSRF policy enforced on every outbound webhook and custom SMTP target.
@@ -70,6 +133,7 @@ impl fmt::Debug for LiveIntegrationBackend {
             .field("has_twilio_client", &self.twilio_client.is_some())
             .field("has_gateway_client", &self.gateway_client.is_some())
             .field("has_slack_client", &self.slack_client.is_some())
+            .field("has_workspace_auth", &self.workspace_auth.is_some())
             .field("has_telegram_client", &self.telegram_client.is_some())
             .field("enforce_provider_hosts", &self.enforce_provider_hosts)
             .finish()
@@ -90,6 +154,7 @@ impl LiveIntegrationBackend {
             twilio_client: None,
             gateway_client: None,
             slack_client: Some(Arc::new(SlackClient::new("https://slack.com", true))),
+            workspace_auth: None,
             telegram_client: Some(Arc::new(TelegramClient::new("https://api.telegram.org"))),
             ssrf_policy: SsrfPolicy::default(),
             dns_lookup: default_dns_lookup(),
@@ -119,6 +184,19 @@ impl LiveIntegrationBackend {
     /// Configures a Slack API client.
     pub fn with_slack_client(mut self, client: Arc<SlackClient>) -> Self {
         self.slack_client = Some(client);
+        self
+    }
+
+    /// Configures a server-side [`WorkspaceAuthLoader`] for loading saved Slack/Teams
+    /// `WorkspaceProjectAuthToken` credentials (`#13926`).
+    pub fn with_workspace_auth_loader(mut self, loader: Arc<dyn WorkspaceAuthLoader>) -> Self {
+        self.workspace_auth = Some(loader);
+        self
+    }
+
+    /// Convenience helper wiring [`PgWorkspaceAuthLoader`] from a PostgreSQL pool.
+    pub fn with_pg_workspace_auth(mut self, pool: PgPool) -> Self {
+        self.workspace_auth = Some(Arc::new(PgWorkspaceAuthLoader::new(pool)));
         self
     }
 
@@ -430,23 +508,34 @@ impl LiveIntegrationBackend {
         ))
     }
 
-    async fn execute_slack(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
+    async fn execute_slack(
+        &self,
+        project_id: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, WorkflowError> {
         let text = required_str(args, &["text", "message"])?;
-        if let Some(webhook_url) = optional_str(args, &["webhook-url", "webhookUrl"]) {
-            if self.enforce_provider_hosts && !is_valid_slack_incoming_webhook_url(&webhook_url) {
+        // Connected Slack workspace channel: credentials MUST be loaded server-side from
+        // `WorkspaceProjectAuthToken` for `project_id`, NEVER from caller-supplied `bot-token`
+        // (matching Node's `Slack/SendMessageToChannel.ts` and Wave 2 handoff `#13926`).
+        if let Some(channel_target) =
+            optional_str(args, &["channel-name", "channelName", "channel-id", "channelId"])
+        {
+            let channel = channel_target.trim_start_matches('#').trim().to_owned();
+            if channel.is_empty() {
                 return Err(WorkflowError::BadData(
-                    "Slack incoming webhook URL must start with https://hooks.slack.com/services/"
-                        .to_owned(),
+                    "Connected Slack Channel cannot be empty.".to_owned(),
                 ));
             }
-            return self
-                .post_pinned_json(&webhook_url, &json!({ "text": text }), "Slack")
-                .await;
-        }
-        if let (Some(bot_token), Some(channel_id)) = (
-            optional_str(args, &["bot-token", "botToken"]),
-            optional_str(args, &["channel-id", "channelId"]),
-        ) {
+            let auth_token = match &self.workspace_auth {
+                Some(loader) => loader.load_auth_token(project_id, "Slack").await?,
+                None => None,
+            };
+            let Some(bot_token) = auth_token else {
+                return Err(WorkflowError::BadData(
+                    "Slack is not connected for this project. Connect Slack in Project Settings, or provide a Slack Incoming Webhook URL."
+                        .to_owned(),
+                ));
+            };
             let Some(slack) = &self.slack_client else {
                 return Err(WorkflowError::ServiceUnavailable(
                     "Slack client is not configured".to_owned(),
@@ -456,7 +545,7 @@ impl LiveIntegrationBackend {
             let built =
                 build_slack_blocks(&[SlackBlockInput::Markdown(text.clone())], &uploaded, false);
             let posted = slack
-                .chat_post_message(&bot_token, &channel_id, &text, &built, None)
+                .chat_post_message(&bot_token, &channel, &text, &built, None)
                 .await
                 .map_err(|e| WorkflowError::ServiceUnavailable(format!("Slack API failed: {e}")))?;
             return Ok(json!({
@@ -465,8 +554,19 @@ impl LiveIntegrationBackend {
                 "channel": posted.channel,
             }));
         }
+        if let Some(webhook_url) = optional_str(args, &["webhook-url", "webhookUrl"]) {
+            if self.enforce_provider_hosts && !is_valid_slack_incoming_webhook_url(&webhook_url) {
+                return Err(WorkflowError::BadData(
+                    "Slack Webhook URL must start with https://hooks.slack.com/services/"
+                        .to_owned(),
+                ));
+            }
+            return self
+                .post_pinned_json(&webhook_url, &json!({ "text": text }), "Slack")
+                .await;
+        }
         Err(WorkflowError::BadData(
-            "webhook-url (or bot-token and channel-id) is required for Slack".to_owned(),
+            "Provide either a Connected Slack Channel or a Slack Webhook URL.".to_owned(),
         ))
     }
 
@@ -516,6 +616,12 @@ impl LiveIntegrationBackend {
 
     async fn execute_telegram(&self, args: &Map<String, Value>) -> Result<Value, WorkflowError> {
         let bot_token = required_str(args, &["bot-token", "botToken"])?;
+        if !is_valid_telegram_bot_token(&bot_token) {
+            return Err(WorkflowError::BadData(
+                "Telegram Bot Token is not in a valid format. It should look like 123456789:ABCdefGhIJKlmnoPQRstuVWxyz, exactly as BotFather issued it."
+                    .to_owned(),
+            ));
+        }
         let chat_id = required_str(args, &["chat-id", "chatId"])?;
         let text = required_str(args, &["text", "message"])?;
         let parse_mode = optional_str(args, &["parse-mode", "parseMode"]);
@@ -582,7 +688,7 @@ impl IntegrationBackend for LiveIntegrationBackend {
             "send-email" => self.execute_send_email(args).await,
             "send-sms" => self.execute_send_sms(project_id, args).await,
             "make-call" | "send-call" => self.execute_make_call(project_id, args).await,
-            "slack-send-message-to-channel" => self.execute_slack(args).await,
+            "slack-send-message-to-channel" => self.execute_slack(project_id, args).await,
             "microsoft-teams-send-message-to-channel" => self.execute_teams(args).await,
             "discord-send-message-to-channel" => self.execute_discord(args).await,
             "mattermost-send-message-to-channel" => self.execute_mattermost(args).await,
@@ -618,4 +724,18 @@ fn required_str(args: &Map<String, Value>, keys: &[&str]) -> Result<String, Work
         let primary = keys.first().copied().unwrap_or("value");
         WorkflowError::BadData(format!("{primary} is required"))
     })
+}
+
+/// Validates Node's `TELEGRAM_BOT_TOKEN_REGEX` (`^\d+:[A-Za-z0-9_-]+$`) so a malformed token
+/// can never inject path segments or query strings into the Telegram Bot API URL.
+fn is_valid_telegram_bot_token(token: &str) -> bool {
+    let Some((bot_id, secret)) = token.split_once(':') else {
+        return false;
+    };
+    !bot_id.is_empty()
+        && bot_id.bytes().all(|b| b.is_ascii_digit())
+        && !secret.is_empty()
+        && secret
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }

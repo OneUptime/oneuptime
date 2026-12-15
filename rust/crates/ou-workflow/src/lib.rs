@@ -58,7 +58,7 @@ pub use engine::{
     MIN_RUNNING_STALE_TIMEOUT_MS, SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE,
     WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
 };
-pub use live_integration::LiveIntegrationBackend;
+pub use live_integration::{LiveIntegrationBackend, PgWorkspaceAuthLoader, WorkspaceAuthLoader};
 pub use model_store::PgBaseModelStore;
 pub use record_events::PgWorkflowTriggerEmitter;
 pub use redaction::{

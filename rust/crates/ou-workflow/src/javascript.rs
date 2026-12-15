@@ -8,9 +8,6 @@
 //!
 //! - Arguments that are text but not JSON fail the step with `serde_json`'s
 //!   reason, not V8's.
-//! - The sandbox does not tell undefined from null, so a script that returns
-//!   nothing leaves Custom JavaScript Code a `returnValue` of null, where
-//!   Node leaves it out.
 
 use ou_http_kit::WEBHOOK_PRIVATE_NETWORK_HINT;
 use ou_sandbox::SandboxOptions;
@@ -26,13 +23,18 @@ const NO_TIME_LEFT: &str = "Not enough workflow execution time remains to run th
 const MAX_REASON_LENGTH: usize = 1_000;
 
 /// Custom JavaScript Code: what the script returns, on success.
+/// Leaves `returnValue` out when the script returns nothing (`undefined`),
+/// matching Node's `JavaScript.ts`.
 pub(crate) async fn run_javascript(
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let remaining_ms = ctx.remaining_workflow_ms;
     Ok(match run_script(args, ctx, Some(remaining_ms)).await {
-        Ok(returned) => ComponentRunOutcome::ok("success", json!({ "returnValue": returned })),
+        Ok(Some(returned)) => {
+            ComponentRunOutcome::ok("success", json!({ "returnValue": returned }))
+        }
+        Ok(None) => ComponentRunOutcome::ok("success", json!({})),
         Err(error) => script_failed(error, ctx.logs),
     })
 }
@@ -47,6 +49,7 @@ pub(crate) async fn run_javascript_check(
 ) -> Result<ComponentRunOutcome, WorkflowError> {
     let (mut outcome, reason) = match run_script(args, ctx, None).await {
         Ok(returned) => {
+            let returned = returned.unwrap_or(Value::Null);
             let (is_yes, reason) = decide(&returned);
             let (port, said) = if is_yes { ("yes", "Yes") } else { ("no", "No") };
             ctx.logs.push(format!("{said}: {reason}"));
@@ -61,12 +64,14 @@ pub(crate) async fn run_javascript_check(
 
 /// Runs the step's code with its arguments, within `remaining_ms` as well
 /// as the script time limit when given; the script's log lines are the
-/// step's. The error is why the script did not run or what it threw.
+/// step's. Returns `Ok(None)` when the script returned nothing (`undefined`),
+/// `Ok(Some(value))` when it returned a JSON value (`null` included), and
+/// `Err` for why the script did not run or what it threw.
 async fn run_script(
     args: &Map<String, Value>,
     ctx: &mut ComponentRunContext<'_>,
     remaining_ms: Option<u64>,
-) -> Result<Value, String> {
+) -> Result<Option<Value>, String> {
     let script_args = script_args(args)?;
     if remaining_ms == Some(0) {
         return Err(NO_TIME_LEFT.to_string());
@@ -89,7 +94,8 @@ async fn run_script(
     // thrown has nothing to say: never an empty reason.
     match result.script_error {
         Some(error) => Err(error),
-        None => Ok(result.return_value),
+        None if result.has_return_value => Ok(Some(result.return_value)),
+        None => Ok(None),
     }
 }
 
@@ -212,63 +218,69 @@ mod tests {
         let cases = [
             (
                 json!({ "code": "return args.v + 1;", "arguments": { "v": 41 } }),
-                json!(42),
+                Some(json!(42)),
                 vec![],
             ),
             (
                 json!({ "code": "return args.v;", "arguments": "{\"v\": 1}" }),
-                json!(1),
+                Some(json!(1)),
                 vec![],
             ),
             (
                 json!({ "code": "return args;", "arguments": "" }),
-                json!({}),
+                Some(json!({})),
                 vec![],
             ),
             (
                 json!({ "code": "return args;", "arguments": 0 }),
-                json!({}),
+                Some(json!({})),
                 vec![],
             ),
             (
                 json!({ "code": "return args;", "arguments": null }),
-                json!({}),
+                Some(json!({})),
                 vec![],
             ),
-            (json!({ "code": "return args;" }), json!({}), vec![]),
+            (json!({ "code": "return args;" }), Some(json!({})), vec![]),
             (
                 json!({ "code": "return args;", "arguments": [1, 2] }),
-                json!([1, 2]),
+                Some(json!([1, 2])),
                 vec![],
             ),
             (
                 json!({ "code": "return args;", "arguments": 5 }),
-                json!(5),
+                Some(json!(5)),
                 vec![],
             ),
             (
                 json!({ "code": "return args;", "arguments": "5" }),
-                json!(5),
+                Some(json!(5)),
                 vec![],
             ),
             (
                 json!({ "code": "console.log('hi', 1); return null;" }),
-                Value::Null,
+                Some(Value::Null),
                 vec!["hi 1"],
             ),
-            (json!({}), Value::Null, vec![]),
-            (json!({ "code": 5 }), Value::Null, vec![]),
+            (
+                json!({ "code": "console.log('no return');" }),
+                None,
+                vec!["no return"],
+            ),
+            (json!({ "code": "return undefined;" }), None, vec![]),
+            (json!({ "code": "return () => 1;" }), None, vec![]),
+            (json!({}), None, vec![]),
+            (json!({ "code": 5 }), None, vec![]),
         ];
         let mut actual = Vec::new();
         let mut expected = Vec::new();
         for (args, returned, logs) in cases {
             actual.push(seen("javascript", args, 60_000).await?);
-            expected.push((
-                "success".to_string(),
-                json!({ "returnValue": returned }),
-                None,
-                lines(&logs),
-            ));
+            let values = match returned {
+                Some(value) => json!({ "returnValue": value }),
+                None => json!({}),
+            };
+            expected.push(("success".to_string(), values, None, lines(&logs)));
         }
         assert_eq!(actual, expected);
         Ok(())
