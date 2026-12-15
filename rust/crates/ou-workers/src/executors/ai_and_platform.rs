@@ -12,7 +12,7 @@ use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
 use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
-use crate::execution::JobDeadline;
+use crate::execution::{CronRunReport, JobDeadline};
 use crate::executors::instance_capacity;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::status_page_subscribers;
@@ -20,6 +20,7 @@ use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use chrono_tz::Tz;
+use ou_crypto::{decrypt_with_rotation, encrypt, legacy_hash_bare, ENCRYPTED_VALUE_PREFIX};
 use ou_jobs::{EnqueueJob, PgJobQueue};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -41,6 +42,26 @@ const MIN_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 7;
 const MIN_RUN_LOG_RETENTION_DAYS: i64 = 90;
 const MIN_AI_HISTORY_RETENTION_DAYS: i64 = 30;
 const MIN_MONITOR_STATUS_HISTORY_RETENTION_DAYS: i64 = 400;
+const SESSION_RETENTION_DAYS: i64 = 30;
+const MCP_OAUTH_TOKEN_RETENTION_DAYS: i64 = 1;
+const MCP_OAUTH_CLIENT_RETENTION_DAYS: i64 = 90;
+const CODE_REPO_MINTED_TOKEN_RETENTION_DAYS: i64 = 30;
+const CLOUD_SERVER_EMAIL_LOG_RETENTION_DAYS: i64 = 3;
+const SELF_HOSTED_SERVER_EMAIL_LOG_RETENTION_DAYS: i64 = 30;
+const SCIM_LOG_RETENTION_DAYS: i64 = 3;
+const CONNECTION_TEST_RETENTION_DAYS: i64 = 1;
+const NETWORK_DEVICE_DIAGNOSTIC_RETENTION_DAYS: i64 = 2;
+const OWNER_NOTIFICATION_DELIVERY_RETENTION_DAYS: i64 = 7;
+const EMAIL_ROLLUP_ITEM_RETENTION_DAYS: i64 = 7;
+const EMAIL_ROLLUP_BATCH_RETENTION_DAYS: i64 = 30;
+const AI_RUN_RECORDING_RETENTION_DAYS: i64 = 30;
+const GUIDED_SETUP_RUN_RETENTION_DAYS: i64 = 30;
+const SECURITY_EVENT_CONNECTION_RUN_RETENTION_DAYS: i64 = 30;
+const DATA_SECURITY_SCAN_RETENTION_DAYS: i64 = 90;
+const SECURITY_HUNT_RUN_RETENTION_DAYS: i64 = 90;
+const PRODUCT_FEEDBACK_RETENTION_DAYS: i64 = 365;
+const DEFAULT_SOURCE_MAP_RETENTION_DAYS: i64 = 90;
+const INSTANCE_HEALTH_HISTORY_RETENTION_DAYS: i64 = 90;
 const AI_RUN_STALE_MINUTES: i64 = 12;
 const AI_RUN_QUEUE_TTL_MINUTES: i64 = 60;
 const CODE_FIX_ORPHAN_MINUTES: i64 = 30;
@@ -48,9 +69,18 @@ const AGENT_OFFLINE_MINUTES: i64 = 5;
 const RUNNER_OFFLINE_MINUTES: i64 = 5;
 const WORKFLOW_TIMEOUT_MINUTES: i64 = 10;
 const RUNBOOK_LOST_QUEUE_MINUTES: i64 = 10;
+const RUNBOOK_STUCK_GRACE_MINUTES: i64 = 15;
+const RUNBOOK_MAX_TIMEOUT_EXECUTIONS_PER_RUN: i64 = 100;
+const RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES: i64 = 10;
+const AUTO_REM_UNLINKED_GRACE_MINUTES: i64 = 5;
 const AUTO_REM_STRANDED_MINUTES: i64 = 30;
 const EXPIRED_CERT_GRACE_DAYS: i64 = 30;
 const TOOL_IMPORT_STALE_MINUTES: i64 = 30;
+const PROTECTED_AT_REST_MARKER: &str = "ProtectPresentedKeysAtRest";
+const REPAIR_LOOKUP_HASHES_MARKER: &str = "RepairPresentedKeyLookupHashes";
+const STORED_HASH_PREFIX: &str = "sha256$";
+const STORED_HASH_SQL_PATTERN: &str = "^sha256\\$[0-9a-f]{64}$";
+const RUNBOOK_STEP_INTERRUPTED_MESSAGE: &str = "This step stopped being tracked because the server running it restarted or stopped responding. It may have partially run — check the target system before running this runbook again.";
 
 /// Registers executors for all 13 AI, platform, health, workflow, runbook,
 /// certificate, and integration domains.
@@ -162,10 +192,10 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Maintenance / HardDelete
             "HardDelete:HardDeleteItemsInDatabase" => {
-                hard_delete_soft_deleted_items(&self.deps, &ctx.deadline).await?
+                hard_delete_soft_deleted_items(&self.deps, &ctx.deadline, &ctx.report).await?
             }
             "HardDelete:HardDeleteOlderItemsInDatabase" => {
-                hard_delete_older_items_by_age(&self.deps, &ctx.deadline).await?
+                hard_delete_older_items_by_age(&self.deps, &ctx.deadline, &ctx.report).await?
             }
             // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
@@ -624,13 +654,13 @@ async fn update_ai_agent_connection_status(
     let cutoff = Utc::now() - ChronoDuration::minutes(AGENT_OFFLINE_MINUTES);
     let res = sqlx::query(
         r#"UPDATE "AIAgent"
-           SET "connectionStatus" = 'Disconnected',
+           SET "connectionStatus" = 'disconnected',
                "updatedAt" = NOW()
            WHERE "_id" IN (
                SELECT "_id"
                FROM "AIAgent"
                WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'Connected'
+                 AND "connectionStatus" = 'connected'
                  AND ("lastAlive" IS NULL OR "lastAlive" < $1)
                ORDER BY "_id" ASC
                LIMIT $2
@@ -661,7 +691,7 @@ async fn sweep_ai_pull_requests(
                SELECT "_id"
                FROM "AIAgentTaskPullRequest"
                WHERE "deletedAt" IS NULL
-                 AND "pullRequestState" = 'Open'
+                 AND "pullRequestState" = 'open'
                  AND ("nextSyncAt" IS NULL OR "nextSyncAt" <= $1)
                ORDER BY "_id" ASC
                LIMIT $3
@@ -676,7 +706,8 @@ async fn sweep_ai_pull_requests(
     Ok(res.rows_affected())
 }
 
-/// Settles stranded `AutoRemediationSuggestion` rows stuck in `Executing`.
+/// Settles stranded `AutoRemediationSuggestion` rows stuck in `'Planning'` by moving
+/// them to `'NoneApplicable'` (matching Node's `RemediationPlanRunner.settleStrandedPlanningSuggestions`).
 async fn settle_stranded_remediations(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -684,24 +715,39 @@ async fn settle_stranded_remediations(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff = Utc::now() - ChronoDuration::minutes(AUTO_REM_STRANDED_MINUTES);
+    let now = Utc::now();
+    let grace_cutoff = now - ChronoDuration::minutes(AUTO_REM_UNLINKED_GRACE_MINUTES);
+    let stale_cutoff = now - ChronoDuration::minutes(AUTO_REM_STRANDED_MINUTES);
     let res = sqlx::query(
         r#"UPDATE "AutoRemediationSuggestion"
-           SET "status" = 'Failed',
-               "verificationStatus" = 'Failed',
-               "verificationNote" = 'Auto-remediation suggestion became stranded before completion.',
-               "updatedAt" = NOW()
+           SET "status" = 'NoneApplicable',
+               "rationaleMarkdown" = COALESCE(
+                   "rationaleMarkdown",
+                   'Auto-remediation planning did not finish before timing out.'
+               ),
+               "updatedAt" = $1
            WHERE "_id" IN (
-               SELECT "_id"
-               FROM "AutoRemediationSuggestion"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Executing'
-                 AND "updatedAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
+               SELECT s."_id"
+               FROM "AutoRemediationSuggestion" s
+               LEFT JOIN "AIRun" r
+                 ON r."_id" = s."aiRunId" AND r."deletedAt" IS NULL
+               WHERE s."deletedAt" IS NULL
+                 AND s."status" = 'Planning'
+                 AND (
+                     (s."aiRunId" IS NULL AND s."createdAt" < $2)
+                     OR (s."aiRunId" IS NOT NULL AND r."_id" IS NULL AND s."updatedAt" < $2)
+                     OR r."status" IN ('Error', 'Cancelled', 'Stale', 'NoFixFound')
+                     OR (r."status" = 'Completed' AND r."completedAt" IS NOT NULL AND r."completedAt" < $2)
+                     OR (s."updatedAt" < $3 AND (r."status" IS NULL OR r."status" NOT IN ('Queued', 'Running', 'WaitingForApproval')))
+                 )
+               ORDER BY s."_id" ASC
+               LIMIT $4
+           )
+           AND "status" = 'Planning'"#,
     )
-    .bind(cutoff)
+    .bind(now)
+    .bind(grace_cutoff)
+    .bind(stale_cutoff)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
@@ -890,13 +936,42 @@ async fn purge_table_batches(
     Ok(deleted)
 }
 
+/// Runs `purge_table_batches` for one table, logging and recording any error in
+/// `report` instead of aborting the remaining tables (`#14406`).
+async fn purge_table_logged(
+    pool: &sqlx::PgPool,
+    deadline: &JobDeadline,
+    report: &CronRunReport,
+    table_name: &str,
+    where_sql: &str,
+    cutoff: DateTime<Utc>,
+) -> u64 {
+    if deadline.has_passed() {
+        return 0;
+    }
+    match purge_table_batches(pool, deadline, table_name, where_sql, cutoff).await {
+        Ok(n) => n,
+        Err(err) => {
+            tracing::error!(
+                table = table_name,
+                error = %err,
+                "HardDelete purge failed for table; continuing remaining tables"
+            );
+            report.failed(format!("HardDelete {table_name}: {err}"));
+            0
+        }
+    }
+}
+
 /// `HardDelete:HardDeleteItemsInDatabase`: hard-deletes soft-deleted rows past
-/// `SOFT_DELETED_ROWS_RETENTION_IN_DAYS` (30 days) on high-churn log/timeline tables.
+/// `SOFT_DELETED_ROWS_RETENTION_IN_DAYS` (30 days) on high-churn log/timeline
+/// tables and `NetworkEndpoint` (matching Node's `purgesSoftDeletedRowsOnEveryInstall`).
 async fn hard_delete_soft_deleted_items(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
+    report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
-    const TABLES: [&str; 7] = [
+    const TABLES: [&str; 8] = [
         "MonitorStatusTimeline",
         "WorkflowLog",
         "UserOnCallLogTimeline",
@@ -904,6 +979,7 @@ async fn hard_delete_soft_deleted_items(
         "IncidentFeed",
         "AlertFeed",
         "LlmLog",
+        "NetworkEndpoint",
     ];
     let cutoff = Utc::now() - ChronoDuration::days(SOFT_DELETED_ROWS_RETENTION_IN_DAYS);
     let mut deleted = 0u64;
@@ -911,31 +987,40 @@ async fn hard_delete_soft_deleted_items(
         if deadline.has_passed() {
             break;
         }
-        let n = purge_table_batches(
+        let n = purge_table_logged(
             &deps.pool,
             deadline,
+            report,
             table_name,
             r#""deletedAt" IS NOT NULL AND "deletedAt" <= $1"#,
             cutoff,
         )
-        .await?;
+        .await;
         deleted = deleted.saturating_add(n);
     }
     Ok(deleted)
 }
 
-/// `HardDelete:HardDeleteOlderItemsInDatabase` (`#14198`, `#12202`, `#12205`, `#12211`):
-/// purges aged rows by `createdAt` (regardless of `deletedAt`) across notification logs,
-/// run logs (including `LlmLog`), AI history, and monitor status history:
-/// - Cloud (`billing_enabled == true`): fixed Cloud windows (3d notification logs,
-///   30d `LlmLog` / `WorkflowLog` / `OnCallDutyPolicyExecutionLog` / `UserOnCallLog`,
-///   90d `DataPipelineRun` / `AIRun` / `AIConversation`), plus `GlobalConfig.monitorStatusHistoryRetentionInDays`.
-/// - Self-hosted (`billing_enabled == false`): reads `GlobalConfig` (`notificationLogRetentionInDays`,
-///   `runLogRetentionInDays` for `LlmLog` and run logs, `aiHistoryRetentionInDays`,
-///   `monitorStatusHistoryRetentionInDays`); `NULL` or `0` keeps rows forever.
+fn source_map_retention_days(deps: &ExecutorDeps) -> i64 {
+    deps.env
+        .get_non_empty("SOURCE_MAP_RETENTION_DAYS")
+        .and_then(|v| v.parse::<i64>().ok())
+        .filter(|&days| days >= 1)
+        .unwrap_or(DEFAULT_SOURCE_MAP_RETENTION_DAYS)
+}
+
+/// `HardDelete:HardDeleteOlderItemsInDatabase` (`#14198`, `#12202`, `#12205`, `#12211`,
+/// `#14397`, `#14406`): purges aged and expired rows across notification logs,
+/// run logs (including `LlmLog`), AI history (sparing live runs and runs with open
+/// or watched PRs), monitor status history (only ended `MonitorStatusTimeline` rows),
+/// and every-install session / token / diagnostic / health / feedback tables.
+///
+/// Errors on any single table are logged and recorded in `report` without aborting
+/// the remaining tables.
 async fn hard_delete_older_items_by_age(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
+    report: &CronRunReport,
 ) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
@@ -967,14 +1052,15 @@ async fn hard_delete_older_items_by_age(
             if deadline.has_passed() {
                 break;
             }
-            let n = purge_table_batches(
+            let n = purge_table_logged(
                 &deps.pool,
                 deadline,
+                report,
                 table_name,
                 r#""createdAt" < $1"#,
                 cutoff,
             )
-            .await?;
+            .await;
             deleted = deleted.saturating_add(n);
         }
     }
@@ -997,58 +1083,63 @@ async fn hard_delete_older_items_by_age(
 
     if workflow_days > 0 && !deadline.has_passed() {
         let cutoff = now - ChronoDuration::days(workflow_days);
-        let n = purge_table_batches(
+        let n = purge_table_logged(
             &deps.pool,
             deadline,
+            report,
             "WorkflowLog",
-            r#""createdAt" < $1 AND "workflowStatus" NOT IN ('Scheduled', 'Running')"#,
+            r#""createdAt" < $1 AND ("workflowStatus" IS NULL OR "workflowStatus" NOT IN ('Scheduled', 'Running', 'Waiting'))"#,
             cutoff,
         )
-        .await?;
+        .await;
         deleted = deleted.saturating_add(n);
     }
     if oncall_days > 0 && !deadline.has_passed() {
         let cutoff = now - ChronoDuration::days(oncall_days);
-        let n1 = purge_table_batches(
+        let n1 = purge_table_logged(
             &deps.pool,
             deadline,
+            report,
             "OnCallDutyPolicyExecutionLog",
-            r#""createdAt" < $1 AND "status" NOT IN ('Started', 'Scheduled', 'Executing', 'Waiting')"#,
+            r#""createdAt" < $1 AND ("status" IS NULL OR "status" NOT IN ('Started', 'Scheduled', 'Executing', 'Waiting'))"#,
             cutoff,
         )
-        .await?;
-        let n2 = purge_table_batches(
+        .await;
+        let n2 = purge_table_logged(
             &deps.pool,
             deadline,
+            report,
             "UserOnCallLog",
             r#""createdAt" < $1"#,
             cutoff,
         )
-        .await?;
+        .await;
         deleted = deleted.saturating_add(n1).saturating_add(n2);
     }
     if pipeline_days > 0 && !deadline.has_passed() {
         let cutoff = now - ChronoDuration::days(pipeline_days);
-        let n = purge_table_batches(
+        let n = purge_table_logged(
             &deps.pool,
             deadline,
+            report,
             "DataPipelineRun",
             r#""createdAt" < $1"#,
             cutoff,
         )
-        .await?;
+        .await;
         deleted = deleted.saturating_add(n);
     }
     if llm_days > 0 && !deadline.has_passed() {
         let cutoff = now - ChronoDuration::days(llm_days);
-        let n = purge_table_batches(
+        let n = purge_table_logged(
             &deps.pool,
             deadline,
+            report,
             "LlmLog",
             r#""createdAt" < $1"#,
             cutoff,
         )
-        .await?;
+        .await;
         deleted = deleted.saturating_add(n);
     }
 
@@ -1059,64 +1150,746 @@ async fn hard_delete_older_items_by_age(
     };
     if ai_days > 0 && !deadline.has_passed() {
         let cutoff = now - ChronoDuration::days(ai_days);
-        let n1 = purge_table_batches(
+        // Matches Node's `AIHistoryRetention.ts`: spare non-terminal runs (`Queued`,
+        // `Running`, `WaitingForApproval`), active chats, active multi-turn code tasks,
+        // and runs with open PRs or unfinished production fix verification.
+        const AI_RUN_PURGE_WHERE: &str = r#""AIRun"."createdAt" < $1
+            AND "AIRun"."status" IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')
+            AND (
+                "AIRun"."conversationId" IS NULL
+                OR EXISTS (
+                    SELECT 1 FROM "AIConversation" "chat"
+                    WHERE "chat"."_id" = "AIRun"."conversationId"
+                      AND "chat"."updatedAt" < $1
+                )
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM "AIRun" "turn"
+                WHERE (
+                    "turn"."_id" = COALESCE("AIRun"."codeTaskId", "AIRun"."_id")
+                    OR "turn"."codeTaskId" = COALESCE("AIRun"."codeTaskId", "AIRun"."_id")
+                )
+                AND (
+                    "turn"."updatedAt" >= $1
+                    OR "turn"."status" NOT IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')
+                    OR EXISTS (
+                        SELECT 1 FROM "AIAgentTaskPullRequest" "pr"
+                        WHERE "pr"."aiRunId" = "turn"."_id"
+                          AND (
+                              "pr"."pullRequestState" = 'open'
+                              OR "pr"."productionStatus" IN ('AwaitingDeploy', 'Watching')
+                          )
+                          AND "pr"."deletedAt" IS NULL
+                    )
+                )
+            )"#;
+        let n1 = purge_table_logged(
             &deps.pool,
             deadline,
+            report,
             "AIRun",
-            r#""createdAt" < $1 AND "status" NOT IN ('Pending', 'Running', 'Waiting')"#,
+            AI_RUN_PURGE_WHERE,
             cutoff,
         )
-        .await?;
-        let n2 = purge_table_batches(
+        .await;
+        let n2 = purge_table_logged(
             &deps.pool,
             deadline,
+            report,
             "AIConversation",
-            r#""updatedAt" < $1"#,
+            r#""AIConversation"."updatedAt" < $1 AND NOT EXISTS (SELECT 1 FROM "AIRun" "turn" WHERE "turn"."conversationId" = "AIConversation"."_id")"#,
             cutoff,
         )
-        .await?;
+        .await;
         deleted = deleted.saturating_add(n1).saturating_add(n2);
     }
 
     // Monitor status history retention applies on EVERY installation (Cloud + self-hosted).
+    // CRITICAL (#14397): `MonitorStatusTimeline` MUST filter on ended rows (`endsAt IS NOT NULL
+    // AND endsAt < $1`), never `createdAt`, so a long-stable monitor never loses its open status row.
     if configured.monitor_status_history_days > 0 && !deadline.has_passed() {
         let cutoff = now - ChronoDuration::days(configured.monitor_status_history_days);
-        for table_name in ["MonitorStatusTimeline", "MonitorFeed"] {
-            if deadline.has_passed() {
-                break;
-            }
-            let n = purge_table_batches(
-                &deps.pool,
-                deadline,
-                table_name,
-                r#""createdAt" < $1"#,
-                cutoff,
-            )
-            .await?;
-            deleted = deleted.saturating_add(n);
-        }
-    }
-
-    // TelemetryDsym 400-day retention applies on EVERY installation (Cloud + self-hosted,
-    // matching Node's `TelemetryDsymService.hardDeleteItemsOlderThanInDays("createdAt", 400)`, #13881).
-    if !deadline.has_passed() {
-        let cutoff = now - ChronoDuration::days(DSYM_RETENTION_DAYS);
-        let n = purge_table_batches(
+        let n1 = purge_table_logged(
             &deps.pool,
             deadline,
-            "TelemetryDsym",
+            report,
+            "MonitorStatusTimeline",
+            r#""endsAt" IS NOT NULL AND "endsAt" < $1"#,
+            cutoff,
+        )
+        .await;
+        let n2 = purge_table_logged(
+            &deps.pool,
+            deadline,
+            report,
+            "MonitorFeed",
             r#""createdAt" < $1"#,
             cutoff,
         )
-        .await?;
+        .await;
+        deleted = deleted.saturating_add(n1).saturating_add(n2);
+    }
+
+    // Every-install fixed-window retention & expiration purges (#13881, #14406).
+    let server_email_log_days = if deps.billing_enabled {
+        CLOUD_SERVER_EMAIL_LOG_RETENTION_DAYS
+    } else {
+        SELF_HOSTED_SERVER_EMAIL_LOG_RETENTION_DAYS
+    };
+    let source_map_days = source_map_retention_days(deps);
+    let fixed_purges: [(&str, &str, i64); 32] = [
+        ("TelemetryDsym", r#""createdAt" < $1"#, DSYM_RETENTION_DAYS),
+        (
+            "UserSession",
+            r#""refreshTokenExpiresAt" IS NOT NULL AND "refreshTokenExpiresAt" < $1"#,
+            SESSION_RETENTION_DAYS,
+        ),
+        (
+            "StatusPagePrivateUserSession",
+            r#""refreshTokenExpiresAt" IS NOT NULL AND "refreshTokenExpiresAt" < $1"#,
+            SESSION_RETENTION_DAYS,
+        ),
+        (
+            "DashboardPrivateUserSession",
+            r#""refreshTokenExpiresAt" IS NOT NULL AND "refreshTokenExpiresAt" < $1"#,
+            SESSION_RETENTION_DAYS,
+        ),
+        (
+            "FormPrivateUserSession",
+            r#""refreshTokenExpiresAt" IS NOT NULL AND "refreshTokenExpiresAt" < $1"#,
+            SESSION_RETENTION_DAYS,
+        ),
+        (
+            "McpOAuthToken",
+            r#""expiresAt" IS NOT NULL AND "expiresAt" < $1"#,
+            MCP_OAUTH_TOKEN_RETENTION_DAYS,
+        ),
+        (
+            "McpOAuthGrant",
+            r#""expiresAt" IS NOT NULL AND "expiresAt" < $1"#,
+            MCP_OAUTH_TOKEN_RETENTION_DAYS,
+        ),
+        (
+            "McpOAuthClient",
+            r#""lastUsedAt" IS NOT NULL AND "lastUsedAt" < $1"#,
+            MCP_OAUTH_CLIENT_RETENTION_DAYS,
+        ),
+        (
+            "CodeRepositoryMintedToken",
+            r#""createdAt" < $1"#,
+            CODE_REPO_MINTED_TOKEN_RETENTION_DAYS,
+        ),
+        (
+            "ServerEmailLog",
+            r#""createdAt" < $1"#,
+            server_email_log_days,
+        ),
+        (
+            "ProjectSCIMLog",
+            r#""createdAt" < $1"#,
+            SCIM_LOG_RETENTION_DAYS,
+        ),
+        (
+            "StatusPageSCIMLog",
+            r#""createdAt" < $1"#,
+            SCIM_LOG_RETENTION_DAYS,
+        ),
+        (
+            "HostConnectionTest",
+            r#""createdAt" < $1"#,
+            CONNECTION_TEST_RETENTION_DAYS,
+        ),
+        (
+            "StorageArrayConnectionTest",
+            r#""createdAt" < $1"#,
+            CONNECTION_TEST_RETENTION_DAYS,
+        ),
+        (
+            "OpenStackCloudConnectionTest",
+            r#""createdAt" < $1"#,
+            CONNECTION_TEST_RETENTION_DAYS,
+        ),
+        (
+            "VMwareVCenterConnectionTest",
+            r#""createdAt" < $1"#,
+            CONNECTION_TEST_RETENTION_DAYS,
+        ),
+        (
+            "XcpNgConnectionTest",
+            r#""createdAt" < $1"#,
+            CONNECTION_TEST_RETENTION_DAYS,
+        ),
+        (
+            "NetworkDeviceDiagnostic",
+            r#""createdAt" < $1"#,
+            NETWORK_DEVICE_DIAGNOSTIC_RETENTION_DAYS,
+        ),
+        (
+            "OwnerNotificationDelivery",
+            r#""createdAt" < $1"#,
+            OWNER_NOTIFICATION_DELIVERY_RETENTION_DAYS,
+        ),
+        (
+            "UserNotificationEmailRollupItem",
+            r#""createdAt" < $1"#,
+            EMAIL_ROLLUP_ITEM_RETENTION_DAYS,
+        ),
+        (
+            "UserNotificationEmailRollupBatch",
+            r#""createdAt" < $1"#,
+            EMAIL_ROLLUP_BATCH_RETENTION_DAYS,
+        ),
+        (
+            "AIRunRecording",
+            r#""createdAt" < $1"#,
+            AI_RUN_RECORDING_RETENTION_DAYS,
+        ),
+        (
+            "GuidedSetupRun",
+            r#""updatedAt" < $1"#,
+            GUIDED_SETUP_RUN_RETENTION_DAYS,
+        ),
+        (
+            "SecurityEventConnectionRun",
+            r#""createdAt" < $1 AND ("status" IS NULL OR "status" NOT IN ('queued', 'running'))"#,
+            SECURITY_EVENT_CONNECTION_RUN_RETENTION_DAYS,
+        ),
+        (
+            "DataSecurityScan",
+            r#""createdAt" < $1"#,
+            DATA_SECURITY_SCAN_RETENTION_DAYS,
+        ),
+        (
+            "SecurityHuntRun",
+            r#""createdAt" < $1"#,
+            SECURITY_HUNT_RUN_RETENTION_DAYS,
+        ),
+        (
+            "ProductFeedback",
+            r#""createdAt" < $1"#,
+            PRODUCT_FEEDBACK_RETENTION_DAYS,
+        ),
+        ("TelemetrySourceMap", r#""createdAt" < $1"#, source_map_days),
+        (
+            "TelemetrySourceMapContent",
+            r#""updatedAt" < $1"#,
+            source_map_days.saturating_add(1),
+        ),
+        (
+            "InstanceHealthCheckRun",
+            r#""checkedAt" < $1"#,
+            INSTANCE_HEALTH_HISTORY_RETENTION_DAYS,
+        ),
+        (
+            "InstanceHealthFindingPeriod",
+            r#""closedAt" IS NOT NULL AND "closedAt" < $1"#,
+            INSTANCE_HEALTH_HISTORY_RETENTION_DAYS,
+        ),
+        (
+            "InstanceChangeEvent",
+            r#""occurredAt" < $1"#,
+            INSTANCE_HEALTH_HISTORY_RETENTION_DAYS,
+        ),
+    ];
+
+    for (table_name, where_sql, days) in fixed_purges {
+        if deadline.has_passed() {
+            break;
+        }
+        let cutoff = now - ChronoDuration::days(days);
+        let n =
+            purge_table_logged(&deps.pool, deadline, report, table_name, where_sql, cutoff).await;
         deleted = deleted.saturating_add(n);
     }
 
     Ok(deleted)
 }
 
-/// `PresentedKeys:ProtectAtRest` (`run_on_startup: true`): computes SHA-256 hashes
-/// for monitor secret keys that don't yet have their at-rest hash populated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PresentedKeyProtection {
+    Encrypt,
+    Hash,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PresentedKeyNormalize {
+    ObjectId,
+    Plain,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PresentedKeyTarget {
+    table: &'static str,
+    column: &'static str,
+    protection: PresentedKeyProtection,
+    lookup_hash_column: Option<&'static str>,
+    normalize: PresentedKeyNormalize,
+}
+
+/// Every presented-key column protected at rest, in Node `PresentedKeysInPlace.getTargets()` order.
+const PRESENTED_KEY_TARGETS: [PresentedKeyTarget; 16] = [
+    PresentedKeyTarget {
+        table: "Probe",
+        column: "key",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "Runner",
+        column: "key",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "AIAgent",
+        column: "key",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "TelemetryIngestionKey",
+        column: "secretKey",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: Some("secretKeyHash"),
+        normalize: PresentedKeyNormalize::ObjectId,
+    },
+    PresentedKeyTarget {
+        table: "IoTDeviceCredential",
+        column: "secretKey",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::ObjectId,
+    },
+    PresentedKeyTarget {
+        table: "Monitor",
+        column: "serverMonitorSecretKey",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: Some("serverMonitorSecretKeyHash"),
+        normalize: PresentedKeyNormalize::ObjectId,
+    },
+    PresentedKeyTarget {
+        table: "Monitor",
+        column: "incomingRequestSecretKey",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: Some("incomingRequestSecretKeyHash"),
+        normalize: PresentedKeyNormalize::ObjectId,
+    },
+    PresentedKeyTarget {
+        table: "Monitor",
+        column: "incomingEmailSecretKey",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: Some("incomingEmailSecretKeyHash"),
+        normalize: PresentedKeyNormalize::ObjectId,
+    },
+    PresentedKeyTarget {
+        table: "Workflow",
+        column: "webhookSecretKey",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: Some("webhookSecretKeyHash"),
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "Workflow",
+        column: "incomingEmailSecretKey",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: Some("incomingEmailSecretKeyHash"),
+        normalize: PresentedKeyNormalize::ObjectId,
+    },
+    PresentedKeyTarget {
+        table: "Runbook",
+        column: "webhookSecretKey",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "StatusPage",
+        column: "embeddedOverallStatusToken",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "DataProduct",
+        column: "badgeToken",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "StatusPageSubscriber",
+        column: "unsubscribeToken",
+        protection: PresentedKeyProtection::Encrypt,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "ProjectSCIM",
+        column: "bearerToken",
+        protection: PresentedKeyProtection::Hash,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+    PresentedKeyTarget {
+        table: "StatusPageSCIM",
+        column: "bearerToken",
+        protection: PresentedKeyProtection::Hash,
+        lookup_hash_column: None,
+        normalize: PresentedKeyNormalize::Plain,
+    },
+];
+
+fn normalize_presented_key(value: &str, mode: PresentedKeyNormalize) -> Option<String> {
+    match mode {
+        PresentedKeyNormalize::ObjectId => {
+            let trimmed = value.trim().to_ascii_lowercase();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        PresentedKeyNormalize::Plain => (!value.is_empty()).then(|| value.to_string()),
+    }
+}
+
+fn stored_as_written_sql(target: PresentedKeyTarget) -> String {
+    let col = target.column;
+    let is_protected = match target.protection {
+        PresentedKeyProtection::Encrypt => format!(r#""{col}" LIKE '{ENCRYPTED_VALUE_PREFIX}%'"#),
+        PresentedKeyProtection::Hash => format!(r#""{col}" ~ '{STORED_HASH_SQL_PATTERN}'"#),
+    };
+    format!(r#""{col}" IS NOT NULL AND "{col}" <> '' AND NOT ({is_protected})"#)
+}
+
+async fn has_data_migration_marker(
+    pool: &sqlx::PgPool,
+    marker: &str,
+) -> Result<bool, HandlerError> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "DataMigrations"
+               WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(marker)
+    .fetch_one(pool)
+    .await
+    .map_err(failed)
+}
+
+async fn record_data_migration_marker(
+    pool: &sqlx::PgPool,
+    marker: &str,
+) -> Result<(), HandlerError> {
+    sqlx::query(
+        r#"INSERT INTO "DataMigrations"
+           ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
+           SELECT $1, NOW(), NOW(), 1, $2, TRUE, NOW()
+           WHERE NOT EXISTS (
+               SELECT 1 FROM "DataMigrations"
+               WHERE "name" = $2 AND "executed" = TRUE AND "deletedAt" IS NULL
+           )"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(marker)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+/// Encrypts or hashes all plaintext rows of `target` in place (including soft-deleted rows),
+/// writing the `ENCRYPTION_SECRET`-keyed lookup hash alongside any target with `lookup_hash_column`.
+/// Returns `(rows_written, had_errors, cut_short)`.
+async fn protect_target_in_place(
+    pool: &sqlx::PgPool,
+    target: PresentedKeyTarget,
+    secret: &str,
+    deadline: &JobDeadline,
+) -> (u64, bool, bool) {
+    let table = target.table;
+    let col = target.column;
+    let cond = stored_as_written_sql(target);
+    let mut written = 0u64;
+    let mut had_errors = false;
+    let mut after_id: Option<Uuid> = None;
+
+    loop {
+        if deadline.has_passed() {
+            return (written, had_errors, true);
+        }
+        let rows_res = match after_id {
+            None => {
+                let sql = format!(
+                    r#"SELECT "_id", "{col}" FROM "{table}" WHERE {cond} ORDER BY "_id" ASC LIMIT $1"#
+                );
+                sqlx::query_as::<_, (Uuid, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(BATCH_LIMIT)
+                    .fetch_all(pool)
+                    .await
+            }
+            Some(last_id) => {
+                let sql = format!(
+                    r#"SELECT "_id", "{col}" FROM "{table}" WHERE {cond} AND "_id" > $1 ORDER BY "_id" ASC LIMIT $2"#
+                );
+                sqlx::query_as::<_, (Uuid, String)>(sqlx::AssertSqlSafe(sql.as_str()))
+                    .bind(last_id)
+                    .bind(BATCH_LIMIT)
+                    .fetch_all(pool)
+                    .await
+            }
+        };
+
+        let rows = match rows_res {
+            Ok(r) => r,
+            Err(err) => {
+                tracing::error!(
+                    table,
+                    column = col,
+                    error = %err,
+                    "PresentedKeys:ProtectAtRest failed to read plaintext key page"
+                );
+                return (written, true, false);
+            }
+        };
+
+        let page_len = i64::try_from(rows.len()).unwrap_or(0);
+        let mut last_seen_id = after_id;
+        for (id, raw_key) in rows {
+            last_seen_id = Some(id);
+            if raw_key.is_empty() {
+                continue;
+            }
+            let digest = sha256_hex(&raw_key);
+            let protected_value = match target.protection {
+                PresentedKeyProtection::Encrypt => encrypt(&raw_key, secret),
+                PresentedKeyProtection::Hash => {
+                    format!("{STORED_HASH_PREFIX}{}", legacy_hash_bare(&raw_key, secret))
+                }
+            };
+            let lookup_hash = target.lookup_hash_column.and_then(|_| {
+                normalize_presented_key(&raw_key, target.normalize)
+                    .map(|norm| legacy_hash_bare(&norm, secret))
+            });
+
+            let update_res = match (target.lookup_hash_column, lookup_hash) {
+                (Some(hash_col), Some(hash_val)) => {
+                    let sql = format!(
+                        r#"UPDATE "{table}"
+                           SET "{col}" = $1, "{hash_col}" = $2
+                           WHERE "_id" = $3
+                             AND encode(sha256(convert_to("{col}", 'UTF8')), 'hex') = $4"#
+                    );
+                    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind(&protected_value)
+                        .bind(&hash_val)
+                        .bind(id)
+                        .bind(&digest)
+                        .execute(pool)
+                        .await
+                }
+                _ => {
+                    let sql = format!(
+                        r#"UPDATE "{table}"
+                           SET "{col}" = $1
+                           WHERE "_id" = $2
+                             AND encode(sha256(convert_to("{col}", 'UTF8')), 'hex') = $3"#
+                    );
+                    sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                        .bind(&protected_value)
+                        .bind(id)
+                        .bind(&digest)
+                        .execute(pool)
+                        .await
+                }
+            };
+
+            match update_res {
+                Ok(res) => written = written.saturating_add(res.rows_affected()),
+                Err(err) => {
+                    had_errors = true;
+                    tracing::error!(
+                        table,
+                        column = col,
+                        row_id = %id,
+                        error = %err,
+                        "PresentedKeys:ProtectAtRest failed to protect presented key row"
+                    );
+                }
+            }
+        }
+
+        if page_len < BATCH_LIMIT || last_seen_id == after_id {
+            break;
+        }
+        after_id = last_seen_id;
+    }
+
+    (written, had_errors, false)
+}
+
+async fn has_keys_stored_as_written(
+    pool: &sqlx::PgPool,
+    target: PresentedKeyTarget,
+) -> Result<bool, HandlerError> {
+    let sql = format!(
+        r#"SELECT EXISTS(SELECT 1 FROM "{}" WHERE {})"#,
+        target.table,
+        stored_as_written_sql(target)
+    );
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
+        .fetch_one(pool)
+        .await
+        .map_err(failed)
+}
+
+/// Scans all non-empty rows of a lookup-hash target (including already-encrypted and
+/// soft-deleted rows), decrypts ciphertext with rotation fallback, computes the expected
+/// `ENCRYPTION_SECRET`-keyed `legacy_hash_bare` of the normalized plaintext, and repairs
+/// any row whose stored lookup hash is missing or mismatched (including previously poisoned
+/// unkeyed SHA-256 hashes of ciphertext).
+async fn repair_target_lookup_hashes(
+    pool: &sqlx::PgPool,
+    target: PresentedKeyTarget,
+    secret: &str,
+    previous_secret: Option<&str>,
+    deadline: &JobDeadline,
+) -> (u64, bool, bool) {
+    let Some(hash_col) = target.lookup_hash_column else {
+        return (0, false, false);
+    };
+    let table = target.table;
+    let col = target.column;
+    let mut repaired = 0u64;
+    let mut had_errors = false;
+    let mut after_id: Option<Uuid> = None;
+
+    loop {
+        if deadline.has_passed() {
+            return (repaired, had_errors, true);
+        }
+        let rows_res = match after_id {
+            None => {
+                let sql = format!(
+                    r#"SELECT "_id", "{col}", "{hash_col}"
+                       FROM "{table}"
+                       WHERE "{col}" IS NOT NULL AND "{col}" <> ''
+                       ORDER BY "_id" ASC
+                       LIMIT $1"#
+                );
+                sqlx::query_as::<_, (Uuid, String, Option<String>)>(sqlx::AssertSqlSafe(
+                    sql.as_str(),
+                ))
+                .bind(BATCH_LIMIT)
+                .fetch_all(pool)
+                .await
+            }
+            Some(last_id) => {
+                let sql = format!(
+                    r#"SELECT "_id", "{col}", "{hash_col}"
+                       FROM "{table}"
+                       WHERE "{col}" IS NOT NULL AND "{col}" <> '' AND "_id" > $1
+                       ORDER BY "_id" ASC
+                       LIMIT $2"#
+                );
+                sqlx::query_as::<_, (Uuid, String, Option<String>)>(sqlx::AssertSqlSafe(
+                    sql.as_str(),
+                ))
+                .bind(last_id)
+                .bind(BATCH_LIMIT)
+                .fetch_all(pool)
+                .await
+            }
+        };
+
+        let rows = match rows_res {
+            Ok(r) => r,
+            Err(err) => {
+                tracing::error!(
+                    table,
+                    column = col,
+                    hash_column = hash_col,
+                    error = %err,
+                    "PresentedKeys:ProtectAtRest failed to read rows for lookup-hash repair"
+                );
+                return (repaired, true, false);
+            }
+        };
+
+        let page_len = i64::try_from(rows.len()).unwrap_or(0);
+        let mut last_seen_id = after_id;
+        for (id, raw_val, stored_hash) in rows {
+            last_seen_id = Some(id);
+            let plaintext = if raw_val.starts_with(ENCRYPTED_VALUE_PREFIX) {
+                match decrypt_with_rotation(&raw_val, secret, previous_secret) {
+                    Ok(plain) => plain,
+                    Err(_) => {
+                        had_errors = true;
+                        tracing::warn!(
+                            table,
+                            column = col,
+                            row_id = %id,
+                            "PresentedKeys:ProtectAtRest could not decrypt stored key while verifying lookup hash"
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                raw_val.clone()
+            };
+
+            let Some(normalized) = normalize_presented_key(&plaintext, target.normalize) else {
+                continue;
+            };
+            let expected_hash = legacy_hash_bare(&normalized, secret);
+            if stored_hash.as_deref() == Some(expected_hash.as_str()) {
+                continue;
+            }
+
+            let digest = sha256_hex(&raw_val);
+            let sql = format!(
+                r#"UPDATE "{table}"
+                   SET "{hash_col}" = $1
+                   WHERE "_id" = $2
+                     AND encode(sha256(convert_to("{col}", 'UTF8')), 'hex') = $3"#
+            );
+            match sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&expected_hash)
+                .bind(id)
+                .bind(&digest)
+                .execute(pool)
+                .await
+            {
+                Ok(res) => repaired = repaired.saturating_add(res.rows_affected()),
+                Err(err) => {
+                    had_errors = true;
+                    tracing::error!(
+                        table,
+                        column = col,
+                        hash_column = hash_col,
+                        row_id = %id,
+                        error = %err,
+                        "PresentedKeys:ProtectAtRest failed to repair lookup hash"
+                    );
+                }
+            }
+        }
+
+        if page_len < BATCH_LIMIT || last_seen_id == after_id {
+            break;
+        }
+        after_id = last_seen_id;
+    }
+
+    (repaired, had_errors, false)
+}
+
+/// `PresentedKeys:ProtectAtRest` (`run_on_startup: true`, `#14424`): ports Node's
+/// `PresentedKeysInPlace` across all 16 presented-key columns, encrypting plaintext keys
+/// with `ENCRYPTION_SECRET`, hashing SCIM bearer tokens as `sha256$<keyed>`, computing
+/// `ENCRYPTION_SECRET`-keyed `legacy_hash_bare` lookup hashes on normalized plaintext,
+/// repairing missing or previously-poisoned lookup hashes, and recording completion
+/// markers in `"DataMigrations"`.
 async fn protect_presented_keys_at_rest(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1124,67 +1897,78 @@ async fn protect_presented_keys_at_rest(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let rows = sqlx::query(
-        r#"SELECT "_id",
-                  "serverMonitorSecretKey",
-                  "serverMonitorSecretKeyHash",
-                  "incomingRequestSecretKey",
-                  "incomingRequestSecretKeyHash",
-                  "incomingEmailSecretKey",
-                  "incomingEmailSecretKeyHash"
-           FROM "Monitor"
-           WHERE "deletedAt" IS NULL
-             AND (
-                 ("serverMonitorSecretKey" IS NOT NULL AND "serverMonitorSecretKeyHash" IS NULL)
-                 OR ("incomingRequestSecretKey" IS NOT NULL AND "incomingRequestSecretKeyHash" IS NULL)
-                 OR ("incomingEmailSecretKey" IS NOT NULL AND "incomingEmailSecretKeyHash" IS NULL)
-             )
-           ORDER BY "_id" ASC
-           LIMIT $1"#,
-    )
-    .bind(BATCH_LIMIT)
-    .fetch_all(&deps.pool)
-    .await
-    .map_err(failed)?;
+    let Some(secret) = deps.env.get_non_empty("ENCRYPTION_SECRET") else {
+        tracing::warn!("PresentedKeys:ProtectAtRest skipped because ENCRYPTION_SECRET is not set");
+        return Ok(0);
+    };
+    let previous_secret = deps.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
 
-    let mut protected = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let srv_key: Option<String> = row.try_get("serverMonitorSecretKey").map_err(failed)?;
-        let srv_hash: Option<String> = row.try_get("serverMonitorSecretKeyHash").map_err(failed)?;
-        let req_key: Option<String> = row.try_get("incomingRequestSecretKey").map_err(failed)?;
-        let req_hash: Option<String> = row
-            .try_get("incomingRequestSecretKeyHash")
-            .map_err(failed)?;
-        let email_key: Option<String> = row.try_get("incomingEmailSecretKey").map_err(failed)?;
-        let email_hash: Option<String> =
-            row.try_get("incomingEmailSecretKeyHash").map_err(failed)?;
-
-        let new_srv_hash = srv_hash.or_else(|| srv_key.as_deref().map(sha256_hex));
-        let new_req_hash = req_hash.or_else(|| req_key.as_deref().map(sha256_hex));
-        let new_email_hash = email_hash.or_else(|| email_key.as_deref().map(sha256_hex));
-
-        let res = sqlx::query(
-            r#"UPDATE "Monitor"
-               SET "serverMonitorSecretKeyHash" = COALESCE("serverMonitorSecretKeyHash", $2),
-                   "incomingRequestSecretKeyHash" = COALESCE("incomingRequestSecretKeyHash", $3),
-                   "incomingEmailSecretKeyHash" = COALESCE("incomingEmailSecretKeyHash", $4),
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .bind(new_srv_hash)
-        .bind(new_req_hash)
-        .bind(new_email_hash)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        protected = protected.saturating_add(res.rows_affected());
+    let already_protected = has_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;
+    let hashes_repaired =
+        has_data_migration_marker(&deps.pool, REPAIR_LOOKUP_HASHES_MARKER).await?;
+    if already_protected && hashes_repaired {
+        return Ok(0);
     }
-    Ok(protected)
+
+    let mut total_written = 0u64;
+
+    if !already_protected {
+        let mut protect_done = true;
+        for target in PRESENTED_KEY_TARGETS {
+            let (written, had_errors, cut_short) =
+                protect_target_in_place(&deps.pool, target, &secret, deadline).await;
+            total_written = total_written.saturating_add(written);
+            if had_errors || cut_short {
+                protect_done = false;
+            }
+            if cut_short {
+                break;
+            }
+        }
+
+        if protect_done && !deadline.has_passed() {
+            for target in PRESENTED_KEY_TARGETS {
+                if has_keys_stored_as_written(&deps.pool, target).await? {
+                    protect_done = false;
+                    break;
+                }
+            }
+        }
+
+        if protect_done && !deadline.has_passed() {
+            record_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;
+        }
+    }
+
+    if !hashes_repaired && !deadline.has_passed() {
+        let mut repair_done = true;
+        for target in PRESENTED_KEY_TARGETS {
+            if target.lookup_hash_column.is_none() {
+                continue;
+            }
+            let (repaired, had_errors, cut_short) = repair_target_lookup_hashes(
+                &deps.pool,
+                target,
+                &secret,
+                previous_secret.as_deref(),
+                deadline,
+            )
+            .await;
+            total_written = total_written.saturating_add(repaired);
+            if had_errors || cut_short {
+                repair_done = false;
+            }
+            if cut_short {
+                break;
+            }
+        }
+
+        if repair_done && !deadline.has_passed() {
+            record_data_migration_marker(&deps.pool, REPAIR_LOOKUP_HASHES_MARKER).await?;
+        }
+    }
+
+    Ok(total_written)
 }
 
 fn sha256_hex(input: &str) -> String {
@@ -1779,7 +2563,58 @@ async fn requeue_lost_scheduled_runbooks(
     Ok(handled)
 }
 
-/// Times out stuck `RunbookExecution` and expired `RunnerJob` rows.
+fn fail_running_step_executions(
+    step_executions: Option<Value>,
+    now: DateTime<Utc>,
+) -> (Option<Value>, String) {
+    let default_reason = "This runbook execution stopped making progress because the server running it restarted or stopped responding. Run the runbook again to retry it.".to_string();
+    let Some(Value::Array(mut steps)) = step_executions else {
+        return (step_executions, default_reason);
+    };
+
+    let mut interrupted_title: Option<String> = None;
+    for step_exec in &mut steps {
+        let Some(obj) = step_exec.as_object_mut() else {
+            continue;
+        };
+        let is_running = obj
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| matches!(s, "Running" | "WaitingOnRunner" | "Waiting on Runner"));
+        if !is_running {
+            continue;
+        }
+        if interrupted_title.is_none() {
+            interrupted_title = obj
+                .get("step")
+                .and_then(|s| s.get("title").or_else(|| s.get("name")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+        }
+        obj.insert("status".to_string(), Value::String("Failed".to_string()));
+        obj.insert("completedAt".to_string(), Value::String(now.to_rfc3339()));
+        obj.insert(
+            "errorMessage".to_string(),
+            Value::String(RUNBOOK_STEP_INTERRUPTED_MESSAGE.to_string()),
+        );
+    }
+
+    let failure_reason = match interrupted_title {
+        Some(title) => {
+            format!("Step \"{title}\" was interrupted: {RUNBOOK_STEP_INTERRUPTED_MESSAGE}")
+        }
+        None => default_reason,
+    };
+
+    (Some(Value::Array(steps)), failure_reason)
+}
+
+/// Times out stuck `RunbookExecution` rows (`Running` / `WaitingOnRunner` — deliberately
+/// NOT `Scheduled` or `WaitingForManualStep`), marks in-flight steps inside `stepExecutions`
+/// as `Failed`, cancels their active `RunnerJob` rows, and times out expired `Pending`,
+/// `Claimed`, and `Running` `RunnerJob` rows (`#14460`).
 async fn timeout_stuck_runbook_executions(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1788,53 +2623,113 @@ async fn timeout_stuck_runbook_executions(
         return Ok(0);
     }
     let now = Utc::now();
-    let execs = sqlx::query(
-        r#"UPDATE "RunbookExecution"
-           SET "status" = 'Failed',
-               "failureReason" = 'Runbook execution timed out.',
-               "completedAt" = $1,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "RunbookExecution"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = ANY(ARRAY['Scheduled', 'Running'])
-                 AND "stuckAfter" IS NOT NULL
-                 AND "stuckAfter" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
+    let grace_cutoff = now - ChronoDuration::minutes(RUNBOOK_STUCK_GRACE_MINUTES);
+    let stuck_rows = sqlx::query(
+        r#"SELECT "_id", "stepExecutions"
+           FROM "RunbookExecution"
+           WHERE "deletedAt" IS NULL
+             AND "status" = ANY(ARRAY['Running', 'WaitingOnRunner', 'Waiting on Runner'])
+             AND (
+                 ("stuckAfter" IS NOT NULL AND "stuckAfter" < $1)
+                 OR ("stuckAfter" IS NULL AND "updatedAt" < $2)
+             )
+           ORDER BY COALESCE("stuckAfter", "updatedAt") ASC
+           LIMIT $3"#,
     )
     .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .bind(grace_cutoff)
+    .bind(RUNBOOK_MAX_TIMEOUT_EXECUTIONS_PER_RUN)
+    .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
 
+    let mut failed_execs = 0u64;
+    for row in stuck_rows {
+        if deadline.has_passed() {
+            break;
+        }
+        let exec_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let step_execs: Option<Value> = row.try_get("stepExecutions").ok().flatten();
+        let (updated_steps, failure_reason) = fail_running_step_executions(step_execs, now);
+
+        let upd = sqlx::query(
+            r#"UPDATE "RunbookExecution"
+               SET "status" = 'Failed',
+                   "failureReason" = $2,
+                   "completedAt" = $3,
+                   "stepExecutions" = COALESCE($4, "stepExecutions"),
+                   "updatedAt" = $3,
+                   "version" = "version" + 1
+               WHERE "_id" = $1
+                 AND "deletedAt" IS NULL
+                 AND "status" = ANY(ARRAY['Running', 'WaitingOnRunner', 'Waiting on Runner'])"#,
+        )
+        .bind(exec_id)
+        .bind(&failure_reason)
+        .bind(now)
+        .bind(&updated_steps)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if upd.rows_affected() > 0 {
+            failed_execs = failed_execs.saturating_add(upd.rows_affected());
+            if let Err(err) = sqlx::query(
+                r#"UPDATE "RunnerJob"
+                   SET "status" = 'Cancelled',
+                       "errorMessage" = COALESCE("errorMessage", 'Runbook execution timed out.'),
+                       "completedAt" = COALESCE("completedAt", $2),
+                       "updatedAt" = $2
+                   WHERE "runbookExecutionId" = $1
+                     AND "deletedAt" IS NULL
+                     AND "status" NOT IN ('Succeeded', 'Failed', 'TimedOut', 'Cancelled')"#,
+            )
+            .bind(exec_id)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            {
+                tracing::error!(
+                    execution_id = %exec_id,
+                    error = %err,
+                    "Runbook:TimeoutStuckExecutions failed to cancel RunnerJob rows for timed-out execution"
+                );
+            }
+        }
+    }
+
+    let claimed_unleased_cutoff =
+        now - ChronoDuration::minutes(RUNNER_JOB_CLAIMED_UNLEASED_GRACE_MINUTES);
     let jobs = sqlx::query(
         r#"UPDATE "RunnerJob"
            SET "status" = 'TimedOut',
-               "errorMessage" = 'Runner job lease expired.',
+               "errorMessage" = CASE
+                   WHEN "status" = 'Pending' THEN 'Runner job was not claimed before its deadline.'
+                   ELSE 'Runner job lease expired.'
+               END,
                "completedAt" = $1,
                "updatedAt" = $1
            WHERE "_id" IN (
                SELECT "_id"
                FROM "RunnerJob"
                WHERE "deletedAt" IS NULL
-                 AND "status" = 'Running'
-                 AND "leaseExpiresAt" IS NOT NULL
-                 AND "leaseExpiresAt" < $1
+                 AND (
+                     ("status" = 'Pending' AND "claimDeadlineAt" IS NOT NULL AND "claimDeadlineAt" < $1)
+                     OR ("status" IN ('Claimed', 'Running') AND "leaseExpiresAt" IS NOT NULL AND "leaseExpiresAt" < $1)
+                     OR ("status" = 'Claimed' AND "leaseExpiresAt" IS NULL AND COALESCE("claimedAt", "createdAt") < $2)
+                 )
                ORDER BY "_id" ASC
-               LIMIT $2
+               LIMIT $3
            )"#,
     )
     .bind(now)
+    .bind(claimed_unleased_cutoff)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;
 
-    Ok(execs.rows_affected().saturating_add(jobs.rows_affected()))
+    Ok(failed_execs.saturating_add(jobs.rows_affected()))
 }
 
 /// Marks `Runner` rows offline when `lastAlive` is older than 5 minutes.
@@ -1849,14 +2744,14 @@ async fn update_runner_live_status(
     let cutoff = now - ChronoDuration::minutes(RUNNER_OFFLINE_MINUTES);
     let res = sqlx::query(
         r#"UPDATE "Runner"
-           SET "connectionStatus" = 'Disconnected',
+           SET "connectionStatus" = 'disconnected',
                "markedOfflineAt" = $1,
                "updatedAt" = $1
            WHERE "_id" IN (
                SELECT "_id"
                FROM "Runner"
                WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'Connected'
+                 AND "connectionStatus" = 'connected'
                  AND ("lastAlive" IS NULL OR "lastAlive" < $2)
                ORDER BY "_id" ASC
                LIMIT $3
@@ -1911,7 +2806,7 @@ async fn remove_expired_unowned_certificates(
     Ok(res.rows_affected())
 }
 
-/// Marks stale `ToolImportRun` rows stuck in `'Running'` as `'Failed'`.
+/// Marks stale `ToolImportRun` rows stuck in `'Reading'` or `'Importing'` as `'Failed'`.
 async fn sweep_stale_tool_imports(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1928,7 +2823,7 @@ async fn sweep_stale_tool_imports(
                SELECT "_id"
                FROM "ToolImportRun"
                WHERE "deletedAt" IS NULL
-                 AND "status" = 'Running'
+                 AND "status" = ANY(ARRAY['Reading', 'Importing'])
                  AND "updatedAt" < $1
                ORDER BY "_id" ASC
                LIMIT $2
@@ -1958,7 +2853,7 @@ async fn run_tool_import(deps: &ExecutorDeps, ctx: &WorkerJobContext) -> Result<
                "updatedAt" = NOW()
            WHERE "_id" = $1
              AND "deletedAt" IS NULL
-             AND "status" IN ('Pending', 'Queued', 'Running')"#,
+             AND "status" IN ('Reading', 'Importing')"#,
     )
     .bind(id)
     .execute(&deps.pool)

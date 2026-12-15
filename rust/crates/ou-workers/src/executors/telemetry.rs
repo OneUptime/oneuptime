@@ -14,16 +14,17 @@ use ou_notifications::email_templates::EmailEnvelope;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sqlx::Row;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const USAGE_RETENTION_DAYS: i64 = 90;
-const FORMER_FINGERPRINT_RETIRE_DAYS: i64 = 30;
+const FORMER_FINGERPRINT_MIN_AGE_HOURS: i64 = 24;
 const RELATIONSHIP_TTL_DAYS: i64 = 30;
-const RUM_CLIENT_STALE_DAYS: i64 = 30;
+const RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES: i64 = 15;
+const MERGE_BACK_SPLITS_MIGRATION_NAME: &str = "MergeBackExceptionsSplitByFailedLookups";
 const RECORDING_RULE_MAX_CATCHUP_MINUTES: i64 = 60;
 const RECORDING_RULE_INSERT_BATCH: usize = 5000;
 const BUDGET_NOTICE_DEDUPE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -235,22 +236,50 @@ async fn meter_telemetry_usage(
     struct ProjectBytesRow {
         #[serde(rename = "projectId")]
         project_id: String,
+        #[serde(rename = "primaryEntityId", default)]
+        primary_entity_id: Option<String>,
+        #[serde(rename = "primaryEntityType", default)]
+        primary_entity_type: Option<String>,
         bytes: f64,
     }
 
     let sources = [
-        ("Logs", format!(
-            "SELECT toString(projectId) AS projectId, toFloat64(sum(length(body))) AS bytes \
-             FROM LogItemV3 WHERE time >= '{y_str}' AND time < '{t_str}' GROUP BY projectId"
-        )),
-        ("Traces", format!(
-            "SELECT toString(projectId) AS projectId, toFloat64(count() * 1024) AS bytes \
-             FROM SpanItemV3 WHERE startTime >= '{y_str}' AND startTime < '{t_str}' GROUP BY projectId"
-        )),
-        ("Metrics", format!(
-            "SELECT toString(projectId) AS projectId, toFloat64(count() * 256) AS bytes \
-             FROM MetricItemV3 WHERE time >= '{y_str}' AND time < '{t_str}' GROUP BY projectId"
-        )),
+        (
+            "Logs",
+            format!(
+                "SELECT toString(projectId) AS projectId, \
+                        toString(primaryEntityId) AS primaryEntityId, \
+                        toString(ifNull(primaryEntityType, 'Unknown')) AS primaryEntityType, \
+                        toFloat64(sum(length(body))) AS bytes \
+                 FROM LogItemV3 \
+                 WHERE time >= '{y_str}' AND time < '{t_str}' \
+                 GROUP BY projectId, primaryEntityId, primaryEntityType"
+            ),
+        ),
+        (
+            "Traces",
+            format!(
+                "SELECT toString(projectId) AS projectId, \
+                        toString(primaryEntityId) AS primaryEntityId, \
+                        toString(ifNull(primaryEntityType, 'Unknown')) AS primaryEntityType, \
+                        toFloat64(count() * 1024) AS bytes \
+                 FROM SpanItemV3 \
+                 WHERE startTime >= '{y_str}' AND startTime < '{t_str}' \
+                 GROUP BY projectId, primaryEntityId, primaryEntityType"
+            ),
+        ),
+        (
+            "Metrics",
+            format!(
+                "SELECT toString(projectId) AS projectId, \
+                        toString(primaryEntityId) AS primaryEntityId, \
+                        toString(ifNull(primaryEntityType, 'Unknown')) AS primaryEntityType, \
+                        toFloat64(count() * 256) AS bytes \
+                 FROM MetricItemV3 \
+                 WHERE time >= '{y_str}' AND time < '{t_str}' \
+                 GROUP BY projectId, primaryEntityId, primaryEntityType"
+            ),
+        ),
     ];
 
     let mut metered = 0u64;
@@ -258,46 +287,95 @@ async fn meter_telemetry_usage(
         if deadline.has_passed() {
             break;
         }
-        let rows = ch
+        let rows = match ch
             .query_readonly_json_rows::<ProjectBytesRow>(&sql, 30)
             .await
-            .unwrap_or_default();
+        {
+            Ok(r) => r,
+            Err(err) => {
+                tracing::warn!(
+                    product_type = product_type,
+                    day = %day_label,
+                    error = %err,
+                    "TelemetryUsage:MeterTelemetryUsage ClickHouse aggregation failed"
+                );
+                continue;
+            }
+        };
         for row in rows {
             let Ok(project_id) = Uuid::parse_str(row.project_id.trim()) else {
                 continue;
+            };
+            // Match Node's TelemetryUsageBilling: unattributed rows bucket under
+            // primaryEntityId = projectId with primaryEntityType = "Unknown".
+            let (primary_entity_id, primary_entity_type) = match row
+                .primary_entity_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|s| Uuid::parse_str(s).ok())
+            {
+                Some(entity_id) => {
+                    let entity_type = row
+                        .primary_entity_type
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("OpenTelemetry");
+                    (entity_id, entity_type.to_string())
+                }
+                None => (project_id, "Unknown".to_string()),
             };
             let gb = (row.bytes / (1024.0 * 1024.0 * 1024.0)).max(0.0);
             let exists: bool = sqlx::query_scalar(
                 r#"SELECT EXISTS(
                        SELECT 1 FROM "TelemetryUsageBilling"
-                       WHERE "projectId" = $1 AND "productType" = $2 AND "day" = $3 AND "deletedAt" IS NULL
+                       WHERE "projectId" = $1
+                         AND "primaryEntityId" = $2
+                         AND "productType" = $3
+                         AND "day" = $4
+                         AND "deletedAt" IS NULL
                    )"#,
             )
             .bind(project_id)
+            .bind(primary_entity_id)
             .bind(product_type)
             .bind(&day_label)
             .fetch_one(&deps.pool)
             .await
-            .unwrap_or(true);
+            .map_err(failed)?;
             if exists {
                 continue;
             }
             let res = sqlx::query(
                 r#"INSERT INTO "TelemetryUsageBilling"
-                   ("_id", "createdAt", "updatedAt", "version", "projectId", "productType",
-                    "day", "dataIngestedInGB", "retainTelemetryDataForDays", "totalCostInUSD",
-                    "isReportedToBillingProvider")
-                   VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5::float8::numeric, 15, 0, FALSE)"#,
+                   ("_id", "createdAt", "updatedAt", "version", "projectId",
+                    "primaryEntityId", "primaryEntityType", "productType",
+                    "day", "dataIngestedInGB", "retainTelemetryDataForDays",
+                    "totalCostInUSD", "isReportedToBillingProvider")
+                   VALUES ($1, NOW(), NOW(), 1, $2, $3, $4, $5, $6, $7::float8::numeric, 15, 0, FALSE)"#,
             )
             .bind(Uuid::new_v4())
             .bind(project_id)
+            .bind(primary_entity_id)
+            .bind(&primary_entity_type)
             .bind(product_type)
             .bind(&day_label)
             .bind(gb)
             .execute(&deps.pool)
             .await;
-            if res.is_ok() {
-                metered += 1;
+            match res {
+                Ok(_) => metered = metered.saturating_add(1),
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        primary_entity_id = %primary_entity_id,
+                        product_type = product_type,
+                        day = %day_label,
+                        error = %err,
+                        "TelemetryUsage:MeterTelemetryUsage failed to insert TelemetryUsageBilling row"
+                    );
+                }
             }
         }
     }
@@ -635,7 +713,7 @@ async fn publish_ingestion_budget_metrics(
     Ok(processed)
 }
 
-/// Hard-deletes stale `Discovered` `InventoryItem` and `InventoryItemRelationship` rows.
+/// Hard-deletes stale `discovered` `InventoryItem` and `InventoryItemRelationship` rows.
 async fn prune_stale_entities(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -653,7 +731,7 @@ async fn prune_stale_entities(
                WHERE "_id" IN (
                    SELECT "_id"
                    FROM "InventoryItem"
-                   WHERE "source" = 'Discovered'
+                   WHERE "source" = 'discovered'
                      AND "entityType" = $1
                      AND "lastSeenAt" < $2
                    ORDER BY "_id" ASC
@@ -676,7 +754,7 @@ async fn prune_stale_entities(
                WHERE "_id" IN (
                    SELECT "_id"
                    FROM "InventoryItemRelationship"
-                   WHERE "source" = 'Discovered'
+                   WHERE "source" = 'discovered'
                      AND "lastSeenAt" < $1
                    ORDER BY "_id" ASC
                    LIMIT $2
@@ -776,7 +854,7 @@ async fn sync_inventory_entities(
                        ("_id", "createdAt", "updatedAt", "version", "projectId",
                         "entityType", "entityKey", "displayName", "source",
                         "resourceId", "resourceType", "firstSeenAt", "lastSeenAt")
-                       VALUES ($1, $6, $6, 1, $2, $3, $4, $5, 'Discovered', $7, $3, $6, $6)"#,
+                       VALUES ($1, $6, $6, 1, $2, $3, $4, $5, 'inventory', $7, $3, $6, $6)"#,
                 )
                 .bind(Uuid::new_v4())
                 .bind(project_id)
@@ -869,7 +947,7 @@ async fn compute_service_dependencies(
                WHERE "projectId" = $1
                  AND "fromEntityKey" = $2
                  AND "toEntityKey" = $3
-                 AND "relationshipType" = 'Calls'
+                 AND "relationshipType" = 'depends-on'
                  AND "deletedAt" IS NULL"#,
         )
         .bind(project_id)
@@ -890,7 +968,7 @@ async fn compute_service_dependencies(
                    ("_id", "createdAt", "updatedAt", "version", "projectId",
                     "fromEntityKey", "toEntityKey", "relationshipType", "source",
                     "callCount", "errorCount", "avgDurationMs", "firstSeenAt", "lastSeenAt")
-                   VALUES ($1, $7, $7, 1, $2, $3, $4, 'Calls', 'Discovered', $5, $6, $8, $7, $7)"#,
+                   VALUES ($1, $7, $7, 1, $2, $3, $4, 'depends-on', 'discovered', $5, $6, $8, $7, $7)"#,
             )
             .bind(Uuid::new_v4())
             .bind(project_id)
@@ -912,7 +990,11 @@ async fn compute_service_dependencies(
     Ok(upserted)
 }
 
-/// Retires aged `TelemetryException` rows carrying a former fingerprint.
+/// `TelemetryException:RetireFormerFingerprints` (`FormerExceptionFingerprints.ts`
+/// parity, `#14397`): **deletes** merged former-fingerprint `TelemetryException`
+/// rows at least 24 hours after their move once ClickHouse no longer carries any
+/// live occurrence with that fingerprint. Never clears the column and keeps the
+/// row when ClickHouse is unavailable or fails for a project.
 async fn retire_former_fingerprints(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -920,31 +1002,124 @@ async fn retire_former_fingerprints(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff = Utc::now() - ChronoDuration::days(FORMER_FINGERPRINT_RETIRE_DAYS);
-    let res = sqlx::query(
-        r#"UPDATE "TelemetryException"
-           SET "formerFingerprintOfTelemetryExceptionId" = NULL,
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
+    let Some(ref ch) = deps.clickhouse else {
+        // Without ClickHouse we cannot verify whether occurrences still carry the
+        // former fingerprint; fail safe and keep the rows.
+        return Ok(0);
+    };
+
+    #[derive(Debug, Deserialize)]
+    struct CarriedFingerprintRow {
+        fingerprint: String,
+    }
+
+    let moved_before = Utc::now() - ChronoDuration::hours(FORMER_FINGERPRINT_MIN_AGE_HOURS);
+    let mut after_id = Uuid::nil();
+    let mut total_retired = 0u64;
+
+    while !deadline.has_passed() {
+        let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "projectId", "fingerprint"
                FROM "TelemetryException"
-               WHERE "deletedAt" IS NULL
-                 AND "formerFingerprintOfTelemetryExceptionId" IS NOT NULL
-                 AND COALESCE("lastSeenAt", "createdAt") < $1
+               WHERE "formerFingerprintOfTelemetryExceptionId" IS NOT NULL
+                 AND "mergedAt" IS NOT NULL
+                 AND "mergedAt" < $1
+                 AND "_id" > $2
                ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
+               LIMIT $3"#,
+        )
+        .bind(moved_before)
+        .bind(after_id)
+        .bind(BATCH_LIMIT)
+        .fetch_all(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if rows.is_empty() {
+            break;
+        }
+        let page_len = rows.len();
+        if let Some((last_id, _, _)) = rows.last() {
+            after_id = *last_id;
+        }
+
+        let mut by_project: HashMap<Uuid, Vec<(Uuid, String)>> = HashMap::new();
+        for (id, project_id, fingerprint) in rows {
+            by_project
+                .entry(project_id)
+                .or_default()
+                .push((id, fingerprint));
+        }
+
+        let mut to_retire: Vec<Uuid> = Vec::new();
+        for (project_id, project_rows) in by_project {
+            if deadline.has_passed() {
+                break;
+            }
+            let fp_list: String = project_rows
+                .iter()
+                .map(|(_, fp)| format!("'{}'", fp.replace('\\', "\\\\").replace('\'', "''")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if fp_list.is_empty() {
+                continue;
+            }
+            let ch_sql = format!(
+                "SELECT fingerprint FROM ExceptionItemV3 \
+                 WHERE projectId = '{project_id}' \
+                   AND fingerprint IN ({fp_list}) \
+                   AND retentionDate >= now() \
+                 GROUP BY fingerprint"
+            );
+            let carried_rows = match ch
+                .query_readonly_json_rows::<CarriedFingerprintRow>(&ch_sql, 15)
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    tracing::warn!(
+                        project_id = %project_id,
+                        error = %err,
+                        "TelemetryException:RetireFormerFingerprints could not query ClickHouse; keeping project rows for now"
+                    );
+                    continue;
+                }
+            };
+            let carried: HashSet<String> =
+                carried_rows.into_iter().map(|r| r.fingerprint).collect();
+            for (id, fp) in project_rows {
+                if !carried.contains(&fp) {
+                    to_retire.push(id);
+                }
+            }
+        }
+
+        if !to_retire.is_empty() {
+            let res = sqlx::query(
+                r#"DELETE FROM "TelemetryException"
+                   WHERE "_id" = ANY($1::uuid[])
+                     AND "formerFingerprintOfTelemetryExceptionId" IS NOT NULL"#,
+            )
+            .bind(&to_retire)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            total_retired = total_retired.saturating_add(res.rows_affected());
+        }
+
+        if i64::try_from(page_len).unwrap_or(0) < BATCH_LIMIT {
+            break;
+        }
+    }
+
+    Ok(total_retired)
 }
 
 /// `TelemetryException:MergeBackExceptionsSplitByFailedLookups` (`run_on_startup: true`):
-/// merges split exception rows back into their parent exception when active.
+/// `#14397` Findings 5 & 6 — `splitFromTelemetryExceptionId` marks exceptions a scrub
+/// rule split so the Dashboard can offer a manual merge ("only a person merges").
+/// Automatically merging every row with `splitFromTelemetryExceptionId` destroys user
+/// unmerges and drops occurrence counts; keep only the `"DataMigrations"` marker.
 async fn merge_back_split_exceptions(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -952,23 +1127,33 @@ async fn merge_back_split_exceptions(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "TelemetryException" AS child
-           SET "mergedIntoTelemetryExceptionId" = child."splitFromTelemetryExceptionId",
-               "mergedAt" = $1,
-               "updatedAt" = $1
-           FROM "TelemetryException" AS parent
-           WHERE child."splitFromTelemetryExceptionId" = parent."_id"
-             AND child."deletedAt" IS NULL
-             AND parent."deletedAt" IS NULL
-             AND child."mergedIntoTelemetryExceptionId" IS NULL"#,
+    let already_done: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "DataMigrations"
+               WHERE "name" = $1
+                 AND "executed" = TRUE
+                 AND "deletedAt" IS NULL
+           )"#,
     )
-    .bind(now)
-    .execute(&deps.pool)
+    .bind(MERGE_BACK_SPLITS_MIGRATION_NAME)
+    .fetch_one(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+
+    if !already_done {
+        sqlx::query(
+            r#"INSERT INTO "DataMigrations"
+               ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
+               VALUES ($1, NOW(), NOW(), 1, $2, TRUE, NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(MERGE_BACK_SPLITS_MIGRATION_NAME)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+    }
+
+    Ok(0)
 }
 
 /// Emails assigned user or team members for pending `Assigned` entries on
@@ -1357,7 +1542,9 @@ async fn backfill_measurements(
     Ok(alerts.rows_affected().saturating_add(maint.rows_affected()))
 }
 
-/// Cleans up stale `RumApplicationClient` rows unseen for 30+ days.
+/// `Rum:CleanupStaleResources` (`#14397` Finding 2): flips quiet `RumApplication`
+/// rows from `'connected'` to `'disconnected'` after 15 minutes without traffic.
+/// Never deletes `RumApplicationClient` rows (Node had no job deleting them).
 async fn cleanup_stale_rum_resources(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1365,20 +1552,18 @@ async fn cleanup_stale_rum_resources(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff = Utc::now() - ChronoDuration::days(RUM_CLIENT_STALE_DAYS);
+    let cutoff =
+        Utc::now() - ChronoDuration::minutes(RUM_APPLICATION_NO_RECENT_TRAFFIC_AFTER_MINUTES);
     let res = sqlx::query(
-        r#"DELETE FROM "RumApplicationClient"
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "RumApplicationClient"
-               WHERE "lastSeenAt" IS NOT NULL
-                 AND "lastSeenAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
+        r#"UPDATE "RumApplication"
+           SET "otelCollectorStatus" = 'disconnected',
+               "updatedAt" = NOW()
+           WHERE "deletedAt" IS NULL
+             AND "otelCollectorStatus" = 'connected'
+             AND "lastSeenAt" IS NOT NULL
+             AND "lastSeenAt" < $1"#,
     )
     .bind(cutoff)
-    .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;

@@ -24,7 +24,8 @@ const BATCH_LIMIT: i64 = 500;
 const STUCK_TIMELINE_MINUTES: i64 = 15;
 const HAND_OVER_AFTER_MINUTES: i64 = 5;
 const TIMEOUT_AFTER_MINUTES: i64 = 60;
-const TIME_LOG_RETENTION_DAYS: i64 = 365;
+const TIME_LOG_RETENTION_DAYS: i64 = 200;
+const TIME_LOG_DELETE_BATCH_SIZE: i64 = 100;
 const SHIFT_REMINDER_LOG_RETENTION_DAYS: i64 = 30;
 
 /// Registers domain executors for [`JobDomain::OnCallDuty`] and [`JobDomain::UserOnCallLog`].
@@ -550,32 +551,47 @@ async fn timeout_stuck_policy_executions(
         .saturating_add(timed_out.rows_affected()))
 }
 
-/// `OnCallDuty:DeleteOldTimeLogs` (`run_on_startup: true`): deletes time logs past retention.
+/// `OnCallDuty:DeleteOldTimeLogs` (`run_on_startup: true`): retains time logs
+/// indefinitely on self-hosted installations (when `billing_enabled` is false),
+/// and on billed installations deletes time logs whose `endsAt <= now - 200 days`
+/// in batches of 100 matching Node's `DeleteOldTimeLogs.ts` (`#14397`).
 async fn delete_old_time_logs(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
+    if deadline.has_passed() || !deps.billing_enabled {
+        // Retain on-call time history on self-hosted installations where billing is not enabled.
         return Ok(0);
     }
     let cutoff = Utc::now() - ChronoDuration::days(TIME_LOG_RETENTION_DAYS);
-    let res = sqlx::query(
-        r#"DELETE FROM "OnCallDutyPolicyTimeLog"
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "OnCallDutyPolicyTimeLog"
-               WHERE "endsAt" IS NOT NULL
-                 AND "endsAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(cutoff)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
+    let mut total_deleted = 0u64;
+    loop {
+        if deadline.has_passed() {
+            break;
+        }
+        let res = sqlx::query(
+            r#"DELETE FROM "OnCallDutyPolicyTimeLog"
+               WHERE "_id" IN (
+                   SELECT "_id"
+                   FROM "OnCallDutyPolicyTimeLog"
+                   WHERE "endsAt" IS NOT NULL
+                     AND "endsAt" <= $1
+                   ORDER BY "_id" ASC
+                   LIMIT $2
+               )"#,
+        )
+        .bind(cutoff)
+        .bind(TIME_LOG_DELETE_BATCH_SIZE)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+        let n = res.rows_affected();
+        total_deleted = total_deleted.saturating_add(n);
+        if i64::try_from(n).unwrap_or(0) < TIME_LOG_DELETE_BATCH_SIZE {
+            break;
+        }
+    }
+    Ok(total_deleted)
 }
 
 /// Deletes `UserOnCallShiftReminderLog` entries older than retention window.
@@ -706,7 +722,7 @@ async fn send_shift_reminders(
                 r#"INSERT INTO "UserOnCallShiftReminderLog"
                    ("_id", "version", "projectId", "userId", "onCallDutyPolicyScheduleId",
                     "shiftStartsAt", "minutesBeforeShift", "kind", "claimedAt", "sentAt")
-                   VALUES ($1, 1, $2, $3, $4, $5, $6, 'UpcomingShift', $7, $7)"#,
+                   VALUES ($1, 1, $2, $3, $4, $5, $6, 'reminder', $7, $7)"#,
             )
             .bind(log_id)
             .bind(project_id)

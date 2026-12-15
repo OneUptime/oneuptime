@@ -1525,20 +1525,18 @@ async fn load_event_payload(
             }
             let pages: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT "statusPageId" FROM "AnnouncementStatusPage"
-                   WHERE "statusPageAnnouncementId" = $1"#,
+                   WHERE "announcementId" = $1"#,
             )
             .bind(id)
             .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+            .await?;
             let monitors: Vec<Uuid> = sqlx::query_scalar(
                 r#"SELECT "monitorId" FROM "AnnouncementMonitor"
-                   WHERE "statusPageAnnouncementId" = $1"#,
+                   WHERE "announcementId" = $1"#,
             )
             .bind(id)
             .fetch_all(pool)
-            .await
-            .unwrap_or_default();
+            .await?;
             if pages.is_empty() && monitors.is_empty() {
                 return Ok(None);
             }
