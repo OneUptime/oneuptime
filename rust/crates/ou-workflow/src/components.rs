@@ -3,7 +3,7 @@
 //! PLUS dynamic BaseModel triggers and CRUD actions generated straight from `ou-schema-ir`.
 
 use crate::principal::RunPrincipal;
-use crate::types::WorkflowError;
+use crate::types::{IncidentSeveritySummary, WorkflowError};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_http_kit::SsrfPolicy;
@@ -273,6 +273,26 @@ pub trait BaseModelStore: Send + Sync + Debug {
         query: &Map<String, Value>,
         limit: usize,
     ) -> Result<usize, WorkflowError>;
+
+    /// Lists `IncidentSeverity` records in `project_id` ordered by `order` ascending
+    /// (as root, matching `HuntressWorkflowTrigger.getIncidentSeverityId`).
+    async fn list_project_incident_severities(
+        &self,
+        _project_id: &str,
+    ) -> Result<Vec<IncidentSeveritySummary>, WorkflowError> {
+        Ok(Vec::new())
+    }
+
+    /// Finds an existing `Label` in `project_id` matching `label_name` (case-insensitively,
+    /// trimmed) or creates one with a deterministic distinct color (as root, matching
+    /// `LabelService.findOrCreateLabelsByNames`).
+    async fn find_or_create_project_label(
+        &self,
+        _project_id: &str,
+        _label_name: &str,
+    ) -> Result<Option<String>, WorkflowError> {
+        Ok(None)
+    }
 }
 
 /// Thread-safe in-memory `BaseModelStore` enforcing project isolation and private-record refusal.
@@ -470,6 +490,75 @@ impl BaseModelStore for InMemoryBaseModelStore {
         }
         Ok(count)
     }
+
+    async fn list_project_incident_severities(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<IncidentSeveritySummary>, WorkflowError> {
+        let records = self.records.lock();
+        let mut severities: Vec<IncidentSeveritySummary> = records
+            .iter()
+            .filter(|((tbl, _), rec)| {
+                tbl == "IncidentSeverity"
+                    && rec.get("projectId").and_then(Value::as_str) == Some(project_id)
+            })
+            .filter_map(|((_, id), rec)| {
+                let name = rec
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let order = rec
+                    .get("order")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|n| n as i64)))
+                    .unwrap_or(i64::MAX);
+                let is_archived = rec.get("isArchived").and_then(Value::as_bool) == Some(true);
+                Some(IncidentSeveritySummary {
+                    id: id.clone(),
+                    name,
+                    order,
+                    is_archived,
+                })
+            })
+            .collect();
+        severities.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+        Ok(severities)
+    }
+
+    async fn find_or_create_project_label(
+        &self,
+        project_id: &str,
+        label_name: &str,
+    ) -> Result<Option<String>, WorkflowError> {
+        let trimmed = label_name.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let wanted_lower = trimmed.to_lowercase();
+        let mut records = self.records.lock();
+        for ((tbl, id), rec) in records.iter() {
+            if tbl == "Label"
+                && rec.get("projectId").and_then(Value::as_str) == Some(project_id)
+                && rec
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.trim().to_lowercase() == wanted_lower)
+            {
+                return Ok(Some(id.clone()));
+            }
+        }
+        let id = Uuid::new_v4().to_string();
+        let mut rec = Map::new();
+        rec.insert("_id".to_string(), Value::String(id.clone()));
+        rec.insert("projectId".to_string(), Value::String(project_id.to_string()));
+        rec.insert("name".to_string(), Value::String(trimmed.to_string()));
+        rec.insert(
+            "color".to_string(),
+            Value::String(crate::huntress::pick_color_for_name(trimmed).to_string()),
+        );
+        records.insert(("Label".to_string(), id.clone()), rec);
+        Ok(Some(id))
+    }
 }
 
 /// Execution context handed to each component by `WorkflowEngine`.
@@ -600,9 +689,10 @@ impl ComponentRegistry {
 
         match component_id {
             // --- 5 Static Triggers ---
-            "webhook" | "manual" | "schedule" | "incoming-email" | "huntress-incident-report" => {
+            "webhook" | "manual" | "schedule" | "incoming-email" => {
                 Ok(ComponentRunOutcome::ok("out", Value::Object(args.clone())))
             }
+            "huntress-incident-report" => crate::huntress::run_huntress_trigger(args, ctx).await,
 
             // --- 8 Control Flow & Orchestration ---
             "if-else" => crate::condition::run_if_else(args, ctx.logs),

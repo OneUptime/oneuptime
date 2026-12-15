@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::components::BaseModelStore;
 use crate::principal::{RunAsGrant, RunPrincipal, StepWrite};
 use crate::private_records::{is_about_private_record, private_record_columns};
-use crate::types::WorkflowError;
+use crate::types::{IncidentSeveritySummary, WorkflowError};
 
 /// The most rows one read takes (`LIMIT_MAX`).
 const PAGE_MAX: usize = 10_000;
@@ -330,6 +330,97 @@ impl BaseModelStore for PgBaseModelStore {
             .await
             .map_err(stored)?;
         Ok(usize::try_from(deleted).unwrap_or(usize::MAX))
+    }
+
+    async fn list_project_incident_severities(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<IncidentSeveritySummary>, WorkflowError> {
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| WorkflowError::BadData(format!("Invalid projectId: {project_id}")))?;
+        let rows: Vec<(String, String, i16, bool)> = sqlx::query_as(
+            "SELECT \"_id\"::text, \"name\", \"order\", \"isArchived\" \
+             FROM \"IncidentSeverity\" \
+             WHERE \"projectId\" = $1 AND \"deletedAt\" IS NULL \
+             ORDER BY \"order\" ASC, \"_id\" ASC \
+             LIMIT 10000",
+        )
+        .bind(project_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(stored)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, order, is_archived)| IncidentSeveritySummary {
+                id,
+                name,
+                order: i64::from(order),
+                is_archived,
+            })
+            .collect())
+    }
+
+    async fn find_or_create_project_label(
+        &self,
+        project_id: &str,
+        label_name: &str,
+    ) -> Result<Option<String>, WorkflowError> {
+        let trimmed = label_name.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let project_uuid = Uuid::parse_str(project_id.trim())
+            .map_err(|_| WorkflowError::BadData(format!("Invalid projectId: {project_id}")))?;
+        // Match LabelService.findOrCreateLabelByName: case-insensitive trimmed lookup first.
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT \"_id\"::text FROM \"Label\" \
+             WHERE \"projectId\" = $1 AND \"deletedAt\" IS NULL \
+             AND LOWER(TRIM(\"name\")) = LOWER(TRIM($2)) \
+             LIMIT 1",
+        )
+        .bind(project_uuid)
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(stored)?;
+        if existing.is_some() {
+            return Ok(existing);
+        }
+
+        let label_table = table_of("Label")?;
+        let mut data = Map::new();
+        data.insert("projectId".to_string(), Value::String(project_uuid.to_string()));
+        data.insert("name".to_string(), Value::String(trimmed.to_string()));
+        data.insert(
+            "color".to_string(),
+            Value::String(crate::huntress::pick_color_for_name(trimmed).to_string()),
+        );
+        match self
+            .service
+            .create(label_table, data, &InteractionProps::root(), Vec::new())
+            .await
+        {
+            Ok(created) => Ok(created
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)),
+            Err(_) => {
+                // Race with another worker creating the same label: re-resolve case-insensitively.
+                let refetched: Option<String> = sqlx::query_scalar(
+                    "SELECT \"_id\"::text FROM \"Label\" \
+                     WHERE \"projectId\" = $1 AND \"deletedAt\" IS NULL \
+                     AND LOWER(TRIM(\"name\")) = LOWER(TRIM($2)) \
+                     LIMIT 1",
+                )
+                .bind(project_uuid)
+                .bind(trimmed)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(stored)?;
+                Ok(refetched)
+            }
+        }
     }
 }
 

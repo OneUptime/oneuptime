@@ -11,7 +11,9 @@ use axum::extract::State as AxumState;
 use axum::http::{header, Request, StatusCode};
 use axum::routing::post;
 use axum::Router;
+use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
+use hmac::{Hmac, Mac as _};
 use http_body_util::BodyExt as _;
 use ou_base_api::{
     AuthResolver, InMemoryAuthResolver, PgAuthResolver, PgAuthSettings, ProjectAuthState,
@@ -32,10 +34,11 @@ use ou_workers::owner_dispatch::{InMemoryOwnerProbeRunner, OwnerNotificationDisp
 use ou_workers::queues::QueueName;
 use ou_workers::{PgQueueBackend, WorkerConfig, WorkerQueueBackend, WorkerRuntime};
 use ou_workflow::{
-    build_router, InMemoryBaseModelStore, InMemoryWorkflowQueue, InMemoryWorkflowStore,
-    IntegrationBackend, LiveIntegrationBackend, PgRunQueue, PgWorkflowStore, QueuedRun, RunRequest,
-    WorkflowDefinition, WorkflowEdge, WorkflowEngine, WorkflowGraph, WorkflowJobExecutor,
-    WorkflowNode, WorkflowRunAs, WorkflowState, WorkflowStatus, WorkflowStore, WORKFLOW_QUEUE_NAME,
+    build_router, BaseModelStore, InMemoryBaseModelStore, InMemoryWorkflowQueue,
+    InMemoryWorkflowStore, IntegrationBackend, LiveIntegrationBackend, PgBaseModelStore, PgRunQueue,
+    PgWorkflowStore, QueuedRun, RunRequest, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
+    WorkflowGraph, WorkflowJobExecutor, WorkflowNode, WorkflowQueue, WorkflowRunAs, WorkflowState,
+    WorkflowStatus, WorkflowStore, WORKFLOW_QUEUE_NAME,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -719,6 +722,205 @@ async fn live_integration_backend_enforces_13926_credential_loading_and_ssrf_pin
         !err_msg.contains(bad_tg_token),
         "error message must never quote the raw bot token: {err_msg}"
     );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_resolves_db_fields()
+-> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let project_id = Uuid::new_v4();
+    let wf_id = Uuid::new_v4();
+    let secret_key = format!("hk-{}", Uuid::new_v4());
+    let signing_secret = "whsec_dGVzdC1odW50cmVzcy1zZWNyZXQta2V5LTMxIQ==";
+
+    sqlx::query(
+        r#"INSERT INTO "Project" (_id, version, name, slug, "isBlocked")
+           VALUES ($1, 1, 'Huntress Live', 'huntress-live', false)"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let sev_crit = Uuid::new_v4();
+    let sev_high = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "IncidentSeverity" (_id, version, "projectId", name, slug, color, "order", "isArchived")
+           VALUES ($1, 1, $3, 'Critical', 'critical', '#ef4444', 1, false),
+                  ($2, 1, $3, 'High', 'high', '#f59e0b', 2, false)"#,
+    )
+    .bind(sev_crit)
+    .bind(sev_high)
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    let graph = json!({
+        "nodes": [
+            {
+                "id": "n-huntress",
+                "data": {
+                    "id": "n-huntress",
+                    "metadataId": "huntress-incident-report",
+                    "componentType": "Trigger",
+                    "nodeType": "Node",
+                    "arguments": {}
+                }
+            }
+        ],
+        "edges": []
+    });
+    sqlx::query(
+        r#"INSERT INTO "Workflow"
+           (_id, version, "projectId", name, slug, "isEnabled", "isArchived",
+            "triggerId", "triggerArguments", "webhookSecretKey", "webhookSigningSecret", graph)
+           VALUES ($1, 1, $2, 'Huntress WF', 'huntress-wf', true, false,
+                   'huntress-incident-report', '{}'::jsonb, $3, $4, $5)"#,
+    )
+    .bind(wf_id)
+    .bind(project_id)
+    .bind(&secret_key)
+    .bind(signing_secret)
+    .bind(sqlx::types::Json(graph))
+    .execute(&pool)
+    .await?;
+
+    let pg_service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig::default(),
+    ));
+    let wf_store = Arc::new(PgWorkflowStore::new(
+        pool.clone(),
+        Arc::clone(&pg_service),
+        "enc-secret",
+        None,
+    ));
+    let model_store = Arc::new(PgBaseModelStore::new(
+        pool.clone(),
+        Arc::clone(&pg_service),
+    ));
+    let queue = Arc::new(InMemoryWorkflowQueue::default());
+    let mut engine = WorkflowEngine::in_memory(
+        Arc::clone(&wf_store) as Arc<dyn WorkflowStore>,
+        Arc::clone(&queue) as Arc<dyn WorkflowQueue>,
+    );
+    engine.model_store = Arc::clone(&model_store) as Arc<dyn BaseModelStore>;
+    let engine = Arc::new(engine);
+
+    let state = Arc::new(WorkflowState {
+        cluster_key: "cluster-key".to_string(),
+        workflows_product_enabled: true,
+        store: Arc::clone(&wf_store) as Arc<dyn WorkflowStore>,
+        queue: Arc::clone(&queue) as Arc<dyn WorkflowQueue>,
+        model_store: Arc::clone(&model_store) as Arc<dyn BaseModelStore>,
+        engine: Arc::clone(&engine),
+        schedule_reconciler: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
+        huntress_deliveries: Arc::new(ou_cache::LocalCacheBackend::new(64)),
+        member_tokens: parking_lot::Mutex::new(std::collections::BTreeMap::new()),
+        auth_resolver: None,
+    });
+    let app = build_router(state);
+
+    let payload = json!({
+        "event_type": "incident_report.created",
+        "id": 777,
+        "organization": { "id": 19, "name": "Contoso MSP" },
+        "severity": "critical",
+        "status": "sent",
+        "subject": "CRITICAL - Incident on SRV-09 (Contoso MSP)",
+        "summary": "Suspicious persistence detected.",
+        "platform": "windows",
+        "indicator_counts": { "footholds": 2 }
+    })
+    .to_string();
+
+    // 1. Unsigned request -> 401 and records lastWebhookError / lastWebhookErrorAt without touching updatedAt.
+    let updated_before: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar(r#"SELECT "updatedAt" FROM "Workflow" WHERE _id = $1"#)
+            .bind(wf_id)
+            .fetch_one(&pool)
+            .await?;
+    let unsigned_req = Request::builder()
+        .method("POST")
+        .uri(format!("/workflow/huntress/{secret_key}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload.clone()))?;
+    let unsigned_resp = app.clone().oneshot(unsigned_req).await?;
+    assert_eq!(unsigned_resp.status(), StatusCode::UNAUTHORIZED);
+    let err_state = wf_store.get_webhook_state(&wf_id.to_string()).await?;
+    assert!(err_state.last_webhook_error.is_some());
+    assert!(err_state.last_webhook_error_at.is_some());
+    assert!(err_state.last_webhook_request_at.is_none());
+    let updated_after_err: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar(r#"SELECT "updatedAt" FROM "Workflow" WHERE _id = $1"#)
+            .bind(wf_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(updated_before, updated_after_err);
+
+    // Helper to sign Svix / Standard Webhooks request
+    let sign_req = |msg_id: &str, body: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+        let ts = Utc::now().timestamp().to_string();
+        let raw_secret = base64::engine::general_purpose::STANDARD
+            .decode(signing_secret.strip_prefix("whsec_").unwrap_or(""))?;
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&raw_secret)?;
+        mac.update(format!("{msg_id}.{ts}.{body}").as_bytes());
+        let sig = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+        Ok(Request::builder()
+            .method("POST")
+            .uri(format!("/workflow/huntress/{secret_key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("svix-id", msg_id)
+            .header("svix-timestamp", ts)
+            .header("svix-signature", format!("v1,{sig}"))
+            .body(Body::from(body.to_string()))?)
+    };
+
+    // 2. Blocked project -> 403 Forbidden and forgets delivery (so retry succeeds after unblock).
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let blocked_resp = app.clone().oneshot(sign_req("msg-777", &payload)?).await?;
+    assert_eq!(blocked_resp.status(), StatusCode::FORBIDDEN);
+    assert!(queue.queued_jobs().is_empty());
+
+    // 3. Unblock project and replay the exact same svix-id -> 200 Scheduled, clears lastWebhookError, sets lastWebhookRequestAt!
+    sqlx::query(r#"UPDATE "Project" SET "isBlocked" = false WHERE _id = $1"#)
+        .bind(project_id)
+        .execute(&pool)
+        .await?;
+    let ok_resp = app.clone().oneshot(sign_req("msg-777", &payload)?).await?;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_state = wf_store.get_webhook_state(&wf_id.to_string()).await?;
+    assert!(ok_state.last_webhook_request_at.is_some());
+    assert!(ok_state.last_webhook_error.is_none());
+    assert!(ok_state.last_webhook_error_at.is_none());
+
+    // 4. Execute the queued workflow against PostgreSQL and verify DB-resolved incident fields + auto-created Label!
+    let queued = queue.queued_jobs();
+    assert_eq!(queued.len(), 1);
+    let executed = engine.execute(queued[0].request.clone()).await?;
+    assert_eq!(executed.workflow_status, WorkflowStatus::Success);
+    assert_eq!(executed.step_trace.len(), 1);
+    let rv = &executed.step_trace[0].return_values;
+    assert_eq!(rv["incident-title"], "Huntress: Incident on SRV-09 (Contoso MSP)");
+    assert_eq!(rv["incident-severity-id"], sev_crit.to_string());
+    let created_label_id = rv["organization-label-id"]
+        .as_str()
+        .ok_or("expected organization-label-id")?;
+    assert!(!created_label_id.is_empty());
+    let db_label_name: String = sqlx::query_scalar(
+        r#"SELECT name FROM "Label" WHERE _id = $1::uuid AND "projectId" = $2"#,
+    )
+    .bind(created_label_id)
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(db_label_name, "Contoso MSP");
 
     Ok(())
 }
