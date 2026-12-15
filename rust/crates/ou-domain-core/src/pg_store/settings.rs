@@ -25,7 +25,8 @@ use crate::shown_image_access;
 use crate::state::{
     AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldCopier,
     CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry, DomainRecord,
-    GitHubConnectStateRecord, SettingsStore, StoredFileRecord,
+    GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
+    GitHubPullRequestTrackUpdate, SettingsStore, StoredFileRecord,
 };
 use crate::DomainError;
 use async_trait::async_trait;
@@ -794,6 +795,312 @@ impl SettingsStore for PgCoreStore {
             return Ok(raw.and_then(|json| serde_json::from_str(&json).ok()));
         }
         Ok(self.github_connect_states.lock().remove(state_hash))
+    }
+
+    async fn bind_project_github_installation(
+        &self,
+        project_id: &str,
+        installation_id: &str,
+    ) -> Result<(), DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Err(DomainError::BadData("Invalid project ID.".to_string()));
+        };
+        sqlx::query(
+            r#"UPDATE "Project"
+               SET "gitHubAppInstallationId" = $2, "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(installation_id)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_project_ids_for_github_installation(
+        &self,
+        installation_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "Project"
+               WHERE "gitHubAppInstallationId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(installation_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(ids.into_iter().map(|id| id.to_string()).collect())
+    }
+
+    async fn import_github_repositories_for_project(
+        &self,
+        project_id: &str,
+        installation_id: &str,
+        repos: &[GitHubInstallationRepository],
+    ) -> Result<(u64, u64, u64), DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Ok((0, 0, 0));
+        };
+        let (mut imported, mut reconnected, mut skipped) = (0u64, 0u64, 0u64);
+        for repo in repos {
+            let existing = sqlx::query(
+                r#"SELECT "_id", "repositoryHostedAt", "gitHubAppInstallationId"
+                   FROM "CodeRepository"
+                   WHERE "projectId" = $1
+                     AND LOWER("organizationName") = LOWER($2)
+                     AND LOWER("repositoryName") = LOWER($3)
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(pid)
+            .bind(&repo.organization_name)
+            .bind(&repo.repository_name)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+
+            if !existing.is_empty() {
+                for row in existing {
+                    let row_id: Uuid = row.try_get("_id").map_err(failed)?;
+                    let hosted_at: Option<String> =
+                        row.try_get("repositoryHostedAt").map_err(failed)?;
+                    let cur_inst: Option<String> =
+                        row.try_get("gitHubAppInstallationId").map_err(failed)?;
+                    if hosted_at.as_deref() != Some("GitHub")
+                        || cur_inst.as_deref() == Some(installation_id)
+                    {
+                        skipped += 1;
+                        continue;
+                    }
+                    sqlx::query(
+                        r#"UPDATE "CodeRepository"
+                           SET "gitHubAppInstallationId" = $2, "version" = "version" + 1, "updatedAt" = now()
+                           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                    )
+                    .bind(row_id)
+                    .bind(installation_id)
+                    .execute(self.pool())
+                    .await
+                    .map_err(failed)?;
+                    reconnected += 1;
+                }
+                continue;
+            }
+
+            let slug = ou_db_pg::Slug::get_slug(&repo.repository_name, Some(100));
+            let branch = if repo.default_branch.trim().is_empty() {
+                "main"
+            } else {
+                repo.default_branch.trim()
+            };
+            sqlx::query(
+                r#"INSERT INTO "CodeRepository"
+                   ("_id", "projectId", "name", "slug", "organizationName", "repositoryName",
+                    "repositoryHostedAt", "mainBranchName", "gitHubAppInstallationId",
+                    "isGitHubCommandsEnabled", "createdByActorType", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, 'GitHub', $7, $8, true, $9, 1, now(), now())"#,
+            )
+            .bind(Uuid::new_v4())
+            .bind(pid)
+            .bind(&repo.full_name)
+            .bind(&slug)
+            .bind(&repo.organization_name)
+            .bind(&repo.repository_name)
+            .bind(branch)
+            .bind(installation_id)
+            .bind(SYSTEM_ACTOR)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+            imported += 1;
+        }
+        Ok((imported, reconnected, skipped))
+    }
+
+    async fn remove_github_repositories_for_installation(
+        &self,
+        installation_id: &str,
+        full_names: &[String],
+    ) -> Result<u64, DomainError> {
+        let mut deleted = 0u64;
+        for full_name in full_names {
+            let Some((org, repo)) = full_name.split_once('/') else {
+                continue;
+            };
+            if org.is_empty() || repo.is_empty() {
+                continue;
+            }
+            let res = sqlx::query(
+                r#"UPDATE "CodeRepository"
+                   SET "deletedAt" = now(), "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "gitHubAppInstallationId" = $1
+                     AND LOWER("organizationName") = LOWER($2)
+                     AND LOWER("repositoryName") = LOWER($3)
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(installation_id)
+            .bind(org)
+            .bind(repo)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+            deleted += res.rows_affected();
+        }
+        Ok(deleted)
+    }
+
+    async fn find_connected_github_repository(
+        &self,
+        installation_id: &str,
+        org: &str,
+        repo: &str,
+    ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
+        let row = sqlx::query(
+            r#"SELECT cr."_id", cr."projectId", cr."name", cr."organizationName",
+                      cr."repositoryName", cr."mainBranchName", cr."gitHubAppInstallationId",
+                      cr."gitHubTriggerLabel", cr."isGitHubCommandsEnabled"
+               FROM "CodeRepository" cr
+               INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
+               WHERE cr."gitHubAppInstallationId" = $1
+                 AND p."gitHubAppInstallationId" = $1
+                 AND LOWER(cr."organizationName") = LOWER($2)
+                 AND LOWER(cr."repositoryName") = LOWER($3)
+                 AND cr."deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(installation_id)
+        .bind(org)
+        .bind(repo)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(GitHubCodeRepositoryRecord {
+            id: row.try_get::<Uuid, _>("_id").map_err(failed)?.to_string(),
+            project_id: row
+                .try_get::<Uuid, _>("projectId")
+                .map_err(failed)?
+                .to_string(),
+            name: text(&row, "name").map_err(failed)?,
+            organization_name: text(&row, "organizationName").map_err(failed)?,
+            repository_name: text(&row, "repositoryName").map_err(failed)?,
+            main_branch_name: row
+                .try_get::<Option<String>, _>("mainBranchName")
+                .map_err(failed)?
+                .unwrap_or_else(|| "main".to_string()),
+            git_hub_app_installation_id: row.try_get("gitHubAppInstallationId").map_err(failed)?,
+            git_hub_trigger_label: row.try_get("gitHubTriggerLabel").map_err(failed)?,
+            is_github_commands_enabled: row
+                .try_get::<Option<bool>, _>("isGitHubCommandsEnabled")
+                .map_err(failed)?
+                .unwrap_or(true),
+        }))
+    }
+
+    async fn enqueue_github_ai_run(
+        &self,
+        project_id: &str,
+        code_repository_id: &str,
+        _command_type: &str,
+        _surface: &str,
+        _conversation_number: u64,
+        _instruction: &str,
+    ) -> Result<String, DomainError> {
+        let (Some(pid), Some(repo_id)) = (id_of(project_id), id_of(code_repository_id)) else {
+            return Err(DomainError::BadData(
+                "Invalid project or repository ID.".into(),
+            ));
+        };
+        let run_id = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "AIRun"
+               ("_id", "projectId", "codeRepositoryId", "runType", "status",
+                "attemptCount", "autoRetryCount", "handedBackCount", "needsUserInput",
+                "codeFixRecommendation", "createdByActorType", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, 'CodeFix', 'Queued', 0, 0, 0, false, 'NotRecommended',
+                       $4, 1, now(), now())"#,
+        )
+        .bind(run_id)
+        .bind(pid)
+        .bind(repo_id)
+        .bind(SYSTEM_ACTOR)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(run_id.to_string())
+    }
+
+    async fn update_open_fix_pull_requests(
+        &self,
+        installation_id: &str,
+        org: &str,
+        repo: &str,
+        pr_number: i32,
+        update: GitHubPullRequestTrackUpdate,
+    ) -> Result<u64, DomainError> {
+        let res = if update.state.eq_ignore_ascii_case("Synchronize") {
+            sqlx::query(
+                r#"UPDATE "AIAgentTaskPullRequest" pr
+                   SET "nextSyncAt" = now(), "version" = pr."version" + 1, "updatedAt" = now()
+                   FROM "CodeRepository" cr
+                   INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
+                   WHERE pr."codeRepositoryId" = cr."_id"
+                     AND pr."pullRequestNumber" = $4
+                     AND pr."pullRequestState" = 'open'
+                     AND pr."deletedAt" IS NULL
+                     AND cr."deletedAt" IS NULL
+                     AND cr."gitHubAppInstallationId" = $1
+                     AND p."gitHubAppInstallationId" = $1
+                     AND LOWER(cr."organizationName") = LOWER($2)
+                     AND LOWER(cr."repositoryName") = LOWER($3)"#,
+            )
+            .bind(installation_id)
+            .bind(org)
+            .bind(repo)
+            .bind(pr_number)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?
+        } else {
+            let new_state = if update.state.eq_ignore_ascii_case("Merged") {
+                "merged"
+            } else {
+                "closed"
+            };
+            sqlx::query(
+                r#"UPDATE "AIAgentTaskPullRequest" pr
+                   SET "pullRequestState" = $5,
+                       "mergeCommitSha" = COALESCE($6, pr."mergeCommitSha"),
+                       "mergedAt" = COALESCE($7, pr."mergedAt"),
+                       "version" = pr."version" + 1,
+                       "updatedAt" = now()
+                   FROM "CodeRepository" cr
+                   INNER JOIN "Project" p ON p."_id" = cr."projectId" AND p."deletedAt" IS NULL
+                   WHERE pr."codeRepositoryId" = cr."_id"
+                     AND pr."pullRequestNumber" = $4
+                     AND pr."pullRequestState" = 'open'
+                     AND pr."deletedAt" IS NULL
+                     AND cr."deletedAt" IS NULL
+                     AND cr."gitHubAppInstallationId" = $1
+                     AND p."gitHubAppInstallationId" = $1
+                     AND LOWER(cr."organizationName") = LOWER($2)
+                     AND LOWER(cr."repositoryName") = LOWER($3)"#,
+            )
+            .bind(installation_id)
+            .bind(org)
+            .bind(repo)
+            .bind(pr_number)
+            .bind(new_state)
+            .bind(update.merge_commit_sha)
+            .bind(update.merged_at)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?
+        };
+        Ok(res.rows_affected())
     }
 }
 

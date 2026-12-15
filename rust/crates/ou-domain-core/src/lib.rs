@@ -6,6 +6,7 @@ pub mod billing_projects;
 pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;
+pub mod github;
 pub mod hooks;
 pub mod infra_jobs;
 pub mod monitors_probes;
@@ -24,6 +25,10 @@ pub use custom_domains::{
     CustomDomainVerificationResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
     LiveDnsChecker, LiveDnsResolver, LiveDomainVerifier,
 };
+pub use github::{
+    ConnectCallbackError, GitHubCommandSurface, GitHubCommandType, GitHubWebhookHandlingResult,
+    LiveGitHubClient, ParsedGitHubCommand, WorkspaceOAuthFlow, BROWSER_BINDING_COOKIE_NAME,
+};
 pub use infra_jobs::register_executors;
 pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;
@@ -40,20 +45,21 @@ pub use state::{
     CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry,
     CustomNotificationChannelRecord, DnsChecker, DnsVerificationOutcome, DomainRecord,
     DomainVerifier, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
-    GitHubConnectStateRecord, GlobalConfigState, GlobalConfigStore, GlobalProbeMove,
-    HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter, InMemoryCloudConnectionClient,
-    InMemoryControllerProber, InMemoryCoreStore, InMemoryDnsChecker, InMemoryDomainVerifier,
-    InMemoryGitHubClient, InMemoryProbeNotifier, InMemorySslOrderer, MemberOnboardingState,
-    MonitorGroupRecord, MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore,
-    MonitorTemplateChangeRecord, MonitorTemplateRecord, NetworkDeviceRecord,
-    NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
-    NetworkSiteRecord, NotificationChannelRecord, NotificationDeletionImpact,
-    OpenStackNoticeRecord, PacketCaptureRecord, PasswordRehash, ProbeNotifier, ProbeRecord,
-    ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig,
-    ProjectStore, ProjectTelemetryLimits, PushDeviceRecord, ResourceAiAgentRecord,
-    ServerAlertDestination, ServerEmailLogEntry, SettingsStore, SslOrderer, StoredFileRecord,
-    TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord, UserRecord,
-    UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
+    GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
+    GitHubPullRequestTrackUpdate, GitHubUserInstallation, GlobalConfigState, GlobalConfigStore,
+    GlobalProbeMove, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
+    InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore, InMemoryDnsChecker,
+    InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, InMemorySslOrderer,
+    MemberOnboardingState, MonitorGroupRecord, MonitorRecord, MonitorStatusRecord,
+    MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord, MonitorTemplateRecord,
+    NetworkDeviceRecord, NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord,
+    NetworkInventoryStore, NetworkSiteRecord, NotificationChannelRecord,
+    NotificationDeletionImpact, OpenStackNoticeRecord, PacketCaptureRecord, PasswordRehash,
+    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord,
+    ProjectRetentionConfig, ProjectStore, ProjectTelemetryLimits, PushDeviceRecord,
+    ResourceAiAgentRecord, ServerAlertDestination, ServerEmailLogEntry, SettingsStore, SslOrderer,
+    StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord,
+    UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
 };
 
 use axum::body::Bytes;

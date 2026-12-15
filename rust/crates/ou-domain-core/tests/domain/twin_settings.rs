@@ -20,8 +20,9 @@ use ou_db_pg::{InteractionProps, Slug};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldDefinitionEntry,
-    CustomFieldRecordEntry, DomainError, DomainRecord, GitHubConnectStateRecord, InMemoryCoreStore,
-    SettingsStore, StoredFileRecord,
+    CustomFieldRecordEntry, DomainError, DomainRecord, GitHubCodeRepositoryRecord,
+    GitHubConnectStateRecord, GitHubInstallationRepository, GitHubPullRequestTrackUpdate,
+    InMemoryCoreStore, SettingsStore, StoredFileRecord,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -755,6 +756,133 @@ impl SettingsStore for TwinStore {
             return self.memory().take_github_connect_state(state_hash).await;
         };
         pg.take_github_connect_state(state_hash).await
+    }
+
+    async fn bind_project_github_installation(
+        &self,
+        project_id: &str,
+        installation_id: &str,
+    ) -> Result<(), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .bind_project_github_installation(project_id, installation_id)
+                .await;
+        };
+        pg.bind_project_github_installation(project_id, installation_id)
+            .await
+    }
+
+    async fn list_project_ids_for_github_installation(
+        &self,
+        installation_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .list_project_ids_for_github_installation(installation_id)
+                .await;
+        };
+        pg.list_project_ids_for_github_installation(installation_id)
+            .await
+    }
+
+    async fn import_github_repositories_for_project(
+        &self,
+        project_id: &str,
+        installation_id: &str,
+        repos: &[GitHubInstallationRepository],
+    ) -> Result<(u64, u64, u64), DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .import_github_repositories_for_project(project_id, installation_id, repos)
+                .await;
+        };
+        pg.import_github_repositories_for_project(project_id, installation_id, repos)
+            .await
+    }
+
+    async fn remove_github_repositories_for_installation(
+        &self,
+        installation_id: &str,
+        full_names: &[String],
+    ) -> Result<u64, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .remove_github_repositories_for_installation(installation_id, full_names)
+                .await;
+        };
+        pg.remove_github_repositories_for_installation(installation_id, full_names)
+            .await
+    }
+
+    async fn find_connected_github_repository(
+        &self,
+        installation_id: &str,
+        org: &str,
+        repo: &str,
+    ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .find_connected_github_repository(installation_id, org, repo)
+                .await;
+        };
+        pg.find_connected_github_repository(installation_id, org, repo)
+            .await
+    }
+
+    async fn enqueue_github_ai_run(
+        &self,
+        project_id: &str,
+        code_repository_id: &str,
+        command_type: &str,
+        surface: &str,
+        conversation_number: u64,
+        instruction: &str,
+    ) -> Result<String, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .enqueue_github_ai_run(
+                    project_id,
+                    code_repository_id,
+                    command_type,
+                    surface,
+                    conversation_number,
+                    instruction,
+                )
+                .await;
+        };
+        pg.enqueue_github_ai_run(
+            project_id,
+            code_repository_id,
+            command_type,
+            surface,
+            conversation_number,
+            instruction,
+        )
+        .await
+    }
+
+    async fn update_open_fix_pull_requests(
+        &self,
+        installation_id: &str,
+        org: &str,
+        repo: &str,
+        pr_number: i32,
+        update: GitHubPullRequestTrackUpdate,
+    ) -> Result<u64, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .update_open_fix_pull_requests(installation_id, org, repo, pr_number, update)
+                .await;
+        };
+        pg.update_open_fix_pull_requests(installation_id, org, repo, pr_number, update)
+            .await
     }
 }
 

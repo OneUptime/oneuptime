@@ -786,7 +786,8 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             format!("/api/status-page-domain/certificates/{SP_1}").as_str(),
             None,
         ),
-        (Method::GET, "/api/github/installation-choices", None),
+        (Method::GET, "/api/github/install-url", None),
+        (Method::GET, "/api/github/connect-existing-url", None),
     ] {
         let (st, _) = send_req(&fx.app, method, path, admin, body).await?;
         assert!(
@@ -804,21 +805,11 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
     )
     .await?;
     assert_eq!(st_throttle, StatusCode::TOO_MANY_REQUESTS);
-    // Connecting GitHub and checking for updates are not served yet.
-    for (path, message) in [
-        (
-            "/api/github/install-url",
-            "Connecting GitHub is not served by this OneUptime server yet.",
-        ),
-        (
-            "/api/github/connect-existing-url",
-            "Connecting GitHub is not served by this OneUptime server yet.",
-        ),
-        (
-            "/api/global-config/update-status",
-            "Checking for updates is not served by this OneUptime server yet.",
-        ),
-    ] {
+    // Checking for updates is not served yet.
+    for (path, message) in [(
+        "/api/global-config/update-status",
+        "Checking for updates is not served by this OneUptime server yet.",
+    )] {
         let (st, reply) = send_req(&fx.app, Method::GET, path, admin, None).await?;
         assert_eq!(
             (st, reply["message"].as_str()),

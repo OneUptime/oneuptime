@@ -5,6 +5,7 @@
 use crate::custom_domains::{
     self, CustomDomainDnsCheckResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
 };
+use crate::github;
 use crate::reauthentication;
 use crate::state::{
     CoreDomainState, CustomDomainKind, CustomDomainRecord, GitHubConnectStateRecord,
@@ -33,10 +34,8 @@ use ou_db_pg::server_products::{
     ServerProductsSettings, SERVER_PRODUCTS_ENV_VAR, TELEMETRY_INGESTION_PRODUCTS,
 };
 use ou_db_pg::{plan_required_message, InteractionProps, PlanType, UserType};
-use ou_http_kit::verify_sha256_signature;
 use ou_wire::{deserialize_value, ObjectType, WireValue, HEADER_TENANT_ID};
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -2532,28 +2531,15 @@ async fn get_acme_challenge(
 // GitHubAPI (OAuth callback, Install URLs, Installation Choices, Webhook HMAC)
 // ============================================================================
 
-/// GitHub sends the browser back here. The project and the person come
-/// from the state the start kept, spent once and within its lifetime, never
-/// from the redirect; and whoever started is asked again, as they are now
-/// (Node's `ConnectCallback`). Connecting itself is not served yet.
+/// GitHub sends the browser back here (Node's `ConnectCallback.route` +
+/// `GitHubAPI`, #13945): always redirects (302) with browser-bound state checks,
+/// provider `?error=` handling, `setup_action` redirects, and installation choices.
 async fn github_auth_callback(
     State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let raw_state = qp.get("state").map(String::as_str).unwrap_or_default();
-    let started = state
-        .store
-        .take_github_connect_state(&github_connect_state_hash(raw_state))
-        .await?
-        .filter(|record| record.expires_at_ms > state.now_ms())
-        .ok_or_else(|| DomainError::BadData(GITHUB_CONNECT_LINK_INVALID_MESSAGE.to_string()))?;
-    assert_may_finish_github_connect(&state, &started).await?;
-    qp.get("code")
-        .filter(|code| !code.trim().is_empty())
-        .ok_or_else(|| DomainError::BadData("OAuth code is required.".to_string()))?;
-    Err(DomainError::BadData(
-        GITHUB_CONNECT_NOT_SERVED_MESSAGE.to_string(),
-    ))
+) -> Response {
+    github::handle_auth_callback(&state, &headers, qp).await
 }
 
 /// What connecting GitHub answers once the person may: this server does
@@ -2565,62 +2551,39 @@ async fn github_install_url(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    github_connect_url(&state, &headers, qp).await
+) -> Result<Response, DomainError> {
+    github::handle_install_url(&state, &headers, qp).await
 }
 
 async fn github_connect_existing_url(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    github_connect_url(&state, &headers, qp).await
-}
-
-/// Starting to connect GitHub: refused as Node refuses whoever may not
-/// start it (`GitHubConnectAccess.assertMayStart`), and otherwise not
-/// served yet.
-async fn github_connect_url(
-    state: &CoreDomainState,
-    headers: &HeaderMap,
-    qp: HashMap<String, String>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(state, headers, HashMap::new(), qp, None).await?;
-    assert_may_start_github_connect(state, &props)?;
-    Err(DomainError::BadData(
-        GITHUB_CONNECT_NOT_SERVED_MESSAGE.to_string(),
-    ))
+) -> Result<Response, DomainError> {
+    github::handle_connect_existing_url(&state, &headers, qp).await
 }
 
 /// What a callback whose state cannot be spent is told (Node's
 /// `ConnectCallbackError.LinkInvalid` refusal).
 pub const GITHUB_CONNECT_LINK_INVALID_MESSAGE: &str = "The connection state is unknown, expired, already used, issued for another flow, or brought back by another browser.";
 
-/// What a state is kept under: its SHA-256, so the store never holds a
-/// state that would finish a connection (Node's `WorkspaceOAuthState.hash`).
-fn github_connect_state_hash(connect_state: &str) -> String {
-    hex::encode(Sha256::digest(connect_state.as_bytes()))
-}
-
-/// When GitHub sends the browser back: the person who started the
-/// connection, in its project, as they are now - still a member, neither
-/// they nor the project blocked, still on the plan, still holding the
-/// permission (Node's `GitHubConnectAccess.assertMayFinish`). The
-/// credential is asked at the start only: the callback carries none. Each
-/// refusal of the person says the one thing; the plan says its own.
-async fn assert_may_finish_github_connect(
+/// Re-checks whether the user who started a GitHub connection may still finish it
+/// in `project_id` (Node's `GitHubConnectAccess.assertMayFinish`).
+pub(crate) async fn assert_may_finish_github_connect_for_ids(
     state: &CoreDomainState,
-    started: &GitHubConnectStateRecord,
+    project_id: &str,
+    user_id: &str,
 ) -> Result<(), DomainError> {
-    let props = started_by_props(state, started)
+    let started = GitHubConnectStateRecord {
+        project_id: project_id.to_string(),
+        user_id: user_id.to_string(),
+        expires_at_ms: 0,
+    };
+    let props = started_by_props(state, &started)
         .await?
         .ok_or_else(github_connect_refusal)?;
     assert_on_plan(state, &props, PlanType::Growth)?;
-    if !holds_any_project_permission(
-        &props,
-        &started.project_id,
-        CODE_REPOSITORY_CREATE_PERMISSIONS,
-    ) {
+    if !holds_any_project_permission(&props, project_id, CODE_REPOSITORY_CREATE_PERMISSIONS) {
         return Err(github_connect_refusal());
     }
     Ok(())
@@ -2696,7 +2659,7 @@ pub use ou_db_pg::SUBSCRIPTION_UNPAID_MESSAGE;
 /// add code repositories to it, with a credential that may write, on a plan
 /// that has them (Node's `GitHubConnectAccess.assertMayStart`). Each
 /// refusal of who they are says the one thing; the plan says its own.
-fn assert_may_start_github_connect(
+pub(crate) fn assert_may_start_github_connect(
     state: &CoreDomainState,
     props: &InteractionProps,
 ) -> Result<(String, String), DomainError> {
@@ -2758,10 +2721,7 @@ async fn github_installation_choices(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let (_, uid) = assert_may_start_github_connect(&state, &props)?;
-    let choices = state.github_client.list_installation_choices(&uid).await?;
-    Ok(Json(json!({ "installations": choices })))
+    github::handle_installation_choices(&state, &headers, qp).await
 }
 
 async fn github_webhook(
@@ -2769,37 +2729,5 @@ async fn github_webhook(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    let secret = state
-        .config
-        .github_webhook_secret
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            DomainError::ServiceUnavailable("GitHub webhook secret is not configured.".to_string())
-        })?;
-    let signature = headers
-        .get("x-hub-signature-256")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            DomainError::NotAuthenticated("Missing X-Hub-Signature-256 header.".to_string())
-        })?;
-    if !verify_sha256_signature(secret, &body, signature) {
-        return Err(DomainError::NotAuthenticated(
-            "Invalid GitHub webhook signature.".to_string(),
-        ));
-    }
-    let event_name = headers
-        .get("x-github-event")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown");
-    let payload: Value = serde_json::from_slice(&body)
-        .map_err(|_| DomainError::BadData("Invalid GitHub webhook JSON payload.".to_string()))?;
-    state
-        .store
-        .record_github_webhook(event_name, payload)
-        .await?;
-    Ok(Json(json!({
-        "received": true,
-        "event": event_name,
-    })))
+    github::handle_github_webhook(&state, &headers, body).await
 }
