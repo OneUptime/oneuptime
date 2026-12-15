@@ -18,12 +18,17 @@ use ou_http_kit::{AllowlistEntry, SsrfPolicy, TrustRoots};
 use ou_sandbox::{
     DnsLookup, HttpBridge, PinnedHttpBridge, SandboxError, SandboxOptions, SandboxRunner,
 };
-use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, DnType, IsCa, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
+    KeyPair,
+};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::WebPkiClientVerifier;
+use rustls::RootCertStore;
 use serde_json::{json, Value};
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -78,6 +83,8 @@ impl DnsLookup for Names {
         match host {
             "multi.test" => Ok(vec![v6, v4]),
             "multi4.test" => Ok(vec![v4, v6]),
+            "localhost" | "leaf.test" | "sni-leaf.test" => Ok(vec![v4]),
+            "mixed-timeout.test" => Ok(vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), v4]),
             _ => Ok(vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), v4]),
         }
     }
@@ -87,7 +94,7 @@ impl DnsLookup for Names {
 /// returns what it returned, without the headers Node's servers added.
 async fn run(script: &str) -> Result<Value, String> {
     let policy = SsrfPolicy {
-        allowlist: ["127.0.0.0/8", "::1"]
+        allowlist: ["127.0.0.0/8", "::1", "192.0.2.1/32", "localhost"]
             .iter()
             .filter_map(|entry| AllowlistEntry::parse(entry))
             .collect(),
@@ -825,5 +832,431 @@ async fn by_default_a_script_trusts_the_certificates_node_extra_ca_certs_names()
     .await;
     std::fs::remove_file(&extra)?;
     ran?;
+    Ok(())
+}
+
+/// Generates a leaf certificate with explicit SAN entries signed by `issuer`.
+fn leaf_with_sans(
+    issuer: &CertifiedIssuer<'static, KeyPair>,
+    sans: Vec<String>,
+    client_auth: bool,
+) -> Result<(CertificateDer<'static>, String, KeyPair), rcgen::Error> {
+    let mut params = CertificateParams::new(sans)?;
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "leaf.test");
+    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+    params.not_after = rcgen::date_time_ymd(3000, 1, 1);
+    if client_auth {
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    }
+    let key = KeyPair::generate()?;
+    let cert = params.signed_by(&key, issuer)?;
+    Ok((cert.der().clone(), cert.pem(), key))
+}
+
+#[derive(Debug, Default, Clone)]
+struct ObservedHandshake {
+    sni: Option<String>,
+    alpn: Option<Vec<u8>>,
+    host_header: Option<String>,
+}
+
+/// Serves HTTPS on `127.0.0.1` with a custom `rustls::ServerConfig`, recording
+/// the observed SNI, negotiated ALPN, and HTTP `Host` header of each request.
+async fn custom_tls_server(
+    config: rustls::ServerConfig,
+) -> TestResultOf<(u16, Arc<Mutex<Vec<ObservedHandshake>>>, Server)> {
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let port = listener.local_addr()?.port();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let observed_clone = Arc::clone(&observed);
+    let task = tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let acceptor = acceptor.clone();
+            let observed = Arc::clone(&observed_clone);
+            tokio::spawn(async move {
+                let Ok(mut stream) = acceptor.accept(socket).await else {
+                    return;
+                };
+                let sni = stream.get_ref().1.server_name().map(str::to_string);
+                let alpn = stream.get_ref().1.alpn_protocol().map(<[u8]>::to_vec);
+                let mut req_buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut chunk).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => req_buf.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&req_buf);
+                let host_header = head.lines().find_map(|line| {
+                    let (name, val) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("host")
+                        .then(|| val.trim().to_string())
+                });
+                if let Ok(mut guard) = observed.lock() {
+                    guard.push(ObservedHandshake {
+                        sni,
+                        alpn,
+                        host_header,
+                    });
+                }
+                let ok = response("200 OK", &[("content-length", "6".to_string())], b"tls ok");
+                let _ = stream.write_all(&ok).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    Ok((port, observed, Server(task)))
+}
+
+#[tokio::test]
+async fn https_agent_ca_mtls_sni_versions_ciphers_and_alpn_are_honoured() -> TestResult {
+    let server_ca = ca("Server Root CA", None)?;
+    let other_ca = ca("Unrelated Root CA", None)?;
+    let client_ca = ca("Client Root CA", None)?;
+
+    // 1. Custom `ca` (string & array) + untrusted `ca` replacing defaults
+    let (leaf_der, _, leaf_key) = leaf_with_sans(&server_ca, vec!["127.0.0.1".to_string()], false)?;
+    let (port, _server) = tls_server(vec![leaf_der], &leaf_key).await?;
+    let ca_json = serde_json::to_string(&server_ca.pem())?;
+    let other_ca_json = serde_json::to_string(&other_ca.pem())?;
+
+    let with_ca = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json} }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        with_ca,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+
+    let with_ca_array = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{port}/', {{ httpsAgent: new https.Agent({{ ca: [{other_ca_json}, {ca_json}] }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        with_ca_array,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+
+    let wrong_ca = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{port}/', {{ httpsAgent: new https.Agent({{ ca: {other_ca_json} }}) }}));"
+    ))
+    .await?;
+    let hint = "; if the root CA is installed locally, try running Node.js with --use-system-ca";
+    assert_eq!(
+        wrong_ca,
+        comparable(plain(&format!(
+            "unable to verify the first certificate{hint}"
+        )))
+    );
+
+    // 2. Mutual TLS (`cert` + `key`) enforced by server WebPkiClientVerifier
+    let (mtls_server_der, _, mtls_server_key) =
+        leaf_with_sans(&server_ca, vec!["127.0.0.1".to_string()], false)?;
+    let (_, client_cert_pem, client_key) =
+        leaf_with_sans(&client_ca, vec!["client.test".to_string()], true)?;
+    let mut client_roots = RootCertStore::empty();
+    client_roots.add(client_ca.der().clone())?;
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let client_verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(client_roots), Arc::clone(&provider))
+            .build()?;
+    let mtls_cfg = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()?
+        .with_client_cert_verifier(client_verifier)
+        .with_single_cert(
+            vec![mtls_server_der],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(mtls_server_key.serialize_der())),
+        )?;
+    let (mtls_port, _mtls_obs, _mtls_srv) = custom_tls_server(mtls_cfg).await?;
+
+    // Without client cert -> rejected
+    let no_cert = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{mtls_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json} }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        no_cert["ok"],
+        Value::Null,
+        "expected mTLS refusal: {no_cert}"
+    );
+
+    // With client cert + key -> 200 OK
+    let cert_json = serde_json::to_string(&client_cert_pem)?;
+    let key_json = serde_json::to_string(&client_key.serialize_pem())?;
+    let with_mtls = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{mtls_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json}, cert: {cert_json}, key: {key_json} }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        with_mtls,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+
+    // 3. `servername` SNI override + ALPNProtocols + preserved HTTP Host header
+    let (sni_der, _, sni_key) =
+        leaf_with_sans(&server_ca, vec!["sni-leaf.test".to_string()], false)?;
+    let mut sni_cfg = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![sni_der],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(sni_key.serialize_der())),
+        )?;
+    sni_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let (sni_port, sni_obs, _sni_srv) = custom_tls_server(sni_cfg).await?;
+
+    // Without servername, connecting by IP fails with exact Node IP altname mismatch wording
+    let ip_mismatch = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{sni_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json} }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        ip_mismatch,
+        comparable(plain(
+            "Hostname/IP does not match certificate's altnames: IP: 127.0.0.1 is not in the cert's list: "
+        ))
+    );
+
+    // With servername + ALPNProtocols -> succeeds, sends SNI = sni-leaf.test, keeps Host = 127.0.0.1:port
+    let with_sni = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{sni_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json}, servername: 'sni-leaf.test', ALPNProtocols: ['http/1.1'] }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        with_sni,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+    let handshakes = sni_obs.lock().map_err(|_| "mutex poisoned")?.clone();
+    assert_eq!(handshakes.len(), 1);
+    assert_eq!(handshakes[0].sni.as_deref(), Some("sni-leaf.test"));
+    assert_eq!(handshakes[0].alpn.as_deref(), Some(b"http/1.1".as_slice()));
+    assert_eq!(
+        handshakes[0].host_header.as_deref(),
+        Some(format!("127.0.0.1:{sni_port}").as_str())
+    );
+
+    // 4. `minVersion`, `maxVersion`, `secureProtocol`, `ciphers`, `honorCipherOrder`
+    let (v12_der, _, v12_key) = leaf_with_sans(&server_ca, vec!["127.0.0.1".to_string()], false)?;
+    let tls12_cfg = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(&[&rustls::version::TLS12])?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![v12_der],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(v12_key.serialize_der())),
+        )?;
+    let (v12_port, _, _v12_srv) = custom_tls_server(tls12_cfg).await?;
+
+    // Requiring TLSv1.3 against TLS 1.2-only server fails
+    let too_high = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{v12_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json}, minVersion: 'TLSv1.3' }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        too_high["ok"],
+        Value::Null,
+        "expected TLSv1.3 mismatch: {too_high}"
+    );
+
+    // Matching TLSv1.2 + honorCipherOrder succeeds
+    let matched_v12 = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{v12_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json}, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2', honorCipherOrder: true }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        matched_v12,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+
+    // secureProtocol TLSv1_2_method succeeds; TLSv1_3_method fails
+    let sec_v12 = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{v12_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json}, secureProtocol: 'TLSv1_2_method' }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        sec_v12,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+    let sec_v13 = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{v12_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json}, secureProtocol: 'TLSv1_3_method' }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        sec_v13["ok"],
+        Value::Null,
+        "expected TLSv1_3_method mismatch: {sec_v13}"
+    );
+
+    // TLS 1.3-only server with explicit TLS 1.3 cipher suite
+    let (v13_der, _, v13_key) = leaf_with_sans(&server_ca, vec!["127.0.0.1".to_string()], false)?;
+    let tls13_cfg = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![v13_der],
+            PrivateKeyDer::from(PrivatePkcs8KeyDer::from(v13_key.serialize_der())),
+        )?;
+    let (v13_port, _, _v13_srv) = custom_tls_server(tls13_cfg).await?;
+    let with_cipher = run(&format!(
+        "return await probe(() => axios.get('https://127.0.0.1:{v13_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json}, ciphers: 'TLS_AES_256_GCM_SHA384' }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        with_cipher,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "tls ok" })
+    );
+
+    // 5. `servername` never bypasses SSRF checks
+    let ssrf_blocked = run(&format!(
+        "return await probe(() => axios.get('https://10.0.0.1/', {{ httpsAgent: new https.Agent({{ ca: {ca_json}, servername: 'sni-leaf.test' }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        ssrf_blocked,
+        comparable(plain(
+            "Request URL points to a private network address and is not allowed."
+        ))
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn name_mismatch_non_http_bad_gzip_and_mixed_multi_address_match_nodes_words() -> TestResult {
+    // 1. Certificate for another name (exact Node sentence from #14007)
+    let root = ca("Altname Root", None)?;
+    let (alt_der, _, alt_key) = leaf_with_sans(
+        &root,
+        vec!["leaf.test".to_string(), "127.0.0.1".to_string()],
+        false,
+    )?;
+    let (alt_port, _alt_srv) = tls_server(vec![alt_der], &alt_key).await?;
+    let ca_json = serde_json::to_string(&root.pem())?;
+    let mismatch = run(&format!(
+        "return await probe(() => axios.get('https://localhost:{alt_port}/', {{ httpsAgent: new https.Agent({{ ca: {ca_json} }}) }}));"
+    ))
+    .await?;
+    assert_eq!(
+        mismatch,
+        comparable(plain(
+            "Hostname/IP does not match certificate's altnames: Host: localhost. is not in the cert's altnames: DNS:leaf.test, IP Address:127.0.0.1"
+        ))
+    );
+
+    // 2. Non-HTTP server response (exact Node llhttp sentence from #14007)
+    let (non_http_port, _non_http_srv) =
+        server(|_| Answer::Close(b"NOT HTTP AT ALL\r\n\r\n".to_vec())).await?;
+    let parse_err = run(&format!(
+        "return await probe(() => axios.get('http://127.0.0.1:{non_http_port}/'));"
+    ))
+    .await?;
+    assert_eq!(
+        parse_err,
+        comparable(plain("Parse Error: Expected HTTP/, RTSP/ or ICE/"))
+    );
+
+    // 3. Bad gzip body rejects with Node's exact "incorrect header check" AxiosError,
+    //    while a valid gzip body decompresses cleanly.
+    const VALID_GZIP_OK: &[u8] = &[
+        31, 139, 8, 0, 122, 220, 32, 107, 2, 255, 75, 175, 202, 44, 80, 200, 207, 6, 0, 74, 191,
+        145, 134, 7, 0, 0, 0,
+    ];
+    let (gzip_port, _gzip_srv) = server(|path| match path {
+        "/bad-gzip" => Answer::Close(response(
+            "200 OK",
+            &[
+                ("content-encoding", "gzip".to_string()),
+                ("content-length", "8".to_string()),
+                ("x-gzip", "bad".to_string()),
+            ],
+            b"not gzip",
+        )),
+        _ => Answer::Close(response(
+            "200 OK",
+            &[
+                ("content-encoding", "gzip".to_string()),
+                ("content-length", VALID_GZIP_OK.len().to_string()),
+            ],
+            VALID_GZIP_OK,
+        )),
+    })
+    .await?;
+    let bad_gzip_url = format!("http://127.0.0.1:{gzip_port}/bad-gzip");
+    let bad_gzip = run(&format!(
+        "return await probe(() => axios.get('{bad_gzip_url}'));"
+    ))
+    .await?;
+    assert_eq!(
+        bad_gzip,
+        comparable(body_error(
+            "incorrect header check",
+            (200, "OK"),
+            json!({ "x-gzip": "bad" }),
+            "",
+            get_config(&bad_gzip_url, 10_485_760),
+        ))
+    );
+    let good_gzip = run(&format!(
+        "return await probe(() => axios.get('http://127.0.0.1:{gzip_port}/good-gzip'));"
+    ))
+    .await?;
+    assert_eq!(
+        good_gzip,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "gzip ok" })
+    );
+
+    // 4. Multi-address fallback: first IP refused (127.0.0.2), second IP answers (127.0.0.1)
+    let (ok_port, _ok_srv) = server(|_| {
+        Answer::Close(response(
+            "200 OK",
+            &[("content-length", "11".to_string())],
+            b"fallback ok",
+        ))
+    })
+    .await?;
+    let fallback = run(&format!(
+        "return await probe(() => axios.get('http://fallback.test:{ok_port}/'));"
+    ))
+    .await?;
+    assert_eq!(
+        fallback,
+        json!({ "ok": true, "status": 200, "statusText": "OK", "data": "fallback ok" })
+    );
+
+    // 5. Multi-address mixed failures: 192.0.2.1 fails with timeout/unreachable while
+    //    127.0.0.1 refuses — each address keeps its own error instead of labeling both ECONNREFUSED.
+    let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let closed_port = closed.local_addr()?.port();
+    drop(closed);
+    let mixed = run(&format!(
+        "return await probe(() => axios.get('http://mixed-timeout.test:{closed_port}/', {{ timeout: 1500 }}));"
+    ))
+    .await?;
+    let mixed_msg = mixed["message"]
+        .as_str()
+        .ok_or("expected string error message for mixed-timeout.test")?;
+    let parts: Vec<&str> = mixed_msg.split("; ").collect();
+    assert_eq!(
+        parts.len(),
+        2,
+        "expected per-address AggregateError for both IPs, got: {mixed_msg}"
+    );
+    assert!(
+        parts[0].contains(&format!("192.0.2.1:{closed_port}"))
+            && !parts[0].contains("ECONNREFUSED"),
+        "first IP should NOT be mislabeled ECONNREFUSED, got: {}",
+        parts[0]
+    );
+    assert_eq!(
+        parts[1],
+        format!("connect ECONNREFUSED 127.0.0.1:{closed_port}"),
+        "second IP should keep ECONNREFUSED, got: {}",
+        parts[1]
+    );
+
     Ok(())
 }

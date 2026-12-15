@@ -25,7 +25,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_cache::{DistributedLock, LocalCacheBackend};
@@ -707,6 +707,7 @@ fn error_answer(error: WorkflowError) -> Response {
         WorkflowError::Timeout(_) => StatusCode::REQUEST_TIMEOUT,
         WorkflowError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
         WorkflowError::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+        WorkflowError::ProjectBlocked(_) => StatusCode::FORBIDDEN,
         WorkflowError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     };
     json_err(status, &error.to_string())
@@ -1969,10 +1970,9 @@ const HUNTRESS_MAX_KEY_LENGTH: usize = 500;
 /// read as Node reads it, an event that is no incident report, or one from an
 /// organization the trigger leaves out, answered without a run, and each delivery
 /// remembered in the shared store so that one sent again starts nothing more.
-///
-/// Not ported: Node also records each request's outcome on the workflow
-/// (`lastWebhookRequestAt`, `lastWebhookError`) for the trigger's panel, and answers a
-/// run refused because the project is blocked with a 403.
+/// Each request's outcome is recorded on the workflow (`lastWebhookRequestAt`,
+/// `lastWebhookError`, `lastWebhookErrorAt`, throttled per 60s for repeated errors),
+/// and a blocked project is refused with HTTP 403.
 async fn handle_huntress_webhook(
     State(state): State<Arc<WorkflowState>>,
     Path(secretkey): Path<String>,
@@ -2005,18 +2005,23 @@ async fn handle_huntress_webhook(
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
 
+    let now = Utc::now();
+
     let Some(signing_secret) = wf
         .webhook_signing_secret
         .as_deref()
         .filter(|s| !s.is_empty())
     else {
+        record_huntress_error(&state, &wf.id, HUNTRESS_NO_SIGNING_SECRET_MESSAGE, now).await;
         return json_err(StatusCode::UNAUTHORIZED, HUNTRESS_NO_SIGNING_SECRET_MESSAGE);
     };
 
     if raw_text.is_empty() {
+        record_huntress_error(&state, &wf.id, HUNTRESS_NO_BODY_MESSAGE, now).await;
         return json_err(StatusCode::BAD_REQUEST, HUNTRESS_NO_BODY_MESSAGE);
     }
     if crate::js::utf16_len(&raw_text) > HUNTRESS_MAX_BODY_BYTES {
+        record_huntress_error(&state, &wf.id, HUNTRESS_BODY_TOO_LARGE_MESSAGE, now).await;
         return json_err(
             StatusCode::PAYLOAD_TOO_LARGE,
             HUNTRESS_BODY_TOO_LARGE_MESSAGE,
@@ -2024,21 +2029,28 @@ async fn handle_huntress_webhook(
     }
 
     // The signature is checked over the raw body, before it is parsed.
-    let now = Utc::now();
     let message_id =
         match verify_huntress_signature(signing_secret, &headers, &raw_text, now.timestamp()) {
             Ok(message_id) => message_id,
-            Err(sentence) => return json_err(StatusCode::UNAUTHORIZED, sentence),
+            Err(sentence) => {
+                record_huntress_error(&state, &wf.id, sentence, now).await;
+                return json_err(StatusCode::UNAUTHORIZED, sentence);
+            }
         };
 
     // `JSON.parse(rawBody)`, which refuses the byte order mark the parser before it read past.
     let Ok(body) = serde_json::from_str::<Value>(&raw_text) else {
+        record_huntress_error(&state, &wf.id, HUNTRESS_INVALID_JSON_MESSAGE, now).await;
         return json_err(StatusCode::BAD_REQUEST, HUNTRESS_INVALID_JSON_MESSAGE);
     };
     let report = match crate::huntress::parse_webhook(&body) {
         ParsedWebhook::IncidentReport(report) => report,
-        ParsedWebhook::Invalid(reason) => return json_err(StatusCode::BAD_REQUEST, &reason),
+        ParsedWebhook::Invalid(reason) => {
+            record_huntress_error(&state, &wf.id, &reason, now).await;
+            return json_err(StatusCode::BAD_REQUEST, &reason);
+        }
         ParsedWebhook::NotAnIncidentReport(event_type) => {
+            record_huntress_accepted(&state, &wf.id, now).await;
             return huntress_answer(json!({
                 "received": true,
                 "eventType": event_type,
@@ -2048,6 +2060,7 @@ async fn handle_huntress_webhook(
     };
     let event = report.trigger_event();
     if !report.is_watched_by(wf.trigger_arguments.get("organizations")) {
+        record_huntress_accepted(&state, &wf.id, now).await;
         return huntress_answer(json!({
             "received": true,
             "event": event,
@@ -2061,6 +2074,7 @@ async fn handle_huntress_webhook(
     // the workflow is on. Checked after the signature, so a request that is not
     // Huntress's learns nothing about the workflow.
     if !wf.is_enabled {
+        record_huntress_error(&state, &wf.id, HUNTRESS_WORKFLOW_OFF_MESSAGE, now).await;
         return json_err(
             StatusCode::SERVICE_UNAVAILABLE,
             HUNTRESS_WORKFLOW_OFF_MESSAGE,
@@ -2077,6 +2091,7 @@ async fn handle_huntress_webhook(
     {
         Ok(Some(delivery)) => delivery,
         Ok(None) => {
+            record_huntress_accepted(&state, &wf.id, now).await;
             return huntress_answer(json!({
                 "received": true,
                 "event": event,
@@ -2093,6 +2108,29 @@ async fn handle_huntress_webhook(
             );
         }
     };
+
+    // Blocked project: refuse with 403 and forget delivery, without writing webhook error
+    // (matches Node's `HuntressWebhookHandler.handle` catching `ProjectBlockedException`).
+    let is_blocked = match state.store.is_project_blocked(&wf.project_id).await {
+        Ok(true) => true,
+        Ok(false) => match &state.auth_resolver {
+            Some(resolver) => matches!(
+                resolver.get_project(&wf.project_id).await,
+                Ok(Some(project)) if project.is_blocked
+            ),
+            None => false,
+        },
+        Err(_) => false,
+    };
+    if is_blocked {
+        if let Err(error) = state.huntress_deliveries.release(&delivery).await {
+            tracing::error!(%error, "Could not forget a Huntress delivery for a blocked project");
+        }
+        return json_err(
+            StatusCode::FORBIDDEN,
+            crate::run_queue::PROJECT_BLOCKED_MESSAGE,
+        );
+    }
 
     let received_at = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     if let Err(e) = state
@@ -2121,12 +2159,18 @@ async fn handle_huntress_webhook(
         if let Err(error) = state.huntress_deliveries.release(&delivery).await {
             tracing::error!(%error, "Could not forget a Huntress delivery that started nothing");
         }
+        if let WorkflowError::ProjectBlocked(sentence) = e {
+            return json_err(StatusCode::FORBIDDEN, &sentence);
+        }
         let sentence = match e {
             WorkflowError::BadData(sentence) => sentence,
             _ => HUNTRESS_NOT_STARTED_MESSAGE.to_string(),
         };
+        record_huntress_error(&state, &wf.id, &sentence, now).await;
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, &sentence);
     }
+
+    record_huntress_accepted(&state, &wf.id, now).await;
 
     huntress_answer(json!({
         "received": true,
@@ -2134,6 +2178,27 @@ async fn handle_huntress_webhook(
         "reportId": report.report_id,
         "status": "Scheduled",
     }))
+}
+
+async fn record_huntress_accepted(state: &WorkflowState, workflow_id: &str, now: DateTime<Utc>) {
+    if let Err(error) = state.store.record_webhook_accepted(workflow_id, now).await {
+        tracing::error!(%workflow_id, %error, "HuntressWebhookHandler: could not record lastWebhookRequestAt");
+    }
+}
+
+async fn record_huntress_error(
+    state: &WorkflowState,
+    workflow_id: &str,
+    message: &str,
+    now: DateTime<Utc>,
+) {
+    if let Err(error) = state
+        .store
+        .record_webhook_error(workflow_id, message, now)
+        .await
+    {
+        tracing::error!(%workflow_id, %error, "HuntressWebhookHandler: could not record lastWebhookError");
+    }
 }
 
 /// A Huntress request that was handled: answered 200, so Svix does not send it again.

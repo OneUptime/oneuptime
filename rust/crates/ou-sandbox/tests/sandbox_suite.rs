@@ -316,7 +316,7 @@ async fn js_language_features_closures_control_flow_and_builtins() {
 async fn sandbox_enforces_zero_host_fs_process_require_and_sanitizes_errors() {
     let runner = SandboxRunner::new();
 
-    for forbidden in ["fs", "process", "require", "eval", "Function"] {
+    for forbidden in ["fs", "process", "require", "eval"] {
         let res = runner
             .run_code(&format!("return {forbidden};"), SandboxOptions::default())
             .await;
@@ -326,6 +326,18 @@ async fn sandbox_enforces_zero_host_fs_process_require_and_sanitizes_errors() {
             "{forbidden}"
         );
     }
+    // `Function` runs strictly inside the sandbox realm with no host access (#13959).
+    let fn_res = runner
+        .run_code(
+            "return [Function('return typeof process')(), Function('return typeof fs')(), Function('return typeof require')()];",
+            SandboxOptions::default(),
+        )
+        .await;
+    assert_eq!(fn_res.script_error, None);
+    assert_eq!(
+        fn_res.return_value,
+        json!(["undefined", "undefined", "undefined"])
+    );
 
     // Error message sanitization strips ASCII control chars and caps at 10,000 chars
     let dirty = format!(

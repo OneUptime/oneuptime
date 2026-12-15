@@ -34,7 +34,8 @@ use crate::template::{
 use crate::types::{
     ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowError,
     WorkflowLogRecord, WorkflowNode, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
-    DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, WORKFLOW_MAX_RESUME_DATA_BYTES,
+    WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS,
+    WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -43,7 +44,7 @@ use ou_sandbox::{DnsLookup, HttpBridge, SandboxRunner};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
@@ -256,7 +257,47 @@ pub trait WorkflowStore: Send + Sync + Debug {
         clear_resume_state: bool,
         now: DateTime<Utc>,
     ) -> Result<bool, WorkflowError>;
+
+    /// Records a verified incoming webhook delivery on the workflow row
+    /// (`lastWebhookRequestAt = at`, clearing `lastWebhookError` / `lastWebhookErrorAt`,
+    /// without bumping `updatedAt`).
+    async fn record_webhook_accepted(
+        &self,
+        _workflow_id: &str,
+        _at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    /// Records a refused incoming webhook error on the workflow row (`lastWebhookError`,
+    /// `lastWebhookErrorAt`, without bumping `updatedAt`), throttled to at most once every
+    /// 60 seconds for the same error message (`HUNTRESS_ERROR_RECORD_INTERVAL_MS`).
+    async fn record_webhook_error(
+        &self,
+        _workflow_id: &str,
+        _message: &str,
+        _at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        Ok(())
+    }
+
+    /// Reads the recorded webhook delivery state for a workflow (for diagnostics/tests).
+    async fn get_webhook_state(
+        &self,
+        _workflow_id: &str,
+    ) -> Result<WorkflowWebhookState, WorkflowError> {
+        Ok(WorkflowWebhookState::default())
+    }
+
+    /// Returns `true` when `project_id` has been blocked by a master admin.
+    async fn is_project_blocked(&self, _project_id: &str) -> Result<bool, WorkflowError> {
+        Ok(false)
+    }
 }
+
+/// Minimum interval between writes of the same webhook error reason
+/// (`HUNTRESS_ERROR_RECORD_INTERVAL_MS` = 60 seconds).
+pub const HUNTRESS_ERROR_RECORD_INTERVAL_MS: i64 = 60 * 1000;
 
 /// Thread-safe in-memory `WorkflowStore` suitable for unit, integration, and HTTP tests.
 #[derive(Debug, Default)]
@@ -265,12 +306,24 @@ pub struct InMemoryWorkflowStore {
     variables: Mutex<Vec<WorkflowVariable>>,
     logs: Mutex<BTreeMap<String, WorkflowLogRecord>>,
     schedules: Mutex<BTreeMap<String, Option<String>>>,
+    webhook_states: Mutex<BTreeMap<String, WorkflowWebhookState>>,
+    blocked_projects: Mutex<BTreeSet<String>>,
 }
 
 impl InMemoryWorkflowStore {
     /// Registers or updates a workflow definition.
     pub fn upsert_workflow(&self, wf: WorkflowDefinition) {
         self.workflows.lock().insert(wf.id.clone(), wf);
+    }
+
+    /// Marks `project_id` as blocked or unblocked (for tests).
+    pub fn set_project_blocked(&self, project_id: impl Into<String>, blocked: bool) {
+        let mut guard = self.blocked_projects.lock();
+        if blocked {
+            guard.insert(project_id.into());
+        } else {
+            guard.remove(&project_id.into());
+        }
     }
 
     /// Registers or replaces a workflow variable by ID.
@@ -463,6 +516,55 @@ impl WorkflowStore for InMemoryWorkflowStore {
         }
         log.logs.push_str(log_line);
         Ok(true)
+    }
+
+    async fn record_webhook_accepted(
+        &self,
+        workflow_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let mut states = self.webhook_states.lock();
+        let entry = states.entry(workflow_id.to_string()).or_default();
+        entry.last_webhook_request_at = Some(at);
+        entry.last_webhook_error = None;
+        entry.last_webhook_error_at = None;
+        Ok(())
+    }
+
+    async fn record_webhook_error(
+        &self,
+        workflow_id: &str,
+        message: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), WorkflowError> {
+        let mut states = self.webhook_states.lock();
+        let entry = states.entry(workflow_id.to_string()).or_default();
+        if entry.last_webhook_error.as_deref() == Some(message) {
+            if let Some(prev) = entry.last_webhook_error_at {
+                if (at - prev).num_milliseconds() < HUNTRESS_ERROR_RECORD_INTERVAL_MS {
+                    return Ok(());
+                }
+            }
+        }
+        entry.last_webhook_error = Some(message.to_string());
+        entry.last_webhook_error_at = Some(at);
+        Ok(())
+    }
+
+    async fn get_webhook_state(
+        &self,
+        workflow_id: &str,
+    ) -> Result<WorkflowWebhookState, WorkflowError> {
+        Ok(self
+            .webhook_states
+            .lock()
+            .get(workflow_id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn is_project_blocked(&self, project_id: &str) -> Result<bool, WorkflowError> {
+        Ok(self.blocked_projects.lock().contains(project_id))
     }
 }
 

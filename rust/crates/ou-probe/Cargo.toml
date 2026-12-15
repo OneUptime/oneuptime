@@ -28,6 +28,7 @@ ou-config.workspace = true
 ou-http-kit.workspace = true
 ou-log-redaction = { version = "18.7.0", path = "../ou-log-redaction" }
 ou-runtime.workspace = true
+ou-sandbox.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
 quick-xml.workspace = true

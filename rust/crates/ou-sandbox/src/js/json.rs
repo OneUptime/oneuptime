@@ -8,16 +8,20 @@
 use crate::error::SandboxError;
 use crate::host::MemoryTracker;
 use crate::js::date;
-use crate::js::heap::OBJECT_ENTRY_BYTES;
+use crate::js::heap::{JsObjectData, OBJECT_ENTRY_BYTES};
 use crate::js::value::{
     nesting_too_deep, number_to_js_string, JsValue, NativeHandle, MAX_VALUE_DEPTH,
 };
-use std::collections::BTreeMap;
 use std::mem::size_of;
 
-/// The text was cut at its byte limit.
+/// Why [`stringify_into`] stopped before finishing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TooLong;
+pub enum StringifyError {
+    /// The text was cut at its byte limit.
+    TooLong,
+    /// A circular array or object reference was encountered.
+    Circular,
+}
 
 /// `JSON.stringify(value, null, space)`'s gap: up to 10 spaces for a number,
 /// the first 10 characters (UTF-16 code units) of a string, none otherwise.
@@ -47,12 +51,13 @@ pub fn stringify_into(
     value: &JsValue,
     gap: &str,
     limit: usize,
-) -> Result<bool, TooLong> {
+) -> Result<bool, StringifyError> {
     Writer {
         out,
         gap,
         indent: String::new(),
         limit,
+        visited: Vec::new(),
     }
     .value(value)
 }
@@ -62,7 +67,7 @@ pub fn stringify_into(
 /// objects only a date has JSON text, as in [`JsValue::to_json`].
 fn has_json_text(value: &JsValue) -> bool {
     match value {
-        JsValue::Undefined | JsValue::Function(_) => false,
+        JsValue::Undefined | JsValue::Function(_) | JsValue::Class(_) => false,
         JsValue::Native(handle) => matches!(handle, NativeHandle::Date(_)),
         _ => true,
     }
@@ -73,11 +78,12 @@ struct Writer<'a> {
     gap: &'a str,
     indent: String,
     limit: usize,
+    visited: Vec<usize>,
 }
 
 impl Writer<'_> {
     /// Appends `text`, or as much of it as fits before failing.
-    fn push(&mut self, text: &str) -> Result<(), TooLong> {
+    fn push(&mut self, text: &str) -> Result<(), StringifyError> {
         let room = self.limit.saturating_sub(self.out.len());
         if text.len() <= room {
             self.out.push_str(text);
@@ -88,12 +94,13 @@ impl Writer<'_> {
             end -= 1;
         }
         self.out.push_str(&text[..end]);
-        Err(TooLong)
+        Err(StringifyError::TooLong)
     }
 
-    fn value(&mut self, value: &JsValue) -> Result<bool, TooLong> {
+    fn value(&mut self, value: &JsValue) -> Result<bool, StringifyError> {
         match value {
-            JsValue::Undefined | JsValue::Function(_) => return Ok(false),
+            JsValue::Undefined | JsValue::Function(_) | JsValue::Class(_) => return Ok(false),
+            JsValue::RegExp(_) | JsValue::Promise(_) => self.push("{}")?,
             JsValue::Null => self.push("null")?,
             JsValue::Bool(true) => self.push("true")?,
             JsValue::Bool(false) => self.push("false")?,
@@ -127,7 +134,13 @@ impl Writer<'_> {
                 None => self.push("null")?,
             },
             JsValue::Native(_) => return Ok(false),
-            JsValue::Array(items) => {
+            JsValue::Array(cell) => {
+                let addr = cell.addr();
+                if self.visited.contains(&addr) {
+                    return Err(StringifyError::Circular);
+                }
+                self.visited.push(addr);
+                let items = cell.snapshot();
                 if items.is_empty() {
                     self.push("[]")?;
                 } else {
@@ -147,12 +160,19 @@ impl Writer<'_> {
                     self.line_break()?;
                     self.push("]")?;
                 }
+                self.visited.pop();
             }
-            JsValue::Object(map) => {
+            JsValue::Object(cell) => {
+                let addr = cell.addr();
+                if self.visited.contains(&addr) {
+                    return Err(StringifyError::Circular);
+                }
+                self.visited.push(addr);
+                let entries = cell.lock().enumerable_entries_cloned();
                 let outer = self.indent.len();
                 self.indent.push_str(self.gap);
                 let mut written = 0;
-                for (key, item) in map.iter().filter(|(_, item)| has_json_text(item)) {
+                for (key, item) in entries.iter().filter(|(_, item)| has_json_text(item)) {
                     self.push(if written == 0 { "{" } else { "," })?;
                     self.line_break()?;
                     self.quoted(key)?;
@@ -167,13 +187,14 @@ impl Writer<'_> {
                     self.line_break()?;
                     self.push("}")?;
                 }
+                self.visited.pop();
             }
         }
         Ok(true)
     }
 
     /// A new line at the current indentation, when there is a gap.
-    fn line_break(&mut self) -> Result<(), TooLong> {
+    fn line_break(&mut self) -> Result<(), StringifyError> {
         if self.gap.is_empty() {
             return Ok(());
         }
@@ -186,7 +207,7 @@ impl Writer<'_> {
 
     /// `text` as a JSON string (`QuoteJSONString`): quotes, backslashes and
     /// control characters escaped, everything else as it is.
-    fn quoted(&mut self, text: &str) -> Result<(), TooLong> {
+    fn quoted(&mut self, text: &str) -> Result<(), StringifyError> {
         self.push("\"")?;
         let mut plain_from = 0;
         for (at, character) in text.char_indices() {
@@ -259,7 +280,7 @@ enum Open {
         bytes: usize,
     },
     Object {
-        entries: BTreeMap<String, JsValue>,
+        entries: JsObjectData,
         /// The name of the property whose value is being read.
         key: String,
         bytes: usize,
@@ -304,11 +325,11 @@ impl Reader<'_> {
                             continue 'value;
                         }
                     } else if self.check(b'}') {
-                        JsValue::object(BTreeMap::new())
+                        JsValue::empty_object()
                     } else {
                         let key = self.property_name("Expected property name or '}' in JSON")?;
                         open.push(Open::Object {
-                            entries: BTreeMap::new(),
+                            entries: JsObjectData::new(),
                             key,
                             bytes: 0,
                         });
@@ -386,7 +407,7 @@ impl Reader<'_> {
                         }
                         self.expect(b'}', "Expected ',' or '}' after property value in JSON")?;
                         self.open_bytes -= bytes;
-                        value = JsValue::object(entries);
+                        value = JsValue::object_data(entries);
                     }
                 }
             }
@@ -695,7 +716,7 @@ mod tests {
     fn text_cut_at_its_limit_keeps_whole_characters() {
         let mut out = String::new();
         let cut = stringify_into(&mut out, &JsValue::string("ééé"), "", 4);
-        assert_eq!(cut, Err(TooLong));
+        assert_eq!(cut, Err(StringifyError::TooLong));
         // `"` and one two-byte `é` fit in 4 bytes; half of the next does not.
         assert_eq!(out, "\"é");
     }

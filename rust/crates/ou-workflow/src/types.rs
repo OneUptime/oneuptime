@@ -45,6 +45,9 @@ pub enum WorkflowError {
     /// Workflow is disabled or temporarily unavailable.
     #[error("{0}")]
     ServiceUnavailable(String),
+    /// The workflow's project has been blocked by a master admin (`ProjectBlockedException`).
+    #[error("{0}")]
+    ProjectBlocked(String),
     /// Internal or storage failure.
     #[error("{0}")]
     Internal(String),
@@ -355,6 +358,34 @@ pub struct WorkflowDefinition {
     pub run_as: WorkflowRunAs,
     /// Workflow DAG graph.
     pub graph: WorkflowGraph,
+}
+
+/// Webhook delivery state recorded on a workflow row (`lastWebhookRequestAt`,
+/// `lastWebhookError`, `lastWebhookErrorAt`) so the trigger's panel shows whether
+/// incoming webhooks reach it (`HuntressWebhookHandler`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowWebhookState {
+    /// When the last valid webhook request was accepted.
+    pub last_webhook_request_at: Option<DateTime<Utc>>,
+    /// Reason the last refused webhook request failed (cleared on acceptance).
+    pub last_webhook_error: Option<String>,
+    /// When `last_webhook_error` was last written (used for the 60-second write throttle).
+    pub last_webhook_error_at: Option<DateTime<Utc>>,
+}
+
+/// Minimal `IncidentSeverity` row projected for the Huntress trigger's severity resolution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncidentSeveritySummary {
+    /// Severity record UUID.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Rank order (`order` column, ascending = most severe first).
+    pub order: i64,
+    /// Whether this severity is archived.
+    pub is_archived: bool,
 }
 
 /// Record of an error-port transition whose `error` output port had no outgoing edge

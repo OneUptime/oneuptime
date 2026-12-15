@@ -3330,7 +3330,7 @@ mod tests {
         )
         .await?;
         assert_eq!(failed.is_online, Some(false));
-        assert_eq!(failed.failure_cause, "script threw: boom");
+        assert_eq!(failed.failure_cause, "boom");
         Ok(())
     }
 

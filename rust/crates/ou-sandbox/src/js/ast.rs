@@ -1,16 +1,139 @@
-//! Abstract Syntax Tree definitions for the bounded ECMAScript subset in `ou-sandbox`.
+//! Abstract Syntax Tree definitions for the bounded ECMAScript engine in `ou-sandbox`.
 
 use std::sync::Arc;
 
-/// Variable declaration binding target.
+/// Declaration keyword kind (`const`, `let`, `var`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarKind {
+    /// Block-scoped constant (`const`).
+    Const,
+    /// Block-scoped variable (`let`).
+    Let,
+    /// Function-scoped hoisted variable (`var`).
+    Var,
+}
+
+/// Element inside an array destructuring pattern (`[a, b = 1, ...rest]`).
+#[derive(Debug, Clone)]
+pub enum ArrayPatternItem {
+    /// Elided hole (`[, b]`).
+    Hole,
+    /// Positional binding with optional default expression.
+    Item {
+        /// Target binding pattern.
+        pattern: BindingPattern,
+        /// Optional default expression used when value is `undefined`.
+        default: Option<Expr>,
+    },
+    /// Rest element (`...rest`).
+    Rest(BindingPattern),
+}
+
+/// Property entry inside an object destructuring pattern (`{ a, b: alias = 1, ...rest }`).
+#[derive(Debug, Clone)]
+pub enum ObjectPatternItem {
+    /// Named property binding `key: pattern = default`.
+    Prop {
+        /// Property key name.
+        key: String,
+        /// Target binding pattern.
+        pattern: BindingPattern,
+        /// Optional default expression used when value is `undefined`.
+        default: Option<Expr>,
+    },
+    /// Rest properties (`...rest`).
+    Rest(String),
+}
+
+/// Variable declaration or destructuring binding target.
 #[derive(Debug, Clone)]
 pub enum BindingPattern {
     /// Single identifier: `const x = ...`.
     Ident(String),
-    /// Object destructuring: `const { a, b: alias } = ...`.
-    Object(Vec<(String, String)>),
-    /// Array destructuring: `const [a, b] = ...`.
-    Array(Vec<String>),
+    /// Object destructuring: `const { a, b: alias = 1, ...rest } = ...`.
+    Object(Vec<ObjectPatternItem>),
+    /// Array destructuring: `const [a, b = 2, ...rest] = ...`.
+    Array(Vec<ArrayPatternItem>),
+}
+
+/// Function or method parameter (`a`, `a = 1`, `{ a } = {}`, `...rest`).
+#[derive(Debug, Clone)]
+pub struct Param {
+    /// Parameter binding target.
+    pub pattern: BindingPattern,
+    /// Optional default initializer.
+    pub default: Option<Expr>,
+    /// `true` for rest parameters (`...args`).
+    pub rest: bool,
+}
+
+/// Parsed function or arrow definition.
+#[derive(Debug, Clone)]
+pub struct FnDef {
+    /// Optional function name.
+    pub name: Option<String>,
+    /// Parameter list.
+    pub params: Arc<Vec<Param>>,
+    /// Function body statements.
+    pub body: Arc<Vec<Stmt>>,
+    /// `true` for arrow functions (lexical `this`, no `arguments`).
+    pub is_arrow: bool,
+    /// `true` for `async function` / `async (...) => ...`.
+    pub is_async: bool,
+    /// Original source text slice for `Function.prototype.toString`.
+    pub source: Option<Arc<String>>,
+}
+
+/// Kind of method declared on a class body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberKind {
+    /// Regular method `foo() {}`.
+    Method,
+    /// Getter `get foo() {}`.
+    Getter,
+    /// Setter `set foo(v) {}`.
+    Setter,
+}
+
+/// Method, getter, or setter declared on a class.
+#[derive(Debug, Clone)]
+pub struct ClassMember {
+    /// Property name.
+    pub name: String,
+    /// `true` for `static` members.
+    pub is_static: bool,
+    /// Method, getter, or setter.
+    pub kind: MemberKind,
+    /// Function definition.
+    pub func: FnDef,
+}
+
+/// Instance or static class field (`x = 1;`, `static y = 2;`).
+#[derive(Debug, Clone)]
+pub struct ClassField {
+    /// Field name.
+    pub name: String,
+    /// `true` for `static` fields.
+    pub is_static: bool,
+    /// Optional initializer expression.
+    pub init: Option<Expr>,
+}
+
+/// Parsed ES6 `class` declaration or expression.
+#[derive(Debug, Clone)]
+pub struct ClassDef {
+    /// Class name (always `Some` for declarations, optional for expressions).
+    pub name: Option<String>,
+    /// Optional `extends SuperClass` expression.
+    pub super_class: Option<Box<Expr>>,
+    /// Optional `constructor(...) { ... }`.
+    pub constructor: Option<FnDef>,
+    /// Instance and static methods/getters/setters.
+    pub members: Vec<ClassMember>,
+    /// Instance and static fields.
+    pub fields: Vec<ClassField>,
+    /// Original source text slice for `Class.toString()`.
+    pub source: Option<Arc<String>>,
 }
 
 /// Top-level or block statement.
@@ -18,6 +141,8 @@ pub enum BindingPattern {
 pub enum Stmt {
     /// Variable declaration (`const`, `let`, `var`).
     VarDecl {
+        /// Declaration kind (`const`, `let`, `var`).
+        kind: VarKind,
         /// Binding target.
         pattern: BindingPattern,
         /// Optional initializer expression.
@@ -30,11 +155,11 @@ pub enum Stmt {
     FnDecl {
         /// Function name.
         name: String,
-        /// Parameter names with optional default expressions.
-        params: Arc<Vec<(String, Option<Expr>)>>,
-        /// Function body statements.
-        body: Arc<Vec<Stmt>>,
+        /// Function definition.
+        def: FnDef,
     },
+    /// Named class declaration.
+    ClassDecl(ClassDef),
     /// Lexical block `{ ... }`.
     Block(Vec<Stmt>),
     /// Expression statement.
@@ -55,6 +180,13 @@ pub enum Stmt {
         /// Loop body.
         body: Box<Stmt>,
     },
+    /// `do body while (cond);`.
+    DoWhile {
+        /// Loop body.
+        body: Box<Stmt>,
+        /// Loop condition.
+        cond: Expr,
+    },
     /// C-style `for (init; cond; update) body`.
     For {
         /// Optional initializer statement.
@@ -66,9 +198,12 @@ pub enum Stmt {
         /// Loop body.
         body: Box<Stmt>,
     },
-    /// `for (const x of iterable) body` or `for (const k in obj) body`.
+    /// `for (const/let/var x of iterable) body`, `for ([a, b] of iterable) body`,
+    /// or `for (... in obj) body`.
     ForIter {
-        /// What each item is bound to: a name, or a pattern taking it apart.
+        /// `Some(kind)` if declared with `const`/`let`/`var`; `None` for bare assignment head.
+        binding_kind: Option<VarKind>,
+        /// What each item is bound or assigned to.
         binding: BindingPattern,
         /// `true` for `for..of`, `false` for `for..in`.
         is_of: bool,
@@ -112,11 +247,17 @@ pub struct SwitchCase {
     pub body: Vec<Stmt>,
 }
 
-/// Object literal entry (`key: val` or `...spread`).
+/// Object literal entry (`key: val`, `[expr]: val`, `get k() {}`, `set k(v) {}`, or `...spread`).
 #[derive(Debug, Clone)]
 pub enum ObjEntry {
     /// Named property `key: value`.
     Prop(String, Expr),
+    /// Computed property `[keyExpr]: value`.
+    ComputedProp(Expr, Expr),
+    /// Getter `get key() { ... }`.
+    Getter(String, FnDef),
+    /// Setter `set key(v) { ... }`.
+    Setter(String, FnDef),
     /// Spread entry `...expr`.
     Spread(Expr),
 }
@@ -152,24 +293,32 @@ pub enum Expr {
     Number(f64),
     /// String literal.
     String(String),
+    /// Regular expression literal `/pattern/flags`.
+    RegExp {
+        /// Pattern source.
+        pattern: String,
+        /// Flags string.
+        flags: String,
+    },
     /// Template literal `` `a${x}b` ``.
     Template(Vec<TemplatePart>),
     /// `a, b`: each in turn, the last's value.
     Sequence(Vec<Expr>),
     /// Identifier reference.
     Ident(String),
+    /// `this` keyword.
+    This,
+    /// `super` keyword.
+    Super,
     /// Array literal `[...]`.
     Array(Vec<ArrayItem>),
     /// Object literal `{ ... }`.
     Object(Vec<ObjEntry>),
     /// Function or arrow expression.
-    Function {
-        /// Parameters with optional default values.
-        params: Arc<Vec<(String, Option<Expr>)>>,
-        /// Body statements.
-        body: Arc<Vec<Stmt>>,
-    },
-    /// Unary operator (`!`, `-`, `+`, `typeof`, `void`).
+    Function(FnDef),
+    /// Class expression `class Foo extends Bar { ... }`.
+    Class(Box<ClassDef>),
+    /// Unary operator (`!`, `-`, `+`, `~`, `typeof`, `void`, `delete`).
     Unary {
         /// Operator.
         op: UnaryOp,
@@ -185,7 +334,7 @@ pub enum Expr {
         /// `true` for prefix (`++x`), `false` for postfix (`x++`).
         prefix: bool,
     },
-    /// Binary operator (`+`, `-`, `*`, `/`, `%`, `**`, `===`, `&&`, `||`, `??`, etc.).
+    /// Binary operator (`+`, `-`, `*`, `/`, `%`, `**`, `===`, `&&`, `||`, `??`, `instanceof`, etc.).
     Binary {
         /// Operator.
         op: BinOp,
@@ -209,6 +358,13 @@ pub enum Expr {
         target: Box<Expr>,
         /// Assignment operator.
         op: AssignOp,
+        /// Right-hand value expression.
+        value: Box<Expr>,
+    },
+    /// Destructuring assignment (`[a, b] = expr` or `({ a, b } = expr)`).
+    DestructureAssign {
+        /// Destructuring binding target.
+        pattern: BindingPattern,
         /// Right-hand value expression.
         value: Box<Expr>,
     },
@@ -259,10 +415,14 @@ pub enum UnaryOp {
     Neg,
     /// Unary numeric coercion `+`.
     Plus,
+    /// Bitwise NOT `~`.
+    BitNot,
     /// `typeof`.
     TypeOf,
     /// `void`.
     Void,
+    /// `delete`.
+    Delete,
 }
 
 /// Binary operators.
@@ -298,6 +458,8 @@ pub enum BinOp {
     Ge,
     /// `in`
     In,
+    /// `instanceof`
+    InstanceOf,
     /// `&&`
     And,
     /// `||`
@@ -314,9 +476,10 @@ pub enum BinOp {
     Shl,
     /// `>>`
     Shr,
+    /// `>>>`
+    Ushr,
 }
 
-/// Assignment operators.
 impl BinOp {
     /// The operator as V8 prints it: `!==` and `!=` print as the `===` and
     /// `==` they negate (see [`BinOp::negates`]).
@@ -337,6 +500,7 @@ impl BinOp {
             Self::Gt => ">",
             Self::Ge => ">=",
             Self::In => "in",
+            Self::InstanceOf => "instanceof",
             Self::And => "&&",
             Self::Or => "||",
             Self::Nullish => "??",
@@ -345,6 +509,7 @@ impl BinOp {
             Self::BitXor => "^",
             Self::Shl => "<<",
             Self::Shr => ">>",
+            Self::Ushr => ">>>",
         }
     }
 
@@ -362,12 +527,15 @@ impl UnaryOp {
             Self::Not => "!",
             Self::Neg => "-",
             Self::Plus => "+",
+            Self::BitNot => "~",
             Self::TypeOf => "typeof ",
             Self::Void => "void ",
+            Self::Delete => "delete ",
         }
     }
 }
 
+/// Assignment operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AssignOp {
     /// `=`

@@ -21,10 +21,10 @@ pub use host::{
     MAX_LOG_MESSAGES, MAX_LOG_MESSAGE_CHARACTERS, MAX_METRIC_NAME_LEN,
 };
 pub use http_bridge::{
-    resolve_effective_request_url, validate_and_strip_config, BodyFailure, DnsLookup, HttpBridge,
-    HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, HttpCallSize, PinnedHttpBridge,
-    SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES, MAX_HTTP_REQUEST_BYTES,
-    MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
+    resolve_effective_request_url, validate_and_strip_config, AgentTlsOptions, BodyFailure,
+    DnsLookup, HttpBridge, HttpBridgeRequest, HttpBridgeResponse, HttpBudgetTracker, HttpCallSize,
+    PinnedHttpBridge, SanitizedAxiosConfig, TokioDnsLookup, MAX_HTTP_CONFIG_BYTES,
+    MAX_HTTP_REQUEST_BYTES, MAX_HTTP_RESPONSE_BYTES, MAX_HTTP_URL_BYTES, MAX_PENDING_HTTP_REQUESTS,
     MAX_SERIALIZED_RESPONSE_BYTES,
 };
 pub use js::eval::{MAX_RECURSION_DEPTH, NO_TOTP_CODES_MESSAGE};
@@ -44,8 +44,8 @@ pub const MIN_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 /// Default memory budget (`64 MiB`).
 pub const DEFAULT_MEMORY_LIMIT_BYTES: usize = MAX_MEMORY_LIMIT_BYTES;
-/// Default instruction/step fuel ceiling (`1,000,000` operations).
-pub const DEFAULT_FUEL_LIMIT: u64 = 1_000_000;
+/// Default instruction/step fuel ceiling (`100,000,000` operations, #13959).
+pub const DEFAULT_FUEL_LIMIT: u64 = 100_000_000;
 
 /// Per-invocation options configuring timeouts, budgets, and host capabilities.
 #[derive(Debug, Clone)]

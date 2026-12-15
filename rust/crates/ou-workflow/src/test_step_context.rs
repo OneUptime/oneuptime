@@ -61,6 +61,7 @@ pub(crate) struct StepHarness {
     pub(crate) remaining_ms: u64,
     pub(crate) script_timeout_ms: u64,
     pub(crate) principal: RunPrincipal,
+    pub(crate) models: Arc<InMemoryBaseModelStore>,
     pub(crate) logs: Vec<String>,
 }
 
@@ -82,6 +83,7 @@ impl StepHarness {
                 workflow_id: "wf-1".to_string(),
                 ..RunPrincipal::default()
             },
+            models: Arc::new(InMemoryBaseModelStore::default()),
             logs: Vec::new(),
         }
     }
@@ -104,7 +106,7 @@ impl StepHarness {
             sandbox_http_bridge: None,
             sandbox_runner: &self.runner,
             principal: &self.principal,
-            model_store: Arc::new(InMemoryBaseModelStore::default()),
+            model_store: Arc::clone(&self.models) as Arc<dyn crate::components::BaseModelStore>,
             approval_store: Arc::new(ApprovalStore::default()),
             integration_backend: Arc::clone(&self.backend),
             child_invoker: Arc::new(NoChildWorkflows),

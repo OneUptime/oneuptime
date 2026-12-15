@@ -7,13 +7,13 @@
 use crate::error::SandboxError;
 use crate::host::MemoryTracker;
 use crate::http_bridge::SanitizedAxiosConfig;
-use crate::js::heap::Shared;
+use crate::js::heap::{JsObjectData, ObjectProto, Shared};
 use crate::js::json::{self, ParseError};
 use crate::js::value::JsValue;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use url::Url;
 
 /// The headers of which Node's http module keeps the first of repeated
@@ -48,14 +48,17 @@ pub fn header_object(lines: &[(String, String)]) -> JsValue {
         Text(String),
         Cookies(Vec<String>),
     }
-    let mut merged: BTreeMap<&str, Merged> = BTreeMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    let mut merged: HashMap<&str, Merged> = HashMap::new();
     for (name, value) in lines {
         let name = name.as_str();
         match merged.get_mut(name) {
             None if name == "set-cookie" => {
+                order.push(name);
                 merged.insert(name, Merged::Cookies(vec![value.clone()]));
             }
             None => {
+                order.push(name);
                 merged.insert(name, Merged::Text(value.clone()));
             }
             Some(Merged::Cookies(cookies)) => cookies.push(value.clone()),
@@ -66,20 +69,19 @@ pub fn header_object(lines: &[(String, String)]) -> JsValue {
             }
         }
     }
-    JsValue::object(
-        merged
-            .into_iter()
-            .map(|(name, value)| {
-                let value = match value {
-                    Merged::Text(text) => JsValue::string(text),
-                    Merged::Cookies(cookies) => {
-                        JsValue::array(cookies.into_iter().map(JsValue::string).collect())
-                    }
-                };
-                (name.to_string(), value)
-            })
-            .collect(),
-    )
+    let mut data = JsObjectData::new();
+    for name in order {
+        if let Some(value) = merged.remove(name) {
+            let value = match value {
+                Merged::Text(text) => JsValue::string(text),
+                Merged::Cookies(cookies) => {
+                    JsValue::array(cookies.into_iter().map(JsValue::string).collect())
+                }
+            };
+            data.insert(name.to_string(), value);
+        }
+    }
+    JsValue::object_data(data)
 }
 
 /// Why a response's body did not become its `data`.
@@ -101,13 +103,7 @@ pub enum DataError {
     Limit(SandboxError),
 }
 
-/// The response's `data`, decoded from its body as VMRunner's shim decodes
-/// it: the bytes themselves for `responseType: 'arraybuffer'`; otherwise
-/// text in `responseEncoding` (UTF-8 by default, a leading byte order mark
-/// dropped), read as JSON unless `responseType` names another type or
-/// `transitional.forcedJSONParsing` is false. Text that is not JSON stays
-/// text, unless `responseType` is 'json' and `transitional.silentJSONParsing`
-/// is false. What it builds is held to `memory`.
+/// The response's `data`, decoded from its body as VMRunner's shim decodes it.
 pub fn response_data(
     body: Vec<u8>,
     config: &SanitizedAxiosConfig,
@@ -130,7 +126,6 @@ pub fn response_data(
     {
         text.replace_range(..'\u{feff}'.len_utf8(), "");
     }
-    // Held while it is read, as the script's own text would be.
     let text = Shared::new(text);
     let parse_json = response_type == Some("json")
         || (config.forced_json_parsing && response_type.is_none_or(str::is_empty));
@@ -154,8 +149,6 @@ pub fn response_data(
     Ok(JsValue::String(text))
 }
 
-/// The body as text in `encoding` (VMRunner's `decodeResponseText`), or the
-/// TypeError's message for an encoding it does not know.
 fn decode_text(body: &[u8], encoding: Option<&str>) -> Result<String, String> {
     let Some(encoding) = encoding.filter(|encoding| !encoding.is_empty()) else {
         return Ok(decode_utf8(body));
@@ -164,8 +157,6 @@ fn decode_text(body: &[u8], encoding: Option<&str>) -> Result<String, String> {
         "utf8" | "utf-8" => decode_utf8(body),
         "latin1" | "binary" => body.iter().map(|&byte| char::from(byte)).collect(),
         "ascii" => body.iter().map(|&byte| char::from(byte & 0x7f)).collect(),
-        // An odd last byte is dropped; a lone surrogate, which a Rust string
-        // cannot hold, reads as U+FFFD.
         "utf16le" | "utf-16le" | "ucs2" | "ucs-2" => char::decode_utf16(
             body.as_chunks::<2>()
                 .0
@@ -181,9 +172,6 @@ fn decode_text(body: &[u8], encoding: Option<&str>) -> Result<String, String> {
     })
 }
 
-/// UTF-8 as VMRunner's decoder reads it: each byte of a sequence that is not
-/// UTF-8 reads as U+FFFD of its own (where a WHATWG decoder gives one for a
-/// truncated sequence).
 fn decode_utf8(body: &[u8]) -> String {
     let mut text = String::with_capacity(body.len());
     for chunk in body.utf8_chunks() {
@@ -193,10 +181,7 @@ fn decode_utf8(body: &[u8]) -> String {
     text
 }
 
-/// The `config` VMRunner's shim gives a response and its error
-/// (`VMHttpBridge`'s `serializedResponseConfig`): the method, the URL the
-/// request went to (without its `params`), the byte limits it ran under, and
-/// the response type and encoding the script asked for, if it asked.
+/// The `config` VMRunner's shim gives a response and its error.
 pub fn response_config(
     method: &str,
     config: Option<&Map<String, Value>>,
@@ -213,7 +198,7 @@ pub fn response_config(
     } else {
         method.to_string()
     };
-    let mut fields = BTreeMap::new();
+    let mut fields = JsObjectData::new();
     fields.insert("method".to_string(), JsValue::string(method));
     fields.insert("url".to_string(), JsValue::string(url.to_string()));
     fields.insert(
@@ -232,47 +217,44 @@ pub fn response_config(
             fields.insert(key.to_string(), JsValue::string(value.clone()));
         }
     }
-    JsValue::object(fields)
+    JsValue::object_data(fields)
 }
 
 /// The `request` VMRunner's shim gives a response and its error: an opaque
 /// marker, never the host's request.
 pub fn opaque_request() -> JsValue {
-    JsValue::object(BTreeMap::from([(
-        "__oneuptimeOpaqueRequest".to_string(),
-        JsValue::Bool(true),
-    )]))
+    JsValue::object_from_entries([("__oneuptimeOpaqueRequest".to_string(), JsValue::Bool(true))])
 }
 
 /// An AxiosError as VMRunner's shim builds one (`createAxiosError`), for a
-/// response of `status`.
+/// response of `status`. `message` is non-enumerable as on Node's `Error`,
+/// while `name`, `code`, `config`, `request`, `response`, `isAxiosError`,
+/// `status` are enumerable own properties in Node's exact order.
 pub fn error(
-    name: &str,
+    name: &'static str,
     message: String,
     code: Option<&str>,
     status: u16,
     config: JsValue,
     response: JsValue,
 ) -> JsValue {
-    JsValue::object(BTreeMap::from([
-        ("name".to_string(), JsValue::string(name)),
-        ("message".to_string(), JsValue::string(message)),
-        (
-            "code".to_string(),
-            code.map_or(JsValue::Undefined, JsValue::string),
-        ),
-        ("config".to_string(), config),
-        ("request".to_string(), opaque_request()),
-        ("response".to_string(), response),
-        ("isAxiosError".to_string(), JsValue::Bool(true)),
-        ("status".to_string(), JsValue::Number(f64::from(status))),
-    ]))
+    let mut fields = JsObjectData::with_proto(ObjectProto::Error(name));
+    fields.insert_non_enumerable("message".to_string(), JsValue::string(message));
+    fields.insert_non_enumerable("stack".to_string(), JsValue::string(name));
+    fields.insert("name".to_string(), JsValue::string(name));
+    fields.insert(
+        "code".to_string(),
+        code.map_or(JsValue::Undefined, JsValue::string),
+    );
+    fields.insert("config".to_string(), config);
+    fields.insert("request".to_string(), opaque_request());
+    fields.insert("response".to_string(), response);
+    fields.insert("isAxiosError".to_string(), JsValue::Bool(true));
+    fields.insert("status".to_string(), JsValue::Number(f64::from(status)));
+    JsValue::object_data(fields)
 }
 
-/// The AxiosError a response whose body VMHttpBridge could not read or hand
-/// over rejects with: the reader's message, as `AxiosError.from` wraps it
-/// (`ERR_BAD_RESPONSE`, the name of the error it wrapped), whatever the
-/// status, and the response with an empty body.
+/// The AxiosError a response whose body VMHttpBridge could not read or hand over rejects with.
 pub fn body_error(message: &str, status: u16, config: JsValue, response: JsValue) -> JsValue {
     error(
         "Error",
@@ -284,9 +266,7 @@ pub fn body_error(message: &str, status: u16, config: JsValue, response: JsValue
     )
 }
 
-/// The AxiosError a response of a status `validateStatus` refuses rejects
-/// with: axios's message and code (4xx `ERR_BAD_REQUEST`, any other
-/// `ERR_BAD_RESPONSE`), the request's config, and the response itself.
+/// The AxiosError a response of a status `validateStatus` refuses rejects with.
 pub fn status_error(status: u16, config: JsValue, response: JsValue) -> JsValue {
     let code = if (400..500).contains(&status) {
         "ERR_BAD_REQUEST"
@@ -314,19 +294,21 @@ pub fn merge_config(defaults: Option<&JsValue>, given: Option<&JsValue>) -> Opti
     let (JsValue::Object(base), Some(JsValue::Object(over))) = (defaults, given) else {
         return Some(defaults.clone());
     };
-    let mut merged = BTreeMap::clone(base);
-    for (key, value) in over.iter() {
-        let value = match (key.as_str(), base.get(key), value) {
+    let base_entries = base.lock().enumerable_entries_cloned();
+    let over_entries = over.lock().enumerable_entries_cloned();
+    let mut merged = JsObjectData::from_entries(base_entries);
+    for (key, value) in over_entries {
+        let value = match (key.as_str(), merged.get(&key), &value) {
             ("headers" | "transitional", Some(JsValue::Object(under)), JsValue::Object(over)) => {
-                let mut both = BTreeMap::clone(under);
-                both.extend(over.iter().map(|(k, v)| (k.clone(), v.clone())));
-                JsValue::object(both)
+                let mut both = JsObjectData::from_entries(under.lock().enumerable_entries_cloned());
+                both.extend_entries(over.lock().enumerable_entries_cloned());
+                JsValue::object_data(both)
             }
-            _ => value.clone(),
+            _ => value,
         };
-        merged.insert(key.clone(), value);
+        merged.insert(key, value);
     }
-    Some(JsValue::object(merged))
+    Some(JsValue::object_data(merged))
 }
 
 /// VMRunner's refusal of a function found at `path` in a request.

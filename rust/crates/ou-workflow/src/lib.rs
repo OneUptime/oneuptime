@@ -58,7 +58,7 @@ pub use engine::{
     MIN_RUNNING_STALE_TIMEOUT_MS, SCHEDULED_TIMEOUT_SECS, TIMEOUT_SWEEPER_BATCH_SIZE,
     WAITING_TIMEOUT_SECS, WORKFLOW_QUEUE_NAME,
 };
-pub use live_integration::LiveIntegrationBackend;
+pub use live_integration::{LiveIntegrationBackend, PgWorkspaceAuthLoader, WorkspaceAuthLoader};
 pub use model_store::PgBaseModelStore;
 pub use record_events::PgWorkflowTriggerEmitter;
 pub use redaction::{
@@ -75,11 +75,12 @@ pub use template::{
     MAX_EACH_BLOCKS_PER_EXPANSION, OAUTH2_REFRESH_LEEWAY_SECS, OAUTH2_TOKEN_REQUEST_TIMEOUT_IN_MS,
 };
 pub use types::{
-    ExecuteWorkflowRequest, ResumeState, UnhandledStepFailure, WorkflowDefinition, WorkflowEdge,
-    WorkflowError, WorkflowGraph, WorkflowLogRecord, WorkflowNode, WorkflowRunAs,
-    WorkflowRunAsAuthority, WorkflowStatus, WorkflowStepTraceEntry, WorkflowVariable,
-    WorkflowVariableType, DEFAULT_SCRIPT_TIMEOUT_MS, DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS,
-    MAX_WORKFLOW_CALL_DEPTH, WORKFLOW_MAX_RESUME_DATA_BYTES,
+    ExecuteWorkflowRequest, IncidentSeveritySummary, ResumeState, UnhandledStepFailure,
+    WorkflowDefinition, WorkflowEdge, WorkflowError, WorkflowGraph, WorkflowLogRecord,
+    WorkflowNode, WorkflowRunAs, WorkflowRunAsAuthority, WorkflowStatus, WorkflowStepTraceEntry,
+    WorkflowVariable, WorkflowVariableType, WorkflowWebhookState, DEFAULT_SCRIPT_TIMEOUT_MS,
+    DEFAULT_WORKFLOW_TIMEOUT_MS, MAX_SLEEP_IN_MS, MAX_WORKFLOW_CALL_DEPTH,
+    WORKFLOW_MAX_RESUME_DATA_BYTES,
 };
 pub use worker_executor::WorkflowJobExecutor;
 pub use workflow_store::PgWorkflowStore;

@@ -6,10 +6,10 @@ use base64::Engine as _;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::pem::{self, PemObject};
-use rustls::pki_types::{CertificateDer, Der, ServerName, TrustAnchor, UnixTime};
+use rustls::pki_types::{CertificateDer, Der, PrivateKeyDer, ServerName, TrustAnchor, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, OtherError, RootCertStore,
-    SignatureScheme,
+    SignatureScheme, SupportedCipherSuite, SupportedProtocolVersion,
 };
 use std::fmt::Display;
 use std::io;
@@ -169,6 +169,13 @@ impl TrustRoots {
     /// The certificates, for a TLS client of its own.
     pub fn store(&self) -> Arc<RootCertStore> {
         Arc::clone(&self.0)
+    }
+
+    /// Returns a new [`TrustRoots`] trusting all roots in `self` plus `extra`.
+    pub fn with_extra(&self, extra: impl IntoIterator<Item = CertificateDer<'static>>) -> Self {
+        let mut roots = (*self.0).clone();
+        roots.add_parsable_certificates(extra);
+        Self(Arc::new(roots))
     }
 }
 
@@ -446,6 +453,49 @@ fn web_pki_roots_and(extra: Vec<CertificateDer<'static>>) -> Arc<RootCertStore> 
     Arc::new(roots)
 }
 
+/// Per-request TLS options matching Node's `https.Agent` TLS configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TlsOptions {
+    /// Custom root CA certificate PEM bundle(s) (`ca`). When `Some`, replaces
+    /// the default root store (an empty or unparsable bundle trusts nothing).
+    pub ca_pems: Option<Vec<String>>,
+    /// Client certificate chain PEM(s) (`cert`) for mutual TLS.
+    pub cert_pems: Vec<String>,
+    /// Client private key PEM(s) (`key`) for mutual TLS.
+    pub key_pems: Vec<String>,
+    /// Optional PKCS#12 (`pfx`) bundle bytes.
+    pub pfx: Option<Vec<u8>>,
+    /// Optional passphrase for an encrypted private key or `pfx`.
+    pub passphrase: Option<String>,
+    /// OpenSSL or IANA cipher suite filter string (`ciphers`).
+    pub ciphers: Option<String>,
+    /// Minimum TLS protocol version (`minVersion`, e.g. `"TLSv1.2"`, `"TLSv1.3"`).
+    pub min_version: Option<String>,
+    /// Maximum TLS protocol version (`maxVersion`, e.g. `"TLSv1.2"`, `"TLSv1.3"`).
+    pub max_version: Option<String>,
+    /// Legacy OpenSSL protocol method (`secureProtocol`, e.g. `"TLSv1_2_method"`).
+    pub secure_protocol: Option<String>,
+    /// OpenSSL `honorCipherOrder` flag.
+    pub honor_cipher_order: Option<bool>,
+    /// Custom ALPN protocols (`ALPNProtocols`). When empty, defaults to `["http/1.1"]`.
+    pub alpn_protocols: Vec<Vec<u8>>,
+    /// Custom SNI server name (`servername`). `Some("")` disables SNI;
+    /// `Some(name)` overrides the TLS server name and certificate identity check
+    /// while keeping SSRF validation and pinned IP dialing on the original URL.
+    pub servername: Option<String>,
+}
+
+/// The TLS config of a client of its own that trusts `roots` and applies
+/// per-request [`TlsOptions`], checking an HTTPS server's certificate as
+/// [`node_tls_config`] does.
+pub fn node_tls_config_with_options(
+    check: CertificateCheck,
+    roots: &TrustRoots,
+    options: &TlsOptions,
+) -> Result<ClientConfig, String> {
+    client_config_with_options(check, roots.store(), options)
+}
+
 /// The TLS config of one pinned request: reqwest's own (every TLS version
 /// rustls has, ALPN `http/1.1`) on aws-lc-rs, the workspace's crypto provider,
 /// checking certificates against `roots` as `check` says.
@@ -453,18 +503,347 @@ pub(crate) fn client_config(
     check: CertificateCheck,
     roots: Arc<RootCertStore>,
 ) -> Result<ClientConfig, String> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    client_config_with_options(check, roots, &TlsOptions::default())
+}
+
+/// Builds a rustls [`ClientConfig`] honoring per-request [`TlsOptions`] on top
+/// of `default_roots` and `check`.
+pub(crate) fn client_config_with_options(
+    check: CertificateCheck,
+    default_roots: Arc<RootCertStore>,
+    options: &TlsOptions,
+) -> Result<ClientConfig, String> {
+    let roots = match &options.ca_pems {
+        Some(pems) => {
+            let mut custom = RootCertStore::empty();
+            for pem in pems {
+                custom.add_parsable_certificates(
+                    CertificateDer::pem_slice_iter(pem.as_bytes()).map_while(Result::ok),
+                );
+            }
+            if custom.is_empty() {
+                custom.roots.push(NO_ANCHOR);
+            }
+            Arc::new(custom)
+        }
+        None => default_roots,
+    };
+
+    let mut versions = select_protocol_versions(
+        options.min_version.as_deref(),
+        options.max_version.as_deref(),
+        options.secure_protocol.as_deref(),
+    )?;
+
+    let mut raw_provider = rustls::crypto::aws_lc_rs::default_provider();
+    if let Some(ref cipher_spec) = options.ciphers {
+        raw_provider.cipher_suites =
+            filter_cipher_suites(&raw_provider.cipher_suites, cipher_spec)?;
+        versions.retain(|ver| {
+            raw_provider
+                .cipher_suites
+                .iter()
+                .any(|cs| cs.version() == *ver)
+        });
+        if versions.is_empty() {
+            return Err("no cipher match".to_string());
+        }
+    }
+    let provider = Arc::new(raw_provider);
+
     let web_pki = WebPkiServerVerifier::builder_with_provider(roots, Arc::clone(&provider))
         .build()
         .map_err(setup_error)?;
-    let mut config = ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS)
+
+    // If `servername` is an IP literal, RFC 6066 forbids IP addresses in TLS SNI,
+    // so we disable SNI and check the certificate identity against that IP
+    // directly inside our verifier without altering the TCP target.
+    let verify_server_name_override = match options.servername.as_deref() {
+        Some(name) if !name.is_empty() => match name.parse::<IpAddr>() {
+            Ok(ip) => Some(ServerName::IpAddress(ip.into())),
+            Err(_) => {
+                // Validate non-IP servername up front so bad hostnames fail cleanly.
+                let _ = ServerName::try_from(name.to_string())
+                    .map_err(|err| format!("Invalid TLS servername '{name}': {err}"))?;
+                None
+            }
+        },
+        _ => None,
+    };
+
+    let verifier = Arc::new(NodeCertificateCheck {
+        web_pki,
+        check,
+        server_name_override: verify_server_name_override.clone(),
+    });
+
+    let builder = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&versions)
         .map_err(setup_error)?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NodeCertificateCheck { web_pki, check }))
-        .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        .with_custom_certificate_verifier(verifier);
+
+    let mut config = match load_client_identity(options)? {
+        Some((cert_chain, private_key)) => builder
+            .with_client_auth_cert(cert_chain, private_key)
+            .map_err(setup_error)?,
+        None => builder.with_no_client_auth(),
+    };
+
+    if options.alpn_protocols.is_empty() {
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    } else {
+        config.alpn_protocols = options.alpn_protocols.clone();
+    }
+
+    if options.servername.as_deref() == Some("") || verify_server_name_override.is_some() {
+        config.enable_sni = false;
+    }
+
     Ok(config)
+}
+
+/// Resolves `minVersion`, `maxVersion`, and `secureProtocol` into the matching
+/// rustls protocol versions.
+fn select_protocol_versions(
+    min_version: Option<&str>,
+    max_version: Option<&str>,
+    secure_protocol: Option<&str>,
+) -> Result<Vec<&'static SupportedProtocolVersion>, String> {
+    if let Some(proto) = secure_protocol {
+        if min_version.is_some() || max_version.is_some() {
+            return Err(
+                "Cannot set secureProtocol together with minVersion or maxVersion".to_string(),
+            );
+        }
+        return match proto {
+            "TLS_method" | "TLS_client_method" | "SSLv23_method" | "SSLv23_client_method" => {
+                Ok(rustls::ALL_VERSIONS.to_vec())
+            }
+            "TLSv1_3_method" | "TLSv1_3_client_method" => Ok(vec![&rustls::version::TLS13]),
+            "TLSv1_2_method" | "TLSv1_2_client_method" => Ok(vec![&rustls::version::TLS12]),
+            "TLSv1_1_method"
+            | "TLSv1_1_client_method"
+            | "TLSv1_method"
+            | "TLSv1_client_method"
+            | "SSLv3_method"
+            | "SSLv3_client_method" => Err(format!(
+                "Unsupported TLS protocol '{proto}': only TLSv1.2 and TLSv1.3 are supported"
+            )),
+            other => Err(format!("Unknown secureProtocol '{other}'")),
+        };
+    }
+
+    if min_version.is_none() && max_version.is_none() {
+        return Ok(rustls::ALL_VERSIONS.to_vec());
+    }
+
+    let parse_rank = |v: &str| -> Result<u8, String> {
+        match v {
+            "SSLv3" => Ok(0),
+            "TLSv1" => Ok(1),
+            "TLSv1.1" => Ok(2),
+            "TLSv1.2" => Ok(3),
+            "TLSv1.3" => Ok(4),
+            other => Err(format!("Invalid TLS version '{other}'")),
+        }
+    };
+
+    let min_rank = match min_version {
+        Some(v) => parse_rank(v)?,
+        None => 3,
+    };
+    let max_rank = match max_version {
+        Some(v) => parse_rank(v)?,
+        None => 4,
+    };
+    if min_rank > max_rank {
+        return Err("minVersion cannot be greater than maxVersion".to_string());
+    }
+
+    let mut versions = Vec::new();
+    if (min_rank..=max_rank).contains(&4) {
+        versions.push(&rustls::version::TLS13);
+    }
+    if (min_rank..=max_rank).contains(&3) {
+        versions.push(&rustls::version::TLS12);
+    }
+    if versions.is_empty() {
+        return Err(
+            "No supported TLS protocol versions match minVersion/maxVersion (only TLSv1.2 and TLSv1.3 are supported)"
+                .to_string(),
+        );
+    }
+    Ok(versions)
+}
+
+/// Filters rustls cipher suites using an OpenSSL or IANA cipher list string.
+fn filter_cipher_suites(
+    available: &[SupportedCipherSuite],
+    spec: &str,
+) -> Result<Vec<SupportedCipherSuite>, String> {
+    let tokens: Vec<&str> = spec
+        .split([':', ',', ' '])
+        .map(str::trim)
+        .filter(|tok| !tok.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Err("no cipher match".to_string());
+    }
+
+    let has_positive = tokens
+        .iter()
+        .any(|tok| !tok.starts_with('!') && !tok.starts_with('-') && !tok.starts_with('+'));
+    let mut selected: Vec<SupportedCipherSuite> = if has_positive {
+        Vec::new()
+    } else {
+        available.to_vec()
+    };
+    let mut banned: Vec<rustls::CipherSuite> = Vec::new();
+
+    for token in tokens {
+        if let Some(rest) = token.strip_prefix('!') {
+            for suite in available {
+                if cipher_matches(*suite, rest) {
+                    if !banned.contains(&suite.suite()) {
+                        banned.push(suite.suite());
+                    }
+                    selected.retain(|s| s.suite() != suite.suite());
+                }
+            }
+        } else if let Some(rest) = token.strip_prefix('-') {
+            selected.retain(|s| !cipher_matches(*s, rest));
+        } else if let Some(rest) = token.strip_prefix('+') {
+            let mut moved = Vec::new();
+            selected.retain(|s| {
+                if cipher_matches(*s, rest) {
+                    moved.push(*s);
+                    false
+                } else {
+                    true
+                }
+            });
+            selected.extend(moved);
+        } else {
+            for suite in available {
+                if !banned.contains(&suite.suite())
+                    && cipher_matches(*suite, token)
+                    && !selected.iter().any(|s| s.suite() == suite.suite())
+                {
+                    selected.push(*suite);
+                }
+            }
+        }
+    }
+
+    if selected.is_empty() {
+        return Err("no cipher match".to_string());
+    }
+    Ok(selected)
+}
+
+/// Returns whether a rustls cipher suite matches an OpenSSL/IANA cipher token.
+fn cipher_matches(suite: SupportedCipherSuite, token: &str) -> bool {
+    let upper = token.to_ascii_uppercase();
+    let iana = format!("{:?}", suite.suite()).to_ascii_uppercase();
+    let openssl = openssl_cipher_name(suite.suite());
+    let is_tls13 = iana.starts_with("TLS13_");
+
+    if upper == iana || upper == openssl {
+        return true;
+    }
+    // Accept standard TLS 1.3 IANA name `TLS_AES_*` / `TLS_CHACHA20_*` for `TLS13_*`.
+    if is_tls13
+        && iana
+            .strip_prefix("TLS13_")
+            .is_some_and(|rest| format!("TLS_{rest}") == upper)
+    {
+        return true;
+    }
+    match upper.as_str() {
+        "ALL" | "DEFAULT" | "HIGH" | "COMPLEMENTOFDEFAULT" => true,
+        "TLSV1.3" | "TLS13" => is_tls13,
+        "TLSV1.2" | "TLS12" => !is_tls13,
+        "ECDHE" | "KECDHE" => !is_tls13 && iana.contains("ECDHE"),
+        "RSA" | "ARSA" => iana.contains("_RSA_"),
+        "ECDSA" | "AECDSA" => iana.contains("_ECDSA_"),
+        "AES" | "AESGCM" => iana.contains("AES_") && iana.contains("GCM"),
+        "AES128" => iana.contains("AES_128"),
+        "AES256" => iana.contains("AES_256"),
+        "CHACHA20" => iana.contains("CHACHA20"),
+        "SHA256" => iana.ends_with("SHA256"),
+        "SHA384" => iana.ends_with("SHA384"),
+        _ => false,
+    }
+}
+
+/// Maps rustls's `CipherSuite` variants to OpenSSL's cipher suite names.
+fn openssl_cipher_name(suite: rustls::CipherSuite) -> &'static str {
+    match suite {
+        rustls::CipherSuite::TLS13_AES_256_GCM_SHA384 => "TLS_AES_256_GCM_SHA384",
+        rustls::CipherSuite::TLS13_AES_128_GCM_SHA256 => "TLS_AES_128_GCM_SHA256",
+        rustls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256 => "TLS_CHACHA20_POLY1305_SHA256",
+        rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 => {
+            "ECDHE-ECDSA-AES256-GCM-SHA384"
+        }
+        rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 => {
+            "ECDHE-ECDSA-AES128-GCM-SHA256"
+        }
+        rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 => {
+            "ECDHE-ECDSA-CHACHA20-POLY1305"
+        }
+        rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 => "ECDHE-RSA-AES256-GCM-SHA384",
+        rustls::CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 => "ECDHE-RSA-AES128-GCM-SHA256",
+        rustls::CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => {
+            "ECDHE-RSA-CHACHA20-POLY1305"
+        }
+        _ => "",
+    }
+}
+
+/// Loads optional mTLS client certificate chain and private key from [`TlsOptions`].
+fn load_client_identity(
+    options: &TlsOptions,
+) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>, String> {
+    if options.pfx.is_some() {
+        return Err(
+            "PKCS#12 (pfx) client bundles are not supported; supply PEM cert and key instead"
+                .to_string(),
+        );
+    }
+    if options.cert_pems.is_empty() && options.key_pems.is_empty() {
+        return Ok(None);
+    }
+    if options.cert_pems.is_empty() || options.key_pems.is_empty() {
+        return Err("TLS client certificate requires both cert and key".to_string());
+    }
+
+    let mut cert_chain = Vec::new();
+    for pem in &options.cert_pems {
+        for item in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+            let cert = item.map_err(|err| format!("Invalid TLS client cert PEM: {err}"))?;
+            cert_chain.push(cert);
+        }
+    }
+    if cert_chain.is_empty() {
+        return Err("No valid certificates found in TLS cert option".to_string());
+    }
+
+    for key_pem in &options.key_pems {
+        if key_pem.contains("BEGIN ENCRYPTED PRIVATE KEY") || key_pem.contains("ENCRYPTED") {
+            return Err(
+                "Encrypted TLS private keys (passphrase) are not supported; supply an unencrypted PEM key"
+                    .to_string(),
+            );
+        }
+        match PrivateKeyDer::from_pem_slice(key_pem.as_bytes()) {
+            Ok(key) => return Ok(Some((cert_chain, key))),
+            Err(pem::Error::NoItemsFound) => continue,
+            Err(err) => return Err(format!("Invalid TLS client key PEM: {err}")),
+        }
+    }
+
+    Err("No valid private key found in TLS key option".to_string())
 }
 
 /// Why a TLS config could not be made.
@@ -478,6 +857,7 @@ fn setup_error(error: impl Display) -> String {
 struct NodeCertificateCheck {
     web_pki: Arc<WebPkiServerVerifier>,
     check: CertificateCheck,
+    server_name_override: Option<ServerName<'static>>,
 }
 
 impl ServerCertVerifier for NodeCertificateCheck {
@@ -492,8 +872,9 @@ impl ServerCertVerifier for NodeCertificateCheck {
         if self.check == CertificateCheck::Skipped {
             return Ok(ServerCertVerified::assertion());
         }
+        let target_name = self.server_name_override.as_ref().unwrap_or(server_name);
         self.web_pki
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+            .verify_server_cert(end_entity, intermediates, target_name, ocsp_response, now)
             .map_err(|error| match problem(&error, end_entity, intermediates) {
                 Some(problem) => rustls::Error::InvalidCertificate(CertificateError::Other(
                     OtherError(Arc::new(problem)),
@@ -737,6 +1118,138 @@ mod tests {
         ];
         for (end_entity, intermediates, expected) in cases {
             assert_eq!(untrusted_chain(&end_entity, &intermediates), expected);
+        }
+    }
+
+    #[test]
+    fn tls_options_validate_versions_ciphers_and_client_identity() {
+        let roots = TrustRoots::web_pki();
+        // Version bounds & secureProtocol
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                min_version: Some("TLSv1.3".to_string()),
+                max_version: Some("TLSv1.3".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_ok());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                min_version: Some("TLSv1.3".to_string()),
+                max_version: Some("TLSv1.2".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                secure_protocol: Some("TLSv1_2_method".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_ok());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                min_version: Some("TLSv1.2".to_string()),
+                secure_protocol: Some("TLSv1_2_method".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                secure_protocol: Some("TLSv1_method".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+
+        // Ciphers (TLS 1.3-only, TLS 1.2-only, exclusion, empty match)
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                ciphers: Some("TLS_AES_256_GCM_SHA384".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_ok());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                ciphers: Some("ECDHE-RSA-AES128-GCM-SHA256".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_ok());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                ciphers: Some("TLS_AES_256_GCM_SHA384".to_string()),
+                max_version: Some("TLSv1.2".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                ciphers: Some("NOT_A_REAL_CIPHER".to_string()),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+
+        // Missing key, encrypted key, and pfx errors
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                cert_pems: vec!["dummy".to_string()],
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+        assert!(node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                pfx: Some(vec![0x30, 0x82]),
+                ..TlsOptions::default()
+            }
+        )
+        .is_err());
+
+        // ALPN and empty servername disable SNI
+        let cfg = node_tls_config_with_options(
+            CertificateCheck::Required,
+            &roots,
+            &TlsOptions {
+                alpn_protocols: vec![b"custom/1".to_vec(), b"http/1.1".to_vec()],
+                servername: Some(String::new()),
+                ..TlsOptions::default()
+            },
+        );
+        assert!(cfg.is_ok(), "{cfg:?}");
+        if let Ok(cfg) = cfg {
+            assert_eq!(
+                cfg.alpn_protocols,
+                vec![b"custom/1".to_vec(), b"http/1.1".to_vec()]
+            );
+            assert!(!cfg.enable_sni);
         }
     }
 }

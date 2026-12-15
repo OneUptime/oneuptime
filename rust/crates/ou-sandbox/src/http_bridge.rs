@@ -9,11 +9,12 @@ use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{
     classify_ip, is_forbidden_hostname, AddressTier, CertificateCheck, PinnedRequest,
-    PinnedRequestError, RetryConfig, SsrfPolicy, TrustRoots,
+    PinnedRequestError, RetryConfig, SsrfPolicy, TlsOptions, TrustRoots,
 };
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::net::{IpAddr, Ipv6Addr};
@@ -64,6 +65,69 @@ const FORBIDDEN_CONFIG_KEYS: &[&str] = &[
     "cancelToken",
 ];
 
+/// Serializable TLS options extracted from a script's `new https.Agent({...})`,
+/// matching the 12 TLS keys `VMHttpBridge.ts` forwards to Node's `https.Agent`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTlsOptions {
+    /// Custom root CA PEM bundle(s) (`ca`).
+    #[serde(default)]
+    pub ca: Option<Vec<String>>,
+    /// Client certificate chain PEM(s) (`cert`).
+    #[serde(default)]
+    pub cert: Vec<String>,
+    /// Client private key PEM(s) (`key`).
+    #[serde(default)]
+    pub key: Vec<String>,
+    /// Optional PKCS#12 (`pfx`) bytes.
+    #[serde(default)]
+    pub pfx: Option<Vec<u8>>,
+    /// Optional passphrase for encrypted key / `pfx`.
+    #[serde(default)]
+    pub passphrase: Option<String>,
+    /// OpenSSL / IANA cipher suite list (`ciphers`).
+    #[serde(default)]
+    pub ciphers: Option<String>,
+    /// Minimum TLS protocol version (`minVersion`).
+    #[serde(default)]
+    pub min_version: Option<String>,
+    /// Maximum TLS protocol version (`maxVersion`).
+    #[serde(default)]
+    pub max_version: Option<String>,
+    /// Legacy OpenSSL protocol method (`secureProtocol`).
+    #[serde(default)]
+    pub secure_protocol: Option<String>,
+    /// OpenSSL `honorCipherOrder` flag.
+    #[serde(default)]
+    pub honor_cipher_order: Option<bool>,
+    /// Custom ALPN protocols (`ALPNProtocols`).
+    #[serde(default)]
+    pub alpn_protocols: Vec<Vec<u8>>,
+    /// Custom SNI server name (`servername`).
+    #[serde(default)]
+    pub servername: Option<String>,
+}
+
+impl AgentTlsOptions {
+    /// Converts these sandbox agent options into [`ou_http_kit::TlsOptions`].
+    pub fn into_tls_options(self) -> TlsOptions {
+        TlsOptions {
+            ca_pems: self.ca,
+            cert_pems: self.cert,
+            key_pems: self.key,
+            pfx: self.pfx,
+            passphrase: self.passphrase,
+            ciphers: self.ciphers,
+            min_version: self.min_version,
+            max_version: self.max_version,
+            secure_protocol: self.secure_protocol,
+            honor_cipher_order: self.honor_cipher_order,
+            alpn_protocols: self.alpn_protocols,
+            servername: self.servername,
+        }
+    }
+}
+
 /// Validated outbound HTTP request sent across the sandbox `HttpBridge` trait.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +146,11 @@ pub struct HttpBridgeRequest {
     pub max_response_bytes: usize,
     /// Optional TLS verification flag from `httpsAgent` (`true` by default).
     pub reject_unauthorized: bool,
+    /// Optional TLS configuration extracted from `httpsAgent` (`ca`, `cert`,
+    /// `key`, `pfx`, `passphrase`, `ciphers`, `minVersion`, `maxVersion`,
+    /// `secureProtocol`, `honorCipherOrder`, `ALPNProtocols`, `servername`).
+    #[serde(default)]
+    pub tls_options: AgentTlsOptions,
 }
 
 /// Bounded HTTP response returned to sandboxed code, as it came: the script's
@@ -108,13 +177,20 @@ pub struct HttpBridgeResponse {
 /// sends the response's status and headers with an empty body and the
 /// error, and VMRunner's shim rejects with an AxiosError holding that
 /// response.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BodyFailure {
     /// The connection ended before the body did, `received` bytes into it.
     Aborted {
         /// The bytes of the body read before it ended.
         received: usize,
+    },
+    /// A compressed response body failed decompression (e.g. bad gzip header).
+    DecodeFailed {
+        /// The decoded bytes read before decoding failed.
+        received: usize,
+        /// Node's message for the failure (e.g. `"incorrect header check"`).
+        message: String,
     },
     /// The body is over the request's `max_response_bytes`.
     TooLarge {
@@ -326,6 +402,7 @@ impl HttpBridge for PinnedHttpBridge {
             headers,
             body: request.body.map(Bytes::from),
             certificate_check,
+            tls_options: request.tls_options.into_tls_options(),
         };
 
         // Never through a proxy, as VMHttpBridge's own agents never are: a proxy
@@ -350,6 +427,18 @@ impl HttpBridge for PinnedHttpBridge {
                 &headers,
                 Vec::new(),
                 Some(BodyFailure::Aborted { received }),
+            )),
+            Err(PinnedRequestError::DecodeFailed {
+                status,
+                headers,
+                received,
+                message,
+                ..
+            }) => Ok(bridge_response(
+                status,
+                &headers,
+                Vec::new(),
+                Some(BodyFailure::DecodeFailed { received, message }),
             )),
             Err(PinnedRequestError::TooLarge {
                 status,
@@ -573,6 +662,7 @@ pub fn validate_and_strip_config(
         timeout_ms: None,
         timeout_text: String::new(),
         reject_unauthorized: true,
+        tls_options: AgentTlsOptions::default(),
         accepts_every_status: false,
         max_content_length: MAX_HTTP_RESPONSE_BYTES,
         max_body_length: MAX_HTTP_REQUEST_BYTES,
@@ -657,15 +747,147 @@ pub fn validate_and_strip_config(
     }
 
     // As VMHttpBridge reads it: only an agent `https.Agent` made says how TLS
-    // is checked, and only `rejectUnauthorized: false` turns checking off.
+    // is configured, keeping only the 13 TLS keys and discarding network/socket
+    // steering keys (`host`, `port`, `path`, `lookup`, `createConnection`, etc.).
     let agent_options = map
         .get("httpsAgent")
         .filter(|agent| agent.get("__agentType") == Some(&json!("__https_agent__")))
         .and_then(|agent| agent.get("options"));
     sanitized.reject_unauthorized =
         agent_options.and_then(|options| options.get("rejectUnauthorized")) != Some(&json!(false));
+    if let Some(opts) = agent_options.and_then(Value::as_object) {
+        sanitized.tls_options = extract_agent_tls_options(opts);
+    }
 
     Ok(sanitized)
+}
+
+/// Extracts the 12 non-`rejectUnauthorized` TLS options from `httpsAgent.options`.
+fn extract_agent_tls_options(opts: &Map<String, Value>) -> AgentTlsOptions {
+    let string_opt = |key: &str| opts.get(key).and_then(Value::as_str).map(str::to_string);
+    AgentTlsOptions {
+        ca: opts.get("ca").and_then(extract_pem_list),
+        cert: opts
+            .get("cert")
+            .and_then(extract_pem_list)
+            .unwrap_or_default(),
+        key: opts
+            .get("key")
+            .and_then(extract_pem_list)
+            .unwrap_or_default(),
+        pfx: opts.get("pfx").and_then(extract_byte_payload),
+        passphrase: string_opt("passphrase"),
+        ciphers: string_opt("ciphers"),
+        min_version: string_opt("minVersion"),
+        max_version: string_opt("maxVersion"),
+        secure_protocol: string_opt("secureProtocol"),
+        honor_cipher_order: opts.get("honorCipherOrder").and_then(Value::as_bool),
+        alpn_protocols: opts
+            .get("ALPNProtocols")
+            .map(extract_alpn_protocols)
+            .unwrap_or_default(),
+        servername: string_opt("servername"),
+    }
+}
+
+/// Extracts PEM string(s) from a string, Buffer-like object, byte array, or array
+/// of strings/buffers. Returns `None` for `null` or empty array (matching Node's
+/// `createSecureContext` semantics where omitted/empty-array `ca` keeps defaults).
+fn extract_pem_list(val: &Value) -> Option<Vec<String>> {
+    match val {
+        Value::Null => None,
+        Value::String(s) => Some(vec![s.clone()]),
+        Value::Array(arr) => {
+            if arr.is_empty() {
+                return None;
+            }
+            if let Some(bytes) = try_as_byte_vec(arr) {
+                return Some(vec![String::from_utf8_lossy(&bytes).into_owned()]);
+            }
+            let items: Vec<String> = arr.iter().filter_map(extract_single_pem).collect();
+            (!items.is_empty()).then_some(items)
+        }
+        Value::Object(_) => extract_single_pem(val).map(|s| vec![s]),
+        _ => None,
+    }
+}
+
+fn extract_single_pem(val: &Value) -> Option<String> {
+    match val {
+        Value::String(s) => Some(s.clone()),
+        Value::Array(arr) => try_as_byte_vec(arr).map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Value::Object(obj) => {
+            extract_buffer_object(obj).map(|b| String::from_utf8_lossy(&b).into_owned())
+        }
+        _ => None,
+    }
+}
+
+fn extract_byte_payload(val: &Value) -> Option<Vec<u8>> {
+    match val {
+        Value::Null => None,
+        Value::String(s) => Some(s.as_bytes().to_vec()),
+        Value::Array(arr) => {
+            if let Some(bytes) = try_as_byte_vec(arr) {
+                return Some(bytes);
+            }
+            let mut combined = Vec::new();
+            for item in arr {
+                if let Some(part) = extract_byte_payload(item) {
+                    combined.extend_from_slice(&part);
+                }
+            }
+            (!combined.is_empty()).then_some(combined)
+        }
+        Value::Object(obj) => extract_buffer_object(obj),
+        _ => None,
+    }
+}
+
+fn extract_alpn_protocols(val: &Value) -> Vec<Vec<u8>> {
+    match val {
+        Value::String(s) if !s.is_empty() => vec![s.as_bytes().to_vec()],
+        Value::Array(arr) => {
+            if let Some(bytes) = try_as_byte_vec(arr) {
+                return if bytes.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![bytes]
+                };
+            }
+            arr.iter()
+                .filter_map(|item| extract_byte_payload(item).filter(|b| !b.is_empty()))
+                .collect()
+        }
+        Value::Object(obj) => extract_buffer_object(obj)
+            .filter(|b| !b.is_empty())
+            .into_iter()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn extract_buffer_object(obj: &Map<String, Value>) -> Option<Vec<u8>> {
+    if obj.get("type").and_then(Value::as_str) == Some("Buffer") {
+        return obj
+            .get("data")
+            .and_then(Value::as_array)
+            .and_then(|arr| try_as_byte_vec(arr));
+    }
+    None
+}
+
+fn try_as_byte_vec(arr: &[Value]) -> Option<Vec<u8>> {
+    if arr.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(arr.len());
+    for item in arr {
+        let n = item.as_u64()?;
+        let b = u8::try_from(n).ok()?;
+        bytes.push(b);
+    }
+    Some(bytes)
 }
 
 fn value_to_header_string(val: &Value) -> Option<String> {
@@ -727,6 +949,8 @@ pub struct SanitizedAxiosConfig {
     pub timeout_text: String,
     /// Whether TLS certificate verification is enforced.
     pub reject_unauthorized: bool,
+    /// Per-request TLS options extracted from `httpsAgent.options`.
+    pub tls_options: AgentTlsOptions,
     /// Whether every status resolves: `validateStatus` given as a falsy value
     /// (`null`, `false`, `0`, `""`). Otherwise only a 2xx status does, as
     /// axios's default `validateStatus` says, and any other rejects.
@@ -925,22 +1149,29 @@ impl HttpBudgetTracker {
         body_bytes: usize,
         failure: Option<BodyFailure>,
         max_content_length: usize,
-    ) -> Option<&'static str> {
+    ) -> Option<Cow<'static, str>> {
         let mut used = self.used_response_bytes.lock();
         let remaining = self.max_response_bytes.saturating_sub(*used);
         if remaining == 0 {
-            return Some(RESPONSES_TOO_LARGE);
+            return Some(Cow::Borrowed(RESPONSES_TOO_LARGE));
         }
         let (received, refusal) = match failure {
-            Some(BodyFailure::Aborted { received }) => (received, Some(RESPONSE_ABORTED)),
-            Some(BodyFailure::TooLarge { received }) => (received, Some(RESPONSE_TOO_LARGE)),
+            Some(BodyFailure::Aborted { received }) => {
+                (received, Some(Cow::Borrowed(RESPONSE_ABORTED)))
+            }
+            Some(BodyFailure::DecodeFailed { received, message }) => {
+                (received, Some(Cow::Owned(message)))
+            }
+            Some(BodyFailure::TooLarge { received }) => {
+                (received, Some(Cow::Borrowed(RESPONSE_TOO_LARGE)))
+            }
             None if body_bytes > remaining.min(max_content_length) => {
-                (body_bytes, Some(RESPONSE_TOO_LARGE))
+                (body_bytes, Some(Cow::Borrowed(RESPONSE_TOO_LARGE)))
             }
             None => (
                 body_bytes,
                 (body_bytes > MAX_SERIALIZED_RESPONSE_BYTES)
-                    .then_some(RESPONSE_TOO_LARGE_TO_SERIALIZE),
+                    .then_some(Cow::Borrowed(RESPONSE_TOO_LARGE_TO_SERIALIZE)),
             ),
         };
         *used = used.saturating_add(received.min(remaining));
