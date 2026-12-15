@@ -1350,8 +1350,11 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         gateway_client: Some(Arc::new(gw)),
         gateway_callback_token: Some("gw-cb-tok".to_owned()),
         telegram_client: Some(Arc::new(TelegramClient::new(&base))),
+        telegram_bot_token: Some("123:TOK".to_owned()),
         telegram_webhook_secret: Some(TELEGRAM_SECRET.to_owned()),
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&base))),
+        whatsapp_access_token: Some("tok".to_owned()),
+        whatsapp_phone_number_id: Some("pn1".to_owned()),
         whatsapp_app_secret: Some("wa-sec".to_owned()),
         whatsapp_verify_token: Some("wa-verify".to_owned()),
         expo_client: Some(Arc::new(ExpoPushClient::new(
@@ -1362,10 +1365,12 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         push_relay_server_enabled: true,
         slack_client: Some(Arc::new(SlackClient::new(&base, false))),
         slack_signing_secret: Some("slack-sec".to_owned()),
+        slack_bot_token: Some("xoxb-1".to_owned()),
         teams_client: Some(Arc::new(MicrosoftTeamsClient::new(
             MicrosoftTeamsCloud::Commercial,
             false,
         ))),
+        teams_bot_token: Some("btok".to_owned()),
         email_event_secrets: EmailEventSecrets {
             postmark_basic_username: Some("pmu".to_owned()),
             postmark_basic_password: Some("pmp".to_owned()),
@@ -1602,7 +1607,7 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         let (st, _) = send_json(
             &app,
             &format!("{prefix}/telegram/send"),
-            json!({ "bot_token": "123:TOK", "chat_id": "1", "text": "Hi" }),
+            json!({ "chat_id": "1", "text": "Hi" }),
         )
         .await?;
         assert_eq!(st, StatusCode::OK);
@@ -1619,8 +1624,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             &app,
             &format!("{prefix}/whatsapp/send"),
             json!({
-                "phone_number_id": "pn1",
-                "access_token": "tok",
                 "to": "+1555",
                 "template_name": "alert",
                 "language_code": "en_US",
@@ -1662,7 +1665,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
             &format!("{prefix}/webhook/send"),
             json!({
                 "url": format!("{base}/webhook-sink"),
-                "resolved_ips": ["127.0.0.1"],
                 "secret": "s1",
                 "payload": { "ok": true }
             }),
@@ -1743,7 +1745,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         &app,
         "/api/slack/send",
         json!({
-            "auth_token": "xoxb-1",
             "channel": "C1",
             "title": "Alert",
             "markdown": "**Down**"
@@ -1768,7 +1769,6 @@ async fn complete_axum_notification_router_both_prefixes_and_workspace_routes() 
         json!({
             "service_url": base,
             "conversation_id": "conv-1",
-            "bot_token": "btok",
             "title": "Alert",
             "markdown": "Down"
         }),

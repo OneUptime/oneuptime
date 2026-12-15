@@ -32,10 +32,10 @@ use chrono::Utc;
 use ou_base_api::AuthResolver;
 use ou_cache::CacheBackend;
 use ou_db_pg::PgService;
-use ou_http_kit::{verify_slack_signature, SsrfPolicy};
+use ou_http_kit::SsrfPolicy;
 use ou_security::{
     ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, RateLimitStore,
-    WrongClusterKeyLimit,
+    SlackAuthorization, WrongClusterKeyLimit,
 };
 use ou_wire::ExceptionCode;
 use push_relay::push_relay_routes;
@@ -88,7 +88,7 @@ pub use stores::{
     AttachPolicyPhoneNumber, CallLogCallbackRecord, NewCallLog, NewSmsLog, NewWorkspaceLog,
     NotificationDataStore, PgNotificationDataStore, PolicyPhoneNumberRow, PolicyPhoneOwnerRecord,
     PreviewIncidentRecord, PreviewStatusPageRecord, ProjectCallSmsConfigRecord,
-    SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord,
+    SmsLogCallbackRecord, UserContactRecord, UserPushDeviceRecord, WorkspaceAuthTokenRecord,
 };
 
 /// Provider secrets used by `POST /email/events/{provider}`.
@@ -172,7 +172,16 @@ pub struct NotificationRouterState {
     pub cluster_key: Arc<ClusterKeyAuthorization>,
     pub slack_client: Option<Arc<SlackClient>>,
     pub slack_signing_secret: Option<String>,
+    /// Shared replay-prevention store for `SlackAuthorization` (`#13926`). Automatically
+    /// wired to the shared store by [`Self::with_shared_rate_limit_store`].
+    pub slack_replay_store: Arc<dyn RateLimitStore>,
+    /// Server-side Slack bot token fallback used when no per-project `WorkspaceProjectAuthToken`
+    /// is loaded from `data_store` (`#13926`: `/api/slack/send` never reads tokens from caller JSON).
+    pub slack_bot_token: Option<String>,
     pub teams_client: Option<Arc<MicrosoftTeamsClient>>,
+    /// Server-side Microsoft Teams bot token fallback used when no per-project
+    /// `WorkspaceProjectAuthToken` is loaded from `data_store` (`#13926`).
+    pub teams_bot_token: Option<String>,
     pub bot_verifier: Option<Arc<BotFrameworkTokenVerifier>>,
     pub email_event_secrets: EmailEventSecrets,
     pub webhook_ssrf_policy: SsrfPolicy,
@@ -261,7 +270,10 @@ impl Default for NotificationRouterState {
             )),
             slack_client: None,
             slack_signing_secret: None,
+            slack_replay_store: Arc::new(InMemoryRateLimitStore::new()),
+            slack_bot_token: None,
             teams_client: None,
+            teams_bot_token: None,
             bot_verifier: None,
             email_event_secrets: EmailEventSecrets::default(),
             webhook_ssrf_policy: SsrfPolicy::default(),
@@ -272,8 +284,8 @@ impl Default for NotificationRouterState {
 
 impl NotificationRouterState {
     /// Configures a shared [`RateLimitStore`] (such as a Valkey-backed
-    /// [`ou_security::CacheRateLimitStore`]) for both `cluster_key` wrong-key limiting
-    /// and `push_relay_rate_limits`.
+    /// [`ou_security::CacheRateLimitStore`]) for `cluster_key` wrong-key limiting,
+    /// `slack_replay_store`, and `push_relay_rate_limits`.
     pub fn with_shared_rate_limit_store(
         mut self,
         cluster_key_secret: Option<String>,
@@ -286,12 +298,13 @@ impl NotificationRouterState {
             Arc::new(WrongClusterKeyLimit::new(Arc::clone(&store))),
             self.client_ip_resolver,
         ));
+        self.slack_replay_store = Arc::clone(&store);
         self.push_relay_rate_limits = PushRelayRateLimits::with_rate_limit_store(store);
         self
     }
 
     /// Configures a shared [`RateLimitStore`] with a custom key prefix for `push_relay_rate_limits`
-    /// while also wiring `cluster_key` to the same store.
+    /// while also wiring `cluster_key` and `slack_replay_store` to the same store.
     pub fn with_shared_rate_limit_store_and_prefix(
         mut self,
         cluster_key_secret: Option<String>,
@@ -305,6 +318,7 @@ impl NotificationRouterState {
             Arc::new(WrongClusterKeyLimit::new(Arc::clone(&store))),
             self.client_ip_resolver,
         ));
+        self.slack_replay_store = Arc::clone(&store);
         self.push_relay_rate_limits =
             PushRelayRateLimits::with_rate_limit_store_and_prefix(store, push_relay_key_prefix);
         self
@@ -630,13 +644,21 @@ async fn require_cluster_key(
 }
 
 fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<NotificationRouterState>> {
-    let open = Router::new()
+    let slack_auth = Arc::new(SlackAuthorization::new(
+        state.slack_signing_secret.clone(),
+        Arc::clone(&state.slack_replay_store),
+    ));
+    let slack_webhooks = Router::new()
         .route("/api/slack/events", post(handle_slack_events))
         .route("/api/slack/actions", post(handle_slack_actions))
-        .route(
-            "/api/microsoft-bot/messages",
-            post(handle_microsoft_bot_messages),
-        );
+        .route_layer(axum::middleware::from_fn_with_state(
+            slack_auth,
+            require_slack_authorization,
+        ));
+    let open = Router::new().route(
+        "/api/microsoft-bot/messages",
+        post(handle_microsoft_bot_messages),
+    );
     let internal = Router::new()
         .route("/api/slack/send", post(handle_slack_send))
         .route("/api/microsoft-teams/send", post(handle_teams_send))
@@ -645,7 +667,15 @@ fn workspace_routes(state: &Arc<NotificationRouterState>) -> Router<Arc<Notifica
             Arc::clone(state),
             require_cluster_key,
         ));
-    open.merge(internal)
+    slack_webhooks.merge(open).merge(internal)
+}
+
+async fn require_slack_authorization(
+    State(auth): State<Arc<SlackAuthorization>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    auth.authorize_request(request, next).await
 }
 
 /// A provider that failed to take a message, as Node answers an `Error` it does not
@@ -1749,8 +1779,17 @@ async fn handle_telegram_send(
             &request_id,
         );
     };
-    let bot_token = body_wire_str(&body, &["botToken", "bot_token"])
-        .or_else(|| state.telegram_bot_token.clone());
+    let mut bot_token = state
+        .telegram_bot_token
+        .clone()
+        .filter(|t| !t.trim().is_empty());
+    if bot_token.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(tok) = store.find_server_telegram_bot_token().await {
+                bot_token = tok;
+            }
+        }
+    }
     let Some(bot_token) = bot_token else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
@@ -1846,10 +1885,26 @@ async fn handle_whatsapp_send(
             &request_id,
         );
     };
-    let access_token = body_wire_str(&body, &["accessToken", "access_token"])
-        .or_else(|| state.whatsapp_access_token.clone());
-    let phone_number_id = body_wire_str(&body, &["phoneNumberId", "phone_number_id"])
-        .or_else(|| state.whatsapp_phone_number_id.clone());
+    let mut access_token = state
+        .whatsapp_access_token
+        .clone()
+        .filter(|t| !t.trim().is_empty());
+    let mut phone_number_id = state
+        .whatsapp_phone_number_id
+        .clone()
+        .filter(|p| !p.trim().is_empty());
+    if access_token.is_none() || phone_number_id.is_none() {
+        if let Some(store) = &state.data_store {
+            if let Ok(Some((db_tok, db_pn))) = store.find_server_whatsapp_credentials().await {
+                if access_token.is_none() {
+                    access_token = Some(db_tok);
+                }
+                if phone_number_id.is_none() {
+                    phone_number_id = Some(db_pn);
+                }
+            }
+        }
+    }
     let (Some(access_token), Some(phone_number_id)) = (access_token, phone_number_id) else {
         return answers::exception_answer(
             ExceptionCode::BadDataException,
@@ -2077,8 +2132,6 @@ async fn handle_whatsapp_webhook_event(
 #[derive(Deserialize)]
 struct OutgoingWebhookRequest {
     url: String,
-    #[serde(default, alias = "resolvedIps")]
-    resolved_ips: Option<Vec<IpAddr>>,
     secret: Option<String>,
     #[serde(default, alias = "eventType")]
     event_type: Option<String>,
@@ -2089,11 +2142,39 @@ impl std::fmt::Debug for OutgoingWebhookRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutgoingWebhookRequest")
             .field("url", &self.url)
-            .field("resolved_ips", &self.resolved_ips)
             .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
             .field("event_type", &self.event_type)
             .field("payload", &self.payload)
             .finish()
+    }
+}
+
+/// Resolves the outbound webhook target's IP addresses on the server so caller-supplied
+/// `resolved_ips` can never bypass [`SsrfPolicy`] (`#13926`).
+async fn resolve_webhook_target_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
+    let parsed = reqwest::Url::parse(raw_url.trim())
+        .map_err(|e| format!("Invalid webhook URL: {e}"))?;
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => Ok(vec![IpAddr::V4(ip)]),
+        Some(url::Host::Ipv6(ip)) => Ok(vec![IpAddr::V6(ip)]),
+        Some(url::Host::Domain(domain)) => {
+            let port = parsed.port_or_known_default().unwrap_or(443);
+            let addrs = tokio::net::lookup_host((domain, port))
+                .await
+                .map_err(|e| format!("Failed to resolve webhook host `{domain}`: {e}"))?;
+            let mut ips = Vec::new();
+            for addr in addrs {
+                let ip = addr.ip();
+                if !ips.contains(&ip) {
+                    ips.push(ip);
+                }
+            }
+            if ips.is_empty() {
+                return Err(format!("Webhook host `{domain}` resolved to no IP addresses"));
+            }
+            Ok(ips)
+        }
+        None => Err("Webhook URL is missing a host".to_owned()),
     }
 }
 
@@ -2117,7 +2198,12 @@ async fn handle_outgoing_webhook_send(
             );
         }
     };
-    let ips = req.resolved_ips.unwrap_or_default();
+    let ips = match resolve_webhook_target_ips(&req.url).await {
+        Ok(ips) => ips,
+        Err(msg) => {
+            return answers::exception_answer(ExceptionCode::BadDataException, &msg, &request_id);
+        }
+    };
     match send_signed_webhook(
         &state.webhook_ssrf_policy,
         &req.url,
@@ -2140,41 +2226,7 @@ async fn handle_outgoing_webhook_send(
 // Workspace Handlers: Slack & Microsoft Teams / Bot Framework
 // ============================================================================
 
-fn slack_request_refusal(
-    state: &NotificationRouterState,
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Option<Response> {
-    let Some(secret) = state
-        .slack_signing_secret
-        .as_deref()
-        .filter(|secret| !secret.is_empty())
-    else {
-        return Some(json_error(
-            StatusCode::BAD_REQUEST,
-            "slack signing secret not configured",
-        ));
-    };
-    let ts = header_str(headers, "x-slack-request-timestamp").unwrap_or("");
-    let sig = header_str(headers, "x-slack-signature").unwrap_or("");
-    if verify_slack_signature(secret, body, ts, sig, Utc::now().timestamp(), 300) {
-        None
-    } else {
-        Some(json_error(
-            StatusCode::BAD_REQUEST,
-            "invalid slack signature",
-        ))
-    }
-}
-
-async fn handle_slack_events(
-    State(state): State<Arc<NotificationRouterState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Some(refusal) = slack_request_refusal(&state, &headers, &body) {
-        return refusal;
-    }
+async fn handle_slack_events(body: Bytes) -> Response {
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "invalid json"),
@@ -2189,21 +2241,12 @@ async fn handle_slack_events(
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
-async fn handle_slack_actions(
-    State(state): State<Arc<NotificationRouterState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if let Some(refusal) = slack_request_refusal(&state, &headers, &body) {
-        return refusal;
-    }
+async fn handle_slack_actions(_body: Bytes) -> Response {
     (StatusCode::OK, Json(json!({ "ok": true }))).into_response()
 }
 
 #[derive(Debug, Deserialize)]
 struct SlackSendRequest {
-    #[serde(alias = "authToken")]
-    auth_token: String,
     #[serde(alias = "channelId")]
     channel: String,
     title: String,
@@ -2241,6 +2284,25 @@ async fn handle_slack_send(
             &request_id,
         );
     };
+    let mut auth_token: Option<String> = None;
+    if let (Some(store), Some(project_id)) = (&state.data_store, req.project_id.as_deref()) {
+        if let Ok(Some(rec)) = store.find_workspace_auth_token(project_id, "Slack").await {
+            auth_token = Some(rec.auth_token);
+        }
+    }
+    if auth_token.is_none() {
+        auth_token = state
+            .slack_bot_token
+            .clone()
+            .filter(|t| !t.trim().is_empty());
+    }
+    let Some(auth_token) = auth_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Slack workspace auth token is not configured.",
+            &request_id,
+        );
+    };
     let empty_uploads = HashMap::new();
     let built = build_slack_blocks(
         &[
@@ -2252,7 +2314,7 @@ async fn handle_slack_send(
     );
     match slack
         .chat_post_message(
-            &req.auth_token,
+            &auth_token,
             &req.channel,
             &req.title,
             &built,
@@ -2324,8 +2386,6 @@ struct TeamsSendRequest {
     service_url: Option<String>,
     #[serde(alias = "conversationId")]
     conversation_id: String,
-    #[serde(alias = "botToken")]
-    bot_token: String,
     title: String,
     markdown: String,
     buttons: Option<Vec<TeamsCardButton>>,
@@ -2360,12 +2420,38 @@ async fn handle_teams_send(
             &request_id,
         );
     };
+    let mut bot_token: Option<String> = None;
+    let mut resolved_service_url = req.service_url.clone();
+    if let (Some(store), Some(project_id)) = (&state.data_store, req.project_id.as_deref()) {
+        if let Ok(Some(rec)) = store
+            .find_workspace_auth_token(project_id, "MicrosoftTeams")
+            .await
+        {
+            bot_token = Some(rec.auth_token);
+            if resolved_service_url.is_none() {
+                resolved_service_url = rec.service_url;
+            }
+        }
+    }
+    if bot_token.is_none() {
+        bot_token = state
+            .teams_bot_token
+            .clone()
+            .filter(|t| !t.trim().is_empty());
+    }
+    let Some(bot_token) = bot_token else {
+        return answers::exception_answer(
+            ExceptionCode::BadDataException,
+            "Microsoft Teams bot token is not configured.",
+            &request_id,
+        );
+    };
     let buttons = req.buttons.unwrap_or_default();
     match teams
         .send_proactive_card(
-            req.service_url.as_deref(),
+            resolved_service_url.as_deref(),
             &req.conversation_id,
-            &req.bot_token,
+            &bot_token,
             &req.title,
             &req.markdown,
             &buttons,
@@ -2448,7 +2534,6 @@ mod debug_redaction_tests {
     fn outgoing_webhook_request_redacts_secret_in_debug() {
         let req = OutgoingWebhookRequest {
             url: "https://hooks.example/event".into(),
-            resolved_ips: None,
             secret: Some("whsec_super_secret_signing_key".into()),
             event_type: Some("incident.created".into()),
             payload: json!({"id": 1}),

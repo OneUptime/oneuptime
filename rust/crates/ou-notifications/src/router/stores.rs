@@ -188,6 +188,13 @@ pub struct PreviewIncidentRecord {
     pub status_page_ids: Vec<String>,
 }
 
+/// Saved `WorkspaceProjectAuthToken` record for a project's Slack or Microsoft Teams workspace.
+#[derive(Debug, Clone)]
+pub struct WorkspaceAuthTokenRecord {
+    pub auth_token: String,
+    pub service_url: Option<String>,
+}
+
 /// Parameters for attaching a phone number row to an `IncomingCallPolicy`.
 #[derive(Debug, Clone)]
 pub struct AttachPolicyPhoneNumber<'a> {
@@ -285,6 +292,73 @@ pub trait NotificationDataStore: Send + Sync + fmt::Debug {
         monitor_ids: &[String],
         status_page_ids: &[String],
     ) -> Result<Vec<PreviewStatusPageRecord>, DbError>;
+
+    /// Loads the server-wide decrypted `GlobalConfig.telegramBotToken`, if configured.
+    async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {
+        Ok(None)
+    }
+
+    /// Loads the server-wide decrypted `GlobalConfig.{metaWhatsAppAccessToken, metaWhatsAppPhoneNumberId}`.
+    async fn find_server_whatsapp_credentials(&self) -> Result<Option<(String, String)>, DbError> {
+        Ok(None)
+    }
+
+    /// Loads the project's saved `WorkspaceProjectAuthToken` (Slack / MicrosoftTeams).
+    async fn find_workspace_auth_token(
+        &self,
+        _project_id: &str,
+        _workspace_type: &str,
+    ) -> Result<Option<WorkspaceAuthTokenRecord>, DbError> {
+        Ok(None)
+    }
+
+    /// Lists `ProjectCallSMSConfig` rows matching a provider type (optionally scoped to one project).
+    async fn list_call_sms_configs_by_provider(
+        &self,
+        _project_id: Option<&str>,
+        _provider_type: &str,
+    ) -> Result<Vec<ProjectCallSmsConfigRecord>, DbError> {
+        Ok(Vec::new())
+    }
+
+    /// Looks up an `SmsLog` row by its provider-assigned message id (used by AWS SNS / Azure Event Grid callbacks).
+    async fn find_sms_log_by_provider_message_id(
+        &self,
+        _provider_message_id: &str,
+    ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+        Ok(None)
+    }
+
+    /// Looks up a `CallLog` row by its provider-assigned call id (used by Sinch voice callbacks).
+    async fn find_call_log_by_provider_call_id(
+        &self,
+        _provider_call_id: &str,
+    ) -> Result<Option<CallLogCallbackRecord>, DbError> {
+        Ok(None)
+    }
+
+    /// Reads a `CallLog` row's stored `callData` JSON (for Plivo answer XML / Sinch SVAML).
+    async fn find_call_log_call_data(&self, _call_log_id: &str) -> Result<Option<Value>, DbError> {
+        Ok(None)
+    }
+
+    /// Records the provider-assigned message id on an `SmsLog` row after dispatch.
+    async fn set_sms_log_provider_message_id(
+        &self,
+        _sms_log_id: &str,
+        _provider_message_id: &str,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Records the provider-assigned call id on a `CallLog` row after dispatch.
+    async fn set_call_log_provider_call_id(
+        &self,
+        _call_log_id: &str,
+        _provider_call_id: &str,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
 }
 
 /// PostgreSQL-backed [`NotificationDataStore`] using [`PgPool`] and [`PgService`].
@@ -1100,5 +1174,282 @@ impl NotificationDataStore for PgNotificationDataStore {
         }
 
         Ok(out)
+    }
+
+    async fn find_server_telegram_bot_token(&self) -> Result<Option<String>, DbError> {
+        let Some(table) = find_table("GlobalConfig") else {
+            return Ok(None);
+        };
+        let mut select = Map::new();
+        select.insert("telegramBotToken".to_owned(), Value::Bool(true));
+        let Some(row) = self
+            .service
+            .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(pg_string_field(&row, "telegramBotToken"))
+    }
+
+    async fn find_server_whatsapp_credentials(&self) -> Result<Option<(String, String)>, DbError> {
+        let Some(table) = find_table("GlobalConfig") else {
+            return Ok(None);
+        };
+        let mut select = Map::new();
+        select.insert("metaWhatsAppAccessToken".to_owned(), Value::Bool(true));
+        select.insert("metaWhatsAppPhoneNumberId".to_owned(), Value::Bool(true));
+        let Some(row) = self
+            .service
+            .find_one_by_id(table, Uuid::nil(), Some(&select), &InteractionProps::root())
+            .await?
+        else {
+            return Ok(None);
+        };
+        let token = pg_string_field(&row, "metaWhatsAppAccessToken");
+        let phone_id = pg_string_field(&row, "metaWhatsAppPhoneNumberId");
+        Ok(match (token, phone_id) {
+            (Some(t), Some(p)) => Some((t, p)),
+            _ => None,
+        })
+    }
+
+    async fn find_workspace_auth_token(
+        &self,
+        project_id: &str,
+        workspace_type: &str,
+    ) -> Result<Option<WorkspaceAuthTokenRecord>, DbError> {
+        let Ok(_) = parse_uuid(project_id) else {
+            return Ok(None);
+        };
+        let Some(table) = find_table("WorkspaceProjectAuthToken") else {
+            return Ok(None);
+        };
+        let mut query = Map::new();
+        query.insert("projectId".to_owned(), Value::String(project_id.to_owned()));
+        query.insert(
+            "workspaceType".to_owned(),
+            Value::String(workspace_type.to_owned()),
+        );
+        let mut select = Map::new();
+        select.insert("authToken".to_owned(), Value::Bool(true));
+        select.insert("miscData".to_owned(), Value::Bool(true));
+        let found = self
+            .service
+            .find_by(
+                table,
+                query,
+                Some(&select),
+                None,
+                0,
+                1,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        let Some(row) = found.rows.first() else {
+            return Ok(None);
+        };
+        let Some(auth_token) = pg_string_field(row, "authToken") else {
+            return Ok(None);
+        };
+        let service_url = row
+            .get("miscData")
+            .and_then(Value::as_object)
+            .and_then(|misc| {
+                misc.get("serviceUrl")
+                    .or_else(|| misc.get("service_url"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Ok(Some(WorkspaceAuthTokenRecord {
+            auth_token,
+            service_url,
+        }))
+    }
+
+    async fn list_call_sms_configs_by_provider(
+        &self,
+        project_id: Option<&str>,
+        provider_type: &str,
+    ) -> Result<Vec<ProjectCallSmsConfigRecord>, DbError> {
+        let Some(table) = find_table("ProjectCallSMSConfig") else {
+            return Ok(Vec::new());
+        };
+        let mut query = Map::new();
+        query.insert(
+            "providerType".to_owned(),
+            Value::String(provider_type.to_owned()),
+        );
+        if let Some(pid) = project_id {
+            if parse_uuid(pid).is_err() {
+                return Ok(Vec::new());
+            }
+            query.insert("projectId".to_owned(), Value::String(pid.to_owned()));
+        }
+        let found = self
+            .service
+            .find_by(
+                table,
+                query,
+                None,
+                None,
+                0,
+                100,
+                &InteractionProps::root(),
+                false,
+            )
+            .await?;
+        let mut out = Vec::with_capacity(found.rows.len());
+        for row in &found.rows {
+            let (Some(id), Some(pid)) = (
+                pg_string_field(row, "_id"),
+                pg_string_field(row, "projectId"),
+            ) else {
+                continue;
+            };
+            out.push(ProjectCallSmsConfigRecord {
+                id,
+                project_id: pid,
+                provider_type: pg_string_field(row, "providerType"),
+                twilio_account_sid: pg_string_field(row, "twilioAccountSID"),
+                twilio_auth_token: pg_string_field(row, "twilioAuthToken"),
+                twilio_primary_phone_number: pg_string_field(row, "twilioPrimaryPhoneNumber"),
+                twilio_call_voice: pg_string_field(row, "twilioCallVoice"),
+                provider_config: row.get("providerConfig").cloned().filter(|v| !v.is_null()),
+                provider_secrets: pg_string_field(row, "providerSecrets"),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn find_sms_log_by_provider_message_id(
+        &self,
+        provider_message_id: &str,
+    ) -> Result<Option<SmsLogCallbackRecord>, DbError> {
+        let trimmed = provider_message_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            r#"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            FROM "SmsLog"
+            WHERE "providerMessageId" = $1 AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(row.map(|r| SmsLogCallbackRecord {
+            id: r.get::<Uuid, _>("_id").to_string(),
+            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
+            status: r.get::<Option<String>, _>("status"),
+            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
+            user_on_call_log_timeline_id: r
+                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
+                .map(|u| u.to_string()),
+        }))
+    }
+
+    async fn find_call_log_by_provider_call_id(
+        &self,
+        provider_call_id: &str,
+    ) -> Result<Option<CallLogCallbackRecord>, DbError> {
+        let trimmed = provider_call_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            r#"
+            SELECT "_id", "projectId", "status", "statusCallbackToken", "userOnCallLogTimelineId"
+            FROM "CallLog"
+            WHERE "providerCallId" = $1 AND "deletedAt" IS NULL
+            ORDER BY "createdAt" DESC
+            LIMIT 1
+            "#,
+        )
+        .bind(trimmed)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(row.map(|r| CallLogCallbackRecord {
+            id: r.get::<Uuid, _>("_id").to_string(),
+            project_id: r.get::<Option<Uuid>, _>("projectId").map(|u| u.to_string()),
+            status: r.get::<Option<String>, _>("status"),
+            status_callback_token: r.get::<Option<String>, _>("statusCallbackToken"),
+            user_on_call_log_timeline_id: r
+                .get::<Option<Uuid>, _>("userOnCallLogTimelineId")
+                .map(|u| u.to_string()),
+        }))
+    }
+
+    async fn find_call_log_call_data(&self, call_log_id: &str) -> Result<Option<Value>, DbError> {
+        let Ok(uuid) = parse_uuid(call_log_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"
+            SELECT "callData"
+            FROM "CallLog"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(row.and_then(|r| r.get::<Option<Value>, _>("callData")))
+    }
+
+    async fn set_sms_log_provider_message_id(
+        &self,
+        sms_log_id: &str,
+        provider_message_id: &str,
+    ) -> Result<(), DbError> {
+        let Ok(uuid) = parse_uuid(sms_log_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"
+            UPDATE "SmsLog"
+            SET "providerMessageId" = $2, "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .bind(provider_message_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn set_call_log_provider_call_id(
+        &self,
+        call_log_id: &str,
+        provider_call_id: &str,
+    ) -> Result<(), DbError> {
+        let Ok(uuid) = parse_uuid(call_log_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"
+            UPDATE "CallLog"
+            SET "providerCallId" = $2, "updatedAt" = NOW()
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(uuid)
+        .bind(provider_call_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| DbError::Database(e.to_string()))?;
+        Ok(())
     }
 }

@@ -28,7 +28,7 @@ use tokio::sync::Notify;
 const TELEGRAM_SECRET: &str = "tg_secret_0123456789abcdefghijklmnopqrstuvwxyz";
 
 fn telegram_send_body() -> Value {
-    json!({ "bot_token": "123456:ABC-token", "chat_id": "-1001", "text": "<b>Down</b>", "parse_mode": "HTML" })
+    json!({ "chat_id": "-1001", "text": "<b>Down</b>", "parse_mode": "HTML" })
 }
 
 #[tokio::test]
@@ -37,6 +37,7 @@ async fn telegram_send_posts_to_the_bot_and_answers_the_message_id() -> TestResu
         FakeProvider::start(StatusCode::OK, r#"{"ok":true,"result":{"message_id":77}}"#).await?;
     let app = router(NotificationRouterState {
         telegram_client: Some(Arc::new(TelegramClient::new(&telegram.base_url))),
+        telegram_bot_token: Some("123456:ABC-token".to_owned()),
         ..NotificationRouterState::default()
     });
 
@@ -54,6 +55,29 @@ async fn telegram_send_posts_to_the_bot_and_answers_the_message_id() -> TestResu
 }
 
 #[tokio::test]
+async fn telegram_send_ignores_caller_supplied_bot_token_when_server_token_is_unset() -> TestResult
+{
+    let telegram =
+        FakeProvider::start(StatusCode::OK, r#"{"ok":true,"result":{"message_id":77}}"#).await?;
+    let app = router(NotificationRouterState {
+        telegram_client: Some(Arc::new(TelegramClient::new(&telegram.base_url))),
+        ..NotificationRouterState::default()
+    });
+
+    let reply = post_json(
+        &app,
+        "/telegram/send",
+        &json!({ "bot_token": "attacker:token", "chat_id": "-1001", "text": "hi" }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error()?, "Telegram bot token is not configured.");
+    assert!(telegram.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn telegram_send_answers_500_with_telegrams_description() -> TestResult {
     let telegram = FakeProvider::start(
         StatusCode::BAD_REQUEST,
@@ -62,6 +86,7 @@ async fn telegram_send_answers_500_with_telegrams_description() -> TestResult {
     .await?;
     let app = router(NotificationRouterState {
         telegram_client: Some(Arc::new(TelegramClient::new(&telegram.base_url))),
+        telegram_bot_token: Some("123456:ABC-token".to_owned()),
         ..NotificationRouterState::default()
     });
 
@@ -160,8 +185,6 @@ const WHATSAPP_APP_SECRET: &str = "meta-app-secret";
 
 fn whatsapp_send_body() -> Value {
     json!({
-        "phone_number_id": "1098765432",
-        "access_token": "EAAG-access-token",
         "to": "+15557654321",
         "template_name": "oneuptime_alert",
         "language_code": "en_US",
@@ -176,6 +199,8 @@ async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_i
     let meta = FakeProvider::start(StatusCode::OK, r#"{"messages":[{"id":"wamid.1"}]}"#).await?;
     let state = Arc::new(NotificationRouterState {
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        whatsapp_access_token: Some("EAAG-access-token".to_owned()),
+        whatsapp_phone_number_id: Some("1098765432".to_owned()),
         ..NotificationRouterState::default()
     });
     let app = keyed_router(Arc::clone(&state));
@@ -206,6 +231,33 @@ async fn whatsapp_send_authenticates_with_the_access_token_at_the_phone_number_i
 }
 
 #[tokio::test]
+async fn whatsapp_send_ignores_caller_supplied_credentials_when_server_config_is_unset(
+) -> TestResult {
+    let meta = FakeProvider::start(StatusCode::OK, r#"{"messages":[{"id":"wamid.1"}]}"#).await?;
+    let app = router(NotificationRouterState {
+        whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        ..NotificationRouterState::default()
+    });
+
+    let reply = post_json(
+        &app,
+        "/whatsapp/send",
+        &json!({
+            "phone_number_id": "attacker-phone",
+            "access_token": "attacker-token",
+            "to": "+15557654321",
+            "template_name": "oneuptime_alert"
+        }),
+    )
+    .await?;
+
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.error()?, "WhatsApp credentials are not configured.");
+    assert!(meta.requests().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn whatsapp_send_answers_500_when_meta_refuses() -> TestResult {
     let meta = FakeProvider::start(
         StatusCode::BAD_REQUEST,
@@ -214,6 +266,8 @@ async fn whatsapp_send_answers_500_when_meta_refuses() -> TestResult {
     .await?;
     let app = router(NotificationRouterState {
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        whatsapp_access_token: Some("EAAG-access-token".to_owned()),
+        whatsapp_phone_number_id: Some("1098765432".to_owned()),
         ..NotificationRouterState::default()
     });
 
@@ -456,6 +510,8 @@ async fn whatsapp_event_asks_meta_again_for_a_status_that_comes_while_its_send_i
     )]));
     let state = Arc::new(NotificationRouterState {
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        whatsapp_access_token: Some("EAAG-access-token".to_owned()),
+        whatsapp_phone_number_id: Some("1098765432".to_owned()),
         whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
         whatsapp_statuses: statuses,
         ..NotificationRouterState::default()
@@ -528,6 +584,8 @@ async fn a_whatsapp_send_meta_refused_is_no_longer_on_its_way() -> TestResult {
     .await?;
     let state = Arc::new(NotificationRouterState {
         whatsapp_client: Some(Arc::new(WhatsAppClient::new(&meta.base_url))),
+        whatsapp_access_token: Some("EAAG-access-token".to_owned()),
+        whatsapp_phone_number_id: Some("1098765432".to_owned()),
         whatsapp_app_secret: Some(WHATSAPP_APP_SECRET.to_owned()),
         ..NotificationRouterState::default()
     });
@@ -704,17 +762,29 @@ async fn outgoing_webhook_is_signed_and_delivered_to_an_allowed_destination() ->
 async fn outgoing_webhook_to_a_destination_the_ssrf_policy_blocks_is_400() -> TestResult {
     let app = router(NotificationRouterState::default());
 
-    let reply = post_json(
-        &app,
-        "/webhook/send",
-        &json!({ "url": "http://127.0.0.1:9/internal", "resolved_ips": ["127.0.0.1"], "payload": {} }),
-    )
-    .await?;
+    for url in ["http://127.0.0.1:9/internal", "http://localhost:9/internal"] {
+        // Even if the caller attempts to spoof a public resolved_ips list, the server
+        // ignores caller-supplied resolved_ips and resolves & pins DNS itself (#13926).
+        let reply = post_json(
+            &app,
+            "/webhook/send",
+            &json!({
+                "url": url,
+                "resolved_ips": ["93.184.216.34"],
+                "payload": {}
+            }),
+        )
+        .await?;
 
-    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
-    assert!(reply
-        .error()?
-        .starts_with("outbound target blocked by SSRF policy"));
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST, "url={url}");
+        assert!(
+            reply
+                .error()?
+                .starts_with("outbound target blocked by SSRF policy"),
+            "url={url} error={:?}",
+            reply.error()
+        );
+    }
     Ok(())
 }
 
