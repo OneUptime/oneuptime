@@ -2,9 +2,9 @@
 //! - Built-in project metrics PromQL (`source == None`) via `ou-analytics-api`'s
 //!   ClickHouse `MetricItemV3` PromQL engine with Grafana interval macros,
 //!   `serviceIds`, and `seriesLabels` narrowing;
-//! - SSRF-guarded (`ou_http_kit::ssrf::SsrfPolicy` + pinned direct HTTP) external
-//!   connectors for Prometheus, Grafana Loki, Elasticsearch, REST API, ClickHouse,
-//!   PostgreSQL, plus egress/SQL-guarded MySQL and Microsoft SQL Server;
+//! - SSRF-guarded (`ou_http_kit::ssrf::SsrfPolicy` + pinned direct HTTP/TCP)
+//!   external connectors for all 8 DataSource types: Prometheus, Grafana Loki,
+//!   Elasticsearch, REST API, ClickHouse, PostgreSQL, MySQL, and Microsoft SQL Server;
 //! - Read-only `SqlQueryGuard` with dashboard time-macro interpolation.
 
 use crate::state::{
@@ -18,7 +18,8 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use bytes::Bytes;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
+use futures::TryStreamExt as _;
 use http_body_util::BodyExt as _;
 use ou_analytics_api::caller::CallerResolver;
 use ou_analytics_api::promql_loki::build_promql_loki_router;
@@ -29,18 +30,26 @@ use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_http_kit::client::{send_pinned_request_direct, RetryConfig};
 use ou_http_kit::ssrf::SsrfPolicy;
 use serde_json::{json, Map, Value};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow, MySqlSslMode};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
-use sqlx::Row;
+use sqlx::{Column as _, ConnectOptions as _, Connection as _, Executor as _, Row, TypeInfo as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
+use tiberius::{
+    AuthMethod, Client, ColumnData, Config as TdsConfig, EncryptionLevel, FromSql as _,
+    Row as TdsRow,
+};
+use tokio::net::TcpStream;
+use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt as _};
 use tower::ServiceExt as _;
 use url::Url;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(30);
+const SQL_TEARDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_SERIES: usize = 100;
 const DEFAULT_MAX_TIME_SERIES_ROWS: usize = 10_000;
 const DEFAULT_MAX_TABLE_ROWS: usize = 1_000;
@@ -222,11 +231,8 @@ impl DataSourceExecutor for LiveDataSourceExecutor {
             NormalizedDataSourceType::RestApi => self.test_rest_api(source).await,
             NormalizedDataSourceType::ClickHouse => self.test_clickhouse(source).await,
             NormalizedDataSourceType::PostgreSql => self.test_postgres(source).await,
-            NormalizedDataSourceType::MySql => self.test_tcp_database(source, 3306, "MySQL").await,
-            NormalizedDataSourceType::SqlServer => {
-                self.test_tcp_database(source, 1433, "Microsoft SQL Server")
-                    .await
-            }
+            NormalizedDataSourceType::MySql => self.test_mysql(source).await,
+            NormalizedDataSourceType::SqlServer => self.test_sql_server(source).await,
             NormalizedDataSourceType::Unknown(other) => Err(format!(
                 "No connector is registered for data source type: {other}"
             )),
@@ -248,21 +254,8 @@ impl DataSourceExecutor for LiveDataSourceExecutor {
                 NormalizedDataSourceType::RestApi => self.query_rest_api(source, &req).await,
                 NormalizedDataSourceType::ClickHouse => self.query_clickhouse(source, &req).await,
                 NormalizedDataSourceType::PostgreSql => self.query_postgres(source, &req).await,
-                NormalizedDataSourceType::MySql => {
-                    validate_read_only_sql(req.query)?;
-                    let (host, port) = database_host_port(source, 3306)?;
-                    let _ = resolve_and_validate_host(&host, port, &self.ssrf_policy).await?;
-                    Err("Querying MySQL data sources is not yet supported on this runtime.".into())
-                }
-                NormalizedDataSourceType::SqlServer => {
-                    validate_read_only_sql(req.query)?;
-                    let (host, port) = database_host_port(source, 1433)?;
-                    let _ = resolve_and_validate_host(&host, port, &self.ssrf_policy).await?;
-                    Err(
-                        "Querying Microsoft SQL Server data sources is not yet supported on this runtime."
-                            .into(),
-                    )
-                }
+                NormalizedDataSourceType::MySql => self.query_mysql(source, &req).await,
+                NormalizedDataSourceType::SqlServer => self.query_sql_server(source, &req).await,
                 NormalizedDataSourceType::Unknown(other) => Err(format!(
                     "No connector is registered for data source type: {other}"
                 )),
@@ -1141,26 +1134,523 @@ impl LiveDataSourceExecutor {
         })
     }
 
-    // -- TCP probe for MySQL / SQL Server -----------------------------------
+    // -- MySQL (`sqlx::mysql`, read-only transaction + row limit) -----------
 
-    async fn test_tcp_database(
-        &self,
-        source: &DataSourceRecord,
-        default_port: u16,
-        label: &str,
-    ) -> Result<(), String> {
-        let (host, port) = database_host_port(source, default_port)?;
-        let ips = resolve_and_validate_host(&host, port, &self.ssrf_policy).await?;
-        let first = ips
+    async fn connect_mysql(&self, source: &DataSourceRecord) -> Result<MySqlConnection, String> {
+        let host = source
+            .database_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "MySQL data source is missing a database host. Set the host in the data source settings."
+                    .to_string()
+            })?;
+        let port = source.database_port.unwrap_or(3306);
+        let ips = resolve_and_validate_host(host, port, &self.ssrf_policy).await?;
+        let validated_ip = ips
             .first()
             .copied()
-            .ok_or_else(|| format!("Could not resolve host for {label}."))?;
-        let addr = SocketAddr::new(first, port);
-        tokio::time::timeout(self.connect_timeout, tokio::net::TcpStream::connect(addr))
+            .ok_or_else(|| "Could not resolve host for MySQL.".to_string())?;
+
+        let ssl_enabled = source
+            .additional_options
+            .as_ref()
+            .and_then(|m| m.get("sslEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reject_unauthorized = source
+            .additional_options
+            .as_ref()
+            .and_then(|m| m.get("sslRejectUnauthorized"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let ssl_mode = match (ssl_enabled, reject_unauthorized) {
+            (false, _) => MySqlSslMode::Disabled,
+            (true, true) => MySqlSslMode::VerifyIdentity,
+            (true, false) => MySqlSslMode::Required,
+        };
+        let connect_host = if ssl_enabled {
+            host.to_string()
+        } else {
+            validated_ip.to_string()
+        };
+
+        let mut opts = MySqlConnectOptions::new()
+            .host(&connect_host)
+            .port(port)
+            .ssl_mode(ssl_mode)
+            .pipes_as_concat(false)
+            .no_engine_substitution(false)
+            .timezone(None)
+            .set_names(false)
+            .statement_cache_capacity(0);
+        if let Some(ref db) = source.database_name {
+            if !db.trim().is_empty() {
+                opts = opts.database(db.trim());
+            }
+        }
+        if let Some(ref user) = source.username {
+            if !user.is_empty() {
+                opts = opts.username(user);
+            }
+        }
+        if let Some(ref pass) = source.password {
+            opts = opts.password(pass);
+        }
+
+        tokio::time::timeout(self.connect_timeout, opts.connect())
             .await
-            .map_err(|_| format!("Connection to {label} timed out."))?
-            .map_err(|err| format!("Could not reach {label}: {err}"))?;
+            .map_err(|_| "Connection to MySQL timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "Could not connect to MySQL: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })
+    }
+
+    async fn test_mysql(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let mut conn = self.connect_mysql(source).await?;
+        let res =
+            tokio::time::timeout(self.query_timeout, conn.execute(sqlx::raw_sql("SELECT 1"))).await;
+        let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
+        match res {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(format!(
+                "MySQL connection test failed: {}",
+                sanitize_sql_error(&err.to_string(), source)
+            )),
+            Err(_) => Err("MySQL connection test timed out.".to_string()),
+        }
+    }
+
+    async fn query_mysql(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let with_macros = apply_sql_time_macros(req.query, req.start_date, req.end_date);
+        validate_read_only_sql(&with_macros)?;
+        let final_sql = with_macros.trim().trim_end_matches(';');
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let max_rows = if is_table {
+            self.max_table_rows
+        } else {
+            self.max_time_series_rows
+        };
+        let fetch_limit = max_rows + 1;
+
+        let mut conn = self.connect_mysql(source).await?;
+        let timeout_ms = self.query_timeout.as_millis();
+
+        let query_res: Result<(Vec<Value>, bool), String> = async {
+            // Best-effort server-side timeout (unknown on MariaDB / older MySQL).
+            let max_exec_sql = format!("SET SESSION MAX_EXECUTION_TIME = {timeout_ms}");
+            let _ = tokio::time::timeout(
+                self.connect_timeout,
+                conn.execute(sqlx::raw_sql(&max_exec_sql)),
+            )
+            .await;
+
+            // Server-side row cap at max_rows + 1 so truncation stays detectable.
+            let select_limit_sql = format!("SET SESSION SQL_SELECT_LIMIT = {fetch_limit}");
+            tokio::time::timeout(
+                self.connect_timeout,
+                conn.execute(sqlx::raw_sql(&select_limit_sql)),
+            )
+            .await
+            .map_err(|_| "MySQL query setup timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "MySQL query setup failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+
+            // Server-enforced read-only transaction.
+            tokio::time::timeout(
+                self.connect_timeout,
+                conn.execute(sqlx::raw_sql("START TRANSACTION READ ONLY")),
+            )
+            .await
+            .map_err(|_| "MySQL transaction setup timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "MySQL read-only transaction failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+
+            let read_fut = async {
+                let mut stream = conn.fetch(sqlx::raw_sql(final_sql));
+                let mut rows = Vec::new();
+                while let Some(row) = stream.try_next().await? {
+                    rows.push(mysql_row_to_json(&row));
+                    if rows.len() >= fetch_limit {
+                        return Ok::<_, sqlx::Error>((rows, true));
+                    }
+                }
+                Ok((rows, false))
+            };
+            match tokio::time::timeout(self.query_timeout, read_fut).await {
+                Ok(Ok(pair)) => Ok(pair),
+                Ok(Err(err)) => Err(format!(
+                    "MySQL query failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )),
+                Err(_) => Err("MySQL query timed out.".to_string()),
+            }
+        }
+        .await;
+
+        // Best-effort rollback and close unless stream was truncated early.
+        let truncated_early = matches!(&query_res, Ok((_, true)));
+        if !truncated_early {
+            let _ = tokio::time::timeout(
+                SQL_TEARDOWN_TIMEOUT,
+                conn.execute(sqlx::raw_sql("ROLLBACK")),
+            )
+            .await;
+            let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, conn.close()).await;
+        }
+
+        let (rows, _) = query_res?;
+        let shaped = if is_table {
+            shape_json_rows_to_table(&rows, self.max_table_rows)
+        } else {
+            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            data: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+
+    // -- Microsoft SQL Server (`tiberius` TDS 7.3, rolled-back txn) ---------
+
+    async fn connect_sql_server(
+        &self,
+        source: &DataSourceRecord,
+    ) -> Result<Client<Compat<TcpStream>>, String> {
+        let host = source
+            .database_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "Microsoft SQL Server data source is missing a database host. Set the host in the data source settings."
+                    .to_string()
+            })?;
+        let port = source.database_port.unwrap_or(1433);
+        let ips = resolve_and_validate_host(host, port, &self.ssrf_policy).await?;
+        let validated_ip = ips
+            .first()
+            .copied()
+            .ok_or_else(|| "Could not resolve host for Microsoft SQL Server.".to_string())?;
+
+        let ssl_enabled = source
+            .additional_options
+            .as_ref()
+            .and_then(|m| m.get("sslEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let reject_unauthorized = source
+            .additional_options
+            .as_ref()
+            .and_then(|m| m.get("sslRejectUnauthorized"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+
+        let mut tds = TdsConfig::new();
+        tds.host(host);
+        tds.port(port);
+        if let Some(ref db) = source.database_name {
+            if !db.trim().is_empty() {
+                tds.database(db.trim());
+            }
+        }
+        tds.application_name("OneUptime-DataSource");
+        tds.authentication(AuthMethod::sql_server(
+            source.username.as_deref().unwrap_or(""),
+            source.password.as_deref().unwrap_or(""),
+        ));
+        if ssl_enabled {
+            tds.encryption(EncryptionLevel::Required);
+            if !reject_unauthorized {
+                tds.trust_cert();
+            }
+        } else {
+            tds.encryption(EncryptionLevel::NotSupported);
+            tds.trust_cert();
+        }
+
+        let addr = SocketAddr::new(validated_ip, port);
+        let open_fut = async {
+            let tcp = TcpStream::connect(addr)
+                .await
+                .map_err(|err| format!("Could not reach Microsoft SQL Server: {err}"))?;
+            let _ = tcp.set_nodelay(true);
+            Client::connect(tds, tcp.compat_write())
+                .await
+                .map_err(|err| format!("Could not connect to Microsoft SQL Server: {err}"))
+        };
+
+        tokio::time::timeout(self.connect_timeout, open_fut)
+            .await
+            .map_err(|_| "Connection to Microsoft SQL Server timed out.".to_string())?
+            .map_err(|msg| sanitize_sql_error(&msg, source))
+    }
+
+    async fn execute_sql_server_readonly(
+        &self,
+        source: &DataSourceRecord,
+        sql: &str,
+        row_fetch_limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        let mut client = self.connect_sql_server(source).await?;
+        let mut txn_begun = false;
+
+        let res: Result<Vec<Value>, String> = async {
+            tokio::time::timeout(self.connect_timeout, async {
+                let _ = client
+                    .simple_query("BEGIN TRANSACTION")
+                    .await?
+                    .into_results()
+                    .await?;
+                Ok::<(), tiberius::error::Error>(())
+            })
+            .await
+            .map_err(|_| "Microsoft SQL Server transaction setup timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "Microsoft SQL Server transaction failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+            txn_begun = true;
+
+            let rowcount_sql = format!("SET ROWCOUNT {row_fetch_limit}");
+            tokio::time::timeout(self.connect_timeout, async {
+                let _ = client
+                    .simple_query(rowcount_sql)
+                    .await?
+                    .into_results()
+                    .await?;
+                Ok::<(), tiberius::error::Error>(())
+            })
+            .await
+            .map_err(|_| "Microsoft SQL Server row limit setup timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "Microsoft SQL Server query setup failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+
+            let rows = tokio::time::timeout(self.query_timeout, async {
+                client.simple_query(sql).await?.into_first_result().await
+            })
+            .await
+            .map_err(|_| "Microsoft SQL Server query timed out.".to_string())?
+            .map_err(|err| {
+                format!(
+                    "Microsoft SQL Server query failed: {}",
+                    sanitize_sql_error(&err.to_string(), source)
+                )
+            })?;
+
+            Ok(rows.iter().map(mssql_row_to_json).collect())
+        }
+        .await;
+
+        if txn_begun {
+            let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, async {
+                if let Ok(stream) = client
+                    .simple_query("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
+                    .await
+                {
+                    let _ = stream.into_results().await;
+                }
+            })
+            .await;
+        }
+        let _ = tokio::time::timeout(SQL_TEARDOWN_TIMEOUT, client.close()).await;
+
+        res
+    }
+
+    async fn test_sql_server(&self, source: &DataSourceRecord) -> Result<(), String> {
+        let _ = self
+            .execute_sql_server_readonly(source, "SELECT 1", 1)
+            .await?;
         Ok(())
+    }
+
+    async fn query_sql_server(
+        &self,
+        source: &DataSourceRecord,
+        req: &DataSourceQueryRequest<'_>,
+    ) -> Result<DataSourceQueryResult, String> {
+        let final_sql = apply_sql_time_macros(req.query, req.start_date, req.end_date);
+        validate_read_only_sql(&final_sql)?;
+        let is_table = req.result_kind.eq_ignore_ascii_case("Table");
+        let max_rows = if is_table {
+            self.max_table_rows
+        } else {
+            self.max_time_series_rows
+        };
+
+        let rows = self
+            .execute_sql_server_readonly(source, final_sql.trim(), max_rows + 1)
+            .await?;
+
+        let shaped = if is_table {
+            shape_json_rows_to_table(&rows, self.max_table_rows)
+        } else {
+            shape_json_rows_to_time_series(&rows, None, None, None, &[], self.max_time_series_rows)?
+        };
+        Ok(DataSourceQueryResult {
+            result_kind: if is_table {
+                "Table".to_string()
+            } else {
+                "TimeSeries".to_string()
+            },
+            data: shaped,
+            narrowed_service_ids: req.service_ids.map(|s| s.to_vec()),
+            narrowed_series_labels: req.series_labels.cloned(),
+        })
+    }
+}
+
+/// Redacts sensitive connection credentials from SQL driver errors before
+/// returning them to callers (`SqlResultShaper.sanitizeError`).
+pub fn sanitize_sql_error(raw: &str, source: &DataSourceRecord) -> String {
+    let mut cleaned = raw.to_string();
+    for secret in [
+        source.password.as_deref(),
+        source.api_token.as_deref(),
+        source.database_host.as_deref(),
+        source.username.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !secret.is_empty() {
+            cleaned = cleaned.replace(secret, "[REDACTED]");
+        }
+    }
+    truncate_chars(&cleaned, ERROR_TEXT_MAX_CHARS)
+}
+
+fn mysql_row_to_json(row: &MySqlRow) -> Value {
+    let mut obj = Map::new();
+    for (idx, col) in row.columns().iter().enumerate() {
+        let bytes = row
+            .try_get_unchecked::<Option<Vec<u8>>, _>(idx)
+            .ok()
+            .flatten();
+        let val = mysql_cell_to_json(col.type_info().name(), bytes.as_deref());
+        obj.insert(col.name().to_string(), val);
+    }
+    Value::Object(obj)
+}
+
+fn mysql_cell_to_json(type_name: &str, bytes: Option<&[u8]>) -> Value {
+    let Some(raw) = bytes else {
+        return Value::Null;
+    };
+    let text = String::from_utf8_lossy(raw);
+    match type_name.split(' ').next().unwrap_or_default() {
+        "BOOLEAN" | "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" | "YEAR" | "FLOAT"
+        | "DOUBLE" => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .and_then(serde_json::Number::from_f64)
+            .map_or(Value::Null, Value::Number),
+        "DATE" => NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(0, 0, 0))
+            .map_or_else(
+                || Value::String(text.into_owned()),
+                |dt| Value::String(dt.and_utc().to_rfc3339()),
+            ),
+        "DATETIME" | "TIMESTAMP" => {
+            NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M:%S%.f").map_or_else(
+                |_| Value::String(text.into_owned()),
+                |dt| Value::String(dt.and_utc().to_rfc3339()),
+            )
+        }
+        "JSON" => serde_json::from_slice::<Value>(raw).unwrap_or(Value::Null),
+        "BIT" | "BINARY" | "VARBINARY" | "TINYBLOB" | "BLOB" | "MEDIUMBLOB" | "LONGBLOB"
+        | "GEOMETRY" => Value::String("[binary]".to_string()),
+        _ => Value::String(text.into_owned()),
+    }
+}
+
+fn mssql_row_to_json(row: &TdsRow) -> Value {
+    let mut obj = Map::new();
+    for (col, data) in row.cells() {
+        obj.insert(col.name().to_string(), mssql_cell_to_json(data));
+    }
+    Value::Object(obj)
+}
+
+/// Converts a single `tiberius::ColumnData` cell into JSON for SQL result shaping.
+pub fn mssql_cell_to_json(data: &ColumnData<'static>) -> Value {
+    let iso_dt = |dt: Option<NaiveDateTime>| {
+        dt.map_or(Value::Null, |d| Value::String(d.and_utc().to_rfc3339()))
+    };
+    let finite_f64 = |n: f64| serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number);
+    match data {
+        ColumnData::U8(v) => v.map_or(Value::Null, Value::from),
+        ColumnData::I16(v) => v.map_or(Value::Null, Value::from),
+        ColumnData::I32(v) => v.map_or(Value::Null, Value::from),
+        ColumnData::I64(v) => v.map_or(Value::Null, Value::from),
+        ColumnData::F32(v) => v.map_or(Value::Null, |n| finite_f64(f64::from(n))),
+        ColumnData::F64(v) => v.map_or(Value::Null, finite_f64),
+        ColumnData::Bit(v) => v.map_or(Value::Null, Value::Bool),
+        ColumnData::String(v) => v
+            .as_ref()
+            .map_or(Value::Null, |s| Value::String(s.to_string())),
+        ColumnData::Guid(v) => {
+            v.map_or(Value::Null, |g| Value::String(g.to_string().to_uppercase()))
+        }
+        ColumnData::Binary(v) => v
+            .as_ref()
+            .map_or(Value::Null, |_| Value::String("[binary]".to_string())),
+        ColumnData::Numeric(v) => v.map_or(Value::Null, |n| finite_f64(n.into())),
+        ColumnData::Xml(v) => v
+            .as_ref()
+            .map_or(Value::Null, |xml| Value::String(xml.to_string())),
+        ColumnData::DateTime(_) | ColumnData::SmallDateTime(_) | ColumnData::DateTime2(_) => {
+            iso_dt(NaiveDateTime::from_sql(data).ok().flatten())
+        }
+        ColumnData::Date(_) => iso_dt(
+            NaiveDate::from_sql(data)
+                .ok()
+                .flatten()
+                .and_then(|d| d.and_hms_opt(0, 0, 0)),
+        ),
+        ColumnData::Time(_) => iso_dt(
+            NaiveTime::from_sql(data)
+                .ok()
+                .flatten()
+                .map(|t| NaiveDateTime::new(NaiveDate::default(), t)),
+        ),
+        ColumnData::DateTimeOffset(_) => DateTime::<FixedOffset>::from_sql(data)
+            .ok()
+            .flatten()
+            .map_or(Value::Null, |dt| {
+                Value::String(dt.with_timezone(&Utc).to_rfc3339())
+            }),
     }
 }
 
