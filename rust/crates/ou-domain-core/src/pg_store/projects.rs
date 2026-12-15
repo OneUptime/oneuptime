@@ -608,7 +608,7 @@ impl ProjectStore for PgCoreStore {
                "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
                "paymentProviderSubscriptionSeats",
                "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
-               "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail",
+               "billingMarketplace",
                "enableSmsNotifications", "enableCallNotifications", "enableWhatsAppNotifications",
                "enableAutoRechargeSmsOrCallBalance",
                "autoRechargeSmsOrCallByBalanceInUSD",
@@ -623,6 +623,7 @@ impl ProjectStore for PgCoreStore {
                "failedAiBalanceChargeNotificationSentToOwners",
                "notEnabledAiNotificationSentToOwners",
                "maxTelemetryRetentionInDays", "defaultPagingLadder", "gitHubAppInstallationId",
+               "sendInvoicesByEmail", "financeAccountingEmail",
                "version", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
                $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
@@ -632,6 +633,7 @@ impl ProjectStore for PgCoreStore {
                $34, $35, $36, $37, $38, $39, $40, $41,
                $42, $43, $44, $45, $46, $47, $48, $49, $50,
                $51, $52, $53, $54, $55, $56, $57, $58, $59,
+               $60, $61,
                1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                "planName" = EXCLUDED."planName", "trialEndsAt" = EXCLUDED."trialEndsAt",
@@ -696,6 +698,8 @@ impl ProjectStore for PgCoreStore {
                "maxTelemetryRetentionInDays" = EXCLUDED."maxTelemetryRetentionInDays",
                "defaultPagingLadder" = EXCLUDED."defaultPagingLadder",
                "gitHubAppInstallationId" = EXCLUDED."gitHubAppInstallationId",
+               "sendInvoicesByEmail" = EXCLUDED."sendInvoicesByEmail",
+               "financeAccountingEmail" = EXCLUDED."financeAccountingEmail",
                "version" = p."version" + 1, "updatedAt" = now()"#,
         )
         .bind(id)
@@ -757,6 +761,8 @@ impl ProjectStore for PgCoreStore {
         .bind(project.max_telemetry_retention_in_days)
         .bind(&project.default_paging_ladder)
         .bind(&project.github_app_installation_id)
+        .bind(project.send_invoices_by_email)
+        .bind(&project.finance_accounting_email)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
