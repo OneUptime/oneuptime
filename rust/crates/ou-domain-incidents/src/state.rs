@@ -1099,20 +1099,36 @@ pub struct IncidentVideoCallRecord {
 }
 
 /// Affected resource catalog entry for `POST /affected-resources/search`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AffectedResourceEntry {
     /// Resource UUID.
     pub id: String,
     /// Project UUID.
     pub project_id: String,
-    /// Kind (`"host"`, `"networkDevice"`, `"kubernetesCluster"`, `"databaseServer"`,
-    /// `"cloudResource"`, `"service"`, `"monitor"`).
+    /// Kind (camelCase or PascalCase `AffectedResourceKind`, e.g. `"Monitor"`, `"Host"`,
+    /// `"NetworkDevice"`, `"KubernetesCluster"`, `"DockerHost"`, etc.).
     pub kind: String,
     /// Display name.
     pub name: String,
-    /// Optional subtitle/identifier.
+    /// Optional subtitle/description.
     pub subtitle: Option<String>,
+    /// Optional disambiguating detail shown on the picker match (e.g. `NetworkDevice.hostname`).
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// Optional concatenated extra searchable fields (`hostIdentifier`, `hostIpAddresses`,
+    /// `hostname`, `dnsName`, `description`).
+    #[serde(default)]
+    pub search_text: Option<String>,
+    /// Label UUIDs attached to this resource (for label-scoped read access).
+    #[serde(default)]
+    pub label_ids: Vec<String>,
+    /// User owner UUIDs (for owned-scoped read access).
+    #[serde(default)]
+    pub owner_user_ids: Vec<String>,
+    /// Team owner UUIDs (for owned-scoped read access).
+    #[serde(default)]
+    pub owner_team_ids: Vec<String>,
 }
 
 /// Monitor definition (subset needed by `WhoIsTold`, `SubscriberAudience`, and `FireDrill`).
@@ -1158,7 +1174,7 @@ pub struct StatusPageSummary {
 }
 
 /// Notification delivery audit row for `GET /who-was-told/{incident,alert}/:id`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WhoWasToldEntry {
     /// Entry UUID.
@@ -1169,16 +1185,44 @@ pub struct WhoWasToldEntry {
     pub record_kind: String,
     /// Record UUID.
     pub record_id: String,
-    /// Channel (`"Email"`, `"SMS"`, `"Call"`, `"Push"`, `"Slack"`, `"MicrosoftTeams"`).
+    /// Channel (`"Email"`, `"SMS"`, `"Call"`, `"Push"`, `"WhatsApp"`, `"Telegram"`, `"Webhook"`,
+    /// `"Slack"`, `"MicrosoftTeams"`, `"Mattermost"`, `"Matrix"`).
     pub channel: String,
-    /// Recipient display name or masked address.
+    /// Recipient display name or destination address/channel.
     pub recipient_label: String,
-    /// Status (`"Sent"`, `"Acknowledged"`, `"Failed"`).
+    /// Status (`"Sent"`, `"Success"`, `"Delivered"`, `"Error"`, `"Failed"`, etc.).
     pub status: String,
     /// Sent timestamp.
     pub sent_at: DateTime<Utc>,
-    /// Whether caller needs restricted read permission to see recipient name.
+    /// Whether caller needs restricted read permission to see this entry.
     pub restricted: bool,
+    /// Target user UUID when the notification went to a project user.
+    #[serde(default)]
+    pub user_id: Option<String>,
+    /// Target user display name when known.
+    #[serde(default)]
+    pub user_name: Option<String>,
+    /// Provider or server status message (shown only when failed / not answered).
+    #[serde(default)]
+    pub status_message: Option<String>,
+    /// Optional error code (e.g. Twilio SMS/Call error code).
+    #[serde(default)]
+    pub error_code: Option<String>,
+    /// Workspace type when posted to a workspace (`"Slack"`, `"MicrosoftTeams"`, etc.).
+    #[serde(default)]
+    pub workspace_type: Option<String>,
+    /// Workspace channel ID when posted to a workspace.
+    #[serde(default)]
+    pub channel_id: Option<String>,
+    /// Workspace channel name when posted to a workspace.
+    #[serde(default)]
+    pub channel_name: Option<String>,
+    /// Destination address / webhook host when not sent to a user.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// Whether the notification was sent as part of an on-call duty policy page.
+    #[serde(default)]
+    pub is_on_call_page: bool,
 }
 
 /// AI activity log entry for `IncidentAlertAiActivityAPI`.

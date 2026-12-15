@@ -173,6 +173,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
                 kind: kind.to_string(),
                 name: name.to_string(),
                 subtitle: subtitle.map(str::to_string),
+                ..AffectedResourceEntry::default()
             })
             .await?;
         ids.insert(name.to_string(), id);
@@ -187,6 +188,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
             kind: "networkDevice".to_string(),
             name: "edge-fw-02".to_string(),
             subtitle: Some("EDGE-FW-02".to_string()),
+            ..AffectedResourceEntry::default()
         })
         .await?;
 
@@ -199,6 +201,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
             kind: "host".to_string(),
             name: "retired-host".to_string(),
             subtitle: None,
+            ..AffectedResourceEntry::default()
         })
         .await?;
     sqlx::query(r#"UPDATE "Host" SET "isArchived" = true WHERE "_id" = $1"#)
@@ -214,6 +217,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
             kind: "NetworkSite".to_string(),
             name: "deleted-dc".to_string(),
             subtitle: None,
+            ..AffectedResourceEntry::default()
         })
         .await?;
     sqlx::query(r#"UPDATE "NetworkSite" SET "deletedAt" = now() WHERE "_id" = $1"#)
@@ -229,6 +233,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
             kind: "printer".to_string(),
             name: "Office Printer".to_string(),
             subtitle: None,
+            ..AffectedResourceEntry::default()
         })
         .await;
     assert!(matches!(err, Err(DomainError::BadData(_))), "{err:?}");
@@ -382,6 +387,7 @@ async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResul
             status: "Pending".to_string(),
             sent_at: base_time,
             restricted: false,
+            ..WhoWasToldEntry::default()
         })
         .await?;
     // Upsert updates status in place.
@@ -396,6 +402,7 @@ async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResul
             status: "Success".to_string(),
             sent_at: base_time,
             restricted: false,
+            ..WhoWasToldEntry::default()
         })
         .await?;
     store
@@ -409,6 +416,7 @@ async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResul
             status: "Success".to_string(),
             sent_at: base_time + Duration::minutes(1),
             restricted: false,
+            ..WhoWasToldEntry::default()
         })
         .await?;
 

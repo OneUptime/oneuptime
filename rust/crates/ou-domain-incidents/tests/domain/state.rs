@@ -1025,6 +1025,7 @@ async fn affected_resources_and_ai_activity_are_kept_one_of_each_in_a_stable_ord
         kind: "host".to_string(),
         name: name.to_string(),
         subtitle: None,
+        ..AffectedResourceEntry::default()
     };
     store.upsert_affected_resource(resource("web-1")).await?;
     store.upsert_affected_resource(resource("web-1b")).await?;

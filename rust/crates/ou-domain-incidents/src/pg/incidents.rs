@@ -2366,10 +2366,10 @@ impl IncidentsStore for PgIncidentsStore {
         tx.commit().await.map_err(failed)
     }
 
-    /// Lists affected resources across Node's 18 resource tables (`AffectedResourceSearch`).
-    /// All tables filter `"isArchived" = false` except `"NetworkSite"` which has no
-    /// `"isArchived"` column. `"NetworkDevice"` derives its subtitle from `hostname` when
-    /// non-empty and case-insensitively different from `name`; other tables read `description`.
+    /// Lists affected resources across Node's 18 resource tables (`AffectedResourceSearch`),
+    /// including each table's searchable text fields, `NetworkDevice.hostname` detail, labels,
+    /// and user/team owners so `POST /api/affected-resources/search` enforces label and owned
+    /// scopes accurately (#14084).
     async fn list_affected_resources(
         &self,
         project_id: &str,
@@ -2393,9 +2393,37 @@ impl IncidentsStore for PgIncidentsStore {
                 } else {
                     r#"NULLIF(btrim(COALESCE(r."description", '')), '')"#
                 };
+                let detail_expr = if spec.table == "NetworkDevice" {
+                    r#"CASE WHEN btrim(COALESCE(r."hostname", '')) <> ''
+                            AND lower(btrim(r."hostname")) <> lower(btrim(r."name"))
+                        THEN btrim(r."hostname")
+                        ELSE NULL END"#
+                } else {
+                    "NULL::text"
+                };
+                let search_text_expr = match spec.table {
+                    "Host" => {
+                        r#"NULLIF(btrim(concat_ws(' ', r."name", r."hostIdentifier", r."hostIpAddresses"::text, r."description")), '')"#
+                    }
+                    "NetworkDevice" => {
+                        r#"NULLIF(btrim(concat_ws(' ', r."name", r."hostname", r."dnsName", r."description")), '')"#
+                    }
+                    _ => r#"NULLIF(btrim(concat_ws(' ', r."name", r."description")), '')"#,
+                };
+                let fk_col = format!("{}Id", spec.canonical_kind);
                 format!(
                     r#"SELECT r."_id", r."projectId", '{kind}'::text AS kind, r."name",
-                           {subtitle_expr} AS subtitle
+                           {subtitle_expr} AS subtitle,
+                           {detail_expr} AS detail,
+                           {search_text_expr} AS search_text,
+                           COALESCE((SELECT jsonb_agg(l."labelId")
+                               FROM "{table}Label" l WHERE l."{fk_col}" = r."_id"), '[]'::jsonb) AS label_ids,
+                           COALESCE((SELECT jsonb_agg(ou."userId")
+                               FROM "{table}OwnerUser" ou
+                               WHERE ou."{fk_col}" = r."_id" AND ou."deletedAt" IS NULL), '[]'::jsonb) AS owner_user_ids,
+                           COALESCE((SELECT jsonb_agg(ot."teamId")
+                               FROM "{table}OwnerTeam" ot
+                               WHERE ot."{fk_col}" = r."_id" AND ot."deletedAt" IS NULL), '[]'::jsonb) AS owner_team_ids
                        FROM "{table}" r
                        WHERE r."projectId" = $1 AND r."deletedAt" IS NULL{archived_filter}"#,
                     kind = spec.canonical_kind,
@@ -2404,8 +2432,18 @@ impl IncidentsStore for PgIncidentsStore {
             })
             .collect();
         let sql = format!(
-            r#"SELECT jsonb_build_object('id', q."_id", 'projectId', q."projectId",
-                   'kind', q.kind, 'name', q."name", 'subtitle', q.subtitle)
+            r#"SELECT jsonb_build_object(
+                   'id', q."_id",
+                   'projectId', q."projectId",
+                   'kind', q.kind,
+                   'name', q."name",
+                   'subtitle', q.subtitle,
+                   'detail', q.detail,
+                   'searchText', q.search_text,
+                   'labelIds', q.label_ids,
+                   'ownerUserIds', q.owner_user_ids,
+                   'ownerTeamIds', q.owner_team_ids
+               )
                FROM ({}) q
                ORDER BY q.kind, q."name", q."_id""#,
             branches.join(" UNION ALL ")
@@ -2732,18 +2770,33 @@ impl IncidentsStore for PgIncidentsStore {
                    'id', q."_id",
                    'projectId', q."projectId",
                    'channel', q.channel,
+                   'userId', q.user_id,
                    'userName', q.user_name,
                    'userEmail', q.user_email,
                    'destination', q.destination,
                    'isWebhook', q.is_webhook,
                    'status', q.status,
+                   'statusMessage', q.status_message,
+                   'errorCode', q.error_code,
+                   'workspaceType', q.workspace_type,
+                   'channelId', q.channel_id,
+                   'channelName', q.channel_name,
+                   'isOnCallPage', q.is_on_call_page,
                    'sentAt', q."createdAt"
                )
                FROM (
                    SELECT l."_id", l."projectId", 'Email'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toEmail"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "EmailLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2752,9 +2805,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'SMS'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toNumber"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          l."errorCode"::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "SmsLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2763,9 +2824,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'Call'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toNumber"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          l."errorCode"::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "CallLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2774,9 +2843,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'Push'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."deviceName"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "PushNotificationLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2785,9 +2862,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'WhatsApp'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toNumber"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "WhatsAppLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2796,9 +2881,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'Telegram'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."toChatId"::text AS destination, false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "TelegramLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2807,9 +2900,17 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", 'Webhook'::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           l."webhookUrl"::text AS destination, true AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          NULL::text AS workspace_type,
+                          NULL::text AS channel_id,
+                          NULL::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "WebhookLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2818,10 +2919,18 @@ impl IncidentsStore for PgIncidentsStore {
                    UNION ALL
 
                    SELECT l."_id", l."projectId", l."workspaceType"::text AS channel,
+                          l."userId" AS user_id,
                           u."name" AS user_name, u."email" AS user_email,
                           COALESCE(NULLIF(btrim(l."channelName"), ''), NULLIF(btrim(l."channelId"), '')) AS destination,
                           false AS is_webhook,
-                          l."status"::text AS status, l."createdAt"
+                          l."status"::text AS status,
+                          l."statusMessage"::text AS status_message,
+                          NULL::text AS error_code,
+                          l."workspaceType"::text AS workspace_type,
+                          l."channelId"::text AS channel_id,
+                          l."channelName"::text AS channel_name,
+                          (l."onCallDutyPolicyId" IS NOT NULL) AS is_on_call_page,
+                          l."createdAt"
                    FROM "WorkspaceNotificationLog" l
                    LEFT JOIN "User" u ON u."_id" = l."userId" AND u."deletedAt" IS NULL
                    WHERE l."projectId" = $1 AND l."{record_col}" = $2
@@ -2847,6 +2956,33 @@ impl IncidentsStore for PgIncidentsStore {
                     row.destination.as_deref(),
                     row.is_webhook,
                 );
+                let user_display = row
+                    .user_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        row.user_email
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .map(str::to_string);
+                let address = if row.is_webhook {
+                    Some(resolve_who_was_told_recipient(
+                        None,
+                        None,
+                        row.destination.as_deref(),
+                        true,
+                    ))
+                    .filter(|s| !s.is_empty())
+                } else {
+                    row.destination
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                };
                 WhoWasToldEntry {
                     id: row.id,
                     project_id: row.project_id,
@@ -2857,6 +2993,15 @@ impl IncidentsStore for PgIncidentsStore {
                     status: row.status,
                     sent_at: row.sent_at,
                     restricted: false,
+                    user_id: row.user_id,
+                    user_name: user_display,
+                    status_message: row.status_message,
+                    error_code: row.error_code,
+                    workspace_type: row.workspace_type,
+                    channel_id: row.channel_id,
+                    channel_name: row.channel_name,
+                    address,
+                    is_on_call_page: row.is_on_call_page,
                 }
             })
             .collect())
@@ -3495,11 +3640,18 @@ struct WhoWasToldRow {
     id: String,
     project_id: String,
     channel: String,
+    user_id: Option<String>,
     user_name: Option<String>,
     user_email: Option<String>,
     destination: Option<String>,
     is_webhook: bool,
     status: String,
+    status_message: Option<String>,
+    error_code: Option<String>,
+    workspace_type: Option<String>,
+    channel_id: Option<String>,
+    channel_name: Option<String>,
+    is_on_call_page: bool,
     sent_at: DateTime<Utc>,
 }
 
