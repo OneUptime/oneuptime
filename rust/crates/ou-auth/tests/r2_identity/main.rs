@@ -3,6 +3,7 @@
 
 mod account_links;
 mod attempt_limits;
+mod attribution_and_mobile_social;
 mod client_bodies;
 mod common;
 mod first_account;

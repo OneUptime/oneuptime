@@ -2,6 +2,7 @@
 //! (`InMemoryIdentityStore`) for end-to-end Identity, Session, SSO/OIDC, Passkey,
 //! and StatusPage/Dashboard/Form Private User routes.
 
+use crate::attribution::SignUpAttribution;
 use crate::crypto_tokens::generate_opaque_token;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
@@ -637,6 +638,22 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<bool, AuthError>;
     /// Inserts or updates a user record.
     async fn upsert_user(&self, user: UserRecord) -> Result<UserRecord, AuthError>;
+    /// Creates a new user record and persists any sanitized visitor attribution
+    /// columns (`utm*`, `gad*`, `clickIds`, `firstTouchAttribution`) (#14045).
+    async fn create_user_with_attribution(
+        &self,
+        user: UserRecord,
+        _attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        self.upsert_user(user).await
+    }
+    /// Reads the stored visitor attribution for `user_id`, if any (#14045).
+    async fn get_user_attribution(
+        &self,
+        _user_id: &str,
+    ) -> Result<Option<SignUpAttribution>, AuthError> {
+        Ok(None)
+    }
     /// Stores `user_id`'s password again as `hash` with `salt`, if it is still
     /// `stored_hash` with `stored_salt`, as Node's `verifyHashedColumnValue`
     /// stores a password proved under an old hash: one UPDATE that runs no
@@ -1035,6 +1052,7 @@ struct MemState {
     private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceConfig>,
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
+    user_attributions: HashMap<String, SignUpAttribution>,
     is_session_revocation_down: bool,
     is_account_store_down: bool,
     is_backup_code_store_down: bool,
@@ -1323,6 +1341,33 @@ impl IdentityStore for InMemoryIdentityStore {
         }
         inner.users.insert(user.id.clone(), user.clone());
         Ok(user)
+    }
+
+    async fn create_user_with_attribution(
+        &self,
+        mut user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        user.email = user.email.trim().to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        if inner.is_account_store_down {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        inner.users.insert(user.id.clone(), user.clone());
+        if let Some(attr) = attribution.filter(|a| a.has_stored_values()) {
+            inner
+                .user_attributions
+                .insert(user.id.clone(), attr.clone());
+        }
+        Ok(user)
+    }
+
+    async fn get_user_attribution(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpAttribution>, AuthError> {
+        Ok(self.inner.read().user_attributions.get(user_id).cloned())
     }
 
     async fn upgrade_password_hash(

@@ -8,6 +8,7 @@ pub mod account_links;
 pub mod account_mail;
 pub mod after_answer;
 pub mod attempt_limits;
+pub mod attribution;
 pub mod confirmation_page;
 pub mod crypto_tokens;
 pub mod first_admin;

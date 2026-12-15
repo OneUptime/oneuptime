@@ -22,6 +22,7 @@
 //! provider's authorization endpoint is read from its discovery document.
 
 use crate::account_links::hash_link_token;
+use crate::attribution::{SignUpAttribution, UtmAttribution};
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::request_origin::{
     build_session_additional_info, read_sign_in_again_reauthenticated_at, truncate_short_text,
@@ -1050,6 +1051,124 @@ impl IdentityStore for PgIdentityStore {
         .await
         .map_err(failed)?;
         Ok(user)
+    }
+
+    async fn create_user_with_attribution(
+        &self,
+        mut user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        let Some(attr) = attribution.filter(|a| a.has_stored_values()) else {
+            return self.upsert_user(user).await;
+        };
+        user.email = user.email.trim().to_ascii_lowercase();
+        let id = id_of(&user.id)
+            .ok_or_else(|| AuthError::BadData("An account's ID must be a UUID.".to_string()))?;
+        let slug = Slug::get_slug(nonempty(&user.name).unwrap_or("user"), Some(100));
+        let profile_picture = user.profile_pic_id.as_deref().and_then(id_of);
+        let click_ids = attr.click_ids.clone().map(Value::Object);
+        let first_touch = attr.first_touch.clone().map(Value::Object);
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "email", "name", "slug", "timezone", "profilePictureId",
+               "password", "passwordSalt", "isPasswordGenerated", "isEmailVerified", "isBlocked",
+               "isMasterAdmin", "enableTwoFactorAuth", "resetPasswordToken",
+               "resetPasswordExpires", "magicLinkToken", "magicLinkExpires", "version",
+               "createdByActorType", "clockFormat",
+               "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
+               "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
+               "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution",
+               "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+               $17, 1, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31,
+               $32, $33, now(), now())"#,
+        )
+        .bind(id)
+        .bind(&user.email)
+        .bind(nonempty(&user.name))
+        .bind(&slug)
+        .bind(&user.timezone)
+        .bind(profile_picture)
+        .bind(nonempty(&user.password_hash))
+        .bind(&user.password_salt)
+        .bind(user.is_password_generated)
+        .bind(user.is_email_verified)
+        .bind(user.is_blocked)
+        .bind(user.is_master_admin)
+        .bind(user.enable_two_factor_auth)
+        .bind(&user.reset_password_token)
+        .bind(user.reset_password_expires_at)
+        .bind(&user.magic_link_token)
+        .bind(user.magic_link_expires_at)
+        .bind(SYSTEM_ACTOR)
+        .bind(&user.clock_format)
+        .bind(&attr.utm.utm_source)
+        .bind(&attr.utm.utm_medium)
+        .bind(&attr.utm.utm_campaign)
+        .bind(&attr.utm.utm_term)
+        .bind(&attr.utm.utm_content)
+        .bind(&attr.utm.utm_url)
+        .bind(&attr.utm.utm_id)
+        .bind(&attr.utm.utm_source_platform)
+        .bind(&attr.utm.utm_creative_format)
+        .bind(&attr.utm.utm_marketing_tactic)
+        .bind(&attr.utm.gad_source)
+        .bind(&attr.utm.gad_campaign_id)
+        .bind(click_ids)
+        .bind(first_touch)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(user)
+    }
+
+    async fn get_user_attribution(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpAttribution>, AuthError> {
+        let Some(id) = id_of(user_id) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "utmSource", "utmMedium", "utmCampaign", "utmTerm", "utmContent", "utmUrl",
+               "utmId", "utmSourcePlatform", "utmCreativeFormat", "utmMarketingTactic",
+               "gadSource", "gadCampaignId", "clickIds", "firstTouchAttribution"
+               FROM "User" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let utm = UtmAttribution {
+            utm_source: row.try_get("utmSource").map_err(failed)?,
+            utm_medium: row.try_get("utmMedium").map_err(failed)?,
+            utm_campaign: row.try_get("utmCampaign").map_err(failed)?,
+            utm_term: row.try_get("utmTerm").map_err(failed)?,
+            utm_content: row.try_get("utmContent").map_err(failed)?,
+            utm_url: row.try_get("utmUrl").map_err(failed)?,
+            utm_id: row.try_get("utmId").map_err(failed)?,
+            utm_source_platform: row.try_get("utmSourcePlatform").map_err(failed)?,
+            utm_creative_format: row.try_get("utmCreativeFormat").map_err(failed)?,
+            utm_marketing_tactic: row.try_get("utmMarketingTactic").map_err(failed)?,
+            gad_source: row.try_get("gadSource").map_err(failed)?,
+            gad_campaign_id: row.try_get("gadCampaignId").map_err(failed)?,
+        };
+        let click_ids: Option<Value> = row.try_get("clickIds").map_err(failed)?;
+        let first_touch: Option<Value> = row.try_get("firstTouchAttribution").map_err(failed)?;
+        let attr = SignUpAttribution {
+            utm,
+            click_ids: click_ids.and_then(|v| match v {
+                Value::Object(map) if !map.is_empty() => Some(map),
+                _ => None,
+            }),
+            first_touch: first_touch.and_then(|v| match v {
+                Value::Object(map) if !map.is_empty() => Some(map),
+                _ => None,
+            }),
+        };
+        Ok(attr.has_stored_values().then_some(attr))
     }
 
     async fn upgrade_password_hash(

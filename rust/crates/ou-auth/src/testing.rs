@@ -15,6 +15,7 @@
 //! provider's authorization endpoint (read from its discovery document),
 //! and the outages a test simulates.
 
+use crate::attribution::SignUpAttribution;
 use crate::passkeys::StoredWebAuthnCredential;
 use crate::pg_store::PgIdentityStore;
 use crate::saml::SsoTeamMembershipOutcome;
@@ -450,6 +451,28 @@ impl IdentityStore for TwinStore {
             return Err(AuthError::ServiceUnavailable(refusal));
         }
         self.ready().await?.upsert_user(user).await
+    }
+
+    async fn create_user_with_attribution(
+        &self,
+        user: UserRecord,
+        attribution: Option<&SignUpAttribution>,
+    ) -> Result<UserRecord, AuthError> {
+        if self.is_postgres_down(&self.is_account_store_down) {
+            let refusal = "The account could not be saved.".to_string();
+            return Err(AuthError::ServiceUnavailable(refusal));
+        }
+        self.ready()
+            .await?
+            .create_user_with_attribution(user, attribution)
+            .await
+    }
+
+    async fn get_user_attribution(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<SignUpAttribution>, AuthError> {
+        self.ready().await?.get_user_attribution(user_id).await
     }
 
     async fn upgrade_password_hash(

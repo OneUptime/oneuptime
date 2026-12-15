@@ -1028,6 +1028,42 @@ pub fn judge_sign_in_again(
     }
 }
 
+/// Validates a `signInAgainRequestedAt` millisecond timestamp stored in an
+/// OIDC/provider state cookie against `now` (`SignInAgain.readStateRequestedAt`),
+/// returning `None` if older than `REAUTHENTICATION_WINDOW_IN_MINUTES` or ahead
+/// of `now` by more than `SIGN_IN_AGAIN_CLOCK_SKEW_IN_SECONDS`.
+pub fn read_state_requested_at(
+    requested_at_ms: Option<i64>,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let ms = requested_at_ms?;
+    if ms <= 0 {
+        return None;
+    }
+    let window_ms = REAUTHENTICATION_WINDOW_IN_MINUTES * 60 * 1000;
+    let skew_ms = SIGN_IN_AGAIN_CLOCK_SKEW_IN_SECONDS * 1000;
+    let age = now.timestamp_millis() - ms;
+    if age > window_ms || age < -skew_ms {
+        return None;
+    }
+    DateTime::from_timestamp_millis(ms)
+}
+
+/// Reads an OIDC ID token's `auth_time` claim (seconds since Unix epoch)
+/// (`SignInAgain.readAuthTime`).
+pub fn read_auth_time(claims: &Map<String, Value>) -> Option<DateTime<Utc>> {
+    let value = claims.get("auth_time")?;
+    let seconds = if let Some(i) = value.as_i64() {
+        (i > 0).then_some(i as f64)?
+    } else if let Some(f) = value.as_f64() {
+        (f.is_finite() && f > 0.0).then_some(f)?
+    } else {
+        return None;
+    };
+    let ms = (seconds * 1000.0).round() as i64;
+    DateTime::from_timestamp_millis(ms)
+}
+
 /// Per-session sign-in record stored in `UserSession.additionalInfo` (`SessionSignIn`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionSignIn {

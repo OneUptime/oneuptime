@@ -25,6 +25,9 @@ use crate::account_mail::{
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
+use crate::attribution::{
+    SignUpAttribution, SIGN_IN_ATTRIBUTION_COOKIE_NAME, SIGN_IN_ATTRIBUTION_COOKIE_PATH,
+};
 use crate::confirmation_page;
 use crate::crypto_tokens::{
     build_all_cookies_removal, build_dashboard_private_user_cookies,
@@ -51,8 +54,9 @@ use crate::oidc::{
     MobileSsoExchangeRequest, MobileSsoHandOff, MobileSsoHandOffRequest, MobileSsoSignIn,
     OidcAuthParameters, OidcEmailVerificationGate, OidcHttpFetcher, OidcScope,
     OidcStateCookiePayload, ProviderSignInAccountCheck, ProviderSignInDecision,
-    MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE, OIDC_RESPONSE_REFUSAL,
-    OIDC_STATE_COOKIE_TTL_SECONDS, SSO_REQUIRED_SIGN_IN_MESSAGE, SSO_REQUIRED_SIGN_UP_MESSAGE,
+    MOBILE_SSO_HAND_OFF_EXPIRED_ERROR, MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
+    MOBILE_SSO_HAND_OFF_FAILED_ERROR, OIDC_RESPONSE_REFUSAL, OIDC_STATE_COOKIE_TTL_SECONDS,
+    SSO_REQUIRED_SIGN_IN_MESSAGE, SSO_REQUIRED_SIGN_UP_MESSAGE,
 };
 use crate::passkeys::{
     assert_passkey_origin, build_passkey_login_cookie, challenge_keys,
@@ -72,7 +76,8 @@ use crate::project_sso_confirmation::{
 };
 use crate::request_fields::{self, present_password, typed_text, TextType};
 use crate::request_origin::{
-    extract_device_info, RequestDeviceInfo, RequestOrigin, SecondFactor, SessionSignIn,
+    extract_device_info, judge_sign_in_again, read_auth_time, read_state_requested_at,
+    RequestDeviceInfo, RequestOrigin, SecondFactor, SessionSignIn, SessionSignInAgain,
     SignInMethod, TrustedGeoHeaderNames, UserAgentDevice,
 };
 use crate::request_transport::request_cookie_protocol;
@@ -1565,11 +1570,13 @@ async fn handle_signup(
     if !is_valid_email(email) {
         return Err(AuthError::BadData("Invalid email address.".to_string()));
     }
+    let attribution = SignUpAttribution::from_signup_data(data);
     let account = NewAccount {
         email: email.to_ascii_lowercase(),
         name: name.to_string(),
         password: password.to_string(),
         is_first,
+        attribution,
     };
 
     let limits = &state.message_limits;
@@ -1715,16 +1722,19 @@ fn assert_fits_an_account(data: &Value, refusal: ColumnRefusal) -> Result<(), Au
     Ok(())
 }
 
-/// What a sign-up asks for: the account's address, name and password, and
-/// whether it is the server's first account, which becomes its master admin.
+/// What a sign-up asks for: the account's address, name and password,
+/// optional marketing attribution, and whether it is the server's first
+/// account, which becomes its master admin.
 struct NewAccount {
     email: String,
     name: String,
     password: String,
     is_first: bool,
+    attribution: Option<SignUpAttribution>,
 }
 
-/// Saves `account` as a new account, its address verified or not.
+/// Saves `account` as a new account, its address verified or not, along with
+/// any sanitized visitor attribution (#14045).
 async fn create_account(
     state: &IdentityAppState,
     account: &NewAccount,
@@ -1734,25 +1744,28 @@ async fn create_account(
     let hash = PasswordHash::hash(&account.password, &salt, &state.config.encryption_secret)?;
     state
         .store
-        .upsert_user(UserRecord {
-            id: Uuid::new_v4().to_string(),
-            email: account.email.clone(),
-            name: account.name.clone(),
-            timezone: None,
-            clock_format: None,
-            profile_pic_id: None,
-            password_hash: hash,
-            password_salt: Some(salt),
-            is_password_generated: false,
-            is_email_verified,
-            is_blocked: false,
-            is_master_admin: account.is_first,
-            enable_two_factor_auth: false,
-            reset_password_token: None,
-            reset_password_expires_at: None,
-            magic_link_token: None,
-            magic_link_expires_at: None,
-        })
+        .create_user_with_attribution(
+            UserRecord {
+                id: Uuid::new_v4().to_string(),
+                email: account.email.clone(),
+                name: account.name.clone(),
+                timezone: None,
+                clock_format: None,
+                profile_pic_id: None,
+                password_hash: hash,
+                password_salt: Some(salt),
+                is_password_generated: false,
+                is_email_verified,
+                is_blocked: false,
+                is_master_admin: account.is_first,
+                enable_two_factor_auth: false,
+                reset_password_token: None,
+                reset_password_expires_at: None,
+                magic_link_token: None,
+                magic_link_expires_at: None,
+            },
+            account.attribution.as_ref(),
+        )
         .await
 }
 
@@ -3561,16 +3574,29 @@ async fn handle_google_sign_in(
     meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
     let Some(cfg) = state.config.google_sign_in.as_ref() else {
-        return Ok(provider_not_offered(&GOOGLE));
+        return Ok(provider_not_offered(&GOOGLE, is_mobile));
     };
-    if let Some(refusal) = provider_sso_refusal(&state, &GOOGLE).await {
+    if let Some(refusal) = provider_sso_refusal(&state, &GOOGLE, is_mobile).await {
         return Ok(refusal);
     }
+    let mobile_flow_id = match start_provider_mobile_flow(&state, &query, is_mobile).await {
+        Ok(flow_id) => flow_id,
+        Err(redirect) => return Ok(redirect),
+    };
     let params = OidcAuthParameters::generate();
-    let is_again = is_sign_in_again_requested(&query);
+    let is_again = is_sign_in_again_requested(&query) && !is_mobile;
     let auth_url = GoogleSignIn::build_authorization_url(cfg, &params, is_again)?;
-    let state_cookie = build_provider_state_cookie(&state, &GOOGLE, &params, meta.cookie_protocol)?;
+    let state_cookie = build_provider_state_cookie(
+        &state,
+        &GOOGLE,
+        &params,
+        meta.cookie_protocol,
+        is_mobile,
+        mobile_flow_id,
+        is_again.then(|| Utc::now().timestamp_millis()),
+    )?;
     redirect_with_cookies(&auth_url, &[state_cookie])
 }
 
@@ -3597,18 +3623,66 @@ async fn handle_microsoft_sign_in(
     meta: RequestMeta,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
+    let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
     let Some(cfg) = state.config.microsoft_sign_in.as_ref() else {
-        return Ok(provider_not_offered(&MICROSOFT));
+        return Ok(provider_not_offered(&MICROSOFT, is_mobile));
     };
-    if let Some(refusal) = provider_sso_refusal(&state, &MICROSOFT).await {
+    if let Some(refusal) = provider_sso_refusal(&state, &MICROSOFT, is_mobile).await {
         return Ok(refusal);
     }
+    let mobile_flow_id = match start_provider_mobile_flow(&state, &query, is_mobile).await {
+        Ok(flow_id) => flow_id,
+        Err(redirect) => return Ok(redirect),
+    };
     let params = OidcAuthParameters::generate();
-    let is_again = is_sign_in_again_requested(&query);
+    let is_again = is_sign_in_again_requested(&query) && !is_mobile;
     let auth_url = MicrosoftSignIn::build_authorization_url(cfg, &params, is_again)?;
-    let state_cookie =
-        build_provider_state_cookie(&state, &MICROSOFT, &params, meta.cookie_protocol)?;
+    let state_cookie = build_provider_state_cookie(
+        &state,
+        &MICROSOFT,
+        &params,
+        meta.cookie_protocol,
+        is_mobile,
+        mobile_flow_id,
+        is_again.then(|| Utc::now().timestamp_millis()),
+    )?;
     redirect_with_cookies(&auth_url, &[state_cookie])
+}
+
+/// Starts a mobile PKCE hand-off flow for Google or Microsoft sign-in when
+/// `is_mobile` is true (`ProviderSignIn.ts` lines 420-439). Returns
+/// `Err(deep_link_redirect)` if the PKCE parameters are invalid or the
+/// challenge store cannot accept the flow.
+async fn start_provider_mobile_flow(
+    state: &IdentityAppState,
+    query: &HashMap<String, String>,
+    is_mobile: bool,
+) -> Result<Option<String>, Response> {
+    if !is_mobile {
+        return Ok(None);
+    }
+    let started = async {
+        let Some(hand_off) = MobileSsoHandOff::read_request(query)? else {
+            return Ok(None);
+        };
+        let flow_id = MobileSsoHandOff::start_flow(state.challenges.as_ref(), &hand_off).await?;
+        Ok::<Option<String>, AuthError>(Some(flow_id))
+    }
+    .await;
+    match started {
+        Ok(flow_id) => Ok(flow_id),
+        Err(error) => {
+            let desc = error.to_string();
+            let desc = if desc.is_empty() {
+                MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE
+            } else {
+                desc.as_str()
+            };
+            let url =
+                MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(desc));
+            Err(found(&url).unwrap_or_else(IntoResponse::into_response))
+        }
+    }
 }
 
 async fn handle_microsoft_callback(
@@ -3636,51 +3710,73 @@ struct ProviderClient<'a> {
     redirect_uri: &'a str,
 }
 
-/// The cookie the sign-in page writes a sign-up's attribution into as a
-/// provider's button is pressed, under the path every provider's sign-in
-/// sits under; the callback spends it (`SignInAttributionCookieName`).
-const SIGN_IN_ATTRIBUTION_COOKIE: &str = "oneuptime-sign-in-attribution";
-const SIGN_IN_ATTRIBUTION_COOKIE_PATH: &str = "/identity";
+/// Renders an error/status message as Node's `ProviderSignIn.ts` `renderMessage`:
+/// redirects back to `oneuptime://sso-callback?error=...&errorDescription=...`
+/// for mobile sign-ins, or renders the HTML message page for browser sign-ins.
+fn provider_message(title: &str, message: &str, is_mobile: bool) -> Response {
+    if is_mobile {
+        let url = MobileSsoHandOff::build_error_url(title, Some(message));
+        return found(&url).unwrap_or_else(IntoResponse::into_response);
+    }
+    message_page::response(title, message)
+}
 
-/// Node's `renderNotOffered`: the page for a provider this server has no
-/// app for.
-fn provider_not_offered(provider: &SocialProvider) -> Response {
+/// Node's `renderNotOffered`: the page (or mobile deep link) for a provider
+/// this server has no app for.
+fn provider_not_offered(provider: &SocialProvider, is_mobile: bool) -> Response {
     let name = provider.name;
-    message_page::response(
+    provider_message(
         &format!("Sign in with {name} is not available."),
         &format!("This OneUptime server does not offer Sign in with {name}. Please sign in with your email and password."),
+        is_mobile,
     )
 }
 
 /// Node's `refuseWhileSsoIsRequired`: a provider's sign-in is not single
 /// sign-on, so while the server requires SSO it signs nobody in, nor when
-/// that cannot be read. The page to answer, or none to go on.
+/// that cannot be read. The page (or mobile deep link) to answer, or none to go on.
 async fn provider_sso_refusal(
     state: &IdentityAppState,
     provider: &SocialProvider,
+    is_mobile: bool,
 ) -> Option<Response> {
     let name = provider.name;
     match state.store.get_global_settings().await {
         Ok(settings) if !settings.is_sso_required => None,
-        Ok(_) => Some(message_page::response(
+        Ok(_) => Some(provider_message(
             "Sign in with SSO instead.",
             SSO_REQUIRED_SIGN_IN_MESSAGE,
+            is_mobile,
         )),
         Err(error) => {
             tracing::error!(%error, provider = name, "Whether SSO is required could not be read.");
-            Some(message_page::response(
+            Some(provider_message(
                 &format!("We could not sign you in with {name}."),
                 "Something went wrong. Please try again in a moment.",
+                is_mobile,
             ))
         }
     }
 }
 
+/// Decodes the signed provider state cookie without checking `query["state"]`
+/// yet, so `isMobile` and `mobileFlowId` are recovered before any refusal runs
+/// (`ProviderSignIn.ts` lines 480-496).
+fn decode_provider_state_cookie(
+    state: &IdentityAppState,
+    headers: &HeaderMap,
+    provider: &SocialProvider,
+) -> Option<OidcStateCookiePayload> {
+    let cookies = request_cookies(headers);
+    let raw = cookies.get(&provider.state_cookie_name())?;
+    verify_oidc_state_cookie(&state.config.token_signing_key, raw, None).ok()
+}
+
 /// Where Google or Microsoft sends a sign-in back (`ProviderSignIn`'s
-/// callback). Whatever stops it is shown on Node's message page, in Node's
-/// words, rather than answered as data: the visitor's browser is what lands
-/// here. Once the server offers the provider, every answer takes the
-/// sign-in's state cookie and the sign-up's attribution cookie away.
+/// callback). Whatever stops it is shown on Node's message page (or routed
+/// back to the mobile app via `oneuptime://sso-callback` when `isMobile`).
+/// Once the server offers the provider, every answer takes the sign-in's state
+/// cookie and the sign-up's attribution cookie away.
 async fn provider_callback(
     state: &IdentityAppState,
     headers: &HeaderMap,
@@ -3689,10 +3785,27 @@ async fn provider_callback(
     provider: &SocialProvider,
     client: Option<ProviderClient<'_>>,
 ) -> Response {
+    let decoded_state = decode_provider_state_cookie(state, headers, provider);
+    let is_mobile = decoded_state.as_ref().is_some_and(|s| s.is_mobile);
     let Some(client) = client else {
-        return provider_not_offered(provider);
+        return provider_not_offered(provider, is_mobile);
     };
-    let answer = provider_callback_answer(state, headers, meta, query, provider, &client);
+    let cookies = request_cookies(headers);
+    let attribution = SignUpAttribution::from_sign_in_cookie(
+        cookies
+            .get(SIGN_IN_ATTRIBUTION_COOKIE_NAME)
+            .map(String::as_str),
+    );
+    let answer = provider_callback_answer(
+        state,
+        headers,
+        meta,
+        query,
+        provider,
+        &client,
+        decoded_state,
+        attribution,
+    );
     let protocol = meta.cookie_protocol;
     let spent = [
         BuiltCookie::removal(
@@ -3702,7 +3815,7 @@ async fn provider_callback(
             false,
         ),
         BuiltCookie::removal(
-            SIGN_IN_ATTRIBUTION_COOKIE,
+            SIGN_IN_ATTRIBUTION_COOKIE_NAME,
             SIGN_IN_ATTRIBUTION_COOKIE_PATH,
             protocol,
             false,
@@ -3716,6 +3829,7 @@ async fn provider_callback(
 /// this browser's, the provider's answer, then the account. What went
 /// wrong with the provider is logged; the visitor is told the provider's
 /// own words for what they can act on, and "please try again" otherwise.
+#[allow(clippy::too_many_arguments)]
 async fn provider_callback_answer(
     state: &IdentityAppState,
     headers: &HeaderMap,
@@ -3723,32 +3837,48 @@ async fn provider_callback_answer(
     query: &HashMap<String, String>,
     provider: &SocialProvider,
     client: &ProviderClient<'_>,
+    decoded_state: Option<OidcStateCookiePayload>,
+    attribution: Option<SignUpAttribution>,
 ) -> Response {
     let name = provider.name;
+    let is_mobile = decoded_state.as_ref().is_some_and(|s| s.is_mobile);
+    let mobile_flow_id = decoded_state
+        .as_ref()
+        .and_then(|s| s.mobile_flow_id.clone())
+        .filter(|id| !id.is_empty());
+
     // Turned on while this sign-in was at the provider: it finishes nowhere.
-    if let Some(refusal) = provider_sso_refusal(state, provider).await {
+    if let Some(refusal) = provider_sso_refusal(state, provider, is_mobile).await {
         return refusal;
     }
     if query.contains_key("error") {
-        return message_page::response(
+        return provider_message(
             "Sign in was cancelled.",
             &format!("{name} did not sign you in. Please try again, or sign in with your email and password."),
+            is_mobile,
         );
     }
-    let stored = read_provider_state(state, headers, provider, query);
+    let stored = decoded_state.filter(|s| {
+        query
+            .get("state")
+            .is_some_and(|sent| bool::from(s.state.as_bytes().ct_eq(sent.as_bytes())))
+    });
     let Some((stored, code)) = stored.zip(query.get("code")) else {
-        return message_page::response(
+        return provider_message(
             "Your sign-in expired.",
             &format!("Please start signing in with {name} again."),
+            is_mobile,
         );
     };
     let identity = async {
         let claims =
             exchange_provider_code_for_claims(state, provider, client, code, &stored).await?;
-        (provider.read_identity)(&claims, &stored.nonce)
+        let auth_time = read_auth_time(&claims);
+        let (email, person) = (provider.read_identity)(&claims, &stored.nonce)?;
+        Ok::<(String, Option<String>, Option<DateTime<Utc>>), AuthError>((email, person, auth_time))
     }
     .await;
-    let (email, person) = match identity {
+    let (email, person, auth_time) = match identity {
         Ok(identity) => identity,
         Err(error) => {
             tracing::error!(%error, provider = name, "A provider sign-in failed.");
@@ -3759,21 +3889,37 @@ async fn provider_callback_answer(
             } else {
                 format!("We could not sign you in with {name}. Please try again, or sign in with your email and password.")
             };
-            return message_page::response(
+            return provider_message(
                 &format!("We could not sign you in with {name}."),
                 &message,
+                is_mobile,
             );
         }
     };
-    finish_social_provider_sign_in(state, provider, &email, person.as_deref(), headers, meta)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(%error, provider = name, "A provider sign-in failed.");
-            message_page::response(
-                &format!("We could not sign you in with {name}."),
-                "Something went wrong. Please try again, or sign in with your email and password.",
-            )
-        })
+    let now = Utc::now();
+    let sign_in_again = read_state_requested_at(stored.sign_in_again_requested_at, now)
+        .map(|requested_at| judge_sign_in_again(requested_at, auth_time, now));
+    finish_social_provider_sign_in(
+        state,
+        provider,
+        &email,
+        person.as_deref(),
+        headers,
+        meta,
+        attribution.as_ref(),
+        is_mobile,
+        mobile_flow_id.as_deref(),
+        sign_in_again,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(%error, provider = name, "A provider sign-in failed.");
+        provider_message(
+            &format!("We could not sign you in with {name}."),
+            "Something went wrong. Please try again, or sign in with your email and password.",
+            is_mobile,
+        )
+    })
 }
 
 /// What Google and Microsoft sign-ins tell a visitor about their own
@@ -3792,14 +3938,17 @@ fn build_provider_state_cookie(
     provider: &SocialProvider,
     params: &OidcAuthParameters,
     protocol: HttpProtocol,
+    is_mobile: bool,
+    mobile_flow_id: Option<String>,
+    sign_in_again_requested_at: Option<i64>,
 ) -> Result<BuiltCookie, AuthError> {
     let payload = OidcStateCookiePayload {
         state: params.state.clone(),
         nonce: params.nonce.clone(),
         code_verifier: params.code_verifier.clone(),
-        is_mobile: false,
-        mobile_flow_id: None,
-        sign_in_again_requested_at: None,
+        is_mobile,
+        mobile_flow_id,
+        sign_in_again_requested_at,
     };
     let key = &state.config.token_signing_key;
     let claims = crate::crypto_tokens::to_claim_map(&payload)?;
@@ -3810,22 +3959,6 @@ fn build_provider_state_cookie(
             .path(provider.state_cookie_path())
             .max_age(OIDC_STATE_COOKIE_TTL_SECONDS),
     )
-}
-
-/// The state of the sign-in this browser started with `provider`, when its
-/// cookie is this server's and live, and names the state the provider sent
-/// back.
-fn read_provider_state(
-    state: &IdentityAppState,
-    headers: &HeaderMap,
-    provider: &SocialProvider,
-    query: &HashMap<String, String>,
-) -> Option<OidcStateCookiePayload> {
-    let cookies = request_cookies(headers);
-    let raw = cookies.get(&provider.state_cookie_name())?;
-    let stored = verify_oidc_state_cookie(&state.config.token_signing_key, raw, None).ok()?;
-    let sent = query.get("state")?;
-    bool::from(stored.state.as_bytes().ct_eq(sent.as_bytes())).then_some(stored)
 }
 
 /// Where Continue with Google or Sign in with Microsoft trades its code,
@@ -3953,6 +4086,7 @@ async fn exchange_provider_code_for_claims(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_social_provider_sign_in(
     state: &IdentityAppState,
     provider: &SocialProvider,
@@ -3960,6 +4094,10 @@ async fn finish_social_provider_sign_in(
     name: Option<&str>,
     headers: &HeaderMap,
     meta: &RequestMeta,
+    attribution: Option<&SignUpAttribution>,
+    is_mobile: bool,
+    mobile_flow_id: Option<&str>,
+    sign_in_again: Option<SessionSignInAgain>,
 ) -> Result<Response, AuthError> {
     let provider_name = provider.name;
     let settings = state.store.get_global_settings().await?;
@@ -3992,7 +4130,7 @@ async fn finish_social_provider_sign_in(
         if let Some(unverified) = existing.filter(is_unverified) {
             send_verification_email(state, &unverified).await?;
         }
-        return Ok(message_page::response(&title, &message));
+        return Ok(provider_message(&title, &message, is_mobile));
     }
     // Past the gate, an address with an account signs in as it
     // (SignInExisting) and one with none gets one (CreateAndSignIn).
@@ -4008,25 +4146,28 @@ async fn finish_social_provider_sign_in(
             )?;
             state
                 .store
-                .upsert_user(UserRecord {
-                    id: Uuid::new_v4().to_string(),
-                    email: email.to_ascii_lowercase(),
-                    name: name.unwrap_or("User").to_string(),
-                    timezone: None,
-                    clock_format: None,
-                    profile_pic_id: None,
-                    password_hash: hash,
-                    password_salt: Some(salt),
-                    is_password_generated: true,
-                    is_email_verified: true,
-                    is_blocked: false,
-                    is_master_admin: false,
-                    enable_two_factor_auth: false,
-                    reset_password_token: None,
-                    reset_password_expires_at: None,
-                    magic_link_token: None,
-                    magic_link_expires_at: None,
-                })
+                .create_user_with_attribution(
+                    UserRecord {
+                        id: Uuid::new_v4().to_string(),
+                        email: email.to_ascii_lowercase(),
+                        name: name.unwrap_or("User").to_string(),
+                        timezone: None,
+                        clock_format: None,
+                        profile_pic_id: None,
+                        password_hash: hash,
+                        password_salt: Some(salt),
+                        is_password_generated: true,
+                        is_email_verified: true,
+                        is_blocked: false,
+                        is_master_admin: false,
+                        enable_two_factor_auth: false,
+                        reset_password_token: None,
+                        reset_password_expires_at: None,
+                        magic_link_token: None,
+                        magic_link_expires_at: None,
+                    },
+                    attribution,
+                )
                 .await?
         }
     };
@@ -4036,17 +4177,40 @@ async fn finish_social_provider_sign_in(
     } else {
         SignInMethod::Microsoft
     };
+    let sign_in = SessionSignIn {
+        method: sign_in_method,
+        second_factor: None,
+        sso_provider_name: None,
+        sso_provider_id: None,
+        sso_project_id: None,
+        sign_in_again,
+    };
     let device = extract_device_info(headers, None);
-    let (_session, _access_token, cookies) = issue_user_session(
-        state,
-        &user,
-        true,
-        headers,
-        meta,
-        device,
-        Some(SessionSignIn::simple(sign_in_method)),
-    )
-    .await?;
+    let (session, access_token, cookies) =
+        issue_user_session(state, &user, true, headers, meta, device, Some(sign_in)).await?;
+
+    if is_mobile {
+        return respond_to_mobile_sso_success(
+            state,
+            mobile_flow_id,
+            MobileSsoSignIn {
+                access_token,
+                refresh_token: session.refresh_token,
+                refresh_token_expires_at: session
+                    .refresh_token_expires_at
+                    .to_rfc3339_opts(SecondsFormat::Millis, true),
+                user_id: user.id,
+                email: user.email,
+                name: user.name,
+                is_master_admin: user.is_master_admin,
+                global_sso_token: None,
+                sso_token: None,
+                project_id: None,
+            },
+        )
+        .await;
+    }
+
     // A sign-up, which the Dashboard reports (`SignedUpWithQueryParam`).
     let to = if is_new_account {
         format!("/dashboard?signed_up_with={}", provider.path)
@@ -4054,6 +4218,57 @@ async fn finish_social_provider_sign_in(
         "/dashboard".to_string()
     };
     redirect_with_cookies(&to, &cookies)
+}
+
+/// Finishes a mobile sign-in by redirecting to the app's custom-scheme deep link
+/// (`respondToMobileSsoSuccess` in `MobileSso.ts`):
+/// - With a `flow_id`: consumes the flow and issues a one-time PKCE code redirect
+///   (or an error deep link if the flow expired or the challenge store failed).
+/// - Without a `flow_id` (legacy `?mobile=true`): redirects with session tokens.
+async fn respond_to_mobile_sso_success(
+    state: &IdentityAppState,
+    flow_id: Option<&str>,
+    sign_in: MobileSsoSignIn,
+) -> Result<Response, AuthError> {
+    let Some(fid) = flow_id.filter(|id| !id.is_empty()) else {
+        return found(&MobileSsoHandOff::build_legacy_success_url(&sign_in));
+    };
+    let callback_url = match MobileSsoHandOff::take_flow(state.challenges.as_ref(), fid).await {
+        Ok(Some(req)) => {
+            match MobileSsoHandOff::create_authorization_code(
+                state.challenges.as_ref(),
+                &req,
+                &sign_in,
+            )
+            .await
+            {
+                Ok((_code, url)) => url,
+                Err(error) => {
+                    let desc = error.to_string();
+                    let desc = if desc.is_empty() {
+                        MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE
+                    } else {
+                        desc.as_str()
+                    };
+                    MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(desc))
+                }
+            }
+        }
+        Ok(None) => MobileSsoHandOff::build_error_url(
+            MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
+            Some(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE),
+        ),
+        Err(error) => {
+            let desc = error.to_string();
+            let desc = if desc.is_empty() {
+                MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE
+            } else {
+                desc.as_str()
+            };
+            MobileSsoHandOff::build_error_url(MOBILE_SSO_HAND_OFF_FAILED_ERROR, Some(desc))
+        }
+    };
+    found(&callback_url)
 }
 
 // ============================================================================
