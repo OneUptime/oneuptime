@@ -1,0 +1,432 @@
+//! Status page uptime day-bucket and monitor-group merged downtime calculations
+//! over PostgreSQL `MonitorStatusTimeline` rows (#14031).
+//!
+//! Produces Node's exact plain JSON wire formats:
+//! - `UptimeDailyAggregateUtil.toJSON` (`uptimeDailyAggregate`)
+//! - `MonitorGroupUptimeDailyAggregateUtil.toJSON` (`monitorGroupUptimeDailyAggregate`)
+//! - `MonitorGroupMergedDowntimeUtil.toJSON` (`monitorGroupMergedDowntime`)
+
+use crate::pg_store::failed;
+use crate::state::StoreResult;
+use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
+use chrono_tz::Tz;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use uuid::Uuid;
+
+/// Default IANA timezone name when none is given or a requested one is unknown.
+pub const DEFAULT_UPTIME_TIMEZONE: &str = "UTC";
+
+#[derive(Debug, Clone)]
+struct TimelineSpan {
+    status_id: Uuid,
+    starts_at: DateTime<Utc>,
+    ends_at: DateTime<Utc>,
+    is_monitoring_off: bool,
+    paused_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DayBucketBounds {
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    day_seconds: f64,
+}
+
+/// Output of [`compute_uptime_history`]: the three uptime JSON objects added to
+/// Node's status-page overview payload.
+#[derive(Debug, Clone)]
+pub struct UptimeHistoryJson {
+    /// `uptimeDailyAggregate` (`UptimeDailyAggregateUtil.toJSON`).
+    pub uptime_daily_aggregate: Value,
+    /// `monitorGroupUptimeDailyAggregate` (`MonitorGroupUptimeDailyAggregateUtil.toJSON`).
+    pub monitor_group_uptime_daily_aggregate: Value,
+    /// `monitorGroupMergedDowntime` (`MonitorGroupMergedDowntimeUtil.toJSON`).
+    pub monitor_group_merged_downtime: Value,
+}
+
+/// Resolves a visitor timezone string into a `chrono_tz::Tz` and its canonical name,
+/// falling back to `UTC` if empty or unrecognized (matching `StatusPageUptimeTimezone.resolve`).
+pub fn resolve_timezone(requested: Option<&str>) -> (Tz, String) {
+    let trimmed = requested.map(str::trim).unwrap_or_default();
+    if trimmed.is_empty() {
+        return (chrono_tz::UTC, DEFAULT_UPTIME_TIMEZONE.to_string());
+    }
+    match trimmed.parse::<Tz>() {
+        Ok(tz) => (tz, tz.name().to_string()),
+        Err(_) => (chrono_tz::UTC, DEFAULT_UPTIME_TIMEZONE.to_string()),
+    }
+}
+
+/// Splits `[start, end]` into calendar-day buckets in `tz`, preserving exact
+/// wall-clock `daySeconds` across clipped boundary days and DST transitions.
+fn build_day_buckets(start: DateTime<Utc>, end: DateTime<Utc>, tz: Tz) -> Vec<DayBucketBounds> {
+    if end <= start {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cursor = start;
+    // Guard against pathological ranges (> 120 days).
+    for _ in 0..120 {
+        if cursor >= end {
+            break;
+        }
+        let local = cursor.with_timezone(&tz);
+        let next_date = local
+            .date_naive()
+            .succ_opt()
+            .unwrap_or_else(|| NaiveDate::from_ymd_opt(local.year() + 1, 1, 1).unwrap_or_default());
+        let next_midnight_utc = next_date
+            .and_hms_opt(0, 0, 0)
+            .and_then(|naive| tz.from_local_datetime(&naive).earliest())
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|| cursor + Duration::days(1));
+        let bucket_end = if next_midnight_utc <= cursor {
+            (cursor + Duration::days(1)).min(end)
+        } else {
+            next_midnight_utc.min(end)
+        };
+        let day_seconds = ((bucket_end - cursor).num_milliseconds() as f64) / 1000.0;
+        out.push(DayBucketBounds {
+            start: cursor,
+            end: bucket_end,
+            day_seconds: day_seconds.max(0.0),
+        });
+        cursor = bucket_end;
+    }
+    out
+}
+
+fn iso_millis(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn merge_paused_by(existing: Option<String>, next: Option<&str>) -> Option<String> {
+    let Some(incoming) = next.map(str::trim).filter(|s| !s.is_empty()) else {
+        return existing;
+    };
+    match existing.as_deref() {
+        None => Some(incoming.to_string()),
+        Some(prev) if prev == incoming => existing,
+        Some(_) => Some("IncidentAndScheduledMaintenance".to_string()),
+    }
+}
+
+fn bucket_to_json(
+    bounds: DayBucketBounds,
+    covered_seconds: f64,
+    status_durations: &BTreeMap<String, f64>,
+    monitoring_off_seconds: f64,
+    paused_seconds: f64,
+    paused_by: Option<&str>,
+) -> Value {
+    let mut durations: Vec<Value> = status_durations
+        .iter()
+        .filter(|(_, secs)| **secs > 0.0)
+        .map(|(status_id, secs)| {
+            json!({
+                "monitorStatusId": status_id,
+                "seconds": round_secs(*secs),
+            })
+        })
+        .collect();
+    durations.sort_by(|a, b| {
+        a.get("monitorStatusId")
+            .and_then(Value::as_str)
+            .cmp(&b.get("monitorStatusId").and_then(Value::as_str))
+    });
+    let mut obj = Map::new();
+    obj.insert("bucketStart".to_string(), json!(iso_millis(bounds.start)));
+    obj.insert("bucketEnd".to_string(), json!(iso_millis(bounds.end)));
+    obj.insert(
+        "daySeconds".to_string(),
+        json!(round_secs(bounds.day_seconds)),
+    );
+    obj.insert(
+        "coveredSeconds".to_string(),
+        json!(round_secs(covered_seconds)),
+    );
+    obj.insert("statusDurations".to_string(), Value::Array(durations));
+    if monitoring_off_seconds > 0.0 {
+        obj.insert(
+            "monitoringOffSeconds".to_string(),
+            json!(round_secs(monitoring_off_seconds)),
+        );
+    }
+    if paused_seconds > 0.0 {
+        if let Some(reason) = paused_by {
+            obj.insert(
+                "pausedSeconds".to_string(),
+                json!(round_secs(paused_seconds)),
+            );
+            obj.insert("pausedBy".to_string(), json!(reason));
+        }
+    }
+    Value::Object(obj)
+}
+
+fn round_secs(secs: f64) -> f64 {
+    (secs * 1000.0).round() / 1000.0
+}
+
+/// Computes `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, and
+/// `monitorGroupMergedDowntime` directly from PostgreSQL `MonitorStatusTimeline` rows.
+#[allow(clippy::too_many_arguments)]
+pub async fn compute_uptime_history(
+    pool: &PgPool,
+    monitor_ids: &[Uuid],
+    monitor_groups: &[(Uuid, Vec<Uuid>)],
+    merged_downtime_group_ids: &HashSet<Uuid>,
+    ranked_status_ids: &[Uuid],
+    downtime_status_ids: &HashSet<Uuid>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    requested_timezone: Option<&str>,
+) -> StoreResult<UptimeHistoryJson> {
+    let (tz, tz_name) = resolve_timezone(requested_timezone);
+    let buckets = build_day_buckets(start, end, tz);
+
+    let mut all_monitors: Vec<Uuid> = Vec::new();
+    let mut seen_monitors: HashSet<Uuid> = HashSet::new();
+    for mid in monitor_ids {
+        if seen_monitors.insert(*mid) {
+            all_monitors.push(*mid);
+        }
+    }
+    for (_, members) in monitor_groups {
+        for mid in members {
+            if seen_monitors.insert(*mid) {
+                all_monitors.push(*mid);
+            }
+        }
+    }
+
+    let mut spans_by_monitor: HashMap<Uuid, Vec<TimelineSpan>> = HashMap::new();
+    if !all_monitors.is_empty() && !buckets.is_empty() {
+        let rows = sqlx::query(
+            r#"SELECT "monitorId",
+                      "monitorStatusId",
+                      COALESCE("startsAt", "createdAt") AS "effectiveStart",
+                      "endsAt",
+                      COALESCE("isMonitoringOff", false) AS "isMonitoringOff",
+                      "pausedBy"
+               FROM "MonitorStatusTimeline"
+               WHERE "deletedAt" IS NULL
+                 AND "monitorId" = ANY($1)
+                 AND COALESCE("startsAt", "createdAt") < $2
+                 AND ("endsAt" IS NULL OR "endsAt" > $3)
+               ORDER BY "monitorId" ASC, COALESCE("startsAt", "createdAt") ASC, "_id" ASC"#,
+        )
+        .bind(&all_monitors)
+        .bind(end)
+        .bind(start)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+
+        for row in rows {
+            let monitor_id: Uuid = row.try_get("monitorId").map_err(failed)?;
+            let status_id: Uuid = row.try_get("monitorStatusId").map_err(failed)?;
+            let raw_start: DateTime<Utc> = row.try_get("effectiveStart").map_err(failed)?;
+            let raw_end: Option<DateTime<Utc>> = row.try_get("endsAt").map_err(failed)?;
+            let is_monitoring_off: bool = row.try_get("isMonitoringOff").map_err(failed)?;
+            let paused_by: Option<String> = row.try_get("pausedBy").map_err(failed)?;
+
+            let clamped_start = raw_start.max(start);
+            let clamped_end = raw_end.unwrap_or(end).min(end);
+            if clamped_end <= clamped_start {
+                continue;
+            }
+            spans_by_monitor
+                .entry(monitor_id)
+                .or_default()
+                .push(TimelineSpan {
+                    status_id,
+                    starts_at: clamped_start,
+                    ends_at: clamped_end,
+                    is_monitoring_off,
+                    paused_by,
+                });
+        }
+    }
+
+    // 1. Per-monitor daily buckets (`uptimeDailyAggregate`).
+    let mut monitors_json = Vec::with_capacity(monitor_ids.len());
+    for monitor_id in monitor_ids {
+        let spans = spans_by_monitor
+            .get(monitor_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut monitor_buckets = Vec::with_capacity(buckets.len());
+        for bounds in &buckets {
+            let mut covered = 0.0_f64;
+            let mut off_secs = 0.0_f64;
+            let mut paused_secs = 0.0_f64;
+            let mut paused_by: Option<String> = None;
+            let mut durations: BTreeMap<String, f64> = BTreeMap::new();
+
+            for span in spans {
+                let seg_start = span.starts_at.max(bounds.start);
+                let seg_end = span.ends_at.min(bounds.end);
+                if seg_end <= seg_start {
+                    continue;
+                }
+                let secs = ((seg_end - seg_start).num_milliseconds() as f64) / 1000.0;
+                if span.is_monitoring_off {
+                    off_secs += secs;
+                    if let Some(ref pb) = span.paused_by {
+                        paused_secs += secs;
+                        paused_by = merge_paused_by(paused_by, Some(pb.as_str()));
+                    }
+                } else {
+                    covered += secs;
+                    *durations.entry(span.status_id.to_string()).or_insert(0.0) += secs;
+                }
+            }
+            monitor_buckets.push(bucket_to_json(
+                *bounds,
+                covered,
+                &durations,
+                off_secs,
+                paused_secs,
+                paused_by.as_deref(),
+            ));
+        }
+        monitors_json.push(json!({
+            "monitorId": monitor_id.to_string(),
+            "buckets": monitor_buckets,
+        }));
+    }
+
+    let uptime_daily_aggregate = json!({
+        "monitors": monitors_json,
+        "isComplete": true,
+        "completeFrom": Value::Null,
+        "timezone": tz_name,
+    });
+
+    // Rank map: higher rank = worse status (downtime statuses ranked highest).
+    let rank_by_status: HashMap<Uuid, usize> = ranked_status_ids
+        .iter()
+        .enumerate()
+        .map(|(idx, id)| (*id, idx))
+        .collect();
+
+    // 2. Per-monitor-group sweep-line daily buckets & merged downtime.
+    let mut groups_json = Vec::with_capacity(monitor_groups.len());
+    let mut merged_downtime_map = Map::new();
+
+    for (group_id, member_ids) in monitor_groups {
+        let mut group_spans: Vec<&TimelineSpan> = Vec::new();
+        for mid in member_ids {
+            if let Some(list) = spans_by_monitor.get(mid) {
+                group_spans.extend(list.iter());
+            }
+        }
+
+        let mut total_covered = 0.0_f64;
+        let mut total_downtime = 0.0_f64;
+        let mut group_buckets = Vec::with_capacity(buckets.len());
+
+        for bounds in &buckets {
+            let mut cuts: Vec<DateTime<Utc>> = vec![bounds.start, bounds.end];
+            let mut active_in_bucket: Vec<&TimelineSpan> = Vec::new();
+            for span in &group_spans {
+                let seg_start = span.starts_at.max(bounds.start);
+                let seg_end = span.ends_at.min(bounds.end);
+                if seg_end > seg_start {
+                    cuts.push(seg_start);
+                    cuts.push(seg_end);
+                    active_in_bucket.push(*span);
+                }
+            }
+            cuts.sort();
+            cuts.dedup();
+
+            let mut covered = 0.0_f64;
+            let mut off_secs = 0.0_f64;
+            let mut paused_secs = 0.0_f64;
+            let mut paused_by: Option<String> = None;
+            let mut durations: BTreeMap<String, f64> = BTreeMap::new();
+
+            for window in cuts.windows(2) {
+                let t0 = window[0];
+                let t1 = window[1];
+                if t1 <= t0 {
+                    continue;
+                }
+                let secs = ((t1 - t0).num_milliseconds() as f64) / 1000.0;
+                let mut worst_status: Option<(usize, Uuid)> = None;
+                let mut any_off = false;
+                let mut seg_paused_by: Option<String> = None;
+
+                for span in &active_in_bucket {
+                    if span.starts_at <= t0 && span.ends_at >= t1 {
+                        if span.is_monitoring_off {
+                            any_off = true;
+                            if let Some(ref pb) = span.paused_by {
+                                seg_paused_by = merge_paused_by(seg_paused_by, Some(pb.as_str()));
+                            }
+                        } else {
+                            let rank = rank_by_status.get(&span.status_id).copied().unwrap_or(0);
+                            if worst_status.is_none_or(|(best, _)| rank >= best) {
+                                worst_status = Some((rank, span.status_id));
+                            }
+                        }
+                    }
+                }
+
+                if let Some((_, status_id)) = worst_status {
+                    covered += secs;
+                    total_covered += secs;
+                    if downtime_status_ids.contains(&status_id) {
+                        total_downtime += secs;
+                    }
+                    *durations.entry(status_id.to_string()).or_insert(0.0) += secs;
+                } else if any_off {
+                    off_secs += secs;
+                    if let Some(ref pb) = seg_paused_by {
+                        paused_secs += secs;
+                        paused_by = merge_paused_by(paused_by, Some(pb.as_str()));
+                    }
+                }
+            }
+
+            group_buckets.push(bucket_to_json(
+                *bounds,
+                covered,
+                &durations,
+                off_secs,
+                paused_secs,
+                paused_by.as_deref(),
+            ));
+        }
+
+        groups_json.push(json!({
+            "monitorGroupId": group_id.to_string(),
+            "buckets": group_buckets,
+        }));
+
+        if merged_downtime_group_ids.contains(group_id) {
+            merged_downtime_map.insert(
+                group_id.to_string(),
+                json!({
+                    "coveredSeconds": round_secs(total_covered),
+                    "downtimeSeconds": round_secs(total_downtime),
+                }),
+            );
+        }
+    }
+
+    let monitor_group_uptime_daily_aggregate = json!({
+        "monitorGroups": groups_json,
+        "timezone": tz_name,
+    });
+
+    Ok(UptimeHistoryJson {
+        uptime_daily_aggregate,
+        monitor_group_uptime_daily_aggregate,
+        monitor_group_merged_downtime: Value::Object(merged_downtime_map),
+    })
+}

@@ -24,7 +24,6 @@ use ou_domain_platform::dashboards_integrations::{
 use ou_domain_platform::security_data::{
     DATA_OBSERVABILITY_NOT_SERVED, DATA_PRODUCT_BADGE_NOT_SERVED, DATA_SECURITY_NOT_SERVED,
 };
-use ou_domain_platform::status_pages_forms::INCIDENT_ATTACHMENTS_NOT_SERVED;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -1227,13 +1226,8 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
     let (state, _) = common::platform();
     let router = common::router(state);
     let who = callers();
-    let page = Uuid::new_v4();
-    let incident = Uuid::new_v4();
-    let note = Uuid::new_v4();
-    let file = Uuid::new_v4();
-    let attachment = || not_served(INCIDENT_ATTACHMENTS_NOT_SERVED);
 
-    let mut routes = vec![
+    let routes = vec![
         Route::post("/api/status-page/listing-monitors").answers(
             not_served("Finding the status pages that list a monitor is not served by this OneUptime server yet."),
             sign_in_required(),
@@ -1262,13 +1256,6 @@ async fn the_status_page_and_maintenance_routes_refuse_as_node_then_as_not_serve
             not_served("Reading an external calendar now is not served by this OneUptime server yet."),
         ),
     ];
-    for uri in [
-        format!("/api/status-page/incident-public-note/attachment/{page}/{incident}/{note}/{file}"),
-        format!("/api/status-page/incident-episode-public-note/attachment/{page}/{incident}/{note}/{file}"),
-        format!("/api/status-page/incident/postmortem/attachment/{page}/{incident}/{file}"),
-    ] {
-        routes.push(Route::get(uri).answers(attachment(), attachment(), attachment(), attachment()));
-    }
     assert_routes(&router, &who, &routes).await?;
 
     let project = leak(who.project.clone());

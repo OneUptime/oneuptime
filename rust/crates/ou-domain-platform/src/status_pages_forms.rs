@@ -20,8 +20,8 @@ use crate::{
     RequestHeaders,
 };
 use axum::body::Bytes;
-use axum::extract::{Path, RawQuery, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{Path, Query, RawQuery, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put, MethodFilter};
 use axum::{Json, Router};
@@ -231,15 +231,15 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         .route("/status-page/badge/{statusPageId}", get(status_page_badge))
         .route(
             "/status-page/incident-public-note/attachment/{statusPageId}/{incidentId}/{noteId}/{fileId}",
-            refusing(MethodFilter::GET, &INCIDENT_ATTACHMENT),
+            get(status_page_content::incident_public_note_attachment),
         )
         .route(
             "/status-page/incident-episode-public-note/attachment/{statusPageId}/{episodeId}/{noteId}/{fileId}",
-            refusing(MethodFilter::GET, &INCIDENT_ATTACHMENT),
+            get(status_page_content::incident_episode_public_note_attachment),
         )
         .route(
             "/status-page/incident/postmortem/attachment/{statusPageId}/{incidentId}/{fileId}",
-            refusing(MethodFilter::GET, &INCIDENT_ATTACHMENT),
+            get(status_page_content::incident_postmortem_attachment),
         )
         .route(
             "/status-page/scheduled-maintenance-public-note/attachment/{statusPageId}/{scheduledMaintenanceId}/{noteId}/{fileId}",
@@ -912,7 +912,7 @@ async fn project_attachment(
     }))
 }
 
-fn attachment_not_found() -> PlatformError {
+pub(crate) fn attachment_not_found() -> PlatformError {
     PlatformError::NotFound(ATTACHMENT_NOT_FOUND.to_string())
 }
 
@@ -1011,25 +1011,28 @@ async fn status_page_maintenance_note_attachment(
     Ok(attachment_response(&file, &headers))
 }
 
-/// Why an incident's attachment on a status page is not served here.
-pub const INCIDENT_ATTACHMENTS_NOT_SERVED: &str =
-    "Incident attachments on status pages are not served by this OneUptime server yet.";
-
-/// The files of an incident's or an episode's public notes and of an
-/// incident's postmortem, on a status page. Node serves one when the page
-/// shows the incident - on its monitors, in its scope, not private - and
-/// the note is published; none of that is read here yet, so no file is
-/// guessed at.
-static INCIDENT_ATTACHMENT: Unserved = Unserved::thrown(&[], INCIDENT_ATTACHMENTS_NOT_SERVED);
-
 async fn status_page_overview(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
     headers: HeaderMap,
     Path(id_or_domain): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+    Query(query): Query<status_page_content::OverviewQuery>,
+    body: Bytes,
+) -> Result<Response, PlatformError> {
+    if state.store.pg_pool().is_some() {
+        return status_page_content::overview(
+            &state,
+            &method,
+            &headers,
+            &id_or_domain,
+            &query,
+            &body,
+        )
+        .await;
+    }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
-    Ok(Json(json!({
+    let payload = json!({
         "statusPage": {
             "id": page.id,
             "name": page.name,
@@ -1043,7 +1046,13 @@ async fn status_page_overview(
         "episodes": content.episodes,
         "scheduledMaintenanceEvents": content.scheduled_maintenances,
         "announcements": content.announcements,
-    })))
+    });
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        page.is_public,
+        &payload,
+    ))
 }
 
 async fn status_page_summary(
@@ -1065,19 +1074,40 @@ async fn status_page_summary(
 
 async fn status_page_incidents(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
     headers: HeaderMap,
     Path(id_or_domain): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if state.store.pg_pool().is_some() {
+        return status_page_content::incidents(&state, &method, &headers, &id_or_domain, None)
+            .await;
+    }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
-    Ok(Json(json!({ "incidents": content.incidents })))
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        page.is_public,
+        &json!({ "incidents": content.incidents }),
+    ))
 }
 
 async fn status_page_incident_item(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
     headers: HeaderMap,
     Path((id_or_domain, incident_id)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if state.store.pg_pool().is_some() {
+        return status_page_content::incidents(
+            &state,
+            &method,
+            &headers,
+            &id_or_domain,
+            Some(&incident_id),
+        )
+        .await;
+    }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
     let item = content
@@ -1086,24 +1116,49 @@ async fn status_page_incident_item(
         .find(|i| i.get("id").and_then(Value::as_str) == Some(incident_id.as_str()))
         .cloned()
         .ok_or_else(|| PlatformError::NotFound("Incident not found.".to_string()))?;
-    Ok(Json(json!({ "incident": item })))
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        page.is_public,
+        &json!({ "incident": item }),
+    ))
 }
 
 async fn status_page_episodes(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
     headers: HeaderMap,
     Path(id_or_domain): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if state.store.pg_pool().is_some() {
+        return status_page_content::episodes(&state, &method, &headers, &id_or_domain, None).await;
+    }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
-    Ok(Json(json!({ "episodes": content.episodes })))
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        page.is_public,
+        &json!({ "episodes": content.episodes }),
+    ))
 }
 
 async fn status_page_episode_item(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
     headers: HeaderMap,
     Path((id_or_domain, episode_id)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if state.store.pg_pool().is_some() {
+        return status_page_content::episodes(
+            &state,
+            &method,
+            &headers,
+            &id_or_domain,
+            Some(&episode_id),
+        )
+        .await;
+    }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
     let item = content
@@ -1112,26 +1167,50 @@ async fn status_page_episode_item(
         .find(|e| e.get("id").and_then(Value::as_str) == Some(episode_id.as_str()))
         .cloned()
         .ok_or_else(|| PlatformError::NotFound("Episode not found.".to_string()))?;
-    Ok(Json(json!({ "episode": item })))
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        page.is_public,
+        &json!({ "episode": item }),
+    ))
 }
 
 async fn status_page_maintenances(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
     headers: HeaderMap,
     Path(id_or_domain): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if state.store.pg_pool().is_some() {
+        return status_page_content::maintenances(&state, &method, &headers, &id_or_domain, None)
+            .await;
+    }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
-    Ok(Json(
-        json!({ "scheduledMaintenanceEvents": content.scheduled_maintenances }),
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        page.is_public,
+        &json!({ "scheduledMaintenanceEvents": content.scheduled_maintenances }),
     ))
 }
 
 async fn status_page_maintenance_item(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
     headers: HeaderMap,
     Path((id_or_domain, maintenance_id)): Path<(String, String)>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
+    if state.store.pg_pool().is_some() {
+        return status_page_content::maintenances(
+            &state,
+            &method,
+            &headers,
+            &id_or_domain,
+            Some(&maintenance_id),
+        )
+        .await;
+    }
     let page = resolve_readable_status_page(&state, &headers, &id_or_domain).await?;
     let content = state.store.status_page_content(&page.id).await?;
     let item = content
@@ -1140,7 +1219,12 @@ async fn status_page_maintenance_item(
         .find(|m| m.get("id").and_then(Value::as_str) == Some(maintenance_id.as_str()))
         .cloned()
         .ok_or_else(|| PlatformError::NotFound("Scheduled maintenance not found.".to_string()))?;
-    Ok(Json(json!({ "scheduledMaintenance": item })))
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        page.is_public,
+        &json!({ "scheduledMaintenance": item }),
+    ))
 }
 
 async fn status_page_resources(
@@ -1585,7 +1669,7 @@ pub fn encode_url(url: &str) -> String {
 }
 
 /// `ObjectID.isValidUUID`: 8-4-4-4-12 hex digits, either case.
-fn is_uuid(value: &str) -> bool {
+pub(crate) fn is_uuid(value: &str) -> bool {
     let groups: Vec<&str> = value.split('-').collect();
     groups.len() == 5
         && groups.iter().zip([8, 4, 4, 4, 12]).all(|(group, length)| {

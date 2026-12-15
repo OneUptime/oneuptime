@@ -35,6 +35,7 @@ pub mod security_data_hooks;
 pub mod slo;
 pub mod state;
 pub mod status_page_content;
+pub mod status_page_uptime;
 pub mod status_pages_forms;
 #[cfg(feature = "testing")]
 pub mod testing;

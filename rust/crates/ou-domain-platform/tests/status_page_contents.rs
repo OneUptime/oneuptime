@@ -8,10 +8,12 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use chrono::Duration;
-use common::contents::{date, new_id, oid, page, seed_announcements, Announcements};
+use chrono::{Duration, Utc};
+use common::contents::{date, iso, new_id, oid, page, seed_announcements, Announcements};
 use common::{send, TestResult};
-use ou_domain_platform::state::{StatusPageRecord, CONTENTS_IN_POSTGRES_ONLY};
+use ou_domain_platform::state::{
+    PlatformStore, StatusPageRecord, StoredFile, CONTENTS_IN_POSTGRES_ONLY,
+};
 use ou_domain_platform::testing::postgres;
 use serde_json::{json, Value};
 
@@ -288,4 +290,745 @@ async fn contents_kept_in_memory_are_read_from_nowhere() -> TestResult {
     assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(answer.json()?["message"], CONTENTS_IN_POSTGRES_ONLY);
     Ok(())
+}
+
+#[tokio::test]
+async fn overview_incidents_episodes_maintenances_and_incident_attachments_match_node() -> TestResult
+{
+    postgres(async {
+        let (state, store) = common::twin_platform();
+        let router = common::router(state);
+        let now = Utc::now();
+
+        let project = new_id();
+        let foreign_project = new_id();
+        let page_id = new_id();
+        let other_page_id = new_id();
+        let op_status = new_id();
+        let down_status = new_id();
+        let mon_id = new_id();
+        let foreign_mon_id = new_id();
+        let grp_mon_id = new_id();
+        let mon_group_id = new_id();
+        let res_group_id = new_id();
+        let res_id = new_id();
+        let grp_res_id = new_id();
+        let bar_rule_id = new_id();
+
+        store
+            .seed_status_page(page(&page_id, &project, "Acme Status"))
+            .await?;
+        store
+            .seed_status_page(page(&other_page_id, &project, "Other Audience"))
+            .await?;
+        // Ensure a foreign project exists for cross-project file ownership refusal checks.
+        let foreign_page = new_id();
+        store
+            .seed_status_page(page(&foreign_page, &foreign_project, "Foreign"))
+            .await?;
+
+        // Configure full status page switches on PG.
+        let pool = store.pg_pool().ok_or("expected pg pool")?.clone();
+        sqlx::query(
+            r#"UPDATE "StatusPage"
+               SET "showIncidentsOnStatusPage" = true,
+                   "showEpisodesOnStatusPage" = true,
+                   "showScheduledMaintenanceEventsOnStatusPage" = true,
+                   "showAnnouncementsOnStatusPage" = true,
+                   "groupIncidentsByEpisode" = true,
+                   "showRelatedIncidentsOnEpisodes" = true,
+                   "showUptimeHistoryInDays" = 7,
+                   "onlyShowScopedIncidents" = false
+               WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&page_id)
+        .execute(&pool)
+        .await?;
+
+        // Seed MonitorStatuses + StatusPageDownMonitorStatus.
+        store
+            .seed_row(
+                "MonitorStatus",
+                json!({
+                    "_id": op_status, "projectId": project, "name": "Operational",
+                    "color": "#2ecc71", "priority": 1, "isOperationalState": true, "isOfflineState": false,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "MonitorStatus",
+                json!({
+                    "_id": down_status, "projectId": project, "name": "Offline",
+                    "color": "#e74c3c", "priority": 3, "isOperationalState": false, "isOfflineState": true,
+                }),
+            )
+            .await?;
+        sqlx::query(
+            r#"INSERT INTO "StatusPageDownMonitorStatus" ("statusPageId", "monitorStatusId")
+               VALUES ($1::uuid, $2::uuid)"#,
+        )
+        .bind(&page_id)
+        .bind(&down_status)
+        .execute(&pool)
+        .await?;
+
+        // Seed Monitors + MonitorGroup + StatusPageGroup + StatusPageResources + BarColorRule.
+        for (mid, name, status) in [
+            (&mon_id, "Public API", &down_status),
+            (&foreign_mon_id, "Internal Admin", &op_status),
+            (&grp_mon_id, "Worker", &op_status),
+        ] {
+            store
+                .seed_row(
+                    "Monitor",
+                    json!({
+                        "_id": mid, "projectId": project, "name": name,
+                        "monitorType": "Website", "currentMonitorStatusId": status,
+                        "isArchived": false, "disableActiveMonitoring": false,
+                        "firstMeasuredAt": iso(now - Duration::days(3)),
+                    }),
+                )
+                .await?;
+        }
+        store
+            .seed_row(
+                "MonitorGroup",
+                json!({ "_id": mon_group_id, "projectId": project, "name": "Workers" }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "MonitorGroupResource",
+                json!({
+                    "_id": new_id(), "projectId": project,
+                    "monitorGroupId": mon_group_id, "monitorId": grp_mon_id,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "StatusPageGroup",
+                json!({
+                    "_id": res_group_id, "projectId": project, "statusPageId": page_id,
+                    "name": "Core", "order": 1,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "StatusPageResource",
+                json!({
+                    "_id": res_id, "projectId": project, "statusPageId": page_id,
+                    "statusPageGroupId": res_group_id, "monitorId": mon_id,
+                    "displayName": "API", "order": 1,
+                    "showStatusHistoryChart": true, "showUptimePercent": true,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "StatusPageResource",
+                json!({
+                    "_id": grp_res_id, "projectId": project, "statusPageId": page_id,
+                    "monitorGroupId": mon_group_id, "displayName": "Worker Fleet", "order": 2,
+                    "showStatusHistoryChart": true, "showUptimePercent": true,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "StatusPageHistoryChartBarColorRule",
+                json!({
+                    "_id": bar_rule_id, "projectId": project, "statusPageId": page_id,
+                    "uptimePercentGreaterThanOrEqualTo": 99, "barColor": "#2ecc71", "order": 1,
+                }),
+            )
+            .await?;
+
+        // Seed MonitorStatusTimeline spans (operational + offline + paused by Incident).
+        let span_start = now - Duration::hours(6);
+        store
+            .seed_row(
+                "MonitorStatusTimeline",
+                json!({
+                    "_id": new_id(), "projectId": project, "monitorId": mon_id,
+                    "monitorStatusId": op_status,
+                    "startsAt": iso(span_start), "endsAt": iso(now - Duration::hours(2)),
+                    "isMonitoringOff": false,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "MonitorStatusTimeline",
+                json!({
+                    "_id": new_id(), "projectId": project, "monitorId": mon_id,
+                    "monitorStatusId": down_status,
+                    "startsAt": iso(now - Duration::hours(2)), "endsAt": iso(now - Duration::hours(1)),
+                    "isMonitoringOff": false,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "MonitorStatusTimeline",
+                json!({
+                    "_id": new_id(), "projectId": project, "monitorId": mon_id,
+                    "monitorStatusId": op_status,
+                    "startsAt": iso(now - Duration::hours(1)), "endsAt": iso(now),
+                    "isMonitoringOff": true, "pausedBy": "Incident",
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "MonitorStatusTimeline",
+                json!({
+                    "_id": new_id(), "projectId": project, "monitorId": grp_mon_id,
+                    "monitorStatusId": op_status,
+                    "startsAt": iso(span_start), "endsAt": iso(now),
+                    "isMonitoringOff": false,
+                }),
+            )
+            .await?;
+
+        // Seed IncidentStates, IncidentSeverity, Incidents, PublicNotes, Episode, Maintenance, Files.
+        let created_state = new_id();
+        let resolved_state = new_id();
+        let sev_id = new_id();
+        store
+            .seed_row(
+                "IncidentState",
+                json!({
+                    "_id": created_state, "projectId": project, "name": "Investigating",
+                    "color": "#e74c3c", "order": 1, "isCreatedState": true, "isResolvedState": false,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "IncidentState",
+                json!({
+                    "_id": resolved_state, "projectId": project, "name": "Resolved",
+                    "color": "#2ecc71", "order": 2, "isCreatedState": false, "isResolvedState": true,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "IncidentSeverity",
+                json!({
+                    "_id": sev_id, "projectId": project, "name": "Major", "color": "#e67e22", "order": 1,
+                }),
+            )
+            .await?;
+
+        let shown_inc = new_id();
+        let hidden_pm_inc = new_id();
+        let private_inc = new_id();
+        let other_scoped_inc = new_id();
+
+        let note_file = new_id();
+        let pm_file = new_id();
+        let ep_file = new_id();
+        let foreign_file = new_id();
+        for (fid, owner_proj, name, bytes) in [
+            (&note_file, &project, "inc-note.txt", b"note-body".to_vec()),
+            (&pm_file, &project, "postmortem.txt", b"pm-body".to_vec()),
+            (&ep_file, &project, "episode.txt", b"ep-body".to_vec()),
+            (&foreign_file, &foreign_project, "secret.txt", b"secret".to_vec()),
+        ] {
+            store
+                .seed_file(StoredFile {
+                    id: fid.clone(),
+                    project_id: Some(owner_proj.clone()),
+                    name: name.to_string(),
+                    file_type: "text/plain".to_string(),
+                    bytes,
+                })
+                .await?;
+        }
+
+        for (iid, title, is_priv, show_pm, scoped) in [
+            (&shown_inc, "API Outage", false, true, false),
+            (&hidden_pm_inc, "Hidden PM Incident", false, false, false),
+            (&private_inc, "Secret Internal Incident", true, true, false),
+            (&other_scoped_inc, "Other Page Only", false, true, true),
+        ] {
+            store
+                .seed_row(
+                    "Incident",
+                    json!({
+                        "_id": iid, "projectId": project, "title": title,
+                        "description": "Details", "currentIncidentStateId": created_state,
+                        "incidentSeverityId": sev_id,
+                        "isVisibleOnStatusPage": true, "isPrivate": is_priv,
+                        "isScopedToStatusPages": scoped,
+                        "showPostmortemOnStatusPage": show_pm,
+                        "postmortemNote": "Root cause analysis",
+                        "postmortemPostedAt": iso(now - Duration::minutes(10)),
+                        "declaredAt": iso(now - Duration::hours(1)),
+                    }),
+                )
+                .await?;
+            // Link to page monitor (plus foreign_mon_id on shown_inc to test monitor narrowing).
+            sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1::uuid, $2::uuid)"#)
+                .bind(iid)
+                .bind(&mon_id)
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query(r#"INSERT INTO "IncidentMonitor" ("incidentId", "monitorId") VALUES ($1::uuid, $2::uuid)"#)
+            .bind(&shown_inc)
+            .bind(&foreign_mon_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query(r#"INSERT INTO "IncidentStatusPage" ("incidentId", "statusPageId") VALUES ($1::uuid, $2::uuid)"#)
+            .bind(&other_scoped_inc)
+            .bind(&other_page_id)
+            .execute(&pool)
+            .await?;
+
+        // Attach postmortem files (including a foreign-project file on shown_inc!).
+        for (iid, fid) in [
+            (&shown_inc, &pm_file),
+            (&shown_inc, &foreign_file),
+            (&hidden_pm_inc, &pm_file),
+            (&private_inc, &pm_file),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "IncidentPostmortemAttachmentFile" ("incidentId", "fileId")
+                   VALUES ($1::uuid, $2::uuid)"#,
+            )
+            .bind(iid)
+            .bind(fid)
+            .execute(&pool)
+            .await?;
+        }
+
+        // Seed published & draft IncidentPublicNotes + state timeline.
+        let pub_note = new_id();
+        let draft_note = new_id();
+        store
+            .seed_row(
+                "IncidentPublicNote",
+                json!({
+                    "_id": pub_note, "projectId": project, "incidentId": shown_inc,
+                    "note": "We are investigating.", "postedAt": iso(now - Duration::minutes(30)),
+                    "isPublished": true,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "IncidentPublicNote",
+                json!({
+                    "_id": draft_note, "projectId": project, "incidentId": shown_inc,
+                    "note": "Unapproved draft", "postedAt": iso(now - Duration::minutes(15)),
+                    "isPublished": false,
+                }),
+            )
+            .await?;
+        for (nid, fid) in [
+            (&pub_note, &note_file),
+            (&pub_note, &foreign_file),
+            (&draft_note, &note_file),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "IncidentPublicNoteFile" ("incidentPublicNoteId", "fileId")
+                   VALUES ($1::uuid, $2::uuid)"#,
+            )
+            .bind(nid)
+            .bind(fid)
+            .execute(&pool)
+            .await?;
+        }
+        store
+            .seed_row(
+                "IncidentStateTimeline",
+                json!({
+                    "_id": new_id(), "projectId": project, "incidentId": shown_inc,
+                    "incidentStateId": created_state, "startsAt": iso(now - Duration::hours(1)),
+                }),
+            )
+            .await?;
+
+        // Seed Episode + Member + Published/Draft Episode PublicNotes + StateTimeline.
+        let ep_id = new_id();
+        store
+            .seed_row(
+                "IncidentEpisode",
+                json!({
+                    "_id": ep_id, "projectId": project, "title": "Regional Outage Episode",
+                    "description": "Grouped outage", "currentIncidentStateId": created_state,
+                    "incidentSeverityId": sev_id, "isVisibleOnStatusPage": true,
+                    "isPrivate": false, "declaredAt": iso(now - Duration::hours(1)),
+                    "episodeNumber": 7,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "IncidentEpisodeMember",
+                json!({
+                    "_id": new_id(), "projectId": project,
+                    "incidentEpisodeId": ep_id, "incidentId": shown_inc,
+                }),
+            )
+            .await?;
+        let ep_pub_note = new_id();
+        let ep_draft_note = new_id();
+        store
+            .seed_row(
+                "IncidentEpisodePublicNote",
+                json!({
+                    "_id": ep_pub_note, "projectId": project, "incidentEpisodeId": ep_id,
+                    "note": "Episode update", "postedAt": iso(now - Duration::minutes(20)),
+                    "isPublished": true,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "IncidentEpisodePublicNote",
+                json!({
+                    "_id": ep_draft_note, "projectId": project, "incidentEpisodeId": ep_id,
+                    "note": "Draft episode update", "postedAt": iso(now - Duration::minutes(10)),
+                    "isPublished": false,
+                }),
+            )
+            .await?;
+        for (nid, fid) in [
+            (&ep_pub_note, &ep_file),
+            (&ep_pub_note, &foreign_file),
+            (&ep_draft_note, &ep_file),
+        ] {
+            sqlx::query(
+                r#"INSERT INTO "IncidentEpisodePublicNoteFile" ("incidentEpisodePublicNoteId", "fileId")
+                   VALUES ($1::uuid, $2::uuid)"#,
+            )
+            .bind(nid)
+            .bind(fid)
+            .execute(&pool)
+            .await?;
+        }
+        store
+            .seed_row(
+                "IncidentEpisodeStateTimeline",
+                json!({
+                    "_id": new_id(), "projectId": project, "incidentEpisodeId": ep_id,
+                    "incidentStateId": created_state, "startsAt": iso(now - Duration::hours(1)),
+                }),
+            )
+            .await?;
+
+        // Seed ScheduledMaintenance states + ongoing + hidden events + public note.
+        let sm_sched_state = new_id();
+        let sm_ongoing_state = new_id();
+        store
+            .seed_row(
+                "ScheduledMaintenanceState",
+                json!({
+                    "_id": sm_sched_state, "projectId": project, "name": "Scheduled",
+                    "color": "#3498db", "order": 1, "isScheduledState": true,
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "ScheduledMaintenanceState",
+                json!({
+                    "_id": sm_ongoing_state, "projectId": project, "name": "Ongoing",
+                    "color": "#f39c12", "order": 2, "isOngoingState": true,
+                }),
+            )
+            .await?;
+        let sm_shown = new_id();
+        let sm_unpublished = new_id();
+        store
+            .seed_row(
+                "ScheduledMaintenance",
+                json!({
+                    "_id": sm_shown, "projectId": project, "title": "DB Upgrade",
+                    "description": "Rolling upgrade",
+                    "currentScheduledMaintenanceStateId": sm_ongoing_state,
+                    "startsAt": iso(now - Duration::minutes(30)),
+                    "endsAt": iso(now + Duration::hours(1)),
+                    "isVisibleOnStatusPage": true,
+                    "publishOnStatusPageAt": iso(now - Duration::hours(2)),
+                }),
+            )
+            .await?;
+        store
+            .seed_row(
+                "ScheduledMaintenance",
+                json!({
+                    "_id": sm_unpublished, "projectId": project, "title": "Future Secret Upgrade",
+                    "description": "Not published yet",
+                    "currentScheduledMaintenanceStateId": sm_sched_state,
+                    "startsAt": iso(now + Duration::hours(2)),
+                    "endsAt": iso(now + Duration::hours(3)),
+                    "isVisibleOnStatusPage": true,
+                    "publishOnStatusPageAt": iso(now + Duration::hours(1)),
+                }),
+            )
+            .await?;
+        for sid in [&sm_shown, &sm_unpublished] {
+            sqlx::query(
+                r#"INSERT INTO "ScheduledMaintenanceStatusPage" ("scheduledMaintenanceId", "statusPageId")
+                   VALUES ($1::uuid, $2::uuid)"#,
+            )
+            .bind(sid)
+            .bind(&page_id)
+            .execute(&pool)
+            .await?;
+        }
+        store
+            .seed_row(
+                "ScheduledMaintenancePublicNote",
+                json!({
+                    "_id": new_id(), "projectId": project, "scheduledMaintenanceId": sm_shown,
+                    "note": "Upgrade underway", "postedAt": iso(now - Duration::minutes(20)),
+                    "isPublished": true,
+                }),
+            )
+            .await?;
+
+        // 1. OVERVIEW endpoint: full StatusPageAPI payload + Cache-Control + ETag + 304!
+        let ov_resp = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/overview/{page_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(ov_resp.status, StatusCode::OK);
+        assert_eq!(
+            ov_resp.header("cache-control"),
+            Some("public, max-age=10, s-maxage=15, stale-while-revalidate=15")
+        );
+        let ov_etag = ov_resp.header("etag").ok_or("overview etag")?.to_string();
+        let ov_304 = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/overview/{page_id}"),
+            &[("if-none-match", &ov_etag)],
+            None,
+        )
+        .await?;
+        assert_eq!(ov_304.status, StatusCode::NOT_MODIFIED);
+        let ov_post = send(
+            &router,
+            Method::POST,
+            &format!("/api/status-page/overview/{page_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(ov_post.status, StatusCode::OK);
+        assert_eq!(
+            ov_post.header("cache-control"),
+            Some("no-store, no-cache, must-revalidate")
+        );
+
+        let ov = ov_resp.json()?;
+        assert_eq!(ov["incidentListMode"], "GroupedByEpisode");
+        assert_eq!(ov["overallStatus"]["name"], "Offline");
+        // Internal statusPage columns stripped.
+        assert!(ov["statusPage"].get("projectId").is_none());
+        assert!(ov["statusPage"].get("onlyShowScopedIncidents").is_none());
+        // Resource groups, resources, monitor statuses, bar rules, monitorsInGroup, current statuses.
+        assert_eq!(ov["resourceGroups"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ov["statusPageResources"].as_array().map(Vec::len), Some(2));
+        assert!(ov["statusPageResources"][0]["monitor"].get("firstMeasuredAt").is_none());
+        assert_eq!(ov["monitorStatuses"].as_array().map(Vec::len), Some(2));
+        assert_eq!(ov["statusPageHistoryChartBarColorRules"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ov["monitorsInGroup"][&mon_group_id][0], oid(&grp_mon_id));
+        assert_eq!(ov["monitorGroupCurrentStatuses"][&mon_group_id], oid(&op_status));
+        // Uptime daily aggregates populated from MonitorStatusTimeline!
+        let mon_agg = ov["uptimeDailyAggregate"]["monitors"]
+            .as_array()
+            .ok_or("uptime monitors")?;
+        let api_entry = mon_agg
+            .iter()
+            .find(|m| m["monitorId"] == mon_id)
+            .ok_or("api monitor in uptimeDailyAggregate")?;
+        let total_covered: f64 = api_entry["buckets"]
+            .as_array()
+            .ok_or("buckets")?
+            .iter()
+            .filter_map(|b| b["coveredSeconds"].as_f64())
+            .sum();
+        assert!(total_covered > 17_000.0, "expected ~5h coveredSeconds, got {total_covered}");
+        let has_paused = api_entry["buckets"]
+            .as_array()
+            .ok_or("buckets")?
+            .iter()
+            .any(|b| b["pausedBy"] == "Incident" && b["pausedSeconds"].as_f64().unwrap_or(0.0) > 3500.0);
+        assert!(has_paused, "expected pausedSeconds/pausedBy in uptimeDailyAggregate");
+        assert!(ov["monitorGroupUptimeDailyAggregate"]["monitorGroups"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()));
+        assert!(ov["monitorGroupMergedDowntime"][&mon_group_id]["coveredSeconds"]
+            .as_f64()
+            .unwrap_or(0.0) > 20_000.0);
+
+        // Active incidents: only shown_inc & hidden_pm_inc (never private_inc or other_scoped_inc).
+        let active_incs = ov["activeIncidents"].as_array().ok_or("activeIncidents")?;
+        assert_eq!(active_incs.len(), 2);
+        assert!(active_incs.iter().all(|i| i["_id"] != private_inc && i["_id"] != other_scoped_inc));
+        // Only published incident public note returned.
+        assert_eq!(ov["incidentPublicNotes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ov["activeEpisodes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ov["episodePublicNotes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ov["scheduledMaintenanceEvents"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ov["scheduledMaintenanceEvents"][0]["_id"], sm_shown);
+
+        // 2. INCIDENTS list & item routes: postmortem stripping, monitor narrowing, partOfEpisodes.
+        let inc_list = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incidents/{page_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(inc_list.status, StatusCode::OK);
+        let inc_json = inc_list.json()?;
+        assert_eq!(inc_json["historyInDays"], 14);
+        assert_eq!(inc_json["incidentListMode"], "GroupedByEpisode");
+        let incs = inc_json["incidents"].as_array().ok_or("incidents")?;
+        assert_eq!(incs.len(), 2);
+        let shown_item = incs.iter().find(|i| i["_id"] == shown_inc).ok_or("shown_inc")?;
+        // foreign_mon_id MUST NOT leak in monitors array!
+        assert_eq!(shown_item["monitors"], json!([{ "_id": mon_id }]));
+        assert_eq!(shown_item["postmortemNote"], "Root cause analysis");
+        let hidden_pm_item = incs.iter().find(|i| i["_id"] == hidden_pm_inc).ok_or("hidden_pm")?;
+        assert!(hidden_pm_item.get("postmortemNote").is_none());
+        assert!(hidden_pm_item.get("postmortemAttachments").is_none());
+
+        let inc_detail = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incidents/{page_id}/{shown_inc}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(inc_detail.status, StatusCode::OK);
+        let detail_json = inc_detail.json()?;
+        assert_eq!(
+            detail_json["partOfEpisodes"],
+            json!([{ "_id": ep_id, "title": "Regional Outage Episode" }])
+        );
+
+        // 3. EPISODES list & item routes.
+        let ep_list = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/episodes/{page_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(ep_list.status, StatusCode::OK);
+        let ep_json = ep_list.json()?;
+        assert_eq!(ep_json["episodes"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ep_json["episodes"][0]["monitors"], json!([{ "_id": mon_id }]));
+        assert_eq!(ep_json["episodes"][0]["incidents"].as_array().map(Vec::len), Some(1));
+        assert_eq!(ep_json["episodePublicNotes"].as_array().map(Vec::len), Some(1));
+
+        // 4. SCHEDULED MAINTENANCE list route.
+        let sm_list = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/scheduled-maintenance-events/{page_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(sm_list.status, StatusCode::OK);
+        let sm_json = sm_list.json()?;
+        assert_eq!(sm_json["scheduledMaintenanceEvents"].as_array().map(Vec::len), Some(1));
+        assert_eq!(sm_json["scheduledMaintenanceEventsPublicNotes"].as_array().map(Vec::len), Some(1));
+
+        // 5. ALL THREE INCIDENT ATTACHMENT ROUTES: allowed vs refused!
+        let ok_note_att = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incident-public-note/attachment/{page_id}/{shown_inc}/{pub_note}/{note_file}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(ok_note_att.status, StatusCode::OK);
+        assert_eq!(ok_note_att.body, b"note-body");
+        assert!(ok_note_att.header("cache-control").unwrap_or("").contains("no-store"));
+
+        let ok_ep_att = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/{ep_id}/{ep_pub_note}/{ep_file}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(ok_ep_att.status, StatusCode::OK);
+        assert_eq!(ok_ep_att.body, b"ep-body");
+
+        let ok_pm_att = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incident/postmortem/attachment/{page_id}/{shown_inc}/{pm_file}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(ok_pm_att.status, StatusCode::OK);
+        assert_eq!(ok_pm_att.body, b"pm-body");
+
+        // Refused cases: draft notes, hidden postmortem, private incident, foreign-project file!
+        for refused_uri in [
+            format!("/api/status-page/incident-public-note/attachment/{page_id}/{shown_inc}/{draft_note}/{note_file}"),
+            format!("/api/status-page/incident-public-note/attachment/{page_id}/{shown_inc}/{pub_note}/{foreign_file}"),
+            format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/{ep_id}/{ep_draft_note}/{ep_file}"),
+            format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/{ep_id}/{ep_pub_note}/{foreign_file}"),
+            format!("/api/status-page/incident/postmortem/attachment/{page_id}/{hidden_pm_inc}/{pm_file}"),
+            format!("/api/status-page/incident/postmortem/attachment/{page_id}/{private_inc}/{pm_file}"),
+            format!("/api/status-page/incident/postmortem/attachment/{page_id}/{shown_inc}/{foreign_file}"),
+        ] {
+            let resp = send(&router, Method::GET, &refused_uri, &[], None).await?;
+            assert_eq!(resp.status, StatusCode::NOT_FOUND, "expected 404 for {refused_uri}");
+        }
+
+        // Flip onlyShowScopedIncidents = true -> unscoped shown_inc is now hidden & attachments 404!
+        sqlx::query(r#"UPDATE "StatusPage" SET "onlyShowScopedIncidents" = true WHERE "_id" = $1::uuid"#)
+            .bind(&page_id)
+            .execute(&pool)
+            .await?;
+        let scoped_incs = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incidents/{page_id}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(scoped_incs.status, StatusCode::OK);
+        assert_eq!(scoped_incs.json()?["incidents"].as_array().map(Vec::len), Some(0));
+        let scoped_att = send(
+            &router,
+            Method::GET,
+            &format!("/api/status-page/incident-public-note/attachment/{page_id}/{shown_inc}/{pub_note}/{note_file}"),
+            &[],
+            None,
+        )
+        .await?;
+        assert_eq!(scoped_att.status, StatusCode::NOT_FOUND);
+
+        Ok(())
+    })
+    .await
 }

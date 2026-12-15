@@ -17,8 +17,7 @@ use ou_domain_platform::state::{
     StatusPageSubscriberRecord, StoredFile,
 };
 use ou_domain_platform::status_pages_forms::{
-    escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, INCIDENT_ATTACHMENTS_NOT_SERVED,
-    OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
+    escape_xml, FORM_PAGE_HEADER, FORM_PAGE_HEADER_VALUE, OUT_OF_DATE_UNSUBSCRIBE_LINK_HTML,
 };
 use ou_security::{
     DistinctRefusal, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore, RateLimitStore,
@@ -2838,9 +2837,8 @@ async fn attachments_are_served_as_node_serves_them() -> TestResult {
         assert_eq!(missing.json()?["message"], "Attachment not found", "{uri}");
     }
 
-    // An incident's files wait for the port of incident visibility: they
-    // are refused as not served here, as Node's error handler answers what
-    // the route throws, never guessed at.
+    // Incident attachment routes now enforce full visibility & ownership checks and
+    // answer 404 "Attachment not found" for unknown incidents/notes/files (#14031).
     let incident = Uuid::new_v4();
     let note = Uuid::new_v4();
     let file = Uuid::new_v4();
@@ -2849,13 +2847,9 @@ async fn attachments_are_served_as_node_serves_them() -> TestResult {
         format!("/api/status-page/incident-episode-public-note/attachment/{page_id}/{incident}/{note}/{file}"),
         format!("/api/status-page/incident/postmortem/attachment/{page_id}/{incident}/{file}"),
     ] {
-        let refused = send(&router, Method::GET, &uri, &[], None).await?;
-        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(
-            refused.json()?,
-            json!({ "error": INCIDENT_ATTACHMENTS_NOT_SERVED }),
-            "{uri}"
-        );
+        let missing = send(&router, Method::GET, &uri, &[], None).await?;
+        assert_eq!(missing.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(missing.json()?["message"], "Attachment not found", "{uri}");
     }
     Ok(())
 }
