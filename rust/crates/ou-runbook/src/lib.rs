@@ -4,6 +4,7 @@
 //! (`ou-runbook`, Phase 6.4 / `#13749`).
 
 pub mod code_agent;
+pub mod code_fix_git;
 pub mod engine;
 pub mod governance;
 mod js_json;
@@ -33,8 +34,16 @@ pub use code_agent::{
     RunnerSandboxConfig, RunnerSandboxDriver, SandboxExecutionResult, SandboxNetworkPolicy,
     SandboxRuntimeMode, TaskHandlerRegistry, TaskHandlerSpec, TestWeakeningFinding,
     TestWeakeningGuard, WorkspaceTarget, WorkspaceToolRuntime, ALL_CODE_FIX_TASK_TYPES,
-    BACKEND_AI_AGENT_ENDPOINTS, RUNNER_CODE_FIX_CAPABILITIES, UNSANDBOXED_GLOBAL_RUNNER_REFUSAL,
-    WORKSPACE_TOOL_NAMES,
+    BACKEND_AI_AGENT_ENDPOINTS, MAX_SANDBOX_CPUS, MAX_SANDBOX_MEMORY_MB, MAX_SANDBOX_PIDS_LIMIT,
+    MAX_SANDBOX_TMPFS_SIZE_MB, MIN_SANDBOX_CPUS, MIN_SANDBOX_MEMORY_MB, MIN_SANDBOX_PIDS_LIMIT,
+    MIN_SANDBOX_TMPFS_SIZE_MB, RUNNER_CODE_FIX_CAPABILITIES, RUNNER_SANDBOX_HOST_INFO_KEY,
+    UNSANDBOXED_GLOBAL_RUNNER_REFUSAL, WORKSPACE_TOOL_NAMES,
+};
+pub use code_fix_git::{
+    checkout_new_branch, clone_repository, commit_and_push_changes, git_changed_files,
+    parse_code_repositories, parse_repository_token, resolve_clean_remote_url, ClonedRepository,
+    CodeFixRepositorySpec, CodeFixRepositoryToken, GitCredentialHandle, AI_COMMIT_AUTHOR_EMAIL,
+    AI_COMMIT_AUTHOR_NAME, GITHUB_TOKEN_USERNAME, NO_HOOKS_OPTION, SUPPORTED_CODE_HOSTS,
 };
 pub use engine::{
     clamp_claim_timeout_ms, DefaultWorkerStepExecutor, EngineError, InMemoryRunbookQueue,
