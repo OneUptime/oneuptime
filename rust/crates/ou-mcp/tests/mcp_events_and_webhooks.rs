@@ -1,0 +1,954 @@
+//! Comprehensive unit, live Valkey, and HTTP integration tests for Node-parity
+//! `McpClosedLoopEvent`, `McpEventBroadcaster`, and `McpEventsRouteHandler` (`#13949`).
+
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::routing::post;
+use axum::Router;
+use chrono::Utc;
+use http_body_util::BodyExt as _;
+use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend, ValkeyCacheBackend};
+use ou_http_kit::{AllowlistEntry, SsrfPolicy};
+use ou_mcp::*;
+use parking_lot::Mutex;
+use serde_json::{json, Map, Value};
+use tokio::net::TcpListener;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+async fn connect_valkey() -> Option<Arc<ValkeyCacheBackend>> {
+    let url = std::env::var("OU_TEST_VALKEY_URL").ok()?;
+    ValkeyCacheBackend::connect(&url).await.ok().map(Arc::new)
+}
+
+#[derive(Debug)]
+struct ScriptedProjectGuard {
+    blocked_project: Option<String>,
+    plan_cutoff_project: Option<String>,
+}
+
+#[async_trait]
+impl ProjectEventAccessGuard for ScriptedProjectGuard {
+    async fn is_project_blocked(&self, project_id: &str) -> bool {
+        self.blocked_project
+            .as_deref()
+            .is_some_and(|p| p.eq_ignore_ascii_case(project_id))
+    }
+
+    async fn api_key_plan_cutoff_refusal(&self, project_id: &str) -> Option<String> {
+        self.plan_cutoff_project
+            .as_deref()
+            .filter(|p| p.eq_ignore_ascii_case(project_id))
+            .map(|_| "Your plan requires upgrading to use API keys.".to_string())
+    }
+}
+
+#[derive(Debug)]
+struct DynamicDns {
+    ips: Mutex<Vec<IpAddr>>,
+}
+
+impl DynamicDns {
+    fn new(ips: Vec<IpAddr>) -> Self {
+        Self {
+            ips: Mutex::new(ips),
+        }
+    }
+
+    fn set_ips(&self, ips: Vec<IpAddr>) {
+        *self.ips.lock() = ips;
+    }
+}
+
+#[async_trait]
+impl WebhookDnsResolver for DynamicDns {
+    async fn resolve(&self, _host: &str, _port: u16) -> Result<Vec<IpAddr>, String> {
+        Ok(self.ips.lock().clone())
+    }
+}
+
+fn make_event(
+    event_id: &str,
+    project_id: &str,
+    event_type: McpClosedLoopEventType,
+) -> McpClosedLoopEvent {
+    McpClosedLoopEvent {
+        event_id: event_id.to_string(),
+        event_type,
+        timestamp: Utc::now().to_rfc3339(),
+        project_id: project_id.to_string(),
+        service_id: Some("svc-checkout".to_string()),
+        service_name: Some("Checkout Service".to_string()),
+        code_repository_id: Some("repo-app".to_string()),
+        repository_full_name: Some("acme/checkout".to_string()),
+        pull_request_number: Some(42),
+        pull_request_url: Some("https://github.com/acme/checkout/pull/42".to_string()),
+        severity: Some(McpClosedLoopEventSeverity::High),
+        summary: "Regression detected on Checkout Service".to_string(),
+        details: Map::new(),
+        deep_link_url: format!("https://oneuptime.test/{project_id}/ai"),
+        is_private_record: false,
+    }
+}
+
+#[test]
+fn closed_loop_event_redaction_secret_scrubbing_filtering_and_sse_framing() -> TestResult {
+    // 1. Secret scrubbing covers PEM keys, Bearer/Basic/Token, JSON/kv secrets, tokens, JWTs, URL creds
+    //    while preserving non-sensitive token-count fields.
+    let pem =
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA12345\n-----END RSA PRIVATE KEY-----";
+    let jwt =
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    let ghp = "ghp_1234567890abcdefghij1234567890";
+    let aws = "AKIAIOSFODNN7EXAMPLE";
+    let openai = "sk-proj-abcdefghijklmnopqrstuvwxyz1234";
+    let oumcp = "oumcp_at_abcdefghijklmnopqrstuvwxyz";
+    let raw = format!(
+        "Key: {pem} Auth: Bearer secret_token_12345 {ghp} {aws} {openai} {oumcp} jwt={jwt} db=postgres://admin:supersecret@db.internal:5432/app password=my-pass-1"
+    );
+    let scrubbed = scrub_secrets_from_text(&raw);
+    for leaked in [
+        "MIIEowIBAAKCAQEA12345",
+        "secret_token_12345",
+        ghp,
+        aws,
+        openai,
+        oumcp,
+        jwt,
+        "supersecret",
+        "my-pass-1",
+    ] {
+        assert!(
+            !scrubbed.contains(leaked),
+            "scrubbed text leaked secret '{leaked}': {scrubbed}"
+        );
+    }
+    assert!(scrubbed.contains(MCP_EVENT_REDACTED_PLACEHOLDER));
+
+    // Record scrubbing redacts sensitive keys but preserves non-sensitive token counts.
+    let mut details = Map::new();
+    details.insert("apiKey".to_string(), json!("secret-api-key-val"));
+    details.insert("tokenCount".to_string(), json!(4200));
+    details.insert("totalTokens".to_string(), json!(9000));
+    details.insert("hasSecret".to_string(), json!(true));
+    let scrubbed_rec = scrub_secrets_from_record(&details);
+    assert_eq!(
+        scrubbed_rec["apiKey"],
+        json!(MCP_EVENT_REDACTED_PLACEHOLDER)
+    );
+    assert_eq!(scrubbed_rec["tokenCount"], json!(4200));
+    assert_eq!(scrubbed_rec["totalTokens"], json!(9000));
+    assert_eq!(scrubbed_rec["hasSecret"], json!(true));
+
+    // 2. Private record redaction strips non-allowlisted fields & replaces summary.
+    let mut priv_ev = make_event(
+        "ev-priv",
+        "proj-1",
+        McpClosedLoopEventType::InsightCodeFault,
+    );
+    priv_ev.is_private_record = true;
+    priv_ev.summary = "Sensitive customer PII crash in checkout".to_string();
+    priv_ev
+        .details
+        .insert("insightId".to_string(), json!("ins-123"));
+    priv_ev
+        .details
+        .insert("classification".to_string(), json!("code-fault"));
+    priv_ev
+        .details
+        .insert("stackTrace".to_string(), json!("secret customer stack"));
+    let sanitized = sanitize_event_for_delivery(&priv_ev);
+    assert_eq!(
+        sanitized.summary,
+        "A code-fault AI insight was detected. View details in OneUptime."
+    );
+    assert!(sanitized.service_name.is_none());
+    assert!(sanitized.repository_full_name.is_none());
+    assert!(sanitized.pull_request_url.is_none());
+    assert_eq!(sanitized.details["redacted"], json!(true));
+    assert_eq!(sanitized.details["insightId"], json!("ins-123"));
+    assert!(sanitized.details.get("stackTrace").is_none());
+
+    // 3. SSE frame injection stripping (CR/LF stripped from id/comment).
+    let mut injected = make_event(
+        "ev-1\nevent: forged\ndata: evil",
+        "proj-1",
+        McpClosedLoopEventType::FixVerified,
+    );
+    injected.summary = "Clean summary".to_string();
+    let frame = format_sse_event(&injected);
+    assert!(frame.starts_with("id: ev-1 event: forged data: evil\nevent: fix.verified\ndata: "));
+    assert_eq!(format_sse_comment("hello\nworld"), ": hello world\n\n");
+    assert_eq!(format_sse_retry(100), "retry: 1000\n\n");
+    assert_eq!(format_sse_retry(999_999), "retry: 300000\n\n");
+
+    // 4. Filter query parsing and matching.
+    let filter = parse_mcp_event_filter_query(&McpEventFilterQueryInput {
+        types: vec!["fix.regressed,pr.ci_failed".to_string()],
+        service_id: vec!["svc-checkout".to_string()],
+        code_repository_id: vec!["repo-app".to_string()],
+        ..McpEventFilterQueryInput::default()
+    })
+    .map_err(|e| format!("expected valid filter: {e}"))?;
+    let matching_ev = make_event("e1", "proj-1", McpClosedLoopEventType::FixRegressed);
+    assert!(matches_mcp_event_filter(&matching_ev, &filter));
+    let wrong_type = make_event("e2", "proj-1", McpClosedLoopEventType::FixVerified);
+    assert!(!matches_mcp_event_filter(&wrong_type, &filter));
+
+    assert!(parse_mcp_event_filter_query(&McpEventFilterQueryInput {
+        types: vec!["unknown.type".to_string()],
+        ..McpEventFilterQueryInput::default()
+    })
+    .is_err());
+
+    // 5. Webhook subscription input validation.
+    assert!(validate_webhook_subscription_input(&json!({
+        "url": "https://agent.example.com/hook",
+        "secret": "short"
+    }))
+    .is_err());
+    assert!(validate_webhook_subscription_input(&json!({
+        "url": "https://agent.example.com/hook",
+        "secret": "valid-secret-with-\nnewline"
+    }))
+    .is_err());
+    assert!(validate_webhook_subscription_input(&json!({
+        "url": "https://agent.example.com/hook",
+        "eventTypes": []
+    }))
+    .is_err());
+    let valid_input = validate_webhook_subscription_input(&json!({
+        "url": "https://agent.example.com/hook",
+        "secret": "super-secret-signing-key-1234",
+        "eventTypes": ["deploy.regressed"],
+        "serviceIds": ["svc-1"],
+        "codeRepositoryIds": ["repo-1"],
+        "enabled": true
+    }))?;
+    assert_eq!(
+        valid_input.event_types,
+        vec![McpClosedLoopEventType::DeployRegressed]
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn valkey_persists_webhooks_across_broadcasters_and_fans_out_pubsub_without_self_echo(
+) -> TestResult {
+    let Some(valkey) = connect_valkey().await else {
+        return Ok(());
+    };
+    let project_id = format!("proj-{}", Uuid::new_v4());
+    let store_key = webhook_store_cache_key(&project_id);
+    let _ = valkey.delete(&store_key).await;
+
+    let dns = Arc::new(StaticWebhookDnsResolver::new().with_host(
+        "agent.example.com",
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+    ));
+
+    let cache_be: Arc<dyn CacheBackend> = valkey.clone();
+    let atomic_be: Arc<dyn AtomicCacheBackend> = valkey.clone();
+    let pubsub_be: Arc<dyn PubSubBackend> = valkey.clone();
+
+    let replica_a = Arc::new(
+        McpEventBroadcaster::new()
+            .with_cache_and_pubsub(
+                cache_be.clone(),
+                Some(atomic_be.clone()),
+                Some(pubsub_be.clone()),
+            )
+            .with_dns_resolver(dns.clone()),
+    );
+    let replica_b = Arc::new(
+        McpEventBroadcaster::new()
+            .with_cache_and_pubsub(cache_be, Some(atomic_be), Some(pubsub_be))
+            .with_dns_resolver(dns),
+    );
+
+    // 1. Register webhook on replica A -> persisted in live Valkey under `mcp-agent-event-webhooks-<projectId>`.
+    let created = replica_a
+        .register_webhook_subscription(RegisterWebhookRequest {
+            project_id: project_id.clone(),
+            url: "https://agent.example.com/events".to_string(),
+            secret: Some("valkey-persisted-secret-12345".to_string()),
+            event_types: Some(vec![McpClosedLoopEventType::DeployRegressed]),
+            service_ids: Some(vec!["svc-checkout".to_string()]),
+            code_repository_ids: None,
+            enabled: Some(false), // disabled so publish below tests pub/sub without external HTTP
+        })
+        .await?;
+
+    let raw_valkey = valkey.get(&store_key).await?;
+    assert!(
+        raw_valkey.is_some(),
+        "webhook subscription must persist in Valkey under {store_key}"
+    );
+
+    // Replica B immediately sees the persisted subscription.
+    let listed_on_b = replica_b.list_webhook_subscriptions(&project_id).await?;
+    assert_eq!(listed_on_b.len(), 1);
+    assert_eq!(listed_on_b[0].id, created.id);
+    assert_eq!(listed_on_b[0].secret, "valkey-persisted-secret-12345");
+
+    // 2. Valkey Pub/Sub fan-out from replica A to replica B, with zero self-echo on replica A.
+    let handle_a = replica_a.start_pubsub_listener().await?;
+    let handle_b = replica_b.start_pubsub_listener().await?;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let mut sub_a = replica_a
+        .register_sse_subscriber(&project_id, McpEventFilter::default(), None)
+        .map_err(|r| r.message().to_string())?;
+    let mut sub_b = replica_b
+        .register_sse_subscriber(&project_id, McpEventFilter::default(), None)
+        .map_err(|r| r.message().to_string())?;
+    let mut sub_other_tenant = replica_b
+        .register_sse_subscriber("other-tenant-proj", McpEventFilter::default(), None)
+        .map_err(|r| r.message().to_string())?;
+
+    let ev_id = format!("pubsub-ev-{}", Uuid::new_v4());
+    let pub_res = replica_a
+        .publish_deploy_regression(DeployRegressionInput {
+            project_id: project_id.clone(),
+            insight_id: "ins-99".to_string(),
+            change_id: Some("chg-1".to_string()),
+            service_id: Some("svc-checkout".to_string()),
+            service_name: Some("Checkout".to_string()),
+            code_repository_id: Some("repo-app".to_string()),
+            repository_full_name: Some("acme/checkout".to_string()),
+            pull_request_number: None,
+            pull_request_url: None,
+            severity: Some("critical".to_string()),
+            title: None,
+            reasons: vec!["p99 latency spiked 4x".to_string()],
+            commit_sha: Some("deadbeef".to_string()),
+            version: Some("v2.3.1".to_string()),
+            previous_version: Some("v2.3.0".to_string()),
+            environment: Some("production".to_string()),
+            deep_link_url: None,
+            is_private_record: false,
+            event_id: Some(ev_id.clone()),
+        })
+        .await;
+    assert!(pub_res.published_to_redis);
+    assert_eq!(pub_res.local_subscribers_notified, 1);
+
+    // Replica B's subscriber receives the event over Valkey Pub/Sub!
+    let got_b = tokio::time::timeout(Duration::from_secs(3), sub_b.recv())
+        .await?
+        .ok_or("replica B subscriber closed")?;
+    assert_eq!(got_b.event_id, ev_id);
+    assert_eq!(got_b.event_type, McpClosedLoopEventType::DeployRegressed);
+    assert_eq!(got_b.severity, Some(McpClosedLoopEventSeverity::Critical));
+
+    // Replica A's subscriber receives the event ONCE (own Pub/Sub echo ignored!).
+    let got_a = tokio::time::timeout(Duration::from_secs(1), sub_a.recv())
+        .await?
+        .ok_or("replica A subscriber closed")?;
+    assert_eq!(got_a.event_id, ev_id);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), sub_a.recv())
+            .await
+            .is_err(),
+        "replica A must ignore its own Pub/Sub echo"
+    );
+
+    // Different project on replica B receives NOTHING.
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), sub_other_tenant.recv())
+            .await
+            .is_err(),
+        "cross-tenant subscriber must never receive another project's event"
+    );
+
+    // 3. Delete cleans up Valkey key when last webhook is removed.
+    assert!(
+        replica_b
+            .delete_webhook_subscription(&project_id, &created.id)
+            .await?
+    );
+    assert!(valkey.get(&store_key).await?.is_none());
+
+    if let Some(h) = handle_a {
+        h.abort();
+    }
+    if let Some(h) = handle_b {
+        h.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn outbound_webhook_delivery_signs_dedups_retries_and_blocks_ssrf_rebinding() -> TestResult {
+    #[derive(Clone)]
+    struct ReceivedCall {
+        headers: HeaderMap,
+        body: String,
+    }
+
+    #[derive(Clone)]
+    struct MockReceiver {
+        calls: Arc<Mutex<Vec<ReceivedCall>>>,
+        statuses: Arc<Mutex<Vec<StatusCode>>>,
+        attempt_counter: Arc<AtomicUsize>,
+    }
+
+    let receiver = MockReceiver {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        statuses: Arc::new(Mutex::new(vec![
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::OK,
+        ])),
+        attempt_counter: Arc::new(AtomicUsize::new(0)),
+    };
+
+    let app = Router::new()
+        .route(
+            "/webhook",
+            post(
+                |State(st): State<MockReceiver>, headers: HeaderMap, body: String| async move {
+                    let idx = st.attempt_counter.fetch_add(1, Ordering::SeqCst);
+                    st.calls.lock().push(ReceivedCall { headers, body });
+                    let statuses = st.statuses.lock();
+                    statuses.get(idx).copied().unwrap_or(StatusCode::OK)
+                },
+            ),
+        )
+        .with_state(receiver.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    // Strict SSRF check rejects private/loopback/metadata/CGNAT/ULA IPs by default.
+    for (label, ip) in [
+        ("loopback-v4", IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))),
+        ("rfc1918", IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))),
+        ("metadata", IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))),
+        ("cgnat", IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))),
+        ("loopback-v6", IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        (
+            "ula-v6",
+            IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 1)),
+        ),
+    ] {
+        let bad_dns = DynamicDns::new(vec![ip]);
+        let res = validate_webhook_url(
+            "https://evil.example.com/hook",
+            &bad_dns,
+            &default_webhook_ssrf_policy(),
+        )
+        .await;
+        assert!(res.is_err(), "SSRF policy must reject {label} ({ip})");
+    }
+
+    // Loopback-allowlisted broadcaster to test live HTTP signing, retries, and Valkey dedup.
+    let valkey = connect_valkey().await;
+    let project_id = format!("proj-wh-{}", Uuid::new_v4());
+    let dynamic_dns = Arc::new(DynamicDns::new(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]));
+    let loopback_policy = SsrfPolicy {
+        allowed_protocols: vec!["http".to_string(), "https".to_string()],
+        allow_private_networks: true,
+        allowlist: vec![AllowlistEntry::ExactHost("receiver.test".to_string())],
+        opaque_errors: false,
+    };
+
+    let mut broadcaster = McpEventBroadcaster::new()
+        .with_dns_resolver(dynamic_dns.clone())
+        .with_ssrf_policy(loopback_policy)
+        .with_retry_delays(vec![Duration::from_millis(5), Duration::from_millis(5)])
+        .with_dashboard_client_url("https://dashboard.oneuptime.test");
+    if let Some(ref vk) = valkey {
+        broadcaster = broadcaster.with_cache_and_pubsub(vk.clone(), Some(vk.clone()), None);
+    }
+
+    let secret = "test-webhook-signing-secret-0123456789";
+    let sub = broadcaster
+        .register_webhook_subscription(RegisterWebhookRequest {
+            project_id: project_id.clone(),
+            url: format!("http://receiver.test:{port}/webhook"),
+            secret: Some(secret.to_string()),
+            event_types: Some(vec![
+                McpClosedLoopEventType::PrCiFailed,
+                McpClosedLoopEventType::InsightCodeFault,
+            ]),
+            service_ids: None,
+            code_repository_ids: None,
+            enabled: Some(true),
+        })
+        .await?;
+
+    // 1. Retries 500 -> 503 -> 200 (3 attempts) and verifies HMAC-SHA256 & headers.
+    let ev_id = format!("ci-ev-{}", Uuid::new_v4());
+    let res1 = broadcaster
+        .publish_ci_failure(CiFailureInput {
+            project_id: project_id.clone(),
+            pull_request_number: 88,
+            pull_request_url: Some("https://github.com/acme/web/pull/88".to_string()),
+            pull_request_record_id: Some("pr-rec-88".to_string()),
+            ai_run_id: Some("run-88".to_string()),
+            service_id: Some("svc-web".to_string()),
+            service_name: Some("web".to_string()),
+            code_repository_id: Some("repo-web".to_string()),
+            repository_full_name: Some("acme/web".to_string()),
+            failing_check_names: vec!["unit-tests".to_string(), "clippy".to_string()],
+            head_sha: Some("abcdef123".to_string()),
+            attempt_number: Some(3),
+            max_attempts: Some(3),
+            failure_summary: Some("tests failed".to_string()),
+            deep_link_url: None,
+            is_private_record: false,
+            event_id: Some(ev_id.clone()),
+        })
+        .await;
+    assert_eq!(res1.webhooks_dispatched, 1);
+    assert_eq!(res1.webhooks_delivered, 1);
+    assert_eq!(res1.webhook_results[0].attempts, 3);
+    assert_eq!(res1.webhook_results[0].status_code, Some(200));
+
+    let calls = receiver.calls.lock().clone();
+    assert_eq!(calls.len(), 3);
+    let last = &calls[2];
+    assert_eq!(
+        last.headers
+            .get("x-oneuptime-event")
+            .and_then(|v| v.to_str().ok()),
+        Some("pr.ci_failed")
+    );
+    assert_eq!(
+        last.headers
+            .get("x-oneuptime-delivery")
+            .and_then(|v| v.to_str().ok()),
+        Some(ev_id.as_str())
+    );
+    assert_eq!(
+        last.headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok()),
+        Some(AGENT_WEBHOOK_USER_AGENT)
+    );
+    let sig_header = last
+        .headers
+        .get("x-oneuptime-signature-256")
+        .and_then(|v| v.to_str().ok())
+        .ok_or("missing signature header")?;
+    assert!(verify_agent_webhook_signature(
+        secret, &last.body, sig_header
+    ));
+    assert!(!verify_agent_webhook_signature(
+        "wrong-secret",
+        &last.body,
+        sig_header
+    ));
+
+    // 2. Re-publishing the same eventId is deduplicated (0 HTTP calls!).
+    let res_dup = broadcaster
+        .publish_ci_failure(CiFailureInput {
+            project_id: project_id.clone(),
+            pull_request_number: 88,
+            pull_request_url: None,
+            pull_request_record_id: None,
+            ai_run_id: None,
+            service_id: None,
+            service_name: None,
+            code_repository_id: None,
+            repository_full_name: None,
+            failing_check_names: vec![],
+            head_sha: None,
+            attempt_number: None,
+            max_attempts: None,
+            failure_summary: None,
+            deep_link_url: None,
+            is_private_record: false,
+            event_id: Some(ev_id.clone()),
+        })
+        .await;
+    assert_eq!(res_dup.webhooks_dispatched, 1);
+    assert_eq!(res_dup.webhooks_delivered, 0);
+    assert!(res_dup.webhook_results[0].deduplicated);
+    assert_eq!(res_dup.webhook_results[0].attempts, 0);
+    assert_eq!(receiver.calls.lock().len(), 3);
+
+    // 3. Non-retryable 400 stops after 1 attempt (NO retry).
+    receiver.calls.lock().clear();
+    receiver.attempt_counter.store(0, Ordering::SeqCst);
+    *receiver.statuses.lock() = vec![StatusCode::BAD_REQUEST, StatusCode::OK];
+
+    let ev_400 = format!("cf-ev-{}", Uuid::new_v4());
+    let res_400 = broadcaster
+        .publish_code_fault_insight(CodeFaultInsightInput {
+            project_id: project_id.clone(),
+            insight_id: "ins-400".to_string(),
+            insight_type: Some("Exception".to_string()),
+            severity: Some("high".to_string()),
+            service_id: Some("svc-api".to_string()),
+            service_name: Some("api".to_string()),
+            code_repository_id: None,
+            repository_full_name: None,
+            title: Some("Null deref".to_string()),
+            summary: None,
+            telemetry_exception_id: Some("ex-1".to_string()),
+            trace_id: Some("trace-1".to_string()),
+            occurrence_count: Some(15),
+            deep_link_url: None,
+            is_private_record: false,
+            event_id: Some(ev_400.clone()),
+        })
+        .await;
+    assert_eq!(res_400.webhooks_delivered, 0);
+    assert_eq!(res_400.webhook_results[0].attempts, 1);
+    assert_eq!(res_400.webhook_results[0].status_code, Some(400));
+
+    // 4. DNS rebinding to metadata IP at delivery time under strict SSRF policy is refused (0 attempts!).
+    let rebind_dns = Arc::new(DynamicDns::new(vec![IpAddr::V4(Ipv4Addr::new(
+        93, 184, 216, 34,
+    ))]));
+    let strict_broadcaster = McpEventBroadcaster::new().with_dns_resolver(rebind_dns.clone());
+    strict_broadcaster
+        .register_webhook_subscription(RegisterWebhookRequest {
+            project_id: project_id.clone(),
+            url: "https://rebind.example.com/webhook".to_string(),
+            secret: Some(secret.to_string()),
+            event_types: Some(vec![McpClosedLoopEventType::InsightCodeFault]),
+            service_ids: None,
+            code_repository_ids: None,
+            enabled: Some(true),
+        })
+        .await?;
+    rebind_dns.set_ips(vec![IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254))]);
+    let ev_rebind = format!("rebind-ev-{}", Uuid::new_v4());
+    let res_rebind = strict_broadcaster
+        .publish_code_fault_insight(CodeFaultInsightInput {
+            project_id: project_id.clone(),
+            insight_id: "ins-rebind".to_string(),
+            insight_type: None,
+            severity: None,
+            service_id: None,
+            service_name: None,
+            code_repository_id: None,
+            repository_full_name: None,
+            title: Some("Rebind test".to_string()),
+            summary: None,
+            telemetry_exception_id: None,
+            trace_id: None,
+            occurrence_count: None,
+            deep_link_url: None,
+            is_private_record: false,
+            event_id: Some(ev_rebind.clone()),
+        })
+        .await;
+    assert_eq!(res_rebind.webhooks_dispatched, 1);
+    assert_eq!(res_rebind.webhooks_delivered, 0);
+    assert_eq!(res_rebind.webhook_results[0].attempts, 0);
+    assert!(res_rebind.webhook_results[0].error.is_some());
+
+    // Cleanup Valkey keys.
+    if let Some(ref vk) = valkey {
+        let _ = vk.delete(&webhook_store_cache_key(&project_id)).await;
+        for id in [ev_id, ev_400, ev_rebind] {
+            let _ = vk
+                .delete(&webhook_dedupe_cache_key(&format!("{}:{id}", sub.id)))
+                .await;
+        }
+    }
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_routes_enforce_caps_filters_heartbeats_rbac_blocked_plan_and_tenant_isolation(
+) -> TestResult {
+    let cfg = McpOAuthConfig::new("https", "mcp.oneuptime.test", "secret-key");
+    let api_keys = Arc::new(InMemoryApiKeyVerifier::new());
+    api_keys.insert(
+        "owner-a",
+        ApiKeyIdentity {
+            project_id: Some("proj-a".to_string()),
+            key_name: "Owner A".to_string(),
+            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+    api_keys.insert(
+        "no-perm-a",
+        ApiKeyIdentity {
+            project_id: Some("proj-a".to_string()),
+            key_name: "Billing Only".to_string(),
+            permissions: BTreeSet::from(["ReadBilling".to_string()]),
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+    api_keys.insert(
+        "blocked-key",
+        ApiKeyIdentity {
+            project_id: Some("proj-blocked".to_string()),
+            key_name: "Blocked".to_string(),
+            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+    api_keys.insert(
+        "cutoff-key",
+        ApiKeyIdentity {
+            project_id: Some("proj-cutoff".to_string()),
+            key_name: "Cutoff".to_string(),
+            permissions: BTreeSet::from(["ProjectOwner".to_string()]),
+            can_write: true,
+            is_master_admin: false,
+        },
+    );
+
+    let dns = Arc::new(StaticWebhookDnsResolver::new().with_host(
+        "hooks.example.com",
+        vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))],
+    ));
+    let broadcaster = Arc::new(
+        McpEventBroadcaster::new()
+            .with_dns_resolver(dns)
+            .with_limits(BroadcasterLimits {
+                max_subscribers_per_project: 1,
+                max_total_subscribers: 2,
+                max_sse_queue_per_subscriber: 10,
+                max_webhooks_per_project: 2,
+            }),
+    );
+
+    let base = McpState::new(cfg, WritePolicy::default());
+    let state = Arc::new(
+        McpState::with_components(
+            Arc::clone(&base.catalog),
+            Arc::clone(&base.oauth),
+            WritePolicy::default(),
+            Arc::new(InMemoryMcpBackend::new()),
+            api_keys,
+        )
+        .with_event_broadcaster(Arc::clone(&broadcaster))
+        .with_project_event_guard(Arc::new(ScriptedProjectGuard {
+            blocked_project: Some("proj-blocked".to_string()),
+            plan_cutoff_project: Some("proj-cutoff".to_string()),
+        }))
+        .with_sse_heartbeat_interval(Duration::from_millis(40)),
+    );
+    let app = build_router(Arc::clone(&state));
+
+    // 1. Blocked project -> 403 project_blocked; Plan cutoff -> 402 payment_required; No RBAC -> 403 forbidden.
+    let blocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events")
+                .header("x-api-key", "blocked-key")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(blocked.status(), StatusCode::FORBIDDEN);
+    let blocked_json: Value =
+        serde_json::from_slice(&blocked.into_body().collect().await?.to_bytes())?;
+    assert_eq!(blocked_json["error"], "project_blocked");
+
+    let cutoff = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events")
+                .header("x-api-key", "cutoff-key")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(cutoff.status(), StatusCode::PAYMENT_REQUIRED);
+    let cutoff_json: Value =
+        serde_json::from_slice(&cutoff.into_body().collect().await?.to_bytes())?;
+    assert_eq!(cutoff_json["error"], "payment_required");
+
+    let forbidden = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events")
+                .header("x-api-key", "no-perm-a")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+    // 2. Cross-tenant projectId query or body is rejected with 403 forbidden.
+    let xtenant_get = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events?projectId=proj-other")
+                .header("x-api-key", "owner-a")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(xtenant_get.status(), StatusCode::FORBIDDEN);
+
+    let xtenant_post = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header("x-api-key", "owner-a")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"projectId":"proj-other","url":"https://hooks.example.com/a"}"#,
+                ))?,
+        )
+        .await?;
+    assert_eq!(xtenant_post.status(), StatusCode::FORBIDDEN);
+
+    // 3. Invalid filter query -> 400 invalid_filter.
+    let bad_filter = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events?types=bogus.event")
+                .header("x-api-key", "owner-a")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(bad_filter.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Per-project SSE cap (1): second concurrent stream gets 429 project_limit_reached;
+    //    dropping first stream immediately frees the slot!
+    let stream1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events?types=fix.regressed&serviceId=svc-checkout")
+                .header("x-api-key", "owner-a")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(stream1.status(), StatusCode::OK);
+    assert_eq!(broadcaster.active_subscriber_count(Some("proj-a")), 1);
+
+    let capped = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/mcp/events")
+                .header("x-api-key", "owner-a")
+                .body(Body::empty())?,
+        )
+        .await?;
+    assert_eq!(capped.status(), StatusCode::TOO_MANY_REQUESTS);
+    let capped_json: Value =
+        serde_json::from_slice(&capped.into_body().collect().await?.to_bytes())?;
+    assert_eq!(capped_json["error"], "project_limit_reached");
+
+    // Read initial frame, then heartbeat, then filtered live push!
+    let mut body1 = stream1.into_body();
+    let f1 = body1
+        .frame()
+        .await
+        .ok_or("missing connected frame")??
+        .into_data()
+        .map_err(|_| "expected data")?;
+    assert!(String::from_utf8(f1.to_vec())?.contains(": connected"));
+
+    // Non-matching event (wrong type) is skipped; matching event is delivered.
+    broadcaster
+        .publish(make_event(
+            "skip-ev",
+            "proj-a",
+            McpClosedLoopEventType::FixVerified,
+        ))
+        .await;
+    broadcaster
+        .publish(make_event(
+            "want-ev",
+            "proj-a",
+            McpClosedLoopEventType::FixRegressed,
+        ))
+        .await;
+
+    let mut saw_heartbeat = false;
+    let mut saw_want = false;
+    for _ in 0..6 {
+        let frame = tokio::time::timeout(Duration::from_secs(1), body1.frame())
+            .await?
+            .ok_or("stream closed")??
+            .into_data()
+            .map_err(|_| "expected data")?;
+        let text = String::from_utf8(frame.to_vec())?;
+        assert!(!text.contains("skip-ev"));
+        if text.contains(": heartbeat ") {
+            saw_heartbeat = true;
+        }
+        if text.contains("id: want-ev\n") {
+            saw_want = true;
+        }
+        if saw_heartbeat && saw_want {
+            break;
+        }
+    }
+    assert!(
+        saw_want,
+        "filtered matching event must arrive on SSE stream"
+    );
+    assert!(saw_heartbeat, "heartbeat comment must arrive on SSE stream");
+
+    drop(body1);
+    assert_eq!(
+        broadcaster.active_subscriber_count(Some("proj-a")),
+        0,
+        "dropping SSE response must immediately release subscriber slot"
+    );
+
+    // 5. Per-project webhook cap (2): third registration fails with 400.
+    for idx in 1..=2 {
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/mcp/webhooks")
+                    .header("x-api-key", "owner-a")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(format!(
+                        r#"{{"url":"https://hooks.example.com/{idx}"}}"#
+                    )))?,
+            )
+            .await?;
+        assert_eq!(ok.status(), StatusCode::CREATED);
+        assert_eq!(
+            ok.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+    }
+    let over_cap = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp/webhooks")
+                .header("x-api-key", "owner-a")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"url":"https://hooks.example.com/3"}"#))?,
+        )
+        .await?;
+    assert_eq!(over_cap.status(), StatusCode::BAD_REQUEST);
+
+    Ok(())
+}

@@ -34,6 +34,7 @@ use ou_db_pg::DbError;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::daily_limits::ProjectAiDailyLimit;
 use crate::tokens::AiTokenUsageSum;
 
 /// The AI columns of a project's row, as `AIService` and `AIBillingService` read them.
@@ -87,6 +88,17 @@ impl Default for ProjectAiRow {
     }
 }
 
+/// A project owner user who receives billing and AI limit emails (`ProjectService.getOwners`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectOwnerRecipient {
+    /// Owner's user id.
+    pub user_id: Uuid,
+    /// Owner's email address.
+    pub email: String,
+    /// Owner's display name, when set.
+    pub name: Option<String>,
+}
+
 /// What charging a project for AI credits reads of its row (`AIBillingService.chargeAndCredit`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectBillingDetails {
@@ -100,6 +112,10 @@ pub struct ProjectBillingDetails {
     pub send_invoices_by_email: bool,
     /// Who they are sent to (`financeAccountingEmail`, a list).
     pub finance_accounting_email: Option<String>,
+    /// Name of the owner who created the project (`createdOwnerName`), for operator Slack notices.
+    pub created_owner_name: Option<String>,
+    /// Email of the owner who created the project (`createdOwnerEmail`), for operator Slack notices.
+    pub created_owner_email: Option<String>,
 }
 
 /// The AI columns of the `Project` table.
@@ -132,6 +148,60 @@ pub trait ProjectAiStore: Send + Sync + fmt::Debug {
         project_id: Uuid,
         amount_in_usd_cents: i64,
     ) -> Result<(), DbError>;
+
+    /// Atomically claims the once-per-refill `lowAiBalanceNotificationSentToOwners` flag
+    /// (`ProjectService.claimAiCreditsUsedUpNotice`). Returns `true` ONLY for the first caller
+    /// that transitions it from `false` to `true` on a non-deleted project.
+    async fn claim_ai_credits_used_up_notice(&self, _project_id: Uuid) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    /// Atomically marks one of the project's daily AI limits as reached today (`now`) if it has
+    /// not yet been marked today (`ProjectService.markAiDailyLimitReached`). Returns `true` ONLY
+    /// for the first caller that writes the UTC day's timestamp.
+    async fn mark_ai_daily_limit_reached(
+        &self,
+        _project_id: Uuid,
+        _limit: ProjectAiDailyLimit,
+        _now: DateTime<Utc>,
+    ) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    /// Records that owners were notified of a failed AI balance auto-recharge
+    /// (`failedAiBalanceChargeNotificationSentToOwners = true`).
+    async fn mark_failed_ai_balance_charge_notified(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<(), DbError> {
+        Ok(())
+    }
+
+    /// Atomically claims `notEnabledAiNotificationSentToOwners` once per refill.
+    async fn claim_not_enabled_ai_notice(&self, _project_id: Uuid) -> Result<bool, DbError> {
+        Ok(false)
+    }
+
+    /// Accepted project-owner recipients for `project_id` (`ProjectService.getOwners`).
+    async fn project_owner_recipients(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Vec<ProjectOwnerRecipient>, DbError> {
+        Ok(Vec::new())
+    }
+
+    /// Resolves the LLM provider for a pipeline call when backed by a unified AI store.
+    async fn resolve_pipeline_provider(
+        &self,
+        _project_id: Uuid,
+    ) -> Result<Option<LlmProviderRecord>, DbError> {
+        Ok(None)
+    }
+
+    /// Persists an `LlmLog` row for a pipeline call when backed by a unified AI store.
+    async fn record_pipeline_llm_log(&self, _log: LlmLogRecord) -> Result<Option<Uuid>, DbError> {
+        Ok(None)
+    }
 }
 
 /// An LLM provider, as `LlmProviderService` reads one to call it or list it.

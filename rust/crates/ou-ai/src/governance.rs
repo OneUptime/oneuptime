@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
-use ou_cache::DistributedLock;
+use ou_cache::{DistributedLock, RenewableLockGuard};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -325,6 +325,7 @@ impl AutoRechargeCharger for AlwaysSucceedCharger {
 pub struct AIBillingService {
     projects: RwLock<HashMap<String, ProjectBillingState>>,
     lock: Arc<dyn DistributedLock>,
+    lock_timeout: Duration,
     charger: Arc<dyn AutoRechargeCharger>,
 }
 
@@ -332,6 +333,7 @@ impl std::fmt::Debug for AIBillingService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AIBillingService")
             .field("project_count", &self.projects.read().len())
+            .field("lock_timeout", &self.lock_timeout)
             .finish()
     }
 }
@@ -342,8 +344,15 @@ impl AIBillingService {
         Self {
             projects: RwLock::new(HashMap::new()),
             lock,
+            lock_timeout: Duration::from_secs(30),
             charger,
         }
+    }
+
+    /// Overrides the distributed lock lease TTL (and 80% background renewal cadence).
+    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
     }
 
     /// Inserts or replaces a project's billing state.
@@ -449,7 +458,9 @@ impl AIBillingService {
         now: DateTime<Utc>,
     ) -> Result<bool, GovernanceError> {
         let lock_key = format!("ai:auto-recharge:{project_id}");
-        let Ok(Some(lease)) = self.lock.acquire(&lock_key, Duration::from_secs(30)).await else {
+        let Ok(Some(lock_guard)) =
+            RenewableLockGuard::acquire(Arc::clone(&self.lock), &lock_key, self.lock_timeout).await
+        else {
             return Ok(false);
         };
 
@@ -500,7 +511,7 @@ impl AIBillingService {
         }
         .await;
 
-        let _ = self.lock.release(&lease).await;
+        let _ = lock_guard.release().await;
         result
     }
 }

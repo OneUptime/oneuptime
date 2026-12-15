@@ -24,14 +24,19 @@ use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
     LLMMessage, LLMProviderConfig, LlmType, SystemDnsLookup,
 };
+use crate::notifications::{
+    AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
+};
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::store::{
-    split_repository, AiAgentRecord, AiInsightAction, AiPipelineStore, AiRunRecord,
-    ApprovalDecisionInput, AutoRemediationSuggestionRecord, BeginInvestigationInput,
-    CompleteInvestigationInput, CreateConversationMessageInput, InMemoryAiPipelinesStore,
+    is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
+    AiPipelineStore, AiRunRecord, ApprovalDecisionInput, AutoRemediationSuggestionRecord,
+    BeginInvestigationInput, CompleteInvestigationInput, CreateConversationMessageInput,
+    InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus,
     OpenPullRequestInput, ProjectAiStore, PullRequestRecord, UpsertConversationInput,
     UpsertExternalMcpServerInput,
 };
+use crate::tokens::{count as count_ai_tokens, AiTokenUsageSum};
 use crate::AiError;
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -572,6 +577,46 @@ impl AutoRechargeCharger for LiveAiBillingCharger {
     }
 }
 
+/// Closed-loop event payload emitted by AI pipelines (insight triage, deploy regression,
+/// code-fix production verification / CI failure) so an attached [`ClosedLoopEventPublisher`]
+/// (e.g. `ou_mcp::McpEventBroadcaster`) can fan it out over SSE and signed agent webhooks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosedLoopEventNotification {
+    /// Canonical closed-loop event type (`fix.regressed`, `fix.verified`, `pr.ci_failed`,
+    /// `deploy.regressed`, or `insight.code_fault`).
+    pub event_type: String,
+    /// Owning project ID.
+    pub project_id: String,
+    /// Optional service ID.
+    pub service_id: Option<String>,
+    /// Optional service name.
+    pub service_name: Option<String>,
+    /// Optional code repository ID.
+    pub code_repository_id: Option<String>,
+    /// Optional repository `owner/repo`.
+    pub repository_full_name: Option<String>,
+    /// Optional pull request number.
+    pub pull_request_number: Option<u64>,
+    /// Optional pull request URL.
+    pub pull_request_url: Option<String>,
+    /// Optional severity (`critical`, `high`, `medium`, `low`, `info`).
+    pub severity: Option<String>,
+    /// Human-readable summary.
+    pub summary: String,
+    /// Structured metadata.
+    pub details: Map<String, Value>,
+    /// True if originating record is private and must be redacted before delivery.
+    pub is_private_record: bool,
+}
+
+/// Best-effort publisher hook for closed-loop MCP events emitted by AI pipelines.
+#[async_trait]
+pub trait ClosedLoopEventPublisher: Send + Sync + std::fmt::Debug {
+    /// Publishes one closed-loop event notification. Errors are logged and never abort pipelines.
+    async fn publish(&self, event: ClosedLoopEventNotification);
+}
+
 /// Shared application state for `ou-ai` HTTP pipelines.
 #[derive(Clone)]
 pub struct AiState {
@@ -604,6 +649,14 @@ pub struct AiState {
     live_billing: Option<AiBilling>,
     /// Optional PostgreSQL-backed project AI configuration store wired in production.
     project_store: Option<Arc<dyn ProjectAiStore>>,
+    /// Optional explicit `LlmLog` store for persisting pipeline LLM logs.
+    log_store: Option<Arc<dyn AiLogStore>>,
+    /// Owner email and operator Slack sender for AI credits/billing notices.
+    notifier: Arc<dyn AiNotificationSender>,
+    /// Base dashboard URL for AI settings links in owner notifications.
+    dashboard_url: Option<String>,
+    /// Optional closed-loop MCP event publisher (`McpEventBroadcaster` bridge).
+    closed_loop_publisher: Option<Arc<dyn ClosedLoopEventPublisher>>,
 }
 
 impl std::fmt::Debug for AiState {
@@ -667,6 +720,10 @@ impl AiState {
             dns_lookup: Arc::new(SystemDnsLookup),
             live_billing: None,
             project_store: None,
+            log_store: None,
+            notifier: Arc::new(NoopAiNotificationSender),
+            dashboard_url: None,
+            closed_loop_publisher: None,
         }
     }
 
@@ -700,6 +757,40 @@ impl AiState {
         self.live_billing = Some(live_billing);
         self.project_store = Some(project_store);
         self
+    }
+
+    /// Attaches an explicit [`AiLogStore`] for persisting pipeline `LlmLog` rows.
+    pub fn with_log_store(mut self, log_store: Arc<dyn AiLogStore>) -> Self {
+        self.log_store = Some(log_store);
+        self
+    }
+
+    /// Attaches an [`AiNotificationSender`] for owner notices emitted by live pipeline billing.
+    pub fn with_notifier(mut self, notifier: Arc<dyn AiNotificationSender>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
+    /// Sets the base dashboard URL used in owner notification settings links.
+    pub fn with_dashboard_url(mut self, dashboard_url: impl Into<String>) -> Self {
+        self.dashboard_url = Some(dashboard_url.into());
+        self
+    }
+
+    /// Attaches a [`ClosedLoopEventPublisher`] so insight triage, deploy regression, and
+    /// code-fix verdict/CI status updates publish closed-loop events for MCP SSE & webhooks.
+    pub fn with_closed_loop_publisher(
+        mut self,
+        publisher: Arc<dyn ClosedLoopEventPublisher>,
+    ) -> Self {
+        self.closed_loop_publisher = Some(publisher);
+        self
+    }
+
+    async fn emit_closed_loop_event(&self, event: ClosedLoopEventNotification) {
+        if let Some(publisher) = &self.closed_loop_publisher {
+            publisher.publish(event).await;
+        }
     }
 
     fn auth_required(&self) -> bool {
@@ -738,6 +829,15 @@ impl AiState {
                     .await
                     .unwrap_or(row.ai_current_balance_in_usd_cents);
                 if balance <= 0 {
+                    let _ = AiCreditsUsedUpOwnerNotice::notify_if_first(
+                        project_store.as_ref(),
+                        self.notifier.as_ref(),
+                        self.dashboard_url.as_deref(),
+                        project_uuid,
+                        row.enable_auto_recharge_ai_balance,
+                        row.low_ai_balance_notification_sent_to_owners,
+                    )
+                    .await;
                     return Err(AiError::PaymentRequired(
                         AI_BALANCE_INSUFFICIENT_MESSAGE.to_string(),
                     ));
@@ -751,7 +851,11 @@ impl AiState {
         Ok(())
     }
 
-    fn record_usage_and_log(
+    /// Records token usage in the in-memory ledger and, when a PostgreSQL-backed
+    /// [`ProjectAiStore`] / [`AiBilling`] is attached, persists an `LlmLog` row, atomically
+    /// deducts billable global-provider cost from `Project.aiCurrentBalanceInUSDCents`, and runs
+    /// post-call Auto Recharge + once-per-refill owner notices.
+    pub async fn record_usage_and_log(
         &self,
         project_id: &str,
         feature: &str,
@@ -760,8 +864,35 @@ impl AiState {
         incident_id: Option<&str>,
         alert_id: Option<&str>,
     ) {
+        self.record_usage_and_log_with_timing(
+            project_id,
+            feature,
+            model_name,
+            usage,
+            incident_id,
+            alert_id,
+            Utc::now(),
+        )
+        .await;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn record_usage_and_log_with_timing(
+        &self,
+        project_id: &str,
+        feature: &str,
+        model_name: &str,
+        usage: &crate::llm::LLMUsage,
+        incident_id: Option<&str>,
+        alert_id: Option<&str>,
+        started_at: DateTime<Utc>,
+    ) {
         let now = Utc::now();
-        let total = usage.prompt_tokens.saturating_add(usage.completion_tokens);
+        let total = if usage.total_tokens > 0 {
+            usage.total_tokens
+        } else {
+            usage.prompt_tokens.saturating_add(usage.completion_tokens)
+        };
         let lanes = get_daily_usage_lanes(feature, incident_id, alert_id);
         self.daily_usage.record(project_id, &lanes, total, now);
         self.llm_logs.record(LlmLogEntry {
@@ -779,6 +910,132 @@ impl AiState {
             status: LlmLogStatus::Success,
             created_at: now,
         });
+
+        let Some(project_store) = &self.project_store else {
+            return;
+        };
+        let Ok(project_uuid) = Uuid::parse_str(project_id.trim()) else {
+            return;
+        };
+
+        let provider = match project_store.resolve_pipeline_provider(project_uuid).await {
+            Ok(provider) => provider,
+            Err(error) => {
+                tracing::error!(
+                    %project_uuid,
+                    error = %error,
+                    "Failed to resolve LLM provider for pipeline usage persistence"
+                );
+                None
+            }
+        };
+
+        let is_global_provider = provider
+            .as_ref()
+            .map(is_unowned_global_provider)
+            .unwrap_or(self.default_provider.is_global_provider);
+        let cost_per_million_tokens = provider
+            .as_ref()
+            .and_then(|p| p.cost_per_million_tokens_in_usd_cents)
+            .unwrap_or(0);
+        let billing_enabled = self
+            .live_billing
+            .as_ref()
+            .is_some_and(AiBilling::is_billing_enabled);
+
+        let mut cost_in_usd_cents = 0i64;
+        let mut was_billed = false;
+        if billing_enabled && is_global_provider && cost_per_million_tokens > 0 {
+            let counted = count_ai_tokens(&AiTokenUsageSum {
+                model_name: Some(model_name.to_string()),
+                total_tokens: total,
+                cached_input_tokens: usage.cached_input_tokens.unwrap_or(0),
+                cache_creation_tokens: usage.cache_creation_tokens.unwrap_or(0),
+            });
+            cost_in_usd_cents =
+                ((counted as f64 / 1_000_000.0) * cost_per_million_tokens as f64).ceil() as i64;
+            was_billed = true;
+            if cost_in_usd_cents > 0 {
+                if let Err(error) = project_store
+                    .deduct_ai_balance(project_uuid, cost_in_usd_cents)
+                    .await
+                {
+                    tracing::error!(
+                        %project_uuid,
+                        cost_in_usd_cents,
+                        error = %error,
+                        "Failed to deduct pipeline AI balance in PostgreSQL"
+                    );
+                } else if let Some(live_billing) = &self.live_billing {
+                    let balance_after = match live_billing
+                        .recharge_if_balance_is_low(project_uuid, None)
+                        .await
+                    {
+                        Ok(balance) => Some(balance),
+                        Err(error) => {
+                            tracing::error!(
+                                %project_uuid,
+                                error = %error,
+                                "Error during post-pipeline AI balance auto-recharge check"
+                            );
+                            None
+                        }
+                    };
+                    if balance_after.is_none_or(|balance| balance <= 0) {
+                        let _ = AiCreditsUsedUpOwnerNotice::notify_if_used_up(
+                            project_store.as_ref(),
+                            self.notifier.as_ref(),
+                            self.dashboard_url.as_deref(),
+                            project_uuid,
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+
+        let record = LlmLogRecord {
+            project_id: project_uuid,
+            llm_provider_id: provider.as_ref().map(|p| p.id),
+            llm_provider_name: provider.as_ref().and_then(|p| p.name.clone()),
+            llm_type: provider
+                .as_ref()
+                .and_then(|p| p.llm_type.clone())
+                .or_else(|| Some(format!("{:?}", self.default_provider.llm_type))),
+            model_name: Some(model_name.to_string()),
+            is_global_provider,
+            total_tokens: i64::try_from(total).unwrap_or(i64::MAX),
+            completion_tokens: i64::try_from(usage.completion_tokens).unwrap_or(i64::MAX),
+            cached_input_tokens: i64::try_from(usage.cached_input_tokens.unwrap_or(0))
+                .unwrap_or(i64::MAX),
+            cache_creation_tokens: i64::try_from(usage.cache_creation_tokens.unwrap_or(0))
+                .unwrap_or(i64::MAX),
+            cost_in_usd_cents,
+            cost_per_million_tokens_in_usd_cents: (was_billed && cost_per_million_tokens > 0)
+                .then_some(cost_per_million_tokens),
+            was_billed,
+            status: StoreLlmLogStatus::Success,
+            feature: Some(feature.to_string()),
+            incident_id: incident_id.and_then(|s| Uuid::parse_str(s.trim()).ok()),
+            alert_id: alert_id.and_then(|s| Uuid::parse_str(s.trim()).ok()),
+            request_started_at: Some(started_at),
+            request_completed_at: Some(now),
+            duration_ms: Some((now - started_at).num_milliseconds().max(0)),
+            ..LlmLogRecord::new(project_uuid, StoreLlmLogStatus::Success)
+        };
+
+        let persist_result = if let Some(log_store) = &self.log_store {
+            log_store.create_log(record).await.map(Some)
+        } else {
+            project_store.record_pipeline_llm_log(record).await
+        };
+        if let Err(error) = persist_result {
+            tracing::error!(
+                %project_uuid,
+                error = %error,
+                "Failed to persist pipeline LlmLog row"
+            );
+        }
     }
 
     /// Runs a single prompt completion through the configured backend with redaction and logging.
@@ -792,6 +1049,7 @@ impl AiState {
     ) -> Result<String, AiError> {
         self.gate_ai_call(project_id, feature, incident_id, alert_id)
             .await?;
+        let started_at = Utc::now();
         let safe_prompt = ToolResultSerializer::redact_and_omit_embedded_data(
             prompt,
             RedactionOptions::default(),
@@ -816,7 +1074,7 @@ impl AiState {
         .into_interactive();
         let resp = self.llm_backend.complete(&req).await?;
         let usage = resp.usage.unwrap_or_default();
-        self.record_usage_and_log(
+        self.record_usage_and_log_with_timing(
             project_id,
             feature,
             resp.model_name
@@ -825,7 +1083,9 @@ impl AiState {
             &usage,
             incident_id,
             alert_id,
-        );
+            started_at,
+        )
+        .await;
         Ok(resp.content)
     }
 
@@ -2682,6 +2942,7 @@ async fn ai_insight_deploy_regression_revert(
     let insight_id = opt_str(&body, "insightId")
         .ok_or_else(|| AiError::BadData("insightId is required".to_string()))?
         .to_string();
+    let mut resolved_project_id = opt_str(&body, "projectId").map(ToString::to_string);
     if let Some(insight) = state.pipeline_store.get_insight(&insight_id).await? {
         authorize_resource_project(
             Some(&body),
@@ -2689,12 +2950,23 @@ async fn ai_insight_deploy_regression_revert(
             &insight.project_id,
             PipelineAccess::Write,
         )?;
+        resolved_project_id = Some(insight.project_id);
     } else if caller.is_some() {
         require_authorized_project_id(&body, caller.as_ref(), PipelineAccess::Write)?;
         return Err(AiError::NotFound(format!(
             "insight '{insight_id}' not found"
         )));
     }
+    let service_id = opt_str(&body, "serviceId").map(ToString::to_string);
+    let service_name = opt_str(&body, "serviceName").map(ToString::to_string);
+    let code_repository_id = opt_str(&body, "codeRepositoryId").map(ToString::to_string);
+    let repository_full_name = opt_str(&body, "repositoryFullName").map(ToString::to_string);
+    let version = opt_str(&body, "version").map(ToString::to_string);
+    let commit_sha = opt_str(&body, "commitSha").map(ToString::to_string);
+    let is_private_record = body
+        .get("isPrivateRecord")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     state
         .pipeline_store
         .apply_insight_action(
@@ -2704,6 +2976,37 @@ async fn ai_insight_deploy_regression_revert(
             },
         )
         .await?;
+    if let Some(project_id) = resolved_project_id {
+        let mut details = Map::new();
+        details.insert("insightId".to_string(), Value::String(insight_id.clone()));
+        if let Some(ver) = &version {
+            details.insert("version".to_string(), Value::String(ver.clone()));
+        }
+        if let Some(sha) = &commit_sha {
+            details.insert("commitSha".to_string(), Value::String(sha.clone()));
+        }
+        let service_label = service_name.as_deref().unwrap_or("Service");
+        let summary = match version.as_deref() {
+            Some(ver) => format!("Deploy regression detected on {service_label} ({ver})"),
+            None => format!("Deploy regression detected on {service_label}"),
+        };
+        state
+            .emit_closed_loop_event(ClosedLoopEventNotification {
+                event_type: "deploy.regressed".to_string(),
+                project_id,
+                service_id,
+                service_name,
+                code_repository_id,
+                repository_full_name,
+                pull_request_number: None,
+                pull_request_url: None,
+                severity: Some("high".to_string()),
+                summary,
+                details,
+                is_private_record,
+            })
+            .await;
+    }
     Ok(Json(json!({ "insightId": insight_id, "updated": true })))
 }
 
@@ -2746,6 +3049,39 @@ async fn ai_insight_triage(
                 },
             )
             .await?;
+    }
+    let classification = opt_str(&body, "classification").unwrap_or("code-fault");
+    if classification.eq_ignore_ascii_case("code-fault") {
+        let mut details = Map::new();
+        details.insert(
+            "insightId".to_string(),
+            Value::String(insight_id.to_string()),
+        );
+        details.insert(
+            "classification".to_string(),
+            Value::String("code-fault".to_string()),
+        );
+        state
+            .emit_closed_loop_event(ClosedLoopEventNotification {
+                event_type: "insight.code_fault".to_string(),
+                project_id,
+                service_id: opt_str(&body, "serviceId").map(ToString::to_string),
+                service_name: opt_str(&body, "serviceName").map(ToString::to_string),
+                code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
+                repository_full_name: opt_str(&body, "repositoryFullName").map(ToString::to_string),
+                pull_request_number: None,
+                pull_request_url: None,
+                severity: opt_str(&body, "severity")
+                    .map(ToString::to_string)
+                    .or_else(|| Some("medium".to_string())),
+                summary: triage.clone(),
+                details,
+                is_private_record: body
+                    .get("isPrivateRecord")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .await;
     }
     Ok(Json(json!({ "insightId": insight_id, "triage": triage })))
 }
@@ -3255,6 +3591,42 @@ async fn code_fix_update_status(
         .update_code_fix_task_status(task_id, status)
         .await?
         .ok_or_else(|| AiError::NotFound(format!("task '{task_id}' not found")))?;
+    let event_spec = match status.trim().to_ascii_lowercase().as_str() {
+        "verified" | "fix.verified" => Some(("fix.verified", "info", "Verified")),
+        "regressed" | "fix.regressed" => Some(("fix.regressed", "high", "Regressed")),
+        "ci_failed" | "cifailed" | "pr.ci_failed" => Some(("pr.ci_failed", "medium", "CiFailed")),
+        _ => None,
+    };
+    if let Some((event_type, severity, status_label)) = event_spec {
+        let mut details = Map::new();
+        details.insert("aiRunId".to_string(), Value::String(task.id.clone()));
+        details.insert(
+            "productionStatus".to_string(),
+            Value::String(status_label.to_string()),
+        );
+        let summary = opt_str(&body, "summary")
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("Code-fix task {} transitioned to {}", task.id, status));
+        state
+            .emit_closed_loop_event(ClosedLoopEventNotification {
+                event_type: event_type.to_string(),
+                project_id: task.project_id.clone(),
+                service_id: opt_str(&body, "serviceId").map(ToString::to_string),
+                service_name: opt_str(&body, "serviceName").map(ToString::to_string),
+                code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
+                repository_full_name: opt_str(&body, "repositoryFullName").map(ToString::to_string),
+                pull_request_number: body.get("pullRequestNumber").and_then(Value::as_u64),
+                pull_request_url: opt_str(&body, "pullRequestUrl").map(ToString::to_string),
+                severity: Some(severity.to_string()),
+                summary,
+                details,
+                is_private_record: body
+                    .get("isPrivateRecord")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .await;
+    }
     Ok(Json(json!({ "task": task })))
 }
 

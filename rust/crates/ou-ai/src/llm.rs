@@ -6,7 +6,8 @@ use bytes::Bytes;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeDelta, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use ou_http_kit::{
-    send_pinned_request, AllowlistEntry, BoundedResponse, HttpClientError, RetryConfig, SsrfPolicy,
+    send_pinned_request, AllowlistEntry, BoundedResponse, HttpClientError, RetryConfig, SsrfError,
+    SsrfPolicy,
 };
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,18 @@ use crate::rejected_parameter;
 
 /// Hard response body cap for any LLM provider answer (`16 MiB`).
 pub const LLM_PROVIDER_MAX_ANSWER_BYTES: usize = 16 * 1024 * 1024;
+/// Hard response body cap for an OpenAI-compatible `GET /models` response (`8 MiB`).
+pub const LLM_PROVIDER_MAX_MODELS_LIST_BYTES: usize = 8 * 1024 * 1024;
+/// Stable phrase leading a context-window overflow error (`LLMService.CONTEXT_WINDOW_OVERFLOW_ERROR`).
+pub const CONTEXT_WINDOW_OVERFLOW_ERROR: &str =
+    "the request is larger than the model's context window";
+/// Recommended Ollama `num_ctx` value named in context-window overflow guidance
+/// (`LLMService.RECOMMENDED_OLLAMA_NUM_CTX`).
+pub const RECOMMENDED_OLLAMA_NUM_CTX: i64 = 65_536;
+/// Official Anthropic API hostname checked before attaching non-Messages key hints.
+const ANTHROPIC_OFFICIAL_HOST: &str = "api.anthropic.com";
+/// Maximum accepted length of a model identifier returned by `GET /models`.
+const MAX_SERVED_MODEL_NAME_LENGTH: usize = 200;
 /// Default provider response timeout in seconds (`120s`).
 pub const LLM_PROVIDER_DEFAULT_TIMEOUT_SECS: u64 = 120;
 /// Default Ollama response timeout in seconds (`300s`).
@@ -396,15 +409,18 @@ pub enum LlmError {
     /// Provider configuration is incomplete or invalid.
     #[error("invalid LLM provider configuration: {0}")]
     InvalidConfig(String),
-    /// SSRF guard refused the provider URL or resolved IP.
-    #[error("LLM provider egress blocked: {0}")]
+    /// SSRF guard refused the provider URL or resolved IP (`EgressGuardException`, address-free).
+    #[error("{0}")]
     SsrfBlocked(String),
     /// Provider returned an HTTP redirect (forbidden to prevent SSRF/key leak).
     #[error("LLM provider returned redirect status {0}, which is refused")]
     RedirectRefused(u16),
-    /// Provider response exceeded `LLM_PROVIDER_MAX_ANSWER_BYTES`.
-    #[error("LLM provider answer exceeded maximum allowed size of {max_bytes} bytes")]
+    /// Provider response exceeded `LLM_PROVIDER_MAX_ANSWER_BYTES`
+    /// (`LLMProviderAnswerTooLargeException`).
+    #[error("{}", format_answer_too_large_display(provider.as_deref(), *max_bytes))]
     AnswerTooLarge {
+        /// Provider name as Node names it (`"OpenAI"`, `"Azure OpenAI"`, ...), when known.
+        provider: Option<String>,
         /// Configured byte limit.
         max_bytes: usize,
     },
@@ -419,12 +435,16 @@ pub enum LlmError {
         /// body whatever its shape, its internal addresses scrubbed; empty when the body said
         /// nothing readable, or the request left the provider's error details out.
         provider_message: String,
+        /// Optional OneUptime diagnostic hint (Azure OpenAI, Anthropic, or empty Model Name
+        /// `/models` refusal).
+        hint: Option<String>,
     },
-    /// Network or DNS error.
-    #[error("LLM provider transport error: {0}")]
+    /// Network or DNS error before the provider answered (`LLMService.toAddressFreeProviderError`).
+    #[error("{0}")]
     Transport(String),
-    /// The provider answered with nothing to use: a refusal, no content, or
-    /// only reasoning. Node refuses these as bad data, in these words.
+    /// The provider answered with nothing to use: a refusal, no content,
+    /// context-window overflow guidance, or only reasoning. Node refuses these as bad data,
+    /// in these words.
     #[error("{0}")]
     Unanswered(String),
 }
@@ -2214,13 +2234,22 @@ impl LLMClient {
         let policy = build_llm_ssrf_policy(cfg.is_global_provider, self.extra_allowlist.clone());
         let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(&host));
         if ou_http_kit::is_forbidden_hostname(&host) && !host_allowlisted {
-            return Err(LlmError::SsrfBlocked(scrub_internal_addresses(&format!(
-                "forbidden host '{host}'"
-            ))));
+            return Err(LlmError::SsrfBlocked(format_egress_refusal(
+                cfg.llm_type,
+                &SsrfError::Blocked(format!("forbidden host '{host}'")),
+            )));
         }
-        let resolved_ips = self.dns.resolve(&host, port).await?;
-
         let timeout = cfg.effective_timeout(request.request_timeout_in_ms);
+        let resolved_ips =
+            self.dns
+                .resolve(&host, port)
+                .await
+                .map_err(|err| match err {
+                    LlmError::Transport(raw) => LlmError::Transport(
+                        format_provider_transport_error(cfg.llm_type, &raw, Some(timeout)),
+                    ),
+                    other => other,
+                })?;
         let retries = request
             .request_retries
             .unwrap_or(DEFAULT_REQUEST_ATTEMPTS - 1);
@@ -2262,14 +2291,15 @@ impl LLMClient {
                 .await
                 .map_err(|err| match err {
                     HttpClientError::Ssrf(e) => {
-                        LlmError::SsrfBlocked(scrub_internal_addresses(&e.to_string()))
+                        LlmError::SsrfBlocked(format_egress_refusal(cfg.llm_type, &e))
                     }
-                    HttpClientError::ResponseTooLarge { max_bytes } => {
-                        LlmError::AnswerTooLarge { max_bytes }
-                    }
-                    HttpClientError::Transport(e) => {
-                        LlmError::Transport(scrub_internal_addresses(&e))
-                    }
+                    HttpClientError::ResponseTooLarge { max_bytes } => LlmError::AnswerTooLarge {
+                        provider: Some(provider_name(cfg.llm_type)),
+                        max_bytes,
+                    },
+                    HttpClientError::Transport(e) => LlmError::Transport(
+                        format_provider_transport_error(cfg.llm_type, &e, Some(timeout)),
+                    ),
                 })?;
 
             if response.status.is_redirection() {
@@ -2297,17 +2327,41 @@ impl LLMClient {
                     adaptation = next;
                     continue;
                 }
+                if let Some(overflow) = describe_context_window_overflow(
+                    cfg.llm_type,
+                    &request.messages,
+                    request.additional_params.as_ref(),
+                    &response.body,
+                ) {
+                    return Err(LlmError::Unanswered(overflow));
+                }
+                let hint = match cfg.llm_type {
+                    LlmType::AzureOpenAI => describe_azure_openai_failure(
+                        status,
+                        &response.body,
+                        azure_endpoint_uses_v1_api(&endpoint),
+                        &model,
+                    ),
+                    LlmType::Anthropic => describe_anthropic_failure(
+                        status,
+                        cfg.api_key.as_deref().unwrap_or_default(),
+                        &endpoint,
+                    ),
+                    _ => None,
+                };
                 return Err(LlmError::ProviderHttp {
                     status,
-                    message: describe_provider_http_error(
+                    message: describe_provider_http_error_with_hint(
                         cfg.llm_type,
                         &response.body,
                         request.include_provider_error_details,
+                        hint.as_deref(),
                     ),
                     provider_message: provider_message_of(
                         &response.body,
                         request.include_provider_error_details,
                     ),
+                    hint,
                 });
             }
 
@@ -2353,6 +2407,133 @@ impl LLMClient {
                 },
             );
         }
+    }
+
+    /// Fetches the first chat model listed at `GET <base>/models` on an OpenAI-compatible
+    /// server when `Model Name` was left empty (`LLMService.getOpenAICompatibleServedModel`).
+    ///
+    /// On a non-2xx HTTP response, includes Node's empty-Model-Name hint in `ProviderHttp`.
+    pub async fn fetch_openai_compatible_served_model(
+        &self,
+        config: &LLMProviderConfig,
+        include_provider_error_details: bool,
+    ) -> Result<String, LlmError> {
+        let base = config
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                LlmError::InvalidConfig(
+                    "Base URL is required for OpenAI-compatible LLM".to_string(),
+                )
+            })?;
+        let models_url = build_openai_compatible_models_url(base);
+        let parsed_url = Url::parse(&models_url)
+            .map_err(|e| LlmError::InvalidConfig(format!("malformed endpoint URL: {e}")))?;
+        let host = parsed_url
+            .host_str()
+            .ok_or_else(|| LlmError::InvalidConfig("endpoint URL missing host".to_string()))?
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string();
+        let port = parsed_url.port_or_known_default().unwrap_or(443);
+
+        let policy = build_llm_ssrf_policy(config.is_global_provider, self.extra_allowlist.clone());
+        let host_allowlisted = policy.allowlist.iter().any(|e| e.matches_host(&host));
+        if ou_http_kit::is_forbidden_hostname(&host) && !host_allowlisted {
+            return Err(LlmError::SsrfBlocked(format_egress_refusal(
+                config.llm_type,
+                &SsrfError::Blocked(format!("forbidden host '{host}'")),
+            )));
+        }
+        let timeout = Duration::from_secs(30);
+        let resolved_ips =
+            self.dns
+                .resolve(&host, port)
+                .await
+                .map_err(|err| match err {
+                    LlmError::Transport(raw) => LlmError::Transport(
+                        format_provider_transport_error(config.llm_type, &raw, Some(timeout)),
+                    ),
+                    other => other,
+                })?;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            http::header::ACCEPT,
+            HeaderValue::from_static("application/json"),
+        );
+        if let Some(key) = config
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            headers.insert(
+                http::header::AUTHORIZATION,
+                key_header(&format!("Bearer {key}"))?,
+            );
+        }
+        let attempt_cfg = RetryConfig {
+            max_attempts: 1,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
+            request_timeout: timeout,
+            max_response_bytes: self
+                .max_answer_bytes
+                .min(LLM_PROVIDER_MAX_MODELS_LIST_BYTES),
+        };
+        let response =
+            send_pinned_request(
+                &policy,
+                &attempt_cfg,
+                Method::GET,
+                &models_url,
+                resolved_ips,
+                headers,
+                None,
+            )
+            .await
+            .map_err(|err| match err {
+                HttpClientError::Ssrf(e) => {
+                    LlmError::SsrfBlocked(format_egress_refusal(config.llm_type, &e))
+                }
+                HttpClientError::ResponseTooLarge { max_bytes } => LlmError::AnswerTooLarge {
+                    provider: Some(provider_name(config.llm_type)),
+                    max_bytes,
+                },
+                HttpClientError::Transport(e) => LlmError::Transport(
+                    format_provider_transport_error(config.llm_type, &e, Some(timeout)),
+                ),
+            })?;
+        if response.status.is_redirection() {
+            return Err(LlmError::RedirectRefused(response.status.as_u16()));
+        }
+        if !response.status.is_success() {
+            let status = response.status.as_u16();
+            let hint = describe_empty_model_name_models_list_hint(status);
+            return Err(LlmError::ProviderHttp {
+                status,
+                message: describe_provider_http_error_with_hint(
+                    config.llm_type,
+                    &response.body,
+                    include_provider_error_details,
+                    Some(&hint),
+                ),
+                provider_message: provider_message_of(
+                    &response.body,
+                    include_provider_error_details,
+                ),
+                hint: Some(hint),
+            });
+        }
+        let parsed: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
+        get_first_listed_model(&parsed).ok_or_else(|| {
+            LlmError::InvalidConfig(
+                "Model Name is empty and the server listed no models. Type the name of a model it serves in Model Name."
+                    .to_string(),
+            )
+        })
     }
 
     /// Sends `call` as Node's `API` sends a completion (`LLMService.buildRequestPolicy`): tried
@@ -3245,20 +3426,584 @@ pub fn parse_provider_response(
     to_answer(requested_model, answer)
 }
 
-/// Node's `throwProviderHTTPError` message, without its per-provider hints:
-/// the provider's answer as JSON (a body that is no JSON as `{"data": ...}`,
-/// as Node's client keeps it) where its errors may be shown. The details are
-/// scrubbed of internal addresses and cut to 512 characters: a provider's
-/// error page may be as large as the largest answer read.
+/// `LLMService.buildOpenAICompatibleModelsUrl`: where an OpenAI-compatible server
+/// lists the models it serves (`.../v1/models`).
+pub fn build_openai_compatible_models_url(base_url: &str) -> String {
+    let (without_fragment, fragment) = match base_url.find('#') {
+        Some(at) => (&base_url[..at], &base_url[at..]),
+        None => (base_url, ""),
+    };
+    let (without_query, query) = match without_fragment.find('?') {
+        Some(at) => (&without_fragment[..at], &without_fragment[at..]),
+        None => (without_fragment, ""),
+    };
+    let (scheme, rest) = split_scheme(without_query).unwrap_or(("", without_query));
+    let lowered = format!("{}{rest}", scheme.to_ascii_lowercase());
+    let base = lowered.trim_end_matches('/');
+    let has_path_after_host = !scheme.is_empty()
+        && rest
+            .find('/')
+            .is_some_and(|slash| slash > 0 && slash + 1 < base.len() - scheme.len());
+    let path = if ends_with_ignore_case(base, "/chat/completions") {
+        format!("{}/models", &base[..base.len() - "/chat/completions".len()])
+    } else if ends_with_ignore_case(base, "/models") {
+        base.to_string()
+    } else if has_path_after_host {
+        format!("{base}/models")
+    } else {
+        format!("{base}/v1/models")
+    };
+    format!("{path}{query}{fragment}")
+}
+
+/// First non-embedding model name from an OpenAI-compatible `GET /models` payload
+/// (`LLMService.getFirstListedModel`).
+pub fn get_first_listed_model(list: &Value) -> Option<String> {
+    let entries = match list {
+        Value::Array(items) => items.as_slice(),
+        Value::Object(map) => map
+            .get("data")
+            .and_then(Value::as_array)
+            .or_else(|| map.get("models").and_then(Value::as_array))
+            .map(Vec::as_slice)?,
+        _ => return None,
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries {
+        let candidate = match entry {
+            Value::Object(map) => ["id", "name", "model"]
+                .into_iter()
+                .find_map(|key| map.get(key).and_then(Value::as_str)),
+            Value::String(s) => Some(s.as_str()),
+            _ => None,
+        };
+        if let Some(name) = candidate
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= MAX_SERVED_MODEL_NAME_LENGTH)
+        {
+            names.push(name.to_string());
+        }
+    }
+    names
+        .iter()
+        .find(|name| !name.to_ascii_lowercase().contains("embed"))
+        .or_else(|| names.first())
+        .cloned()
+}
+
+/// Whether a resolved Azure OpenAI endpoint URL uses the `/openai/v1` API rather than
+/// a legacy `/openai/deployments/<name>` URL.
+pub fn azure_endpoint_uses_v1_api(endpoint_url: &str) -> bool {
+    let parts = split_base_url(endpoint_url);
+    let path = if ends_with_ignore_case(parts.path, "/chat/completions") {
+        &parts.path[..parts.path.len() - "/chat/completions".len()]
+    } else {
+        parts.path
+    }
+    .trim_end_matches('/');
+    ends_with_ignore_case(path, "/openai/v1")
+}
+
+/// Formats a byte limit matching Node's `ResponseTooLarge.formatSize` (`"16\u{00A0}MB"`,
+/// `"64\u{00A0}KB"`, `"1.5\u{00A0}MB"`, `"10 bytes"`, `"1 byte"`).
+pub fn format_response_size(bytes: usize) -> String {
+    const UNITS: [(&str, usize); 3] = [
+        ("GB", 1024 * 1024 * 1024),
+        ("MB", 1024 * 1024),
+        ("KB", 1024),
+    ];
+    for (unit, size) in UNITS {
+        if bytes >= size {
+            let tenths = ((bytes as f64 / size as f64) * 10.0).round() as u64;
+            return if tenths.is_multiple_of(10) {
+                format!("{}\u{00A0}{unit}", tenths / 10)
+            } else {
+                format!("{}.{}\u{00A0}{unit}", tenths / 10, tenths % 10)
+            };
+        }
+    }
+    if bytes == 1 {
+        "1 byte".to_string()
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// Formats `ResponseTooLarge.getMessage(max_bytes, subject)`:
+/// `"<subject> was larger than 16\u{00A0}MB, so it was not read."`
+pub fn response_too_large_message(max_bytes: usize, subject: &str) -> String {
+    format!(
+        "{subject} was larger than {}, so it was not read.",
+        format_response_size(max_bytes)
+    )
+}
+
+/// Formats `LLMProviderAnswerTooLargeException` for `LlmError::AnswerTooLarge`'s Display:
+/// `"<Provider> API request failed: the answer was larger than 16\u{00A0}MB, so it was not read."`
+pub fn format_answer_too_large_error(llm_type: LlmType, max_bytes: usize) -> String {
+    format_answer_too_large_display(Some(&provider_name(llm_type)), max_bytes)
+}
+
+fn format_answer_too_large_display(provider: Option<&str>, max_bytes: usize) -> String {
+    let name = provider.unwrap_or("LLM provider");
+    format!(
+        "{name} API request failed: {}",
+        response_too_large_message(max_bytes, "the answer")
+    )
+}
+
+/// Formats Node's address-free EgressGuard refusal for `llm_type`
+/// (`LLMService.toAddressFreeProviderError` + `EGRESS_REFUSAL_DESCRIPTIONS`).
+pub fn format_egress_refusal(llm_type: LlmType, err: &SsrfError) -> String {
+    let description = match err {
+        SsrfError::InvalidUrl(_) | SsrfError::DisallowedProtocol(_) => {
+            "the LLM provider base URL is not a valid http or https URL"
+        }
+        SsrfError::Blocked(_) => {
+            "the LLM provider base URL points to an address OneUptime is not allowed to connect to"
+        }
+        SsrfError::ResolutionFailed(_) => "the LLM provider's host name could not be resolved",
+    };
+    format!(
+        "{} API request failed: {description}.",
+        provider_name(llm_type)
+    )
+}
+
+/// Formats a timeout duration matching Node's `LLMService.formatTimeoutDuration`.
+fn format_timeout_duration(timeout: Duration) -> String {
+    let ms = timeout.as_millis();
+    let seconds = ((ms as f64) / 1000.0).round() as u64;
+    if seconds >= 1 {
+        format!("{seconds} second{}", if seconds == 1 { "" } else { "s" })
+    } else {
+        format!("{ms} ms")
+    }
+}
+
+/// Classifies a transport error before the provider answered into Node's exact
+/// address-free description (`LLMService.describeTransportFailure`).
+pub fn describe_transport_failure(raw_error: &str, timeout: Option<Duration>) -> String {
+    let lower = raw_error.to_ascii_lowercase();
+    let upper = raw_error.to_ascii_uppercase();
+
+    // Hard per-attempt abort when an answer trickles past Response Timeout.
+    if upper.contains("ERR_CANCELED")
+        || lower.contains("canceled")
+        || lower.contains("cancelled")
+        || lower.contains("did not finish answering")
+    {
+        return match timeout {
+            Some(d) => format!(
+                "the LLM provider did not finish answering within {}",
+                format_timeout_duration(d)
+            ),
+            None => "the LLM provider did not finish answering in time".to_string(),
+        };
+    }
+
+    // Connection-level timeout (`ETIMEDOUT` / `ESOCKETTIMEDOUT`).
+    if upper.contains("ETIMEDOUT")
+        || upper.contains("ESOCKETTIMEDOUT")
+        || lower.contains("connect timeout")
+        || lower.contains("connection timed out")
+    {
+        return "the connection to the LLM provider timed out".to_string();
+    }
+
+    // Per-attempt response timeout (`ECONNABORTED`, reqwest timeout, etc.).
+    if upper.contains("ECONNABORTED")
+        || lower.contains("timeout of")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+    {
+        return match timeout {
+            Some(d) => format!(
+                "the LLM provider did not respond within {}",
+                format_timeout_duration(d)
+            ),
+            None => "the LLM provider did not respond in time".to_string(),
+        };
+    }
+
+    if upper.contains("ECONNREFUSED") || lower.contains("connection refused") {
+        return "the LLM provider refused the connection".to_string();
+    }
+
+    if upper.contains("ECONNRESET")
+        || upper.contains("EPIPE")
+        || lower.contains("socket hang up")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+        || lower.contains("closed before message completed")
+        || lower.contains("connection closed")
+    {
+        return "the LLM provider closed the connection before responding".to_string();
+    }
+
+    if upper.contains("ENOTFOUND")
+        || upper.contains("EAI_AGAIN")
+        || lower.contains("failed to lookup address")
+        || lower.contains("dns error")
+        || lower.contains("no such host")
+        || lower.contains("could not resolve")
+        || lower.contains("nul byte")
+    {
+        return "the LLM provider's host name could not be resolved".to_string();
+    }
+
+    if upper.contains("EHOSTUNREACH")
+        || upper.contains("ENETUNREACH")
+        || upper.contains("EADDRNOTAVAIL")
+        || lower.contains("host is unreachable")
+        || lower.contains("network is unreachable")
+    {
+        return "the LLM provider could not be reached over the network".to_string();
+    }
+
+    if upper.contains("CERT_")
+        || upper.contains("ERR_TLS_")
+        || upper.contains("ERR_SSL_")
+        || upper.contains("EPROTO")
+        || upper.contains("SELF_SIGNED")
+        || upper.contains("UNABLE_TO_")
+        || lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("handshake")
+    {
+        return "a secure connection to the LLM provider could not be established".to_string();
+    }
+
+    "the LLM provider could not be reached".to_string()
+}
+
+/// Formats a transport failure as Node's `LLMService.toAddressFreeProviderError`:
+/// `"<Provider> API request failed: <description>."`
+pub fn format_provider_transport_error(
+    llm_type: LlmType,
+    raw_error: &str,
+    timeout: Option<Duration>,
+) -> String {
+    format!(
+        "{} API request failed: {}.",
+        provider_name(llm_type),
+        describe_transport_failure(raw_error, timeout)
+    )
+}
+
+/// Whether `messages` carries a user question (excluding Qwen-style wrapped tool responses),
+/// matching `LLMService.hasUserQuery`.
+fn has_user_query(messages: &[LLMMessage]) -> bool {
+    messages.iter().any(|message| {
+        if message.role != MessageRole::User {
+            return false;
+        }
+        let content = message.content.trim();
+        !(content.starts_with("<tool_response>") && content.ends_with("</tool_response>"))
+    })
+}
+
+/// Formats a finite JSON number as JavaScript's `String(n)` writes it for whole values.
+fn format_num_ctx(value: f64) -> String {
+    if value.fract() == 0.0 && value >= i64::MIN as f64 && value <= i64::MAX as f64 {
+        (value as i64).to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+/// Node's `LLMService.describeContextWindowOverflow`: replaces a provider HTTP error when the
+/// model server rejected the request because it overflowed the model's context window,
+/// naming `OLLAMA_CONTEXT_LENGTH` and `num_ctx` in OneUptime's own words.
+pub fn describe_context_window_overflow(
+    llm_type: LlmType,
+    messages: &[LLMMessage],
+    additional_params: Option<&Map<String, Value>>,
+    body: &[u8],
+) -> Option<String> {
+    let provider_error = {
+        let extracted = provider_message_of(body, true);
+        if extracted.is_empty() {
+            String::from_utf8_lossy(body).into_owned()
+        } else {
+            extracted
+        }
+    };
+    let lower = provider_error.to_ascii_lowercase();
+    let is_ollama = llm_type == LlmType::Ollama;
+
+    let symptom = if lower.contains("no user query found in messages") && has_user_query(messages) {
+        let server = if is_ollama { "Ollama" } else { "the server" };
+        format!(
+            ", so {server} dropped the oldest messages, the question among them, and the model rejected the rest (\"no user query found in messages\")"
+        )
+    } else if lower.contains("prompt is longer than the context length") {
+        " (\"the prompt is longer than the context length currently available to the model\")"
+            .to_string()
+    } else {
+        return None;
+    };
+
+    let provider = provider_name(llm_type);
+    if !is_ollama {
+        return Some(format!(
+            "{provider} API error: {CONTEXT_WINDOW_OVERFLOW_ERROR}{symptom}. If Ollama serves this model, set OLLAMA_CONTEXT_LENGTH on the Ollama server (its OpenAI-compatible API ignores num_ctx), or switch this provider to Ollama and set num_ctx in its Additional Parameters."
+        ));
+    }
+
+    let configured_num_ctx = additional_params
+        .and_then(|params| params.get("options"))
+        .and_then(Value::as_object)
+        .and_then(|options| options.get("num_ctx"))
+        .and_then(Value::as_f64)
+        .filter(|n| n.is_finite());
+
+    let default_target = format!("to {RECOMMENDED_OLLAMA_NUM_CTX} or more");
+    let target = match configured_num_ctx {
+        Some(n) if n >= RECOMMENDED_OLLAMA_NUM_CTX as f64 => {
+            format!("above {}", format_num_ctx(n))
+        }
+        Some(n) => format!("{default_target} (it is {} now)", format_num_ctx(n)),
+        None => default_target,
+    };
+
+    Some(format!(
+        "{provider} API error: {CONTEXT_WINDOW_OVERFLOW_ERROR}{symptom}. Raise the context window: set \"num_ctx\" under \"options\" in this LLM provider's Additional Parameters {target}, or set OLLAMA_CONTEXT_LENGTH on the Ollama server."
+    ))
+}
+
+/// Extracts `YYYY-MM-DD` or `YYYY-MM-DD-preview` from Azure's
+/// `"enabled only for api version(s) <ver> and later"` phrase.
+fn extract_azure_required_api_version(error_text: &str) -> Option<String> {
+    let lower = error_text.to_ascii_lowercase();
+    let needle = "enabled only for api version";
+    let mut search_from = 0;
+    while let Some(rel) = lower[search_from..].find(needle) {
+        let mut cursor = search_from + rel + needle.len();
+        if lower.as_bytes().get(cursor) == Some(&b's') {
+            cursor += 1;
+        }
+        if lower.as_bytes().get(cursor) != Some(&b' ') {
+            search_from = cursor;
+            continue;
+        }
+        cursor += 1;
+        let candidate = &lower[cursor..];
+        let bytes = candidate.as_bytes();
+        let is_dated = bytes.len() >= 10
+            && bytes[0..4].iter().all(u8::is_ascii_digit)
+            && bytes[4] == b'-'
+            && bytes[5..7].iter().all(u8::is_ascii_digit)
+            && bytes[7] == b'-'
+            && bytes[8..10].iter().all(u8::is_ascii_digit);
+        if is_dated {
+            let ver_len = if candidate[10..].starts_with("-preview") {
+                18
+            } else {
+                10
+            };
+            if candidate[ver_len..].starts_with(" and later") {
+                return Some(error_text[cursor..cursor + ver_len].to_string());
+            }
+        }
+        search_from = cursor;
+    }
+    None
+}
+
+/// Node's `LLMService.describeAzureOpenAIFailure`: actionable hint for common Azure OpenAI /
+/// Microsoft Foundry HTTP failures.
+pub fn describe_azure_openai_failure(
+    status: u16,
+    body: &[u8],
+    uses_v1_api: bool,
+    model_name: &str,
+) -> Option<String> {
+    let parsed = serde_json::from_slice::<Value>(body).ok();
+    let error_code = parsed
+        .as_ref()
+        .and_then(|root| root.get("error"))
+        .and_then(Value::as_object)
+        .and_then(|err| err.get("code"))
+        .and_then(|code| match code {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut error_text = provider_error_text(body);
+    let msg = provider_message_of(body, true);
+    if !msg.is_empty() && !error_text.contains(&msg) {
+        if !error_text.is_empty() {
+            error_text.push(' ');
+        }
+        error_text.push_str(&msg);
+    }
+    let lower = error_text.to_ascii_lowercase();
+
+    if let Some(required_version) = extract_azure_required_api_version(&error_text) {
+        return Some(format!(
+            "This model needs api-version {required_version} or later. Use the resource's v1 API, which takes no api-version: set the Base URL to https://<resource>.openai.azure.com/openai/v1 and Model Name to the deployment's name. Or add ?api-version={required_version} to the Base URL."
+        ));
+    }
+
+    const UNSUPPORTED_API_VERSION_PHRASES: [&str; 8] = [
+        "api-version not supported",
+        "api version not supported",
+        "api-version is not supported",
+        "api version is not supported",
+        "unsupported api-version",
+        "unsupported api version",
+        "invalid api-version",
+        "invalid api version",
+    ];
+    if UNSUPPORTED_API_VERSION_PHRASES
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+    {
+        return Some(
+            if uses_v1_api {
+                "Azure's v1 API takes no dated api-version: remove api-version from the Base URL."
+            } else {
+                "Azure does not take the api-version this request asked for: remove api-version from the Base URL, or set the Base URL to the resource's v1 API (https://<resource>.openai.azure.com/openai/v1)."
+            }
+            .to_string(),
+        );
+    }
+
+    if status == 401 {
+        return Some(
+            "Azure did not accept the API key. Copy KEY 1 or KEY 2 from the Keys and Endpoint page of the same resource the Base URL points to."
+                .to_string(),
+        );
+    }
+
+    if status == 403
+        && (error_code == "AuthenticationTypeDisabled"
+            || lower.contains("key based authentication is disabled"))
+    {
+        return Some(
+            "Key-based authentication is turned off for this resource, and OneUptime signs in with the resource's API key. Turn key access back on for the resource (disableLocalAuth set to false)."
+                .to_string(),
+        );
+    }
+
+    if status == 403 {
+        return Some(
+            "Azure refused the request. If the resource's Networking settings allow only selected networks or private endpoints, OneUptime has to reach it from one of them."
+                .to_string(),
+        );
+    }
+
+    if status == 404
+        && (matches!(
+            error_code.as_str(),
+            "DeploymentNotFound" | "model_not_found"
+        ) || lower.contains("deployment for this resource does not exist"))
+    {
+        return Some(if uses_v1_api {
+            format!(
+                "This resource has no deployment named \"{model_name}\". Set Model Name to the deployment's name exactly as the Foundry portal shows it. A deployment created in the last few minutes may not be ready yet."
+            )
+        } else {
+            "This resource has no deployment with the name in the Base URL (after /openai/deployments/). Check that name, or set the Base URL to the resource's v1 API (https://<resource>.openai.azure.com/openai/v1) and Model Name to the deployment's name."
+                .to_string()
+        });
+    }
+
+    if status == 404 {
+        return Some(
+            "Azure found nothing at this address. Set the Base URL to the resource's endpoint, such as https://<resource>.openai.azure.com/openai/v1."
+                .to_string(),
+        );
+    }
+
+    None
+}
+
+/// Checks `/^sk-ant-o[ar]t\d*-/i`.
+fn is_anthropic_oauth_token(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("sk-ant-o") else {
+        return false;
+    };
+    let rest = match rest.as_bytes() {
+        [b'a' | b'r', b't', tail @ ..] => tail,
+        _ => return false,
+    };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    rest.get(digits) == Some(&b'-')
+}
+
+/// Checks `/^sk-ant-admin\d*-/i`.
+fn is_anthropic_admin_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("sk-ant-admin") else {
+        return false;
+    };
+    let rest = rest.as_bytes();
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    rest.get(digits) == Some(&b'-')
+}
+
+/// Node's `LLMService.describeAnthropicFailure`: actionable hint when `api.anthropic.com`
+/// rejects a Claude subscription OAuth token or Admin API key with HTTP 401/403.
+pub fn describe_anthropic_failure(status: u16, api_key: &str, request_url: &str) -> Option<String> {
+    if status != 401 && status != 403 {
+        return None;
+    }
+    let parts = split_base_url(request_url);
+    if !parts.host.eq_ignore_ascii_case(ANTHROPIC_OFFICIAL_HOST) {
+        return None;
+    }
+    let key = api_key.trim();
+    if is_anthropic_oauth_token(key) {
+        return Some(format!(
+            "Anthropic did not accept this token (HTTP {status}). Claude subscription OAuth tokens (such as from claude setup-token) are restricted by Anthropic to Claude Code and native Claude apps. Create an API key at console.anthropic.com under API Keys instead."
+        ));
+    }
+    if is_anthropic_admin_key(key) {
+        return Some(format!(
+            "Anthropic did not accept this key (HTTP {status}). Anthropic Admin API keys cannot call the Messages API. Create an API key at console.anthropic.com under API Keys instead."
+        ));
+    }
+    None
+}
+
+/// Node's hint when `Model Name` was empty and `GET <base>/models` answered with HTTP `status`.
+pub fn describe_empty_model_name_models_list_hint(status: u16) -> String {
+    format!(
+        "Model Name is empty, so the server was asked which models it serves, and it answered HTTP {status}. Check the Base URL and the API Key, or type the name of a model it serves in Model Name."
+    )
+}
+
+/// Node's `throwProviderHTTPError` message, without per-provider hints:
+/// delegates to [`describe_provider_http_error_with_hint`] with `hint: None`.
 pub fn describe_provider_http_error(
     llm_type: LlmType,
     body: &[u8],
     include_provider_error_details: bool,
 ) -> String {
+    describe_provider_http_error_with_hint(llm_type, body, include_provider_error_details, None)
+}
+
+/// Node's `throwProviderHTTPError` message with an optional leading per-provider hint:
+/// the provider's answer as JSON (a body that is no JSON as `{"data": ...}`, as Node's
+/// client keeps it) where its errors may be shown. The details are scrubbed of internal
+/// addresses and cut to 512 characters.
+pub fn describe_provider_http_error_with_hint(
+    llm_type: LlmType,
+    body: &[u8],
+    include_provider_error_details: bool,
+    hint: Option<&str>,
+) -> String {
     let provider = provider_name(llm_type);
+    let hint = hint.map(str::trim).filter(|h| !h.is_empty());
     if !include_provider_error_details {
         return format!(
-            "{provider} API request failed. Review the provider configuration and try again."
+            "{provider} API request failed. {}",
+            hint.unwrap_or("Review the provider configuration and try again.")
         );
     }
     let text = String::from_utf8_lossy(body);
@@ -3267,10 +4012,11 @@ pub fn describe_provider_http_error(
     } else {
         json!({ "data": text }).to_string()
     };
-    format!(
-        "{provider} API error: {}",
-        truncate_chars(&scrub_internal_addresses(&details), 512)
-    )
+    let scrubbed = truncate_chars(&scrub_internal_addresses(&details), 512);
+    match hint {
+        Some(hint) => format!("{provider} API error: {hint} Details: {scrubbed}"),
+        None => format!("{provider} API error: {scrubbed}"),
+    }
 }
 
 /// JSON text without the white space between its tokens, as

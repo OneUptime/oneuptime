@@ -125,7 +125,7 @@ impl Stores {
                 let ai = &project.ai;
                 let billing = &project.billing;
                 sqlx::query(
-                    r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents", "enableAutoRechargeAiBalance", "autoAiRechargeByBalanceInUSD", "autoRechargeAiWhenCurrentBalanceFallsInUSD", "lowAiBalanceNotificationSentToOwners", "aiDailyTokenLimit", "aiDailySpendLimitInUSD", "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt", "incidentAiDailyAutonomousTokenLimit", "alertAiDailyAutonomousTokenLimit", "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail", "failedAiBalanceChargeNotificationSentToOwners", "notEnabledAiNotificationSentToOwners") VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"#,
+                    r#"INSERT INTO "Project" ("_id", "version", "name", "slug", "enableAi", "aiCurrentBalanceInUSDCents", "enableAutoRechargeAiBalance", "autoAiRechargeByBalanceInUSD", "autoRechargeAiWhenCurrentBalanceFallsInUSD", "lowAiBalanceNotificationSentToOwners", "aiDailyTokenLimit", "aiDailySpendLimitInUSD", "aiDailyTokenLimitReachedAt", "aiDailySpendLimitReachedAt", "incidentAiDailyAutonomousTokenLimit", "alertAiDailyAutonomousTokenLimit", "paymentProviderCustomerId", "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail", "createdOwnerName", "createdOwnerEmail", "failedAiBalanceChargeNotificationSentToOwners", "notEnabledAiNotificationSentToOwners") VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)"#,
                 )
                 .bind(id)
                 .bind(billing.name.clone().unwrap_or_else(|| "Acme".to_string()))
@@ -146,6 +146,8 @@ impl Stores {
                 .bind(billing.billing_marketplace.clone())
                 .bind(billing.send_invoices_by_email)
                 .bind(billing.finance_accounting_email.clone())
+                .bind(billing.created_owner_name.clone())
+                .bind(billing.created_owner_email.clone())
                 .bind(project.failed_ai_balance_charge_notification_sent_to_owners)
                 .bind(project.not_enabled_ai_notification_sent_to_owners)
                 .execute(pool)

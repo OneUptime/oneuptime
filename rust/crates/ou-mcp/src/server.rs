@@ -8,7 +8,16 @@ use crate::catalog::{
     McpToolBackend, McpToolDescriptor, ToolCallRefusal, ToolExecutionContext, WritePolicy,
     ASKS_IN_EVERY_MODE_REFUSAL_PREFIX, ASKS_IN_EVERY_MODE_SUGGESTION, AVAILABLE_TOOLSETS,
 };
+use crate::closed_loop_events::{
+    format_sse_comment, format_sse_event, format_sse_retry, parse_mcp_event_filter_query,
+    to_public_webhook_subscription, validate_webhook_subscription_input, McpClosedLoopEvent,
+    McpEventFilterQueryInput,
+};
 use crate::consent::{self, ConsentCall, InMemoryProjectDirectory, ProjectDirectory};
+use crate::event_broadcaster::{
+    McpEventBroadcaster, McpEventPublishResult, McpSseSubscribeRefusal, McpSseSubscription,
+    RegisterWebhookRequest, WebhookRegistrationError,
+};
 use crate::oauth::{
     strip_auth_scheme, AccessTokenRefusal, AuthenticatedOAuthPrincipal, AuthorizeParams,
     BearerChallenge, CimdResolver, ClientMetadata, InMemoryLiveAccessChecker, LiveAccessChecker,
@@ -24,7 +33,6 @@ use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, RawQuery, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware;
-use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -33,7 +41,7 @@ use flate2::read::ZlibDecoder;
 use futures::{stream, StreamExt as _};
 use ou_base_api::AuthResolver;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_http_kit::{sign_oneuptime_webhook, SsrfPolicy};
+use ou_http_kit::sign_oneuptime_webhook;
 use ou_security::{
     is_json_body_content_type, CorsConfig, GzipBodyError, GzipRequestBody, JsonElementLimit,
     JsonElementTally, RequestBodyLimit, CORS_EXPOSED_HEADERS, CORS_PREFLIGHT_MAX_AGE_SECONDS,
@@ -45,10 +53,10 @@ use ou_wire::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -614,50 +622,49 @@ pub struct McpAuditEntry {
     pub success: bool,
 }
 
-/// Closed-loop live event published over `GET /mcp/events`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpClosedLoopEvent {
-    /// Monotonic event ID used for `Last-Event-ID` resume.
-    pub id: u64,
-    /// Project UUID owning this event.
-    pub project_id: String,
-    /// Event topic (e.g. `"incident.created"`, `"investigation.completed"`).
-    pub event_type: String,
-    /// Event JSON payload (stripped of sensitive headers).
-    pub payload: Value,
-}
+/// Project permissions permitting read access to `GET /mcp/events` and `GET /mcp/webhooks`
+/// (`MCP_EVENTS_READ_PERMISSIONS`).
+pub const MCP_EVENTS_READ_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "CodeAdmin",
+    "CodeMember",
+    "CodeViewer",
+    "ReadCodeRepository",
+    "ReadProjectAIAgent",
+    "ReadProjectAIAgentTask",
+    "ServiceAdmin",
+    "ServiceMember",
+    "ServiceViewer",
+    "ReadAllOperationalResources",
+];
 
-/// Project-scoped outbound webhook registered via `POST /mcp/webhooks`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpWebhookSubscription {
-    /// Webhook UUID.
-    pub id: String,
-    /// Owning project UUID.
-    pub project_id: String,
-    /// Target HTTPS URL (SSRF-validated).
-    pub url: String,
-    /// Subscribed event types.
-    pub events: Vec<String>,
-    /// HMAC signing secret (returned once on creation; masked on list).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub secret: Option<String>,
-    /// Created UTC timestamp.
-    pub created_at: DateTime<Utc>,
-}
+/// Project permissions permitting mutations on `POST /mcp/webhooks` and `DELETE /mcp/webhooks/{id}`
+/// (`MCP_WEBHOOKS_WRITE_PERMISSIONS`).
+pub const MCP_WEBHOOKS_WRITE_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "ProjectMember",
+    "CodeAdmin",
+    "CodeMember",
+    "EditCodeRepository",
+    "CreateProjectAIAgent",
+    "EditProjectAIAgent",
+    "CreateAllOperationalResources",
+    "EditAllOperationalResources",
+];
 
-impl std::fmt::Debug for McpWebhookSubscription {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("McpWebhookSubscription")
-            .field("id", &self.id)
-            .field("project_id", &self.project_id)
-            .field("url", &self.url)
-            .field("events", &self.events)
-            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
-            .field("created_at", &self.created_at)
-            .finish()
-    }
+/// Optional guard checking whether a project is blocked or an API key is cut off by plan rules
+/// (`ProjectService.isProjectBlocked` / `PlanCutoffCredentialAccess.getRefusal`).
+#[async_trait]
+pub trait ProjectEventAccessGuard: Send + Sync + std::fmt::Debug {
+    /// Returns `true` if `project_id` has been blocked (HTTP 403 `project_blocked`).
+    async fn is_project_blocked(&self, project_id: &str) -> bool;
+
+    /// Returns `Some(message)` if API-key access to `project_id` is cut off by plan limits
+    /// (HTTP 402 `payment_required`).
+    async fn api_key_plan_cutoff_refusal(&self, project_id: &str) -> Option<String>;
 }
 
 /// Pluggable persistence backend for [`McpAuditEntry`] records.
@@ -726,10 +733,13 @@ pub struct McpState {
     pub audit_store: Option<Arc<dyn McpAuditStore>>,
     /// Emitted audit log entries (in-memory ring/snapshot).
     audit_log: RwLock<Vec<McpAuditEntry>>,
-    /// Bounded closed-loop event ring buffer for `GET /mcp/events` + `Last-Event-ID` resume.
-    events: RwLock<(u64, VecDeque<McpClosedLoopEvent>)>,
-    /// Registered project-scoped outbound agent webhooks.
-    webhooks: RwLock<HashMap<String, McpWebhookSubscription>>,
+    /// Live closed-loop event broadcaster (Valkey webhook persistence, Pub/Sub fan-out,
+    /// DNS-pinned SSRF-guarded signed outbound webhooks, and tenant-scoped SSE streams).
+    pub broadcaster: Arc<McpEventBroadcaster>,
+    /// Optional blocked-project / plan-cutoff guard for `/mcp/events` and `/mcp/webhooks`.
+    project_event_guard: Option<Arc<dyn ProjectEventAccessGuard>>,
+    /// Heartbeat interval on `GET /mcp/events` SSE streams (default 25s).
+    sse_heartbeat_interval: Duration,
     /// Resolves who is making a consent call, as `UserMiddleware` does before
     /// `ConsentEndpoint.ts`. `None` refuses every consent call: a grant can only ever come from
     /// a signed-in member, so a server without a way to check sessions grants nothing.
@@ -791,8 +801,9 @@ impl McpState {
             api_keys,
             audit_store: None,
             audit_log: RwLock::new(Vec::new()),
-            events: RwLock::new((0, VecDeque::new())),
-            webhooks: RwLock::new(HashMap::new()),
+            broadcaster: Arc::new(McpEventBroadcaster::new()),
+            project_event_guard: None,
+            sse_heartbeat_interval: Duration::from_secs(MCP_EVENTS_HEARTBEAT_SECS),
             consent_auth: None,
             project_directory: Arc::new(InMemoryProjectDirectory::new()),
             trusted_proxy_hops: DEFAULT_TRUSTED_PROXY_HOPS,
@@ -843,6 +854,25 @@ impl McpState {
         self
     }
 
+    /// Replaces the closed-loop [`McpEventBroadcaster`] (e.g. with Valkey cache + Pub/Sub).
+    pub fn with_event_broadcaster(mut self, broadcaster: Arc<McpEventBroadcaster>) -> Self {
+        self.broadcaster = broadcaster;
+        self
+    }
+
+    /// Attaches a [`ProjectEventAccessGuard`] enforcing blocked-project and plan-cutoff refusals
+    /// on `/mcp/events` and `/mcp/webhooks`.
+    pub fn with_project_event_guard(mut self, guard: Arc<dyn ProjectEventAccessGuard>) -> Self {
+        self.project_event_guard = Some(guard);
+        self
+    }
+
+    /// Overrides the SSE heartbeat comment interval on `GET /mcp/events` (default 25s).
+    pub fn with_sse_heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.sse_heartbeat_interval = interval.max(Duration::from_millis(10));
+        self
+    }
+
     /// Appends an audit entry to the in-memory log.
     pub fn record_audit(&self, entry: McpAuditEntry) {
         self.audit_log.write().push(entry);
@@ -863,26 +893,13 @@ impl McpState {
         self.audit_log.read().clone()
     }
 
-    /// Publishes a closed-loop event for `project_id` and returns its monotonic ID.
-    pub fn publish_event(
+    /// Publishes a closed-loop event through [`McpEventBroadcaster`] to local SSE streams,
+    /// sibling replicas over Valkey Pub/Sub, and matching signed outbound webhooks.
+    pub async fn publish_closed_loop_event(
         &self,
-        project_id: impl Into<String>,
-        event_type: impl Into<String>,
-        payload: Value,
-    ) -> McpClosedLoopEvent {
-        let mut guard = self.events.write();
-        guard.0 = guard.0.saturating_add(1);
-        let ev = McpClosedLoopEvent {
-            id: guard.0,
-            project_id: project_id.into(),
-            event_type: event_type.into(),
-            payload,
-        };
-        guard.1.push_back(ev.clone());
-        while guard.1.len() > 500 {
-            guard.1.pop_front();
-        }
-        ev
+        event: McpClosedLoopEvent,
+    ) -> McpEventPublishResult {
+        self.broadcaster.publish(event).await
     }
 
     /// Computes a signed webhook payload header using `ou-http-kit::sign_oneuptime_webhook`.
@@ -2232,163 +2249,508 @@ async fn mcp_health_handler(State(state): State<Arc<McpState>>) -> Json<Value> {
 // 6. Live Closed-Loop SSE Events (`/mcp/events`) & Outbound Webhooks (`/mcp/webhooks`)
 // ============================================================================
 //
-// An in-memory stand-in for Node's `McpEventsRouteHandler`, not a port of it: Node keeps a
-// project's subscriptions in Valkey (`GlobalCache`, namespace `mcp-agent-event-webhooks`; in
-// memory only without Valkey), fans events out to every instance over a Valkey channel, filters
-// them by type and resource, and validates each field of a subscription, none of which is ported
-// (follow-up); nor are the code-fix, CI-repair, deploy-regression and insight runners that
-// publish its events.
-// What the two share - who may stream, create, list or delete, and with what credential and
-// scope - follows Node; the request and response shapes are this port's own.
+// Full port of Node's `McpEventsRouteHandler`:
+//   - `GET    /mcp/events`       Authenticated, tenant-scoped live SSE notification stream
+//   - `POST   /mcp/webhooks`     Register a signed outbound agent event webhook
+//   - `GET    /mcp/webhooks`     List registered agent event webhooks (secrets omitted)
+//   - `DELETE /mcp/webhooks/:id` Delete a registered agent event webhook
+
+const EVENTS_SIGN_IN_REQUIRED_DESCRIPTION: &str = "Authentication is required for MCP events and webhooks. Sign in with OneUptime, or send a OneUptime API key in the x-api-key header.";
+const EVENTS_READ_ONLY_SCOPE_DESCRIPTION: &str = "This connection was authorized as read-only, and managing MCP event webhooks makes changes. Authorize again and allow read and write access to use it.";
+
+fn no_store_json(status: StatusCode, body: Value) -> Response {
+    let mut resp = (status, Json(body)).into_response();
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+fn events_write_policy_refusal(policy: WritePolicy) -> &'static str {
+    if policy.read_only {
+        "This MCP server is running in read-only mode (MCP_READ_ONLY), so managing MCP event webhooks is disabled."
+    } else {
+        "Destructive operations are disabled on this MCP server (MCP_ALLOW_DESTRUCTIVE=false), so deleting MCP event webhooks is disabled."
+    }
+}
+
+fn has_any_permission(held: &BTreeSet<String>, required: &[&str]) -> bool {
+    required.iter().any(|perm| held.contains(*perm))
+}
+
+struct AuthenticatedEventContext {
+    project_id: String,
+}
+
+async fn authenticate_mcp_event_request(
+    state: &McpState,
+    headers: &HeaderMap,
+    require_write: bool,
+) -> Result<AuthenticatedEventContext, Response> {
+    let cred = resolve_request_credential(state, headers)
+        .await
+        .map_err(challenge_to_response)?;
+
+    let required_permissions = if require_write {
+        MCP_WEBHOOKS_WRITE_PERMISSIONS
+    } else {
+        MCP_EVENTS_READ_PERMISSIONS
+    };
+
+    match cred {
+        McpCredential::None => {
+            if !state.oauth.config.disabled {
+                return Err(challenge_to_response(BearerChallenge::unauthorized(
+                    &state.oauth.config,
+                    EVENTS_SIGN_IN_REQUIRED_DESCRIPTION,
+                )));
+            }
+            Err(no_store_json(
+                StatusCode::UNAUTHORIZED,
+                json!({
+                    "error": "unauthorized",
+                    "error_description": EVENTS_SIGN_IN_REQUIRED_DESCRIPTION
+                }),
+            ))
+        }
+        McpCredential::OAuth(principal) => {
+            if require_write && !principal.can_write {
+                return Err(challenge_to_response(BearerChallenge::insufficient_scope(
+                    &state.oauth.config,
+                    EVENTS_READ_ONLY_SCOPE_DESCRIPTION,
+                )));
+            }
+            let project_id = principal.project_id.trim().to_string();
+            if project_id.is_empty() {
+                return Err(challenge_to_response(BearerChallenge::unauthorized(
+                    &state.oauth.config,
+                    "The access token is not bound to a project.",
+                )));
+            }
+            if let Some(guard) = &state.project_event_guard {
+                if guard.is_project_blocked(&project_id).await {
+                    return Err(no_store_json(
+                        StatusCode::FORBIDDEN,
+                        json!({
+                            "error": "project_blocked",
+                            "error_description": "This project has been blocked."
+                        }),
+                    ));
+                }
+            }
+            let held: BTreeSet<String> = principal.permissions.iter().cloned().collect();
+            if !has_any_permission(&held, required_permissions) {
+                return Err(no_store_json(
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": "forbidden",
+                        "error_description": if require_write {
+                            "You do not have permission to manage MCP event webhooks in this project."
+                        } else {
+                            "You do not have permission to read MCP events in this project."
+                        }
+                    }),
+                ));
+            }
+            Ok(AuthenticatedEventContext { project_id })
+        }
+        McpCredential::ApiKey { identity: None, .. } => Err(no_store_json(
+            StatusCode::UNAUTHORIZED,
+            json!({
+                "error": "invalid_api_key",
+                "error_description": "Invalid API Key."
+            }),
+        )),
+        McpCredential::ApiKey {
+            identity: Some(id), ..
+        } => {
+            let Some(project_id) = id
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            else {
+                return Err(no_store_json(
+                    StatusCode::UNAUTHORIZED,
+                    json!({
+                        "error": "invalid_api_key",
+                        "error_description": "Invalid API Key."
+                    }),
+                ));
+            };
+            if let Some(guard) = &state.project_event_guard {
+                if guard.is_project_blocked(&project_id).await {
+                    return Err(no_store_json(
+                        StatusCode::FORBIDDEN,
+                        json!({
+                            "error": "project_blocked",
+                            "error_description": "This project has been blocked."
+                        }),
+                    ));
+                }
+                if let Some(reason) = guard.api_key_plan_cutoff_refusal(&project_id).await {
+                    return Err(no_store_json(
+                        StatusCode::PAYMENT_REQUIRED,
+                        json!({
+                            "error": "payment_required",
+                            "error_description": reason
+                        }),
+                    ));
+                }
+            }
+            if require_write && !id.can_write {
+                return Err(no_store_json(
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": "insufficient_scope",
+                        "error_description": EVENTS_READ_ONLY_SCOPE_DESCRIPTION
+                    }),
+                ));
+            }
+            if !id.is_master_admin && !has_any_permission(&id.permissions, required_permissions) {
+                return Err(no_store_json(
+                    StatusCode::FORBIDDEN,
+                    json!({
+                        "error": "forbidden",
+                        "error_description": if require_write {
+                            "This API key does not have permission to manage MCP event webhooks in this project."
+                        } else {
+                            "This API key does not have permission to read MCP events in this project."
+                        }
+                    }),
+                ));
+            }
+            Ok(AuthenticatedEventContext { project_id })
+        }
+    }
+}
+
+fn reject_if_cross_tenant_project(
+    requested_project_id: Option<&Value>,
+    authenticated_project_id: &str,
+) -> Option<Response> {
+    let val = requested_project_id?;
+    if val.is_null() {
+        return None;
+    }
+    let candidate = match val {
+        Value::String(s) => s.trim().to_ascii_lowercase(),
+        Value::Array(items) => items
+            .first()
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default(),
+        other => other.to_string().trim().to_ascii_lowercase(),
+    };
+    if !candidate.is_empty() && candidate != authenticated_project_id.trim().to_ascii_lowercase() {
+        return Some(no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": "forbidden",
+                "error_description": "The requested projectId does not match the authenticated project."
+            }),
+        ));
+    }
+    None
+}
+
+fn query_strings(query: &Map<String, Value>, key: &str) -> Vec<String> {
+    match query.get(key) {
+        Some(Value::String(s)) => vec![s.clone()],
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(|v| v.as_str().map(ToString::to_string))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
 
 async fn mcp_events_sse_handler(
     State(state): State<Arc<McpState>>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
-    let cred = match resolve_request_credential(&state, &headers).await {
-        Ok(c) => c,
-        Err(ch) => return challenge_to_response(ch),
+    let auth = match authenticate_mcp_event_request(&state, &headers, false).await {
+        Ok(auth) => auth,
+        Err(resp) => return resp,
     };
-    let project_id = match cred.to_execution_context().project_id {
-        Some(pid) => pid,
-        None => {
-            return challenge_to_response(BearerChallenge::unauthorized(
-                &state.oauth.config,
-                "Authentication is required to stream MCP events.",
-            ));
+
+    let parsed_query = qs::parse_query(raw_query.as_deref().unwrap_or(""));
+    let query_map = parsed_query.as_object().cloned().unwrap_or_default();
+
+    if let Some(resp) = reject_if_cross_tenant_project(query_map.get("projectId"), &auth.project_id)
+    {
+        return resp;
+    }
+
+    let filter_input = McpEventFilterQueryInput {
+        types: query_strings(&query_map, "types"),
+        event_types: query_strings(&query_map, "eventTypes"),
+        service_id: query_strings(&query_map, "serviceId"),
+        service_ids: query_strings(&query_map, "serviceIds"),
+        repository_id: query_strings(&query_map, "repositoryId"),
+        code_repository_id: query_strings(&query_map, "codeRepositoryId"),
+        code_repository_ids: query_strings(&query_map, "codeRepositoryIds"),
+    };
+    let filter = match parse_mcp_event_filter_query(&filter_input) {
+        Ok(filter) => filter,
+        Err(err) => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "error": "invalid_filter",
+                    "error_description": err
+                }),
+            );
         }
     };
-    let last_id = headers
+
+    let subscription =
+        match state
+            .broadcaster
+            .register_sse_subscriber(&auth.project_id, filter.clone(), None)
+        {
+            Ok(sub) => sub,
+            Err(refusal) => {
+                let status = match refusal {
+                    McpSseSubscribeRefusal::ProjectLimitReached { .. } => {
+                        StatusCode::TOO_MANY_REQUESTS
+                    }
+                    McpSseSubscribeRefusal::GlobalLimitReached { .. } => {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                };
+                return no_store_json(
+                    status,
+                    json!({
+                        "error": refusal.error_code(),
+                        "error_description": refusal.message()
+                    }),
+                );
+            }
+        };
+
+    let mut initial = format!(
+        "{}{}",
+        format_sse_retry(MCP_EVENTS_RETRY_MS),
+        format_sse_comment("connected")
+    );
+    let mut replayed_ids = HashSet::new();
+    if let Some(last_id) = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok())
-        .unwrap_or(0);
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        for ev in state
+            .broadcaster
+            .replay_after(&auth.project_id, &filter, last_id)
+        {
+            replayed_ids.insert(ev.event_id.clone());
+            initial.push_str(&format_sse_event(&ev));
+        }
+    }
 
-    let replay: Vec<Result<Event, Infallible>> = {
-        let guard = state.events.read();
-        guard
-            .1
-            .iter()
-            .filter(|e| e.project_id == project_id && e.id > last_id)
-            .map(|e| {
-                let data = e.payload.to_string();
-                Ok(Event::default()
-                    .id(e.id.to_string())
-                    .event(e.event_type.clone())
-                    .retry(Duration::from_millis(MCP_EVENTS_RETRY_MS))
-                    .data(data))
-            })
-            .collect()
-    };
+    let heartbeat_period = state.sse_heartbeat_interval;
+    let mut heartbeat = tokio::time::interval(heartbeat_period);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Consume the immediate first tick so the first heartbeat fires after one full interval.
+    heartbeat.tick().await;
 
-    let mut items = Vec::with_capacity(replay.len() + 1);
-    items.push(Ok(Event::default()
-        .comment("connected")
-        .retry(Duration::from_millis(MCP_EVENTS_RETRY_MS))));
-    items.extend(replay);
+    struct SseStreamState {
+        pending_initial: Option<Bytes>,
+        subscription: McpSseSubscription,
+        replayed_ids: HashSet<String>,
+        heartbeat: tokio::time::Interval,
+    }
 
-    Sse::new(stream::iter(items))
-        .keep_alive(
-            KeepAlive::new()
-                .interval(Duration::from_secs(MCP_EVENTS_HEARTBEAT_SECS))
-                .text("heartbeat"),
-        )
-        .into_response()
-}
+    let sse_stream = stream::unfold(
+        SseStreamState {
+            pending_initial: Some(Bytes::from(initial)),
+            subscription,
+            replayed_ids,
+            heartbeat,
+        },
+        |mut st| async move {
+            if let Some(first_chunk) = st.pending_initial.take() {
+                return Some((Ok::<Bytes, Infallible>(first_chunk), st));
+            }
+            loop {
+                tokio::select! {
+                    maybe_event = st.subscription.recv() => {
+                        let event = maybe_event?;
+                        if st.replayed_ids.remove(&event.event_id) {
+                            continue;
+                        }
+                        let frame = format_sse_event(&event);
+                        return Some((Ok(Bytes::from(frame)), st));
+                    }
+                    _ = st.heartbeat.tick() => {
+                        let comment = format_sse_comment(&format!("heartbeat {}", Utc::now().to_rfc3339()));
+                        return Some((Ok(Bytes::from(comment)), st));
+                    }
+                }
+            }
+        },
+    );
 
-#[derive(Debug, Deserialize)]
-struct CreateWebhookBody {
-    url: String,
-    #[serde(default)]
-    events: Vec<String>,
+    let mut resp = Response::new(Body::from_stream(sse_stream));
+    *resp.status_mut() = StatusCode::OK;
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/event-stream; charset=utf-8"),
+    );
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    resp_headers.insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp
 }
 
 async fn mcp_webhook_create(
     State(state): State<Arc<McpState>>,
     headers: HeaderMap,
-    Json(body): Json<CreateWebhookBody>,
+    body_bytes: Bytes,
 ) -> Response {
-    let cred = match resolve_request_credential(&state, &headers).await {
-        Ok(c) => c,
-        Err(ch) => return challenge_to_response(ch),
-    };
     if state.write_policy.read_only {
-        return (
+        return no_store_json(
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": "Webhooks cannot be created when MCP_READ_ONLY is enabled." })),
-        )
-            .into_response();
-    }
-    let ctx = cred.to_execution_context();
-    let Some(project_id) = ctx.project_id else {
-        return challenge_to_response(BearerChallenge::unauthorized(
-            &state.oauth.config,
-            "Authentication is required to create MCP webhooks.",
-        ));
-    };
-    if !ctx.can_write {
-        return challenge_to_response(BearerChallenge::insufficient_scope(
-            &state.oauth.config,
-            "Write scope (mcp:write) is required to manage MCP webhooks.",
-        ));
+            json!({
+                "error": "read_only",
+                "error_description": events_write_policy_refusal(state.write_policy)
+            }),
+        );
     }
 
-    // Strict public-only SSRF check for webhook URL
-    let policy = SsrfPolicy {
-        allowed_protocols: vec!["https".to_string()],
-        allow_private_networks: false,
-        allowlist: Vec::new(),
-        opaque_errors: false,
+    let auth = match authenticate_mcp_event_request(&state, &headers, true).await {
+        Ok(auth) => auth,
+        Err(resp) => return resp,
     };
-    let sample_public_ip = IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34));
-    if let Err(e) = policy.validate_url_and_ips(&body.url, &[sample_public_ip]) {
-        return (
+
+    let body_value: Value = match serde_json::from_slice(&body_bytes) {
+        Ok(v) => v,
+        Err(_) => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "error": "invalid_webhook_subscription",
+                    "error_description": "Request body must be a JSON object."
+                }),
+            );
+        }
+    };
+
+    if let Some(obj) = body_value.as_object() {
+        if let Some(resp) = reject_if_cross_tenant_project(obj.get("projectId"), &auth.project_id) {
+            return resp;
+        }
+    }
+
+    let validated = match validate_webhook_subscription_input(&body_value) {
+        Ok(data) => data,
+        Err(err) => {
+            return no_store_json(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "error": "invalid_webhook_subscription",
+                    "error_description": err
+                }),
+            );
+        }
+    };
+
+    match state
+        .broadcaster
+        .register_webhook_subscription(RegisterWebhookRequest {
+            project_id: auth.project_id,
+            url: validated.url,
+            secret: validated.secret,
+            event_types: Some(validated.event_types),
+            service_ids: validated.service_ids,
+            code_repository_ids: validated.code_repository_ids,
+            enabled: Some(validated.enabled),
+        })
+        .await
+    {
+        Ok(created) => {
+            let public = to_public_webhook_subscription(&created);
+            no_store_json(
+                StatusCode::CREATED,
+                json!({
+                    "subscription": public,
+                    "secret": created.secret
+                }),
+            )
+        }
+        Err(WebhookRegistrationError::BadData(msg)) => no_store_json(
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("Webhook URL rejected by SSRF policy: {e}") })),
-        )
-            .into_response();
+            json!({
+                "error": "invalid_webhook_url",
+                "error_description": msg
+            }),
+        ),
+        Err(WebhookRegistrationError::Store(msg)) => {
+            tracing::error!(error = %msg, "MCP webhook registration failed");
+            no_store_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "error": "server_error",
+                    "error_description": "Failed to persist webhook subscription."
+                }),
+            )
+        }
     }
-
-    let secret = format!("whsec_{}", Uuid::new_v4().simple());
-    let sub = McpWebhookSubscription {
-        id: Uuid::new_v4().to_string(),
-        project_id,
-        url: body.url,
-        events: if body.events.is_empty() {
-            vec!["*".to_string()]
-        } else {
-            body.events
-        },
-        secret: Some(secret),
-        created_at: Utc::now(),
-    };
-    state.webhooks.write().insert(sub.id.clone(), sub.clone());
-    (StatusCode::CREATED, Json(json!({ "webhook": sub }))).into_response()
 }
 
-async fn mcp_webhook_list(State(state): State<Arc<McpState>>, headers: HeaderMap) -> Response {
-    let cred = match resolve_request_credential(&state, &headers).await {
-        Ok(c) => c,
-        Err(ch) => return challenge_to_response(ch),
+async fn mcp_webhook_list(
+    State(state): State<Arc<McpState>>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let auth = match authenticate_mcp_event_request(&state, &headers, false).await {
+        Ok(auth) => auth,
+        Err(resp) => return resp,
     };
-    let Some(project_id) = cred.to_execution_context().project_id else {
-        return challenge_to_response(BearerChallenge::unauthorized(
-            &state.oauth.config,
-            "Authentication is required to list MCP webhooks.",
-        ));
-    };
-    let list: Vec<McpWebhookSubscription> = state
-        .webhooks
-        .read()
-        .values()
-        .filter(|w| w.project_id == project_id)
-        .cloned()
-        .map(|mut w| {
-            w.secret = None;
-            w
-        })
-        .collect();
-    Json(json!({ "webhooks": list })).into_response()
+
+    let parsed_query = qs::parse_query(raw_query.as_deref().unwrap_or(""));
+    let query_map = parsed_query.as_object().cloned().unwrap_or_default();
+    if let Some(resp) = reject_if_cross_tenant_project(query_map.get("projectId"), &auth.project_id)
+    {
+        return resp;
+    }
+
+    match state
+        .broadcaster
+        .list_webhook_subscriptions(&auth.project_id)
+        .await
+    {
+        Ok(subs) => {
+            let public_list: Vec<_> = subs.iter().map(to_public_webhook_subscription).collect();
+            let count = public_list.len();
+            no_store_json(
+                StatusCode::OK,
+                json!({
+                    "subscriptions": public_list,
+                    "count": count
+                }),
+            )
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to list MCP webhook subscriptions");
+            no_store_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "error": "server_error",
+                    "error_description": "Failed to list webhook subscriptions."
+                }),
+            )
+        }
+    }
 }
 
 async fn mcp_webhook_delete(
@@ -2396,40 +2758,62 @@ async fn mcp_webhook_delete(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let cred = match resolve_request_credential(&state, &headers).await {
-        Ok(c) => c,
-        Err(ch) => return challenge_to_response(ch),
-    };
-    if state.write_policy.read_only {
-        return (
+    if state.write_policy.read_only || !state.write_policy.allow_destructive {
+        return no_store_json(
             StatusCode::FORBIDDEN,
-            Json(json!({ "error": "Webhooks cannot be deleted when MCP_READ_ONLY is enabled." })),
-        )
-            .into_response();
+            json!({
+                "error": "read_only",
+                "error_description": events_write_policy_refusal(state.write_policy)
+            }),
+        );
     }
-    let ctx = cred.to_execution_context();
-    let Some(project_id) = ctx.project_id else {
-        return challenge_to_response(BearerChallenge::unauthorized(
-            &state.oauth.config,
-            "Authentication is required to delete MCP webhooks.",
-        ));
+
+    let auth = match authenticate_mcp_event_request(&state, &headers, true).await {
+        Ok(auth) => auth,
+        Err(resp) => return resp,
     };
-    if !ctx.can_write {
-        return challenge_to_response(BearerChallenge::insufficient_scope(
-            &state.oauth.config,
-            "Write scope (mcp:write) is required to delete MCP webhooks.",
-        ));
+
+    let subscription_id = id.trim().to_string();
+    if subscription_id.is_empty() {
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            json!({
+                "error": "invalid_subscription_id",
+                "error_description": "Webhook subscription id is required."
+            }),
+        );
     }
-    let mut guard = state.webhooks.write();
-    if guard.get(&id).is_some_and(|w| w.project_id == project_id) {
-        guard.remove(&id);
-        return (StatusCode::OK, Json(json!({ "deleted": true, "id": id }))).into_response();
+
+    match state
+        .broadcaster
+        .delete_webhook_subscription(&auth.project_id, &subscription_id)
+        .await
+    {
+        Ok(true) => no_store_json(
+            StatusCode::OK,
+            json!({
+                "deleted": true,
+                "id": subscription_id
+            }),
+        ),
+        Ok(false) => no_store_json(
+            StatusCode::NOT_FOUND,
+            json!({
+                "error": "not_found",
+                "error_description": "Webhook subscription not found."
+            }),
+        ),
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to delete MCP webhook subscription");
+            no_store_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({
+                    "error": "server_error",
+                    "error_description": "Failed to delete webhook subscription."
+                }),
+            )
+        }
     }
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "Webhook not found" })),
-    )
-        .into_response()
 }
 
 // ============================================================================
@@ -2806,13 +3190,16 @@ mod tests {
         assert!(ver_dbg.contains("[REDACTED]"));
         assert!(!ver_dbg.contains("secret-map-api-key"));
 
-        let sub = McpWebhookSubscription {
+        let sub = crate::closed_loop_events::AgentEventWebhookSubscription {
             id: "wh-1".into(),
             project_id: "p-1".into(),
             url: "https://hooks.example".into(),
-            events: vec!["incident.created".into()],
-            secret: Some("whsec_mcp_secret_999".into()),
-            created_at: Utc::now(),
+            secret: "whsec_mcp_secret_999".into(),
+            event_types: vec![crate::closed_loop_events::McpClosedLoopEventType::FixRegressed],
+            service_ids: None,
+            code_repository_ids: None,
+            enabled: true,
+            created_at: Utc::now().to_rfc3339(),
         };
         let sub_dbg = format!("{sub:?}");
         assert!(sub_dbg.contains("[REDACTED]"));

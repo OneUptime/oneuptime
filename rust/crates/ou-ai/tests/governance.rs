@@ -278,6 +278,52 @@ async fn billing_refuses_what_node_refuses() -> TestResult {
     Ok(())
 }
 
+#[tokio::test]
+async fn ai_billing_service_renews_lock_while_charging() -> TestResult {
+    #[derive(Debug)]
+    struct SlowCard {
+        delay: std::time::Duration,
+        calls: parking_lot::Mutex<u32>,
+    }
+
+    #[async_trait::async_trait]
+    impl AutoRechargeCharger for SlowCard {
+        async fn charge(&self, _project_id: &str, _amount_cents: i64) -> Result<(), String> {
+            *self.calls.lock() += 1;
+            tokio::time::sleep(self.delay).await;
+            Ok(())
+        }
+    }
+
+    let lock = Arc::new(LocalCacheBackend::new(100));
+    let shared: Arc<dyn DistributedLock> = lock.clone();
+    let card = Arc::new(SlowCard {
+        delay: std::time::Duration::from_millis(300),
+        calls: parking_lot::Mutex::new(0),
+    });
+    let service = Arc::new(
+        AIBillingService::new(Arc::clone(&shared), card.clone())
+            .with_lock_timeout(std::time::Duration::from_millis(100)),
+    );
+    service.upsert_project(auto_recharging("slow-renew", 100));
+
+    let s1 = Arc::clone(&service);
+    let now = noon()?;
+    let handle = tokio::spawn(async move { s1.try_auto_recharge("slow-renew", now).await });
+    // Wait past the initial 100ms TTL so only a renewed lease blocks a second contender.
+    tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+    assert!(!service.try_auto_recharge("slow-renew", now).await?);
+    assert!(handle.await??);
+    assert_eq!(*card.calls.lock(), 1);
+    assert_eq!(
+        service
+            .get_project("slow-renew")
+            .map(|p| p.balance_usd_cents),
+        Some(2_100)
+    );
+    Ok(())
+}
+
 #[test]
 fn daily_limits_hold_each_lane_as_node_holds_them() -> TestResult {
     // A legacy incident feature without a subject counts in the incident lane.

@@ -466,6 +466,7 @@ async fn a_provider_error_comes_back_as_bad_data_in_node_words() -> TestResult {
             status,
             message,
             provider_message,
+            ..
         }) => {
             assert_eq!(status, 503);
             assert_eq!(message, r#"Ollama API error: {"data":"model is loading"}"#);
