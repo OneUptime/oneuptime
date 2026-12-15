@@ -21,7 +21,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
-AGENT="$ROOT/agents/ResourceAIAgent"
+AGENT_BIN="${ONEUPTIME_AGENT_BIN:-$ROOT/rust/target/release/oneuptime-agent}"
 OUTPUT_DIR="${OUTPUT_DIR:?Say where the recording goes}"
 
 export OS_CLOUD="${OS_CLOUD:-devstack-admin}"
@@ -45,13 +45,18 @@ if [ -z "$HOST" ]; then
   exit 1
 fi
 
-echo "--- Build the agent as its image does"
-(
-  cd "$AGENT"
-  npm ci --ignore-scripts --no-audit --no-fund
-  node Scripts/SyncCommon.js --check
-  npm run compile
-)
+echo "--- Build the unified Rust oneuptime-agent (--collector=resource-ai, matching rust/Dockerfile.oneuptime-agent)"
+if [ ! -x "$AGENT_BIN" ]; then
+  (
+    cd "$ROOT/rust"
+    cargo build --release --locked --bin oneuptime-agent
+  )
+fi
+if [ ! -x "$AGENT_BIN" ]; then
+  echo "oneuptime-agent binary not found at $AGENT_BIN" >&2
+  exit 1
+fi
+"$AGENT_BIN" --collector=resource-ai --check-config >/dev/null 2>&1 || true
 
 export OS_CLIENT_CONFIG_FILE
 OS_CLIENT_CONFIG_FILE="$(clouds_file)"
@@ -62,7 +67,7 @@ export ONEUPTIME_URL=http://127.0.0.1:9
 export ONEUPTIME_TELEMETRY_INGESTION_KEY=never-sent
 
 read_cloud() {
-  node "$HERE/ai-agent-read.js" "$AGENT" "$1" "$HOST" "$OUTPUT_DIR/ai-agent"
+  node "$HERE/ai-agent-read.js" "$AGENT_BIN" "$1" "$HOST" "$OUTPUT_DIR/ai-agent"
 }
 
 # A password in an instance's user data, the way tenants put one there. Nova hands it back to
@@ -115,7 +120,7 @@ wait_for_compute up || STATUS=1
 
 ACCESS_DIR="$ROOT/agents/OpenStackAgent/access"
 fix() {
-  node "$HERE/ai-agent-fix.js" "$AGENT" "$OUTPUT_DIR/ai-agent" "$@"
+  node "$HERE/ai-agent-fix.js" "$AGENT_BIN" "$OUTPUT_DIR/ai-agent" "$@"
 }
 
 service_status() {

@@ -8,70 +8,39 @@
  * this rig planted, and, on the compute-down scene, when the output does not name the host,
  * the instances on it and the cause.
  *
- * Usage: node ai-agent-read.js <agent folder> <scene> <host> <output folder>
+ * Usage: node ai-agent-read.js <oneuptime-agent binary> <scene> <host> <output folder>
  */
 
+const childProcess = require("child_process");
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 
-const [agentRoot, scene, host, outputRoot] = process.argv.slice(2);
+const [agentBin, scene, host, outputRoot] = process.argv.slice(2);
 
-const dist = path.join(agentRoot, "build", "dist");
-const { parseConfig } = require(path.join(dist, "Config.js"));
-const { createExecutor } = require(
-  path.join(dist, "Executors", "ExecutorFactory.js"),
-);
-const resourcePolicy = path.join(
-  dist,
-  "Common",
-  "Utils",
-  "AiRemediation",
-  "Resource",
-);
-const { OPENSTACK_COMMAND_ROUTES } = require(
-  path.join(resourcePolicy, "OpenStackCommandPolicy.js"),
-);
-const ResourceCommandPolicy = require(
-  path.join(resourcePolicy, "ResourceCommandPolicy.js"),
-).default;
-
-const OPENSTACK_CLOUD = "OpenStackCloud";
 const RESOURCE_ID = "99999999-9999-4999-8999-999999999999";
 
 const sceneFolder = path.join(outputRoot, scene);
 fs.mkdirSync(sceneFolder, { recursive: true });
 
-const logger = {
-  info() {},
-  warn(message) {
-    console.error(`agent warned: ${message}`);
-  },
-  error(message) {
-    console.error(`agent error: ${message}`);
-  },
-  debug() {},
-};
+function invokeAgent(args, env = process.env) {
+  const res = childProcess.spawnSync(agentBin, ["resource-ai", ...args], {
+    encoding: "utf8",
+    env,
+    maxBuffer: 16 * 1024 * 1024,
+  });
 
-const {
-  config,
-  warnings,
-  problems: settingsProblems,
-} = parseConfig(process.env);
-
-for (const problem of settingsProblems) {
-  console.error(`settings: ${problem}`);
-}
-for (const warning of warnings) {
-  console.error(`settings warned: ${warning}`);
+  if (res.error) {
+    throw res.error;
+  }
+  if (res.status !== 0) {
+    throw new Error(
+      `oneuptime-agent resource-ai ${args.join(" ")} exited ${res.status}: ${res.stderr}`,
+    );
+  }
+  return JSON.parse(res.stdout);
 }
 
-const executor = createExecutor({
-  config,
-  env: process.env,
-  tmpDir: os.tmpdir(),
-  logger,
-});
+const OPENSTACK_COMMAND_ROUTES = invokeAgent(["routes"]);
 
 const problems = [];
 let number = 0;
@@ -79,10 +48,13 @@ let number = 0;
 async function run(words) {
   const argv = ["openstack", ...words];
   const display = argv.join(" ");
-  const policy = ResourceCommandPolicy.evaluateArgv({
-    resourceType: OPENSTACK_CLOUD,
-    argv,
-  });
+  const policy = invokeAgent([
+    "evaluate",
+    "--resource-type",
+    "openstack",
+    "--",
+    ...argv,
+  ]);
 
   if (policy.tier !== "Read") {
     problems.push(
@@ -91,26 +63,26 @@ async function run(words) {
     return { success: false, output: "" };
   }
 
-  const prepared = executor.prepare({
-    payload: {
-      resourceType: OPENSTACK_CLOUD,
-      resourceId: RESOURCE_ID,
-      resourceIdentifier: config.resourceIdentifier,
-      program: argv[0],
-      args: argv.slice(1),
-      tier: policy.tier,
-    },
-    origin: "AiInvestigation",
-    timeoutInMs: 60_000,
-    agentResourceId: RESOURCE_ID,
-  });
+  const executed = invokeAgent([
+    "exec",
+    "--origin",
+    "AiInvestigation",
+    "--tier",
+    policy.tier,
+    "--resource-id",
+    RESOURCE_ID,
+    "--timeout-ms",
+    "60000",
+    "--",
+    ...argv,
+  ]);
 
-  if (prepared.refusal !== null) {
-    problems.push(`${display}: refused: ${prepared.refusal}`);
+  if (executed.refusal !== null) {
+    problems.push(`${display}: refused: ${executed.refusal}`);
     return { success: false, output: "" };
   }
 
-  const result = await prepared.run();
+  const result = executed.result || { success: false, output: "" };
 
   number++;
   fs.writeFileSync(
