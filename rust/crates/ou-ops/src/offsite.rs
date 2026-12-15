@@ -26,6 +26,7 @@ use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
 use object_store::ObjectStore;
 use rand::RngCore;
+use tokio::io::AsyncReadExt;
 
 use crate::console::Console;
 use crate::dumps::{clickhouse_folder, dated_name, day_of, human_size, names_in};
@@ -40,6 +41,8 @@ type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 pub const RCLONE_IMAGE: &str = "rclone/rclone:1.68.2";
 /// The OpenSSL decrypt command shown when `config.env` is copied encrypted.
 pub const DECRYPT_COMMAND: &str = "openssl enc -d -aes-256-cbc -md sha256 -pbkdf2 -iter 600000";
+/// Streaming part size for S3 multipart uploads (8 MiB, above S3's 5 MiB minimum part size).
+pub const S3_MULTIPART_CHUNK_SIZE: usize = 8 * 1024 * 1024;
 const SALTED_HEADER: &[u8; 8] = b"Salted__";
 const PBKDF2_ITERATIONS: u32 = 600_000;
 
@@ -829,6 +832,86 @@ fn s3_object_path(prefix: &str, name: &str) -> Result<ObjectPath, String> {
     ObjectPath::parse(&joined).map_err(|err| format!("Invalid S3 key {joined}: {err}"))
 }
 
+/// Streams `src` to `store` at `obj_path`, switching to S3 multipart upload when
+/// the file exceeds `chunk_size` so multi-gigabyte backups never buffer in RAM.
+pub async fn upload_file_to_s3_with_chunk_size(
+    store: &Arc<dyn ObjectStore>,
+    obj_path: &ObjectPath,
+    src: &Path,
+    chunk_size: usize,
+) -> Result<u64, String> {
+    let part_size = chunk_size.max(1);
+    let mut file = tokio::fs::File::open(src)
+        .await
+        .map_err(|err| format!("could not read {} ({err})", src.display()))?;
+    let expected_size = file
+        .metadata()
+        .await
+        .map_err(|err| format!("could not stat {} ({err})", src.display()))?
+        .len();
+
+    if expected_size <= part_size as u64 {
+        let mut buf = Vec::with_capacity(expected_size as usize);
+        file.read_to_end(&mut buf)
+            .await
+            .map_err(|err| format!("could not read {} ({err})", src.display()))?;
+        let written = buf.len() as u64;
+        store
+            .put(obj_path, Bytes::from(buf).into())
+            .await
+            .map_err(|err| err.to_string())?;
+        return Ok(written);
+    }
+
+    let mut upload = store
+        .put_multipart(obj_path)
+        .await
+        .map_err(|err| err.to_string())?;
+    let mut total = 0u64;
+    let mut read_buf = vec![0u8; 64 * 1024];
+    let mut part_buf = Vec::with_capacity(part_size);
+
+    loop {
+        match file.read(&mut read_buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                total = total.saturating_add(n as u64);
+                let mut offset = 0usize;
+                while offset < n {
+                    let space = part_size.saturating_sub(part_buf.len());
+                    let take = space.min(n - offset);
+                    part_buf.extend_from_slice(&read_buf[offset..offset + take]);
+                    offset += take;
+                    if part_buf.len() >= part_size {
+                        let chunk = std::mem::replace(&mut part_buf, Vec::with_capacity(part_size));
+                        if let Err(err) = upload.put_part(Bytes::from(chunk).into()).await {
+                            let _ = upload.abort().await;
+                            return Err(err.to_string());
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                let _ = upload.abort().await;
+                return Err(format!("could not read {} ({err})", src.display()));
+            }
+        }
+    }
+
+    if !part_buf.is_empty() {
+        if let Err(err) = upload.put_part(Bytes::from(part_buf).into()).await {
+            let _ = upload.abort().await;
+            return Err(err.to_string());
+        }
+    }
+
+    if let Err(err) = upload.complete().await {
+        let _ = upload.abort().await;
+        return Err(err.to_string());
+    }
+    Ok(total)
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn copy_to_s3(
     env: &Environment,
@@ -856,18 +939,6 @@ async fn copy_to_s3(
         "Copying {dump_name} off this server, to {shown}...."
     ));
     let src_dump = backup_folder.join(dump_name);
-    let dump_bytes = match fs::read(&src_dump) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            console.say(&format!(
-                "Copying the backup off this server failed: could not read {} ({error}). The backup is still in {}.",
-                src_dump.display(),
-                backup_folder.display()
-            ));
-            return false;
-        }
-    };
-    let expected_size = dump_bytes.len() as u64;
     let obj_path = match s3_object_path(&prefix, dump_name) {
         Ok(path) => path,
         Err(error) => {
@@ -875,14 +946,24 @@ async fn copy_to_s3(
             return false;
         }
     };
-    if let Err(error) = store.put(&obj_path, Bytes::from(dump_bytes).into()).await {
-        console.warn(&redact_secrets(&error.to_string(), env));
-        console.say(&format!(
-            "Copying the backup off this server failed: could not write it to {shown} (what it said is above). The backup is still in {}.",
-            backup_folder.display()
-        ));
-        return false;
-    }
+    let expected_size = match upload_file_to_s3_with_chunk_size(
+        &store,
+        &obj_path,
+        &src_dump,
+        S3_MULTIPART_CHUNK_SIZE,
+    )
+    .await
+    {
+        Ok(size) => size,
+        Err(error) => {
+            console.warn(&redact_secrets(&error, env));
+            console.say(&format!(
+                    "Copying the backup off this server failed: could not write it to {shown} (what it said is above). The backup is still in {}.",
+                    backup_folder.display()
+                ));
+            return false;
+        }
+    };
     match store.head(&obj_path).await {
         Ok(meta) if meta.size as u64 == expected_size => {}
         Ok(meta) => {
@@ -997,15 +1078,11 @@ async fn copy_clickhouse_s3(
                 break;
             }
         };
-        let bytes = match fs::read(src_file) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                failure = Some(err.to_string());
-                break;
-            }
-        };
-        if let Err(err) = store.put(&obj_path, Bytes::from(bytes).into()).await {
-            failure = Some(redact_secrets(&err.to_string(), env));
+        if let Err(err) =
+            upload_file_to_s3_with_chunk_size(store, &obj_path, src_file, S3_MULTIPART_CHUNK_SIZE)
+                .await
+        {
+            failure = Some(redact_secrets(&err, env));
             break;
         }
         uploaded.push(obj_path.clone());
@@ -1311,26 +1388,9 @@ fn copy_to_sftp(
     let mut ok = true;
     let mut ch_copied = true;
     if let Some(ch_name) = ch_folder_name {
-        let src_dir = backup_folder.join(ch_name);
-        if let Ok(files) = collect_relative_files(&src_dir) {
-            if !files.is_empty() {
-                if let Some(cmd) = rclone_command(
-                    dest,
-                    &[format!("--volume={}:/backups:ro", backup_folder.display())],
-                    &[
-                        "copy".to_string(),
-                        format!("/backups/{ch_name}"),
-                        sftp_target_of(&target, ch_name),
-                    ],
-                ) {
-                    let res = runner.run(&cmd);
-                    if !res.succeeded() {
-                        console.warn(&redact_secrets(res.stderr.trim(), env));
-                        ok = false;
-                        ch_copied = false;
-                    }
-                }
-            }
+        if !copy_clickhouse_sftp(env, runner, backup_folder, dest, &target, ch_name, console) {
+            ok = false;
+            ch_copied = false;
         }
     }
 
@@ -1381,8 +1441,168 @@ fn copy_to_sftp(
                                         "Deleted {}: from more than BACKUP_KEEP_DAYS ({keep_days}) days before this backup.",
                                         dest.shown_of(name)
                                     ));
+                                } else {
+                                    console.say(&format!(
+                                        "Could not delete {}, from more than BACKUP_KEEP_DAYS ({keep_days}) days before this backup.",
+                                        dest.shown_of(name)
+                                    ));
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            prune_clickhouse_sftp(env, runner, dest, &target, dump_name, keep_days, console);
+        }
+    }
+
+    ok
+}
+
+fn forget_clickhouse_sftp(
+    env: &Environment,
+    runner: &dyn Runner,
+    dest: &OffsiteDestination,
+    target: &str,
+    ch_name: &str,
+    src_dir: &Path,
+    console: &mut Console<'_>,
+) {
+    let ch_target = sftp_target_of(target, ch_name);
+    let Some(list_cmd) = rclone_command(
+        dest,
+        &[],
+        &[
+            "lsf".to_string(),
+            "-R".to_string(),
+            "--files-only".to_string(),
+            ch_target.clone(),
+        ],
+    ) else {
+        return;
+    };
+    let listed = runner.run(&list_cmd);
+    if !listed.succeeded() || listed.stdout.trim().is_empty() {
+        return;
+    }
+    if let Some(purge_cmd) = rclone_command(dest, &[], &["purge".to_string(), ch_target]) {
+        let purged = runner.run(&purge_cmd);
+        if !purged.stderr.trim().is_empty() {
+            console.warn(&redact_secrets(purged.stderr.trim(), env));
+        }
+        if purged.succeeded() {
+            console.say(&format!(
+                "Deleted what was copied of it there, so that it does not pass for a whole one. It is still in {}.",
+                src_dir.display()
+            ));
+        } else {
+            console.say(&format!(
+                "What was copied of it is not whole: delete {} there (what rclone said is above). It is still in {}.",
+                dest.shown_of(ch_name),
+                src_dir.display()
+            ));
+        }
+    }
+}
+
+fn copy_clickhouse_sftp(
+    env: &Environment,
+    runner: &dyn Runner,
+    backup_folder: &Path,
+    dest: &OffsiteDestination,
+    target: &str,
+    ch_name: &str,
+    console: &mut Console<'_>,
+) -> bool {
+    let src_dir = backup_folder.join(ch_name);
+    if clickhouse_folder_made_at(ch_name).is_none() || !src_dir.is_dir() {
+        console.say(&format!(
+            "ClickHouse's part of the backup was not copied off this server: {} is not a ClickHouse folder backup.sh made.",
+            src_dir.display()
+        ));
+        return false;
+    }
+    let files = match collect_relative_files(&src_dir) {
+        Ok(files) if !files.is_empty() => files,
+        _ => {
+            console.say(&format!(
+                "ClickHouse's part of the backup was not copied off this server: {} holds no file.",
+                src_dir.display()
+            ));
+            return false;
+        }
+    };
+    let shown = dest.shown();
+    console.say(&format!(
+        "Copying {ch_name}, ClickHouse's part of the backup, off this server, to {shown}...."
+    ));
+    let ch_target = sftp_target_of(target, ch_name);
+    let mut failure: Option<String> = None;
+    let mut total = 0u64;
+
+    if let Some(copy_cmd) = rclone_command(
+        dest,
+        &[format!("--volume={}:/backups:ro", backup_folder.display())],
+        &[
+            "copy".to_string(),
+            format!("/backups/{ch_name}"),
+            ch_target.clone(),
+        ],
+    ) {
+        let res = runner.run(&copy_cmd);
+        if !res.stderr.trim().is_empty() {
+            console.warn(&redact_secrets(res.stderr.trim(), env));
+        }
+        if !res.succeeded() {
+            failure = Some(format!(
+                "rclone could not write it to {shown} (what it said is above)"
+            ));
+        }
+    } else {
+        failure = Some(format!("rclone could not build command for {shown}"));
+    }
+
+    if failure.is_none() {
+        if let Some(lsf_cmd) = rclone_command(
+            dest,
+            &[],
+            &[
+                "lsf".to_string(),
+                "-R".to_string(),
+                "--files-only".to_string(),
+                "--format=ps".to_string(),
+                "--separator=;".to_string(),
+                ch_target,
+            ],
+        ) {
+            let listed = runner.run(&lsf_cmd);
+            if !listed.stderr.trim().is_empty() {
+                console.warn(&redact_secrets(listed.stderr.trim(), env));
+            }
+            if !listed.succeeded() {
+                failure = Some(format!(
+                    "rclone could not list {} to check the copy (what it said is above)",
+                    dest.shown_of(ch_name)
+                ));
+            } else {
+                for (rel, _, expected_size) in &files {
+                    match lsf_size_of(&listed.stdout, rel) {
+                        Some(actual) if actual == *expected_size => {
+                            total = total.saturating_add(*expected_size);
+                        }
+                        Some(actual) => {
+                            failure = Some(format!(
+                                "{} is {actual} bytes, and the file here {expected_size}",
+                                dest.shown_of(&format!("{ch_name}/{rel}"))
+                            ));
+                            break;
+                        }
+                        None => {
+                            failure = Some(format!(
+                                "rclone wrote it, but {} is not there",
+                                dest.shown_of(&format!("{ch_name}/{rel}"))
+                            ));
+                            break;
                         }
                     }
                 }
@@ -1390,7 +1610,92 @@ fn copy_to_sftp(
         }
     }
 
-    ok
+    if let Some(reason) = failure {
+        console.say(&format!(
+            "Copying ClickHouse's part of the backup off this server failed: {reason}."
+        ));
+        forget_clickhouse_sftp(env, runner, dest, target, ch_name, &src_dir, console);
+        return false;
+    }
+
+    console.say(&format!(
+        "Copied off this server: {}, {} files, {}, each its size here.",
+        dest.shown_of(ch_name),
+        files.len(),
+        human_size(total)
+    ));
+    true
+}
+
+fn prune_clickhouse_sftp(
+    env: &Environment,
+    runner: &dyn Runner,
+    dest: &OffsiteDestination,
+    target: &str,
+    kept_dump: &str,
+    days: i64,
+    console: &mut Console<'_>,
+) {
+    let Some(kept_stamp) = file_made_at(kept_dump) else {
+        return;
+    };
+    let Some(list_cmd) = rclone_command(
+        dest,
+        &[],
+        &[
+            "lsf".to_string(),
+            "--dirs-only".to_string(),
+            target.to_string(),
+        ],
+    ) else {
+        return;
+    };
+    let listed = runner.run(&list_cmd);
+    if !listed.stderr.trim().is_empty() {
+        console.warn(&redact_secrets(listed.stderr.trim(), env));
+    }
+    if !listed.succeeded() {
+        console.say(&format!(
+            "Could not list the folders at {}, so no ClickHouse part of a backup from more than BACKUP_KEEP_DAYS ({days}) days before this one was deleted there (what rclone said is above).",
+            dest.shown()
+        ));
+        return;
+    }
+    let kept_folder = clickhouse_folder(kept_dump);
+    let cutoff = day_of(&kept_stamp) - days;
+    for raw in listed.stdout.lines() {
+        let name = raw.trim().trim_end_matches('/');
+        if name.is_empty() || name == kept_folder {
+            continue;
+        }
+        let Some(made_at) = clickhouse_folder_made_at(name) else {
+            continue;
+        };
+        if day_of(&made_at) > cutoff {
+            continue;
+        }
+        if let Some(purge_cmd) = rclone_command(
+            dest,
+            &[],
+            &["purge".to_string(), sftp_target_of(target, name)],
+        ) {
+            let purged = runner.run(&purge_cmd);
+            if !purged.stderr.trim().is_empty() {
+                console.warn(&redact_secrets(purged.stderr.trim(), env));
+            }
+            if purged.succeeded() {
+                console.say(&format!(
+                    "Deleted {}, a backup's ClickHouse part: from more than BACKUP_KEEP_DAYS ({days}) days before this backup.",
+                    dest.shown_of(name)
+                ));
+            } else {
+                console.say(&format!(
+                    "Could not delete {}, a backup's ClickHouse part from more than BACKUP_KEEP_DAYS ({days}) days before this backup.",
+                    dest.shown_of(name)
+                ));
+            }
+        }
+    }
 }
 
 /// `BackupOffsite.sh --test`: writes, reads, lists and deletes a probe file at
@@ -1433,43 +1738,80 @@ pub async fn test_destination(
             written && read_matches && listed && deleted
         }
         OffsiteDestination::S3 { .. } => {
-            let Ok((store, prefix)) = build_s3_store(&dest) else {
-                console.say(&format!("Could not initialize S3 client for {shown}."));
-                return 1;
+            let (store, prefix) = match build_s3_store(&dest) {
+                Ok(built) => built,
+                Err(error) => {
+                    console.warn(&redact_secrets(&error, env));
+                    console.say(&format!("Could not initialize S3 client for {shown}."));
+                    return 1;
+                }
             };
             let Ok(obj_path) = s3_object_path(&prefix, &probe_name) else {
                 return 1;
             };
-            let written = store.put(&obj_path, Bytes::from(body).into()).await.is_ok();
+            let written = match store.put(&obj_path, Bytes::from(body).into()).await {
+                Ok(_) => true,
+                Err(error) => {
+                    console.warn(&redact_secrets(&error.to_string(), env));
+                    false
+                }
+            };
             let read_ok = if written {
                 match store.get(&obj_path).await {
                     Ok(res) => res
                         .bytes()
                         .await
                         .is_ok_and(|b| b.as_ref() == body.as_bytes()),
-                    Err(_) => false,
+                    Err(error) => {
+                        console.warn(&redact_secrets(&error.to_string(), env));
+                        false
+                    }
                 }
             } else {
                 false
             };
-            let head_ok = read_ok && store.head(&obj_path).await.is_ok();
-            let deleted = store.delete(&obj_path).await.is_ok();
+            let head_ok = if read_ok {
+                match store.head(&obj_path).await {
+                    Ok(_) => true,
+                    Err(error) => {
+                        console.warn(&redact_secrets(&error.to_string(), env));
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            let deleted = match store.delete(&obj_path).await {
+                Ok(_) => true,
+                Err(error) => {
+                    console.warn(&redact_secrets(&error.to_string(), env));
+                    false
+                }
+            };
             written && read_ok && head_ok && deleted
         }
         OffsiteDestination::Sftp { .. } => {
             let Some(target) = dest.rclone_sftp_target() else {
                 return 2;
             };
-            let write_ok = rclone_command(
+            let Some(write_cmd) = rclone_command(
                 &dest,
                 &["-i".to_string()],
                 &["rcat".to_string(), sftp_target_of(&target, &probe_name)],
-            )
-            .is_some_and(|cmd| {
-                runner
-                    .run(&cmd.stdin(Input::Bytes(body.as_bytes().to_vec())))
-                    .succeeded()
-            });
+            ) else {
+                return 2;
+            };
+            let write_res = runner.run(&write_cmd.stdin(Input::Bytes(body.as_bytes().to_vec())));
+            if write_res.error.is_some() {
+                if let Some(err) = &write_res.error {
+                    console.warn(&redact_secrets(err, env));
+                }
+                return 2;
+            }
+            if !write_res.stderr.trim().is_empty() {
+                console.warn(&redact_secrets(write_res.stderr.trim(), env));
+            }
+            let write_ok = write_res.succeeded();
             let read_ok = write_ok
                 && rclone_command(
                     &dest,
@@ -1478,6 +1820,9 @@ pub async fn test_destination(
                 )
                 .is_some_and(|cmd| {
                     let res = runner.run(&cmd);
+                    if !res.stderr.trim().is_empty() {
+                        console.warn(&redact_secrets(res.stderr.trim(), env));
+                    }
                     res.succeeded() && res.stdout == body
                 });
             let deleted = rclone_command(
@@ -1488,7 +1833,13 @@ pub async fn test_destination(
                     sftp_target_of(&target, &probe_name),
                 ],
             )
-            .is_some_and(|cmd| runner.run(&cmd).succeeded());
+            .is_some_and(|cmd| {
+                let res = runner.run(&cmd);
+                if !res.stderr.trim().is_empty() {
+                    console.warn(&redact_secrets(res.stderr.trim(), env));
+                }
+                res.succeeded()
+            });
             write_ok && read_ok && deleted
         }
     };

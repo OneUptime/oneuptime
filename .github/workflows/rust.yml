@@ -339,6 +339,85 @@ jobs:
           bash ./restore.sh
           expect 1,2,4,5
 
+      # Offsite S3 interoperability against a local MinIO container:
+      # a backup made by backup.sh to MinIO restores with oneuptime restore
+      # after download, and a backup made by oneuptime backup to MinIO restores
+      # with restore.sh after download (#13967).
+      - name: oneuptime backup and backup.sh offsite S3 round-trip against MinIO
+        if: ${{ !cancelled() }}
+        env:
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "5432"
+          DATABASE_USERNAME: postgres
+          DATABASE_PASSWORD: postgres
+          DATABASE_NAME: backup_check
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/backup-offsite-%p.profraw
+        run: |
+          oneuptime="$GITHUB_WORKSPACE/rust/target/llvm-cov-target/debug/oneuptime"
+          sql() { docker exec ou-test-postgres psql -U postgres -d backup_check -v ON_ERROR_STOP=1 -At -c "$1"; }
+          expect() { said="$(sql 'SELECT string_agg(id::text, '"','"' ORDER BY id) FROM "BackupCheck"')"; [ "$said" = "$1" ] || { echo "BackupCheck holds $said, not $1"; exit 1; }; }
+          trap 'docker rm -f ou-test-minio >/dev/null 2>&1 || true' EXIT
+          docker run -d --name ou-test-minio -p 127.0.0.1:19000:9000 \
+            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+            minio/minio:RELEASE.2025-04-22T22-12-26Z server /data
+          for _ in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:19000/minio/health/live >/dev/null 2>&1 && break
+            sleep 1
+          done
+          rclone_minio() {
+            docker run --rm --net=host \
+              -e RCLONE_CONFIG_MINIO_TYPE=s3 \
+              -e RCLONE_CONFIG_MINIO_PROVIDER=Minio \
+              -e RCLONE_CONFIG_MINIO_ACCESS_KEY_ID=minioadmin \
+              -e RCLONE_CONFIG_MINIO_SECRET_ACCESS_KEY=minioadmin \
+              -e RCLONE_CONFIG_MINIO_ENDPOINT=http://127.0.0.1:19000 \
+              -e RCLONE_CONFIG_MINIO_REGION=us-east-1 \
+              "$@"
+          }
+          rclone_minio rclone/rclone:1.68.2 --config=/dev/null mkdir minio:oneuptime-backups
+
+          # 1) backup.sh -> MinIO -> download -> oneuptime restore
+          mkdir -p "$RUNNER_TEMP/offsite-sh-src" "$RUNNER_TEMP/offsite-sh-dl"
+          printf '%s\n' DATABASE_PASSWORD=postgres DATABASE_NAME=oneuptimedb \
+            DATABASE_BACKUP_PORT=5432 DATABASE_BACKUP_NAME=backup_check \
+            DATABASE_RESTORE_PORT=5432 DATABASE_RESTORE_NAME=backup_check DATABASE_RESTORE_ASSUME_YES=1 \
+            "DATABASE_BACKUP_DIRECTORY=$RUNNER_TEMP/offsite-sh-src" \
+            "DATABASE_RESTORE_DIRECTORY=$RUNNER_TEMP/offsite-sh-dl" \
+            BACKUP_OFFSITE_DESTINATION=s3://oneuptime-backups/from-shell \
+            BACKUP_OFFSITE_ENDPOINT=http://127.0.0.1:19000 \
+            BACKUP_OFFSITE_REGION=us-east-1 \
+            BACKUP_OFFSITE_ACCESS_KEY_ID=minioadmin \
+            BACKUP_OFFSITE_SECRET_ACCESS_KEY=minioadmin \
+            IMAGE_REGISTRY=mirror.gcr.io/library > config.env
+          sql 'DELETE FROM "BackupCheck"; INSERT INTO "BackupCheck" VALUES (10), (20)'
+          bash ./backup.sh
+          rclone_minio --volume="$RUNNER_TEMP/offsite-sh-dl:/dl" \
+            rclone/rclone:1.68.2 --config=/dev/null copy minio:oneuptime-backups/from-shell /dl
+          sql 'DELETE FROM "BackupCheck"'
+          "$oneuptime" restore
+          expect 10,20
+
+          # 2) oneuptime backup -> MinIO -> download -> restore.sh
+          mkdir -p "$RUNNER_TEMP/offsite-rs-src" "$RUNNER_TEMP/offsite-rs-dl"
+          printf '%s\n' DATABASE_PASSWORD=postgres DATABASE_NAME=oneuptimedb \
+            DATABASE_BACKUP_PORT=5432 DATABASE_BACKUP_NAME=backup_check \
+            DATABASE_RESTORE_PORT=5432 DATABASE_RESTORE_NAME=backup_check DATABASE_RESTORE_ASSUME_YES=1 \
+            "DATABASE_BACKUP_DIRECTORY=$RUNNER_TEMP/offsite-rs-src" \
+            "DATABASE_RESTORE_DIRECTORY=$RUNNER_TEMP/offsite-rs-dl" \
+            BACKUP_OFFSITE_DESTINATION=s3://oneuptime-backups/from-rust \
+            BACKUP_OFFSITE_ENDPOINT=http://127.0.0.1:19000 \
+            BACKUP_OFFSITE_REGION=us-east-1 \
+            BACKUP_OFFSITE_ACCESS_KEY_ID=minioadmin \
+            BACKUP_OFFSITE_SECRET_ACCESS_KEY=minioadmin \
+            IMAGE_REGISTRY=mirror.gcr.io/library > config.env
+          sql 'DELETE FROM "BackupCheck"; INSERT INTO "BackupCheck" VALUES (30), (40)'
+          "$oneuptime" backup
+          rclone_minio --volume="$RUNNER_TEMP/offsite-rs-dl:/dl" \
+            rclone/rclone:1.68.2 --config=/dev/null copy minio:oneuptime-backups/from-rust /dl
+          sql 'DELETE FROM "BackupCheck"'
+          bash ./restore.sh
+          expect 30,40
+
   # The Enterprise Edition's Rust workspace (ee/Rust, under ee/LICENSE): a
   # workspace and lockfile of its own, built from the crates in rust/crates by
   # path, so the jobs above never build it. Its format, lints and dependency

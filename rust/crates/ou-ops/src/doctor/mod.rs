@@ -10,7 +10,9 @@ pub mod kubernetes;
 pub mod quickstart;
 pub mod server;
 
+use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use ou_http_kit::cluster_key::{encode_cluster_key_header_value, CLUSTER_KEY_HEADER};
@@ -27,8 +29,9 @@ use crate::files::{
 };
 use crate::http::{ask, Asked, Request, REQUEST_TIMEOUT};
 use crate::ingress::ingress_of;
+use crate::offsite::{redact_secrets, test_destination};
 use crate::runner::{Command, Finished, Runner};
-use crate::settings::{is_placeholder_value, Settings};
+use crate::settings::{is_placeholder_value, Environment, Settings};
 use crate::CONFIG_FILE;
 
 /// Where OneUptime says how it is.
@@ -292,6 +295,13 @@ async fn check(
         findings.extend(docker);
         if let Some(root) = root_directory.filter(|_| docker_works) {
             findings.extend(disk_findings(context.runner, &root));
+        }
+        if docker_works {
+            if let Some(offsite_finding) =
+                offsite_finding_of(&settings, &args.folder, context.runner, context.now).await
+            {
+                findings.push(offsite_finding);
+            }
         }
     }
     let ingress = ingress_of(&settings);
@@ -635,6 +645,94 @@ fn finish(args: &DoctorArgs, ended: &Ended, said: &mut Vec<String>) -> i32 {
         ));
     }
     i32::from(has_fix)
+}
+
+/// `BackupOffsiteCheck.js`: checks `BACKUP_OFFSITE_DESTINATION` when set in `config.env`.
+async fn offsite_finding_of(
+    settings: &Settings,
+    folder: &Path,
+    runner: &dyn Runner,
+    now: DateTime<Utc>,
+) -> Option<Finding> {
+    const DETAIL_LINES: usize = 12;
+    const TEST_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+
+    if settings.trimmed("BACKUP_OFFSITE_DESTINATION").is_empty() {
+        return None;
+    }
+
+    let env = Environment::new(settings.clone(), std::env::vars().collect());
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut input = Cursor::new(Vec::<u8>::new());
+    let outcome = {
+        let mut console = Console::new(&mut out, &mut err, &mut input);
+        tokio::time::timeout(
+            TEST_TIMEOUT,
+            test_destination(&env, runner, folder, now, &mut console),
+        )
+        .await
+    };
+
+    let stderr_str = String::from_utf8_lossy(&err);
+    let stdout_str = String::from_utf8_lossy(&out);
+    let combined = redact_secrets(&format!("{stderr_str}\n{stdout_str}"), &env);
+    let said: Vec<String> = combined
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let details: Vec<String> = if said.len() > DETAIL_LINES {
+        said[said.len() - DETAIL_LINES..].to_vec()
+    } else {
+        said.clone()
+    };
+
+    match outcome {
+        Ok(0) => {
+            let tail = said.last().map(String::as_str).unwrap_or(
+                "npm run backup wrote, read, listed and deleted a test file at BACKUP_OFFSITE_DESTINATION.",
+            );
+            Some(Finding::ok(
+                "backup-offsite-ok",
+                format!("Backups are copied off this server: {tail}"),
+            ))
+        }
+        Ok(1) => {
+            let mut finding = Finding::warn(
+                "backup-offsite-failing",
+                "npm run backup cannot copy backups off this server, to BACKUP_OFFSITE_DESTINATION: each backup stays on this server only, and each run ends with an error.",
+                "Check BACKUP_OFFSITE_DESTINATION and the BACKUP_OFFSITE_* settings beside it in config.env, as the test says above, then run npm run doctor again.",
+            );
+            finding.details = details;
+            Some(finding)
+        }
+        Ok(code) => {
+            let why = if code == 2 {
+                "Docker could not run the test".to_string()
+            } else {
+                format!("the test ended with exit status {code}")
+            };
+            let mut finding = Finding::note(
+                "backup-offsite-unchecked",
+                format!(
+                    "Whether npm run backup can copy backups off this server, to BACKUP_OFFSITE_DESTINATION, could not be checked: {}.",
+                    redact_secrets(&why, &env)
+                ),
+            );
+            finding.details = details;
+            Some(finding)
+        }
+        Err(_) => {
+            let mut finding = Finding::note(
+                "backup-offsite-unchecked",
+                "Whether npm run backup can copy backups off this server, to BACKUP_OFFSITE_DESTINATION, could not be checked: the test took more than three minutes.",
+            );
+            finding.details = details;
+            Some(finding)
+        }
+    }
 }
 
 /// Runs the doctor on this server, with its terminal; the exit code.
