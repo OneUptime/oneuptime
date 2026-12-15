@@ -2,10 +2,17 @@
 //! CRUD analytics models from `ou-schema-ir`, plus `AuditLog` and `CloudCost`
 //! subclass extensions (`BaseAnalyticsAPI.ts`, `AuditLogAPI.ts`, `CloudCostAPI.ts`).
 
+use crate::audit_log_access::{
+    get_types_read_in_full, hold_entries_to_reader, interaction_props_for_caller,
+    normalize_audit_log_changes, read_related_record_names_for_held_entry, reads_everything,
+    with_audit_log_resource_type_spellings, AuditLogHiddenReads, AUDIT_LOG_CHANGES_COLUMN,
+    AUDIT_LOG_CREATE_REFUSED_MESSAGE, AUDIT_LOG_NAME_COLUMN, COLUMNS_AN_ENTRY_IS_HELD_BY,
+};
 use crate::caller::RequestCaller;
 use crate::scope::{
-    authorize_and_scope_query, check_create_row_scope, CallerContext, OperationKind,
-    SnappedWindowBucket, SnappedWindowCache,
+    authorize_and_scope_query, authorize_and_scope_query_with_columns, check_create_row_scope,
+    denied_columns_for_table, held_permissions_for_caller, CallerContext, CheckedColumns,
+    OperationKind, SnappedWindowBucket, SnappedWindowCache,
 };
 use crate::{AnalyticsApiError, AnalyticsApiState, RouteError};
 use axum::extract::{Path, Query as AxumQuery, State};
@@ -20,11 +27,12 @@ use ou_db_ch::{
     MetricRollupRouter, MetricRoutingHints, ParamOptions, QuerySettings, SortOrder,
     SpanProjectionRouter, Statement, StatementGenerator, TopKConfig,
 };
+use ou_db_pg::InteractionProps;
 use ou_schema_ir::{ch_tables, find_ch_table, ChTableDescriptor};
 use ou_wire::{copy_safe_json_value, ListData, DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -188,27 +196,79 @@ async fn handle_get_list(
         .cloned()
         .unwrap_or_default();
     reads_original_occurrences(table, &mut query);
-    let select = parse_bool_key_list(body_obj.and_then(|o| o.get("select")));
+    if table.table_name == "AuditLogV2" {
+        with_audit_log_resource_type_spellings(&mut query);
+    }
+    let mut select = parse_bool_key_list(body_obj.and_then(|o| o.get("select")));
     let group_by = parse_bool_key_list(body_obj.and_then(|o| o.get("groupBy")));
     let sort = parse_sort_terms(body_obj.and_then(|o| o.get("sort")))?;
 
-    let mut checked_cols: Vec<String> = select.clone();
-    checked_cols.extend(group_by.iter().cloned());
-    checked_cols.extend(sort.iter().map(|(c, _)| c.clone()));
-    checked_cols.extend(query.keys().cloned());
+    let query_cols: Vec<String> = query.keys().cloned().collect();
+    let mut select_cols: Vec<String> = select.clone();
+    select_cols.extend(group_by.iter().cloned());
+    let sort_cols: Vec<String> = sort.iter().map(|(c, _)| c.clone()).collect();
 
-    authorize_and_scope_query(
+    authorize_and_scope_query_with_columns(
         &caller,
         table,
         OperationKind::Read,
         &mut query,
-        &checked_cols,
+        CheckedColumns {
+            query: &query_cols,
+            select: &select_cols,
+            sort: &sort_cols,
+        },
     )?;
-    audit_log_read_served(&caller, table)?;
+
+    // When a non-admin omits `select` (and `groupBy`), project only columns
+    // the caller may read so denied columns (e.g. `retentionDate`) are never leaked.
+    if select.is_empty() && group_by.is_empty() && !(caller.is_root || caller.is_master_admin) {
+        select = readable_default_columns(&caller, table);
+    }
+
+    let is_audit_log = table.table_name == "AuditLogV2";
+    let audit_props = is_audit_log.then(|| interaction_props_for_caller(&caller));
+    let mut added_audit_cols: Vec<&'static str> = Vec::new();
+    let mut audit_held = false;
+
+    if let Some(ref props) = audit_props {
+        let hidden = AuditLogHiddenReads::of(&query, &sort, &group_by, None);
+        if !reads_everything(props)
+            && hidden.any()
+            && hold_audit_log_query_to_reader(&state, table, &mut query, props, hidden.values)
+                .await?
+        {
+            if params.output_type.as_deref() == Some("csv") {
+                return Ok(list_csv_response(rows_to_csv(&select, &[])));
+            }
+            let list_data: ListData<Value> =
+                ListData::new(Vec::new(), skip, skip, limit).with_has_more(false);
+            return Ok((StatusCode::OK, Json(list_data)).into_response());
+        }
+        let selects_hidden = select.is_empty()
+            || select
+                .iter()
+                .any(|c| c == AUDIT_LOG_CHANGES_COLUMN || c == AUDIT_LOG_NAME_COLUMN);
+        if group_by.is_empty() && !reads_everything(props) && selects_hidden {
+            audit_held = true;
+            if !select.is_empty() {
+                for &col in COLUMNS_AN_ENTRY_IS_HELD_BY {
+                    if !select.iter().any(|c| c == col) {
+                        select.push(col.to_string());
+                        added_audit_cols.push(col);
+                    }
+                }
+                if props.is_multi_tenant_request && !select.iter().any(|c| c == "projectId") {
+                    select.push("projectId".to_string());
+                    added_audit_cols.push("projectId");
+                }
+            }
+        }
+    }
 
     let overfetch_limit = limit.saturating_add(1);
     let gen = StatementGenerator::new(table, state.client.database());
-    let compiled = gen.to_find_statement(&FindRequest {
+    let mut compiled = gen.to_find_statement(&FindRequest {
         query,
         select,
         sort,
@@ -225,6 +285,28 @@ async fn handle_get_list(
     let has_more = rows.len() > limit as usize;
     if has_more {
         rows.truncate(limit as usize);
+    }
+
+    if let Some(ref props) = audit_props {
+        if audit_held {
+            hold_entries_to_reader(&mut rows, props, state.pg_pool()).await;
+            if !added_audit_cols.is_empty() {
+                for row in &mut rows {
+                    if let Some(obj) = row.as_object_mut() {
+                        for &col in &added_audit_cols {
+                            obj.remove(col);
+                        }
+                    }
+                }
+                compiled
+                    .columns
+                    .retain(|c| !added_audit_cols.contains(&c.as_str()));
+            }
+        } else {
+            for row in &mut rows {
+                normalize_audit_log_changes(row);
+            }
+        }
     }
 
     // Exactly "csv", as Node's Response compares it.
@@ -269,26 +351,53 @@ async fn handle_aggregate(
         req.limit = LIMIT_PER_PROJECT;
     }
     reads_original_occurrences(table, &mut req.query);
+    if table.table_name == "AuditLogV2" {
+        with_audit_log_resource_type_spellings(&mut req.query);
+    }
 
     let raw_query_snapshot = req.query.clone();
 
-    let mut checked_cols = vec![
+    let query_cols: Vec<String> = req.query.keys().cloned().collect();
+    let mut select_cols = vec![
         req.aggregate_column_name.clone(),
         req.aggregation_timestamp_column_name.clone(),
     ];
-    checked_cols.extend(req.group_by.iter().cloned());
-    checked_cols.extend(req.sort.iter().map(|(c, _)| c.clone()));
-    checked_cols.extend(req.query.keys().cloned());
+    select_cols.extend(req.group_by.iter().cloned());
+    let sort_cols: Vec<String> = req.sort.iter().map(|(c, _)| c.clone()).collect();
 
     // Authorize & scope BEFORE checking the cache (prevents cross-tenant/unauthorized cache leaks!)
-    authorize_and_scope_query(
+    authorize_and_scope_query_with_columns(
         &caller,
         table,
         OperationKind::Read,
         &mut req.query,
-        &checked_cols,
+        CheckedColumns {
+            query: &query_cols,
+            select: &select_cols,
+            sort: &sort_cols,
+        },
     )?;
-    audit_log_read_served(&caller, table)?;
+
+    if table.table_name == "AuditLogV2" {
+        let props = interaction_props_for_caller(&caller);
+        let hidden = AuditLogHiddenReads::of(
+            &req.query,
+            &req.sort,
+            &req.group_by,
+            Some(&req.aggregate_column_name),
+        );
+        if !reads_everything(&props)
+            && hidden.any()
+            && hold_audit_log_query_to_reader(&state, table, &mut req.query, &props, hidden.values)
+                .await?
+        {
+            return Ok((
+                StatusCode::OK,
+                Json(json!({ "data": [], "truncated": false })),
+            )
+                .into_response());
+        }
+    }
 
     // AuditLogV2 answers are reader-specific and never shared across readers in cache
     let shares_cache = table.table_name != "AuditLogV2";
@@ -422,22 +531,39 @@ async fn handle_count(
         .cloned()
         .unwrap_or_default();
     reads_original_occurrences(table, &mut query);
+    if table.table_name == "AuditLogV2" {
+        with_audit_log_resource_type_spellings(&mut query);
+    }
     let group_by = parse_bool_key_list(body_obj.and_then(|o| o.get("groupBy")));
     let exact = body_obj
         .and_then(|o| o.get("exact"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let mut checked_cols: Vec<String> = group_by.clone();
-    checked_cols.extend(query.keys().cloned());
-    authorize_and_scope_query(
+    let query_cols: Vec<String> = query.keys().cloned().collect();
+    authorize_and_scope_query_with_columns(
         &caller,
         table,
         OperationKind::Read,
         &mut query,
-        &checked_cols,
+        CheckedColumns {
+            query: &query_cols,
+            select: &group_by,
+            sort: &[],
+        },
     )?;
-    audit_log_read_served(&caller, table)?;
+
+    if table.table_name == "AuditLogV2" {
+        let props = interaction_props_for_caller(&caller);
+        let hidden = AuditLogHiddenReads::of(&query, &[], &group_by, None);
+        if !reads_everything(&props)
+            && hidden.any()
+            && hold_audit_log_query_to_reader(&state, table, &mut query, &props, hidden.values)
+                .await?
+        {
+            return Ok((StatusCode::OK, Json(json!({ "count": 0 }))).into_response());
+        }
+    }
 
     let count_req = CountRequest {
         query,
@@ -498,21 +624,52 @@ async fn handle_get_item(
     let safe_body = raw_body
         .map(|v| copy_safe_json_value(&v))
         .unwrap_or_else(|| json!({}));
-    let select = parse_bool_key_list(safe_body.as_object().and_then(|o| o.get("select")));
+    let mut select = parse_bool_key_list(safe_body.as_object().and_then(|o| o.get("select")));
 
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(id));
 
-    let mut checked_cols = select.clone();
-    checked_cols.push("_id".to_string());
-    authorize_and_scope_query(
+    authorize_and_scope_query_with_columns(
         &caller,
         table,
         OperationKind::Read,
         &mut query,
-        &checked_cols,
+        CheckedColumns {
+            query: &["_id".to_string()],
+            select: &select,
+            sort: &[],
+        },
     )?;
-    audit_log_read_served(&caller, table)?;
+
+    if select.is_empty() && !(caller.is_root || caller.is_master_admin) {
+        select = readable_default_columns(&caller, table);
+    }
+
+    let is_audit_log = table.table_name == "AuditLogV2";
+    let audit_props = is_audit_log.then(|| interaction_props_for_caller(&caller));
+    let mut added_audit_cols: Vec<&'static str> = Vec::new();
+    let mut audit_held = false;
+    if let Some(ref props) = audit_props {
+        let selects_hidden = select.is_empty()
+            || select
+                .iter()
+                .any(|c| c == AUDIT_LOG_CHANGES_COLUMN || c == AUDIT_LOG_NAME_COLUMN);
+        if !reads_everything(props) && selects_hidden {
+            audit_held = true;
+            if !select.is_empty() {
+                for &col in COLUMNS_AN_ENTRY_IS_HELD_BY {
+                    if !select.iter().any(|c| c == col) {
+                        select.push(col.to_string());
+                        added_audit_cols.push(col);
+                    }
+                }
+                if props.is_multi_tenant_request && !select.iter().any(|c| c == "projectId") {
+                    select.push("projectId".to_string());
+                    added_audit_cols.push("projectId");
+                }
+            }
+        }
+    }
 
     let gen = StatementGenerator::new(table, state.client.database());
     let compiled = gen.to_find_statement(&FindRequest {
@@ -528,12 +685,27 @@ async fn handle_get_item(
         .client
         .query_statement_json_values(&compiled.statement, &compiled.settings)
         .await?;
-    let Some(item) = rows.into_iter().next() else {
+    let Some(mut item) = rows.into_iter().next() else {
         return Err(RouteError::from(AnalyticsApiError::NotFound(format!(
             "{} not found.",
             table.singular_name
         ))));
     };
+
+    if let Some(ref props) = audit_props {
+        if audit_held {
+            hold_entries_to_reader(std::slice::from_mut(&mut item), props, state.pg_pool()).await;
+            if !added_audit_cols.is_empty() {
+                if let Some(obj) = item.as_object_mut() {
+                    for &col in &added_audit_cols {
+                        obj.remove(col);
+                    }
+                }
+            }
+        } else {
+            normalize_audit_log_changes(&mut item);
+        }
+    }
 
     Ok((StatusCode::OK, Json(item)).into_response())
 }
@@ -547,6 +719,11 @@ async fn handle_create_item(
     let caller = headers
         .caller_for(Some(&raw_body), table, OperationKind::Create)
         .await?;
+    if table.table_name == "AuditLogV2" && !caller.is_root {
+        return Err(RouteError::from(AnalyticsApiError::NotAuthorized(
+            AUDIT_LOG_CREATE_REFUSED_MESSAGE.to_string(),
+        )));
+    }
     let safe_body = copy_safe_json_value(&raw_body);
     let mut item = safe_body
         .as_object()
@@ -769,16 +946,16 @@ async fn handle_audit_log_related_record_names(
     let mut query = Map::new();
     query.insert("_id".to_string(), Value::String(id.clone()));
     authorize_and_scope_query(&caller, table, OperationKind::Read, &mut query, &[])?;
-    audit_log_read_served(&caller, table)?;
 
     let gen = StatementGenerator::new(table, state.client.database());
     let compiled = gen.to_find_statement(&FindRequest {
         query,
         select: vec![
             "_id".to_string(),
+            "projectId".to_string(),
             "resourceType".to_string(),
             "resourceId".to_string(),
-            "resourceName".to_string(),
+            "changes".to_string(),
         ],
         sort: Vec::new(),
         group_by: Vec::new(),
@@ -790,30 +967,16 @@ async fn handle_audit_log_related_record_names(
         .client
         .query_statement_json_values(&compiled.statement, &compiled.settings)
         .await?;
-    let Some(entry) = rows.into_iter().next() else {
+    let Some(mut entry) = rows.into_iter().next() else {
         return Err(RouteError::from(AnalyticsApiError::NotFound(
             "Audit Log not found.".to_string(),
         )));
     };
 
-    let mut records = Map::new();
-    if let (Some(rtype), Some(rid)) = (
-        entry.get("resourceType").and_then(Value::as_str),
-        entry.get("resourceId").and_then(Value::as_str),
-    ) {
-        if !rtype.is_empty() && !rid.is_empty() {
-            let name = entry
-                .get("resourceName")
-                .and_then(Value::as_str)
-                .unwrap_or(rid);
-            records.insert(
-                format!("{rtype}:{rid}"),
-                json!({ "resourceType": rtype, "id": rid, "name": name }),
-            );
-        }
-    }
-
-    Ok((StatusCode::OK, Json(json!({ "records": records }))).into_response())
+    let props = interaction_props_for_caller(&caller);
+    hold_entries_to_reader(std::slice::from_mut(&mut entry), &props, state.pg_pool()).await;
+    let body = read_related_record_names_for_held_entry(&entry, &props, state.pg_pool()).await;
+    Ok((StatusCode::OK, Json(body)).into_response())
 }
 
 async fn handle_cloud_cost_breakdown(
@@ -1064,31 +1227,87 @@ async fn handle_cloud_cost_export(
 // Shared Parsing, Compilation & CSV Helpers
 // ============================================================================
 
+/// Columns selected when a non-admin caller omits `select`: every column of
+/// `table` not denied to the caller (so server-only columns such as
+/// `retentionDate` are never leaked on default selects).
+fn readable_default_columns(caller: &CallerContext, table: &ChTableDescriptor) -> Vec<String> {
+    let mut denied = caller.denied_columns.clone();
+    if !caller.is_multi_tenant_query {
+        let held = held_permissions_for_caller(caller, caller.tenant_id.as_deref());
+        denied.extend(denied_columns_for_table(&held, table, OperationKind::Read));
+    } else if !caller.project_scopes.is_empty() {
+        let mut union_denied = BTreeSet::new();
+        for scope in caller.project_scopes.values() {
+            union_denied.extend(scope.denied_columns.iter().cloned());
+        }
+        denied.extend(union_denied);
+    } else {
+        let held = held_permissions_for_caller(caller, None);
+        denied.extend(denied_columns_for_table(&held, table, OperationKind::Read));
+    }
+    table
+        .columns()
+        .iter()
+        .filter(|col| !denied.contains(col.key))
+        .map(|col| col.key.to_string())
+        .collect()
+}
+
+/// Holds an `AuditLogV2` query that filters, orders, groups or aggregates by
+/// `resourceName` or `changes` to only the resource types the reader reads in
+/// full (`AuditLogService.holdQueryToReader`). Returns `Ok(true)` when no
+/// matching resource type is read in full (caller should return empty/0).
+async fn hold_audit_log_query_to_reader(
+    state: &AnalyticsApiState,
+    table: &'static ChTableDescriptor,
+    query: &mut Map<String, Value>,
+    props: &InteractionProps,
+    values: bool,
+) -> Result<bool, AnalyticsApiError> {
+    let gen = StatementGenerator::new(table, state.client.database());
+    let compiled = gen.to_find_statement(&FindRequest {
+        query: query.clone(),
+        select: vec!["resourceType".to_string()],
+        group_by: vec!["resourceType".to_string()],
+        sort: vec![("resourceType".to_string(), SortOrder::Asc)],
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+    })?;
+    let rows = state
+        .client
+        .query_statement_json_values(&compiled.statement, &compiled.settings)
+        .await?;
+    let mut matched_types: Vec<String> = Vec::new();
+    for row in &rows {
+        if let Some(rt) = row
+            .get("resourceType")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            if !matched_types.iter().any(|existing| existing == rt) {
+                matched_types.push(rt.to_string());
+            }
+        }
+    }
+    let read_in_full = get_types_read_in_full(&matched_types, values, props);
+    if read_in_full.len() == matched_types.len() {
+        return Ok(false);
+    }
+    if read_in_full.is_empty() {
+        return Ok(true);
+    }
+    query.insert(
+        "resourceType".to_string(),
+        json!({ "_type": "Includes", "value": read_in_full }),
+    );
+    Ok(false)
+}
+
 /// A table every build of the schema IR holds.
 pub(crate) fn schema_table(name: &str) -> Result<&'static ChTableDescriptor, AnalyticsApiError> {
     find_ch_table(name).ok_or(AnalyticsApiError::Internal(format!(
         "{name} missing from Schema-IR"
     )))
-}
-
-/// What a project member who may read the audit log is told on this server.
-pub const AUDIT_LOG_NOT_SERVED: &str =
-    "Audit log entries are not served by this OneUptime server yet.";
-
-/// Node answers every read of the audit log held to its reader's own read of
-/// each entry's record (`AuditLogService`, `AuditLogReadAccess`), which this
-/// server does not work out yet. So it serves the entries only to OneUptime
-/// itself and server admins, who read every entry as it was recorded, as
-/// Node's do. Asked after Node's own refusals, so a caller Node refuses
-/// hears Node's refusal.
-fn audit_log_read_served(
-    caller: &CallerContext,
-    table: &ChTableDescriptor,
-) -> Result<(), AnalyticsApiError> {
-    if table.table_name == "AuditLogV2" && !(caller.is_root || caller.is_master_admin) {
-        return Err(AnalyticsApiError::BadData(AUDIT_LOG_NOT_SERVED.to_string()));
-    }
-    Ok(())
 }
 
 /// One crash, counted once: a list, count or aggregate of exception

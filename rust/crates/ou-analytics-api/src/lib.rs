@@ -10,6 +10,7 @@
 //! - `promql_loki`: Recursive-descent PromQL (`/prometheus/api/v1/*`) and LogQL
 //!   (`/loki/loki/api/v1/*`) query engines and Axum routers.
 
+pub mod audit_log_access;
 pub mod base_api;
 pub mod caller;
 pub mod promql_loki;
@@ -25,6 +26,7 @@ use ou_db_ch::{ClickHouseClient, ClickHouseError};
 use ou_wire::{build_error_response, ErrorField, ExceptionCode};
 use scope::{ScopeError, SnappedWindowCache};
 use serde_json::Value;
+use sqlx::PgPool;
 use std::sync::Arc;
 
 /// Shared state passed to all `ou-analytics-api` Axum routers.
@@ -36,6 +38,8 @@ pub struct AnalyticsApiState {
     pub cache: SnappedWindowCache,
     /// Default retention window (days) stamped on created rows with a `retentionDate` column.
     pub default_retention_days: i64,
+    /// Optional explicit PostgreSQL pool (overrides `callers.pg_pool()`).
+    pg_pool: Option<PgPool>,
     /// Who is calling each route.
     callers: Arc<dyn CallerResolver>,
 }
@@ -59,6 +63,7 @@ impl AnalyticsApiState {
             client,
             cache: SnappedWindowCache::default(),
             default_retention_days: 15,
+            pg_pool: None,
             callers,
         }
     }
@@ -67,6 +72,18 @@ impl AnalyticsApiState {
     pub fn with_cache(mut self, cache: SnappedWindowCache) -> Self {
         self.cache = cache;
         self
+    }
+
+    /// Configures an explicit PostgreSQL pool for routes that consult PostgreSQL
+    /// (such as audit log per-record authorization and related-record names).
+    pub fn with_pg_pool(mut self, pool: PgPool) -> Self {
+        self.pg_pool = Some(pool);
+        self
+    }
+
+    /// Returns the PostgreSQL pool attached to this state or its caller resolver.
+    pub fn pg_pool(&self) -> Option<&PgPool> {
+        self.pg_pool.as_ref().or_else(|| self.callers.pg_pool())
     }
 }
 

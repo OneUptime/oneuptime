@@ -6,9 +6,19 @@ use base64::Engine as _;
 use chrono::{DateTime, TimeZone, Utc};
 use http::HeaderMap;
 use ou_cache::{CacheBackend, LocalCacheBackend};
-use ou_db_ch::{parse_datetime_value, ParamOptions, Statement};
-use ou_db_pg::UserPermission;
-use ou_schema_ir::ChTableDescriptor;
+use ou_db_ch::{parse_datetime_value, ParamOptions, Statement, QUERY_OR_GROUPS_KEY};
+use ou_db_pg::table_permission::{
+    block_refusal_clause, column_query_refusal, column_select_refusal, column_sort_refusal,
+    column_who_may, missing_permission_refusal, nobody_may_refusal,
+    read_for_write_nobody_may_refusal,
+};
+use ou_db_pg::{
+    DatabaseRequestType, HeldPermissions, InteractionProps, PermissionScope, UserPermission,
+};
+use ou_schema_ir::{
+    permission_display_title, permission_title, ChColumnDescriptor, ChTableDescriptor,
+    TitledPermission,
+};
 use ou_wire::{ExceptionCode, HEADER_API_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -52,6 +62,16 @@ impl OperationKind {
             Self::Delete => "delete",
         }
     }
+
+    /// Matching `ou_db_pg::DatabaseRequestType`.
+    pub const fn as_db_request_type(self) -> DatabaseRequestType {
+        match self {
+            Self::Read => DatabaseRequestType::Read,
+            Self::Create => DatabaseRequestType::Create,
+            Self::Update => DatabaseRequestType::Update,
+            Self::Delete => DatabaseRequestType::Delete,
+        }
+    }
 }
 
 /// Static `@OwnedThrough` descriptor for an owned-through ClickHouse table.
@@ -69,11 +89,14 @@ pub struct OwnedThroughSpec {
     pub include_project_scope: bool,
     /// Whether rows belong strictly to `parent_model` records only.
     pub only_parent_models: bool,
+    /// Whether rows naming no resource (`fk_column` empty) belong to the project
+    /// and are reached by Owned grants (`OwnedThroughMetadata.includeUnattributed`).
+    pub include_unattributed: bool,
     /// Whether `LlmConversationPrivacy` applies to this table (`SpanItemV3`).
     pub llm_privacy: bool,
 }
 
-/// Authoritative `@OwnedThrough` registry for all 17 owned-through ClickHouse models
+/// Authoritative `@OwnedThrough` registry for all 19 owned-through ClickHouse models
 /// (expanding `RumProductAnalytics*` to all 3 concrete tables).
 pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
     OwnedThroughSpec {
@@ -83,6 +106,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -92,6 +116,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: true,
     },
     OwnedThroughSpec {
@@ -101,6 +126,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -110,6 +136,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -119,6 +146,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -128,6 +156,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -137,6 +166,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -146,6 +176,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Service",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -155,6 +186,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "RumApplication",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -164,6 +196,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "RumApplication",
         include_project_scope: true,
         only_parent_models: false,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -173,6 +206,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "Monitor",
         include_project_scope: false,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -182,6 +216,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "ServiceLevelObjective",
         include_project_scope: false,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -191,6 +226,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "CloudAccount",
         include_project_scope: false,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -200,6 +236,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "KubernetesCluster",
         include_project_scope: false,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -207,8 +244,9 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         fk_column: "networkDeviceId",
         fk_title: "Network Device ID",
         parent_model: "NetworkDevice",
-        include_project_scope: false,
+        include_project_scope: true,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -216,8 +254,9 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         fk_column: "networkDeviceId",
         fk_title: "Network Device ID",
         parent_model: "NetworkDevice",
-        include_project_scope: false,
+        include_project_scope: true,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -227,6 +266,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -236,6 +276,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
     OwnedThroughSpec {
@@ -245,6 +286,7 @@ pub const OWNED_THROUGH_REGISTRY: &[OwnedThroughSpec] = &[
         parent_model: "RumApplication",
         include_project_scope: false,
         only_parent_models: true,
+        include_unattributed: false,
         llm_privacy: false,
     },
 ];
@@ -281,6 +323,29 @@ impl ScopeError {
     }
 }
 
+/// Per-project read scope and column denials resolved for a multi-tenant read
+/// (`ModelPermission.addTenantScopeToQuery`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectReadScope {
+    /// Resource IDs readable in this project (`None` = project-wide access).
+    pub readable_resource_ids: Option<Vec<String>>,
+    /// Resource IDs explicitly blocked in this project (label blocks & LLM privacy).
+    pub blocked_resource_ids: Vec<String>,
+    /// Columns denied to this caller for reads in this project.
+    pub denied_columns: BTreeSet<String>,
+}
+
+impl ProjectReadScope {
+    /// Converts this project's resource bounds into a [`TelemetryReadScope`].
+    pub fn as_telemetry_scope(&self) -> TelemetryReadScope {
+        TelemetryReadScope {
+            readable_ids: self.readable_resource_ids.clone(),
+            blocked_ids: self.blocked_resource_ids.clone(),
+        }
+    }
+}
+
 /// Authenticated caller identity, tenant binding, permissions, and resource scopes.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -311,6 +376,13 @@ pub struct CallerContext {
     pub permission_rows: BTreeMap<String, Vec<UserPermission>>,
     /// Projects accessible to a multi-tenant caller.
     pub allowed_project_ids: Vec<String>,
+    /// Per-project read scopes & column denials computed for multi-tenant reads.
+    #[serde(default)]
+    pub project_scopes: BTreeMap<String, ProjectReadScope>,
+    /// Last project's refusal recorded during multi-tenant read scoping when
+    /// projects are refused (`ModelPermission.addTenantScopeToQuery`).
+    #[serde(default)]
+    pub multi_tenant_refusal: Option<String>,
     /// Resource IDs readable by the caller (`None` = project-wide access).
     pub readable_resource_ids: Option<Vec<String>>,
     /// Resource IDs writable by the caller (`None` = project-wide access).
@@ -323,6 +395,10 @@ pub struct CallerContext {
     pub llm_restricted_service_ids: Vec<String>,
     /// Columns explicitly denied to this caller on read or write.
     pub denied_columns: BTreeSet<String>,
+    /// Full PostgreSQL [`InteractionProps`] resolved for this request (used by
+    /// audit log per-record PostgreSQL read authorization).
+    #[serde(skip)]
+    pub interaction_props: Option<InteractionProps>,
 }
 
 impl std::fmt::Debug for CallerContext {
@@ -339,6 +415,8 @@ impl std::fmt::Debug for CallerContext {
             .field("blocked_permissions", &self.blocked_permissions)
             .field("permission_rows", &self.permission_rows)
             .field("allowed_project_ids", &self.allowed_project_ids)
+            .field("project_scopes", &self.project_scopes)
+            .field("multi_tenant_refusal", &self.multi_tenant_refusal)
             .field("readable_resource_ids", &self.readable_resource_ids)
             .field("writable_resource_ids", &self.writable_resource_ids)
             .field("blocked_resource_ids", &self.blocked_resource_ids)
@@ -831,16 +909,111 @@ pub fn extract_requested_ids(val: &Value) -> Option<Vec<String>> {
 // Table & Column RBAC + Tenant & @OwnedThrough Enforcement
 // ============================================================================
 
+/// Columns skipped by analytics column permission checks (`ModelPermission.getExcludedColumnNames`).
+pub const EXCLUDED_ANALYTICS_COLUMNS: &[&str] = &[
+    "_id",
+    "createdAt",
+    "deletedAt",
+    "updatedAt",
+    "version",
+    "entityScope",
+    "resourceEntityScopes",
+    "exceptionScope",
+    "securityEventScope",
+    "securityEventArrival",
+];
+
+/// Proper nouns kept capitalized in English sentence terms (`PROPER_NOUNS` in `Translator.ts`).
+const SENTENCE_PROPER_NOUNS: &[&str] = &[
+    "Ceph",
+    "Cloudflare",
+    "Datadog",
+    "Docker",
+    "GitHub",
+    "Google",
+    "Grafana",
+    "Kubernetes",
+    "Loki",
+    "Microsoft",
+    "OpenStack",
+    "PagerDuty",
+    "Podman",
+    "Prometheus",
+    "Proxmox",
+    "Slack",
+    "Splunk",
+    "Swarm",
+    "Terraform",
+    "Vercel",
+    "VMware",
+    "Windows",
+    "Xen",
+    "Zabbix",
+];
+
+fn keeps_sentence_case(part: &str) -> bool {
+    let mut prev_upper = false;
+    for (idx, ch) in part.chars().enumerate() {
+        let is_upper = ch.is_uppercase();
+        if is_upper {
+            // Two uppercase chars in a row ("SLO", "API", "RUM") or inner capital ("ProfileSamples").
+            if prev_upper || idx > 0 {
+                return true;
+            }
+        }
+        prev_upper = is_upper;
+    }
+    SENTENCE_PROPER_NOUNS.contains(&part)
+}
+
+/// A model's records as the middle of an English sentence names them
+/// (`PermissionRefusalUtil.getRecordsInSentence` / `toSentenceTerm`).
+pub fn records_in_sentence(table: &ChTableDescriptor) -> String {
+    let raw = if !table.plural_name.is_empty() {
+        table.plural_name
+    } else if !table.singular_name.is_empty() {
+        table.singular_name
+    } else {
+        return "these records".to_string();
+    };
+    raw.split_whitespace()
+        .map(|word| {
+            word.split('-')
+                .map(|part| {
+                    if keeps_sentence_case(part) {
+                        part.to_string()
+                    } else {
+                        part.to_lowercase()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("-")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The permissions that let a caller do `op` on `table`: the model's own
-/// `accessControl` list (empty: nobody may).
-pub fn required_table_permissions(table: &ChTableDescriptor, op: OperationKind) -> Vec<String> {
-    let list = match op {
+/// `accessControl` list (empty: nobody may), borrowed directly from the IR.
+pub fn required_table_permissions_slice(
+    table: &ChTableDescriptor,
+    op: OperationKind,
+) -> &'static [&'static str] {
+    match op {
         OperationKind::Read => table.read_permissions(),
         OperationKind::Create => table.create_permissions(),
         OperationKind::Update => table.update_permissions(),
         OperationKind::Delete => table.delete_permissions(),
-    };
-    list.iter().map(ToString::to_string).collect()
+    }
+}
+
+/// The permissions that let a caller do `op` on `table`: the model's own
+/// `accessControl` list (empty: nobody may).
+pub fn required_table_permissions(table: &ChTableDescriptor, op: OperationKind) -> Vec<String> {
+    required_table_permissions_slice(table, op)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
 }
 
 /// The `*AllOperationalResources` permission that also lets a caller do `op`
@@ -896,6 +1069,274 @@ pub fn may_operate_on_table(
             .any(|p| blocked.contains(p))
 }
 
+/// Whether `held` lets the caller perform `op` on `col` of `table`
+/// (`HeldPermissionsUtil.holdsColumnPermission`).
+pub fn holds_column_permission(
+    held: &HeldPermissions,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+    col: &ChColumnDescriptor,
+) -> bool {
+    let col_perms = match op {
+        OperationKind::Read => col.read_permissions(),
+        OperationKind::Create => col.create_permissions(),
+        OperationKind::Update => col.update_permissions(),
+        OperationKind::Delete => return false,
+    };
+    if col_perms.is_empty() {
+        return false;
+    }
+    if col_perms.iter().any(|p| held.blocked.contains(*p)) {
+        return false;
+    }
+    if col_perms
+        .iter()
+        .any(|p| *p == "Public" || held.allowed.contains(*p))
+    {
+        return true;
+    }
+    let table_perms = required_table_permissions_slice(table, op);
+    if table_perms.is_empty() || !table_perms.iter().all(|tp| col_perms.contains(tp)) {
+        return false;
+    }
+    table_wildcard(table, op)
+        .is_some_and(|wc| held.allowed.contains(wc) && !held.blocked.contains(wc))
+}
+
+/// All columns on `table` (excluding system/synthetic columns) that `held` may
+/// not access for `op` (`ModelPermission.getModelColumnsByPermissions`).
+pub fn denied_columns_for_table(
+    held: &HeldPermissions,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+) -> BTreeSet<String> {
+    if op == OperationKind::Delete {
+        return BTreeSet::new();
+    }
+    table
+        .columns()
+        .iter()
+        .filter(|col| {
+            !EXCLUDED_ANALYTICS_COLUMNS.contains(&col.key)
+                && !holds_column_permission(held, table, op, col)
+        })
+        .map(|col| col.key.to_string())
+        .collect()
+}
+
+/// Builds a [`HeldPermissions`] view for `caller` in `project_id`, preferring
+/// its full [`UserPermission`] rows (which carry team names & scopes) when present
+/// and falling back to flat `permissions` / `blocked_permissions` otherwise.
+pub fn held_permissions_for_caller(
+    caller: &CallerContext,
+    project_id: Option<&str>,
+) -> HeldPermissions {
+    if let Some(rows) = project_id.and_then(|p| caller.permission_rows.get(p)) {
+        return HeldPermissions::from_rows(rows, &[]);
+    }
+    let mut rows = Vec::with_capacity(caller.permissions.len() + caller.blocked_permissions.len());
+    for perm in &caller.permissions {
+        rows.push(UserPermission {
+            permission: perm.clone(),
+            label_ids: Vec::new(),
+            is_block_permission: false,
+            scope: None,
+            team_id: None,
+            team_name: None,
+        });
+    }
+    for perm in &caller.blocked_permissions {
+        rows.push(UserPermission {
+            permission: perm.clone(),
+            label_ids: Vec::new(),
+            is_block_permission: true,
+            scope: None,
+            team_id: None,
+            team_name: None,
+        });
+    }
+    HeldPermissions::from_rows(&rows, &[])
+}
+
+/// Checks table-level permissions for `op` on `table` in Node's exact order and
+/// `PermissionRefusalUtil` wording (`ModelPermission.checkModelLevelPermissions`).
+pub fn check_table_level_permissions(
+    held: &HeldPermissions,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+) -> Result<(), ScopeError> {
+    let model_perms = required_table_permissions_slice(table, op);
+    let wildcard = table_wildcard(table, op);
+    let granted = !model_perms.is_empty()
+        && (model_perms.iter().any(|p| held.allowed.contains(*p))
+            || wildcard.is_some_and(|w| held.allowed.contains(w) && !held.blocked.contains(w)));
+    if !granted {
+        let titled: Vec<TitledPermission> = model_perms
+            .iter()
+            .filter_map(|&p| permission_title(p).map(|t| (p, t)))
+            .collect();
+        if titled.is_empty() {
+            return Err(ScopeError::NotAuthorized(nobody_may_refusal(
+                table.singular_name,
+                op.as_db_request_type(),
+            )));
+        }
+        return Err(ScopeError::NotAuthorized(missing_permission_refusal(
+            op.as_str(),
+            &records_in_sentence(table),
+            &titled,
+            None,
+        )));
+    }
+    if let Some(&blocked_perm) = model_perms.iter().find(|p| held.blocked.contains(**p)) {
+        let title = permission_display_title(blocked_perm);
+        let teams: Vec<&str> = held
+            .blocked_team_names
+            .get(blocked_perm)
+            .map(|names| names.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let clause = block_refusal_clause(title, &teams);
+        return Err(ScopeError::NotAuthorized(format!(
+            "You are not authorized to {} {} because {clause}.",
+            op.as_str(),
+            table.singular_name
+        )));
+    }
+    Ok(())
+}
+
+/// Checks table-level read access required by a write (`ModelPermission.checkModelLevelReadForWrite`
+/// / `PermissionRefusalUtil.getReadForWriteRefusal`).
+pub fn check_table_level_read_for_write(
+    held: &HeldPermissions,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+) -> Result<(), ScopeError> {
+    let read_perms = table.read_permissions();
+    if let Some(&blocked_perm) = read_perms.iter().find(|p| held.blocked.contains(**p)) {
+        let title = permission_display_title(blocked_perm);
+        let teams: Vec<&str> = held
+            .blocked_team_names
+            .get(blocked_perm)
+            .map(|names| names.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let clause = block_refusal_clause(title, &teams);
+        return Err(ScopeError::NotAuthorized(format!(
+            "You are not authorized to {} {} because you may not read it: {clause}.",
+            op.as_str(),
+            table.singular_name
+        )));
+    }
+    let wildcard = table_wildcard(table, OperationKind::Read);
+    let granted = !read_perms.is_empty()
+        && (read_perms.iter().any(|p| held.allowed.contains(*p))
+            || wildcard.is_some_and(|w| held.allowed.contains(w) && !held.blocked.contains(w)));
+    if granted {
+        return Ok(());
+    }
+    let titled: Vec<TitledPermission> = read_perms
+        .iter()
+        .filter_map(|&p| permission_title(p).map(|t| (p, t)))
+        .collect();
+    if titled.is_empty() {
+        return Err(ScopeError::NotAuthorized(
+            read_for_write_nobody_may_refusal(table.singular_name, op.as_db_request_type()),
+        ));
+    }
+    let because = if op == OperationKind::Create {
+        "creating a record needs permission to read it too"
+    } else {
+        "changing or deleting a record needs permission to read it too"
+    };
+    Err(ScopeError::NotAuthorized(missing_permission_refusal(
+        op.as_str(),
+        &records_in_sentence(table),
+        &titled,
+        Some(because),
+    )))
+}
+
+/// Context in which a read request references a column, choosing the exact
+/// `ColumnRefusalMessage` sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnCheckKind {
+    /// Column referenced in `query` filter.
+    Query,
+    /// Column referenced in `select` or `groupBy` or `aggregateBy`.
+    Select,
+    /// Column referenced in `sort`.
+    Sort,
+}
+
+/// Columns referenced by a request, separated by clause so refusals match
+/// Node's `ColumnRefusalMessage` (`query`, `select`, `sort`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CheckedColumns<'a> {
+    /// Columns named in the `query` filter map.
+    pub query: &'a [String],
+    /// Columns named in `select`, `groupBy`, or `aggregateBy`.
+    pub select: &'a [String],
+    /// Columns named in `sort`.
+    pub sort: &'a [String],
+}
+
+/// Builds a Node-identical column refusal (`ColumnRefusalMessage`).
+pub fn column_refusal(
+    table: &ChTableDescriptor,
+    op: OperationKind,
+    kind: ColumnCheckKind,
+    col_name: &str,
+) -> ScopeError {
+    let col = table.find_column(col_name);
+    if op.is_write() {
+        let perms = col
+            .map(|c| {
+                if op == OperationKind::Update {
+                    c.update_permissions()
+                } else {
+                    c.create_permissions()
+                }
+            })
+            .unwrap_or(&[]);
+        return ScopeError::BadData(format!(
+            "User is not allowed to {} on {col_name} column of {}. {}",
+            op.as_str(),
+            table.singular_name,
+            column_who_may(op.as_str(), perms)
+        ));
+    }
+    let perms = col.map(ChColumnDescriptor::read_permissions).unwrap_or(&[]);
+    let msg = match kind {
+        ColumnCheckKind::Query => column_query_refusal(col_name, perms),
+        ColumnCheckKind::Select => column_select_refusal(col_name, perms),
+        ColumnCheckKind::Sort => column_sort_refusal(col_name, perms),
+    };
+    ScopeError::NotAuthorized(msg)
+}
+
+fn check_columns_against_denied(
+    table: &ChTableDescriptor,
+    op: OperationKind,
+    checked: CheckedColumns<'_>,
+    denied: &BTreeSet<String>,
+) -> Result<(), ScopeError> {
+    for (kind, cols) in [
+        (ColumnCheckKind::Query, checked.query),
+        (ColumnCheckKind::Select, checked.select),
+        (ColumnCheckKind::Sort, checked.sort),
+    ] {
+        for col in cols {
+            if EXCLUDED_ANALYTICS_COLUMNS.contains(&col.as_str()) {
+                continue;
+            }
+            if denied.contains(col) {
+                return Err(column_refusal(table, op, kind, col));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks table-level RBAC, tenant scoping, multi-tenant write prohibition,
 /// column RBAC, `@OwnedThrough` scoping, and `LlmConversationPrivacy` on `SpanItemV3`.
 pub fn authorize_and_scope_query(
@@ -905,6 +1346,36 @@ pub fn authorize_and_scope_query(
     query: &mut Map<String, Value>,
     requested_columns: &[String],
 ) -> Result<TelemetryReadScope, ScopeError> {
+    authorize_and_scope_query_with_columns(
+        caller,
+        table,
+        op,
+        query,
+        CheckedColumns {
+            query: &[],
+            select: requested_columns,
+            sort: &[],
+        },
+    )
+}
+
+/// Like [`authorize_and_scope_query`], taking columns separated by clause
+/// (`query`, `select`/`groupBy`, `sort`) so refusals match Node's
+/// `ColumnRefusalMessage` verbatim.
+pub fn authorize_and_scope_query_with_columns(
+    caller: &CallerContext,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+    query: &mut Map<String, Value>,
+    checked: CheckedColumns<'_>,
+) -> Result<TelemetryReadScope, ScopeError> {
+    if query.contains_key(QUERY_OR_GROUPS_KEY) {
+        return Err(ScopeError::BadData(format!(
+            "Invalid query. Cannot query on {} - {QUERY_OR_GROUPS_KEY}. Column does not exist.",
+            table.singular_name
+        )));
+    }
+
     if op.is_write() && !caller.can_write {
         return Err(ScopeError::NotAuthorized(
             "This credential is read-only and cannot modify analytics records.".to_string(),
@@ -939,62 +1410,37 @@ pub fn authorize_and_scope_query(
         )));
     }
 
-    // Tenant scoping
     if caller.is_multi_tenant_query {
-        if caller.allowed_project_ids.is_empty() {
-            query.insert(
-                "projectId".to_string(),
-                serde_json::json!({ "_type": "Includes", "value": [NO_RESOURCE_ID] }),
-            );
-        } else {
-            query.insert(
-                "projectId".to_string(),
-                serde_json::json!({ "_type": "Includes", "value": caller.allowed_project_ids }),
-            );
-        }
-    } else {
-        let Some(ref tenant) = caller.tenant_id else {
-            return Err(ScopeError::BadData(
-                "Project ID is required. Please pass the project ID in the 'tenantid' header."
-                    .to_string(),
-            ));
-        };
-        query.insert("projectId".to_string(), Value::String(tenant.clone()));
+        return authorize_and_scope_multi_tenant_read(caller, table, query, checked);
     }
 
-    // Table-level RBAC check
-    let check_op_perms = |kind: OperationKind| -> Result<(), ScopeError> {
-        if may_operate_on_table(
-            &caller.permissions,
-            &caller.blocked_permissions,
-            table,
-            kind,
-        ) {
-            return Ok(());
-        }
-        Err(ScopeError::NotAuthorized(format!(
-            "You do not have permission to {} {}.",
-            kind.as_str(),
-            table.plural_name
-        )))
+    // Single-tenant scoping
+    let Some(ref tenant) = caller.tenant_id else {
+        return Err(ScopeError::BadData(
+            "Project ID is required. Please pass the project ID in the 'tenantid' header."
+                .to_string(),
+        ));
     };
+    query.insert("projectId".to_string(), Value::String(tenant.clone()));
 
-    check_op_perms(op)?;
-    // A write requires read access too (`ModelPermission.checkModelLevelReadForWrite`)
-    if op.is_write() {
-        check_op_perms(OperationKind::Read)?;
+    let held = held_permissions_for_caller(caller, Some(tenant.as_str()));
+
+    // Table-level RBAC check (`ModelPermission.checkModelLevelPermissions`)
+    check_table_level_permissions(&held, table, op)?;
+
+    // A write requires read access too (`ModelPermission.checkModelLevelReadForWrite`).
+    // For Create, Node checks it on @OwnedThrough models; for Update/Delete, always.
+    let owned = owned_through_for_table(table.table_name);
+    if matches!(op, OperationKind::Update | OperationKind::Delete)
+        || (op == OperationKind::Create && owned.is_some())
+    {
+        check_table_level_read_for_write(&held, table, op)?;
     }
 
-    // Column-level RBAC check
-    for col in requested_columns {
-        if caller.denied_columns.contains(col) {
-            return Err(ScopeError::NotAuthorized(format!(
-                "You do not have permission to {} column {col:?} on {}.",
-                op.as_str(),
-                table.singular_name
-            )));
-        }
-    }
+    // Column-level RBAC check: merge schema-derived denials with any caller-level denials.
+    let mut effective_denied = denied_columns_for_table(&held, table, op);
+    effective_denied.extend(caller.denied_columns.iter().cloned());
+    check_columns_against_denied(table, op, checked, &effective_denied)?;
 
     // Compute @OwnedThrough scope + LlmConversationPrivacy on SpanItemV3
     let mut read_scope = TelemetryReadScope {
@@ -1002,7 +1448,7 @@ pub fn authorize_and_scope_query(
         blocked_ids: caller.blocked_resource_ids.clone(),
     };
 
-    if let Some(owned) = owned_through_for_table(table.table_name) {
+    if let Some(owned) = owned {
         if owned.llm_privacy && !caller.may_read_llm_restricted() {
             read_scope = read_scope.with_blocked_services(&caller.llm_restricted_service_ids);
         }
@@ -1024,23 +1470,193 @@ pub fn authorize_and_scope_query(
     Ok(read_scope)
 }
 
-/// Checks `@OwnedThrough` scope on a row being created (`ModelPermission.checkCreateScope`).
-///
-/// A row that names no resource is refused under any scope limited to some
-/// resources. Node also lets Owned grants create such a row where the model's
-/// unattributed rows belong to the project (`reachesRowsOfNoResource`); that
-/// is not ported, so such a row is refused.
+/// Multi-tenant read authorization and per-project OR scoping
+/// (`ModelPermission.addTenantScopeToQuery`).
+fn authorize_and_scope_multi_tenant_read(
+    caller: &CallerContext,
+    table: &ChTableDescriptor,
+    query: &mut Map<String, Value>,
+    checked: CheckedColumns<'_>,
+) -> Result<TelemetryReadScope, ScopeError> {
+    let owned = owned_through_for_table(table.table_name);
+
+    // Per-project scopes resolved by `ReadScopes::scope_across_projects`
+    if !caller.project_scopes.is_empty() {
+        let mut last_refusal = caller.multi_tenant_refusal.clone();
+        let mut surviving: Vec<(&String, &ProjectReadScope)> = Vec::new();
+        for project_id in &caller.allowed_project_ids {
+            let Some(proj_scope) = caller.project_scopes.get(project_id) else {
+                continue;
+            };
+            let mut denied = proj_scope.denied_columns.clone();
+            denied.extend(caller.denied_columns.iter().cloned());
+            if let Err(err) =
+                check_columns_against_denied(table, OperationKind::Read, checked, &denied)
+            {
+                last_refusal = Some(err.to_string());
+                continue;
+            }
+            surviving.push((project_id, proj_scope));
+        }
+
+        if surviving.is_empty() {
+            return Err(ScopeError::NotAuthorized(last_refusal.unwrap_or_else(
+                || format!("Does not have permission to read {}", table.singular_name),
+            )));
+        }
+
+        let surviving_ids: Vec<String> = surviving.iter().map(|(p, _)| (*p).clone()).collect();
+        query.insert(
+            "projectId".to_string(),
+            serde_json::json!({ "_type": "Includes", "value": surviving_ids }),
+        );
+
+        let all_project_wide = surviving
+            .iter()
+            .all(|(_, s)| s.as_telemetry_scope().is_project_wide());
+        if all_project_wide || owned.is_none() {
+            return Ok(TelemetryReadScope::unrestricted());
+        }
+
+        let Some(owned) = owned else {
+            return Ok(TelemetryReadScope::unrestricted());
+        };
+
+        // Scope each surviving project independently and OR the branches, so
+        // whole-project reads are never dropped when sibling projects are narrowed.
+        let caller_fk_filter = query.remove(owned.fk_column);
+        let caller_exception_scope = query.remove("exceptionScope");
+        let caller_start_time = query.get("startTime").cloned();
+        let caller_time = query.get("time").cloned();
+
+        let mut or_branches: Vec<Value> = Vec::with_capacity(surviving.len());
+        let mut union_blocked: BTreeSet<String> = BTreeSet::new();
+        let mut any_project_wide = false;
+        let mut union_readable: BTreeSet<String> = BTreeSet::new();
+
+        for (project_id, proj_scope) in &surviving {
+            let scope = proj_scope.as_telemetry_scope();
+            union_blocked.extend(scope.normalized_blocked_ids());
+            match scope.normalized_readable_ids() {
+                None => any_project_wide = true,
+                Some(ids) => union_readable.extend(ids),
+            }
+
+            let mut branch = Map::new();
+            branch.insert(
+                "projectId".to_string(),
+                Value::String((*project_id).clone()),
+            );
+            if let Some(ref fk_val) = caller_fk_filter {
+                branch.insert(owned.fk_column.to_string(), fk_val.clone());
+            }
+            if let Some(ref exc_scope) = caller_exception_scope {
+                branch.insert("exceptionScope".to_string(), exc_scope.clone());
+                if let Some(ref st) = caller_start_time {
+                    branch.insert("startTime".to_string(), st.clone());
+                } else if let Some(ref t) = caller_time {
+                    branch.insert("time".to_string(), t.clone());
+                }
+            }
+            scope.apply_to_query(&mut branch, owned.fk_column)?;
+            or_branches.push(Value::Object(branch));
+        }
+
+        query.insert(QUERY_OR_GROUPS_KEY.to_string(), Value::Array(or_branches));
+        return Ok(TelemetryReadScope {
+            readable_ids: if any_project_wide {
+                None
+            } else {
+                Some(union_readable.into_iter().collect())
+            },
+            blocked_ids: union_blocked.into_iter().collect(),
+        });
+    }
+
+    // If `scope_across_projects` refused every project, surface the last project's refusal.
+    if caller.allowed_project_ids.is_empty() {
+        if let Some(ref refusal) = caller.multi_tenant_refusal {
+            return Err(ScopeError::NotAuthorized(refusal.clone()));
+        }
+    }
+
+    // Flat multi-tenant caller (e.g. constructed directly without `ReadScopes`).
+    let held = held_permissions_for_caller(caller, None);
+    check_table_level_permissions(&held, table, OperationKind::Read)?;
+
+    let mut effective_denied = denied_columns_for_table(&held, table, OperationKind::Read);
+    effective_denied.extend(caller.denied_columns.iter().cloned());
+    check_columns_against_denied(table, OperationKind::Read, checked, &effective_denied)?;
+
+    if caller.allowed_project_ids.is_empty() {
+        query.insert(
+            "projectId".to_string(),
+            serde_json::json!({ "_type": "Includes", "value": [NO_RESOURCE_ID] }),
+        );
+    } else {
+        query.insert(
+            "projectId".to_string(),
+            serde_json::json!({ "_type": "Includes", "value": caller.allowed_project_ids }),
+        );
+    }
+
+    let mut read_scope = TelemetryReadScope {
+        readable_ids: caller.readable_resource_ids.clone(),
+        blocked_ids: caller.blocked_resource_ids.clone(),
+    };
+    if let Some(owned) = owned {
+        if owned.llm_privacy && !caller.may_read_llm_restricted() {
+            read_scope = read_scope.with_blocked_services(&caller.llm_restricted_service_ids);
+        }
+        read_scope.apply_to_query(query, owned.fk_column)?;
+    }
+    Ok(read_scope)
+}
+
+/// Whether `held`'s grants for `op` on `table` reach rows that name no owning
+/// resource (`ModelPermission.reachesRowsOfNoResource`): a project-wide grant
+/// or an Owned grant does; a grant limited to labels never does.
+pub fn reaches_rows_of_no_resource(
+    held: &HeldPermissions,
+    table: &ChTableDescriptor,
+    op: OperationKind,
+) -> bool {
+    if check_table_level_permissions(held, table, op).is_err() {
+        return false;
+    }
+    let blocked: BTreeSet<String> = held.blocked.iter().cloned().collect();
+    let granting = granting_table_permissions(table, op, &blocked);
+    held.rows
+        .iter()
+        .filter(|row| !row.is_block_row() && granting.contains(&row.permission))
+        .any(|row| row.is_project_wide() || row.scope == Some(PermissionScope::Owned))
+}
+
+/// Checks `@OwnedThrough` scope on a row being created (`ModelPermission.checkCreateScope`),
+/// including `reachesRowsOfNoResource` when the table's `@OwnedThrough` spec sets
+/// `include_unattributed`.
 pub fn check_create_row_scope(
     caller: &CallerContext,
     table: &ChTableDescriptor,
     row: &Map<String, Value>,
 ) -> Result<(), ScopeError> {
-    if caller.is_root || caller.is_master_admin {
-        return Ok(());
-    }
     let Some(owned) = owned_through_for_table(table.table_name) else {
         return Ok(());
     };
+    check_create_row_scope_with_spec(caller, table, owned, row)
+}
+
+/// Checks `@OwnedThrough` scope on a row being created against an explicit
+/// [`OwnedThroughSpec`].
+pub fn check_create_row_scope_with_spec(
+    caller: &CallerContext,
+    table: &ChTableDescriptor,
+    owned: &OwnedThroughSpec,
+    row: &Map<String, Value>,
+) -> Result<(), ScopeError> {
+    if caller.is_root || caller.is_master_admin {
+        return Ok(());
+    }
     let read_scope = TelemetryReadScope {
         readable_ids: caller.readable_resource_ids.clone(),
         blocked_ids: caller.blocked_resource_ids.clone(),
@@ -1070,10 +1686,16 @@ pub fn check_create_row_scope(
     );
     if owner_id.is_empty() {
         if scope.readable_ids.is_some() {
-            return Err(ScopeError::NotAuthorized(format!(
-                "{reach}, and not for one that names no {}: that belongs to the whole project.",
-                owned.fk_title
-            )));
+            let held = held_permissions_for_caller(caller, caller.tenant_id.as_deref());
+            let allowed_unattributed = owned.include_unattributed
+                && reaches_rows_of_no_resource(&held, table, OperationKind::Read)
+                && reaches_rows_of_no_resource(&held, table, OperationKind::Create);
+            if !allowed_unattributed {
+                return Err(ScopeError::NotAuthorized(format!(
+                    "{reach}, and not for one that names no {}: that belongs to the whole project.",
+                    owned.fk_title
+                )));
+            }
         }
         return Ok(());
     }
