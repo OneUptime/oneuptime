@@ -195,12 +195,12 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     .fetch_one(&pool)
     .await?;
 
-    // 3. AI first-responder hold whose pagingStartsAt elapsed -> Executing, aiHoldOutcome='TimedOut'
+    // 3. AI first-responder hold whose pagingStartsAt elapsed -> Executing, aiHoldOutcome='Hold time ran out'
     let exec_hold_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
-           (version, "projectId", "onCallDutyPolicyId", status, "statusMessage",
+           (version, "projectId", "onCallDutyPolicyId", status, "aiHoldOutcome", "statusMessage",
             "userNotificationEventType", "pagingStartsAt")
-           VALUES (1, $1, $2, 'Scheduled', 'Held for AI', 'IncidentCreated', $3) RETURNING _id"#,
+           VALUES (1, $1, $2, 'Waiting', 'Holding', 'Held for AI', 'IncidentCreated', $3) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(policy_id)
@@ -339,7 +339,7 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     .bind(exec_hold_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(hold_outcome.as_deref(), Some("TimedOut"));
+    assert_eq!(hold_outcome.as_deref(), Some("Hold time ran out"));
 
     let tl_status: String =
         sqlx::query_scalar(r#"SELECT status FROM "UserOnCallLogTimeline" WHERE _id = $1"#)
@@ -755,7 +755,7 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         )
         .await?
         .records_processed,
-        1
+        6
     );
     assert_eq!(
         run_job(&deps, "InstanceHealth:RecordFindings", JobDeadline::none())

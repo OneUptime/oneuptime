@@ -393,7 +393,9 @@ async fn page_again_after_ack_timeout(
     Ok(res.rows_affected())
 }
 
-/// Releases AI first-responder holds once `pagingStartsAt` is reached.
+/// Fallback for `OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds`
+/// when `ou-domain-incidents` has not overridden it: releases expired AI holds
+/// once `pagingStartsAt` is reached with Node's `'Hold time ran out'` outcome.
 async fn review_ai_first_responder_holds(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -405,14 +407,15 @@ async fn review_ai_first_responder_holds(
     let res = sqlx::query(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "status" = 'Executing',
-               "aiHoldOutcome" = COALESCE("aiHoldOutcome", 'TimedOut'),
+               "aiHoldOutcome" = 'Hold time ran out',
                "statusMessage" = 'AI first-responder hold window elapsed; starting on-call paging.',
                "updatedAt" = NOW()
            WHERE "_id" IN (
                SELECT "_id"
                FROM "OnCallDutyPolicyExecutionLog"
                WHERE "deletedAt" IS NULL
-                 AND "status" = 'Scheduled'
+                 AND "status" = 'Waiting'
+                 AND "aiHoldOutcome" = 'Holding'
                  AND "pagingStartsAt" IS NOT NULL
                  AND "pagingStartsAt" <= $1
                ORDER BY "_id" ASC

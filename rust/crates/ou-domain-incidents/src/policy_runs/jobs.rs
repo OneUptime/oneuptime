@@ -4,6 +4,9 @@
 
 use crate::live_notifications::LiveNotificationDispatcher;
 use crate::pg::{PgOnCallStore, PgTwilioAccounts, ServerTwilioEnvironment};
+use crate::policy_runs::ai_holds::{
+    review_ai_first_responder_holds, ReviewAiHoldsDeps, REVIEW_AI_FIRST_RESPONDER_HOLDS,
+};
 use crate::policy_runs::execute_pending::{
     execute_pending_runs, ExecutePendingDeps, EXECUTE_PENDING_EXECUTIONS,
 };
@@ -55,6 +58,10 @@ pub fn register_executors(registry: &mut DomainExecutorRegistry, deps: &Executor
     registry.register_job(
         USER_ON_CALL_SETTLE_STUCK_TIMELINES,
         Arc::new(UserOnCallSettleStuckTimelines { deps: deps.clone() }),
+    );
+    registry.register_job(
+        REVIEW_AI_FIRST_RESPONDER_HOLDS,
+        Arc::new(ReviewAiFirstResponderHolds { deps: deps.clone() }),
     );
 }
 
@@ -310,6 +317,49 @@ impl DomainJobExecutor for UserOnCallSettleStuckTimelines {
         Ok(JobExecutionResult {
             records_processed: settled,
             summary: format!("{USER_ON_CALL_SETTLE_STUCK_TIMELINES}: settled {settled} timelines"),
+        })
+    }
+}
+
+/// Runs `OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds` (`#14052`).
+#[derive(Debug)]
+struct ReviewAiFirstResponderHolds {
+    deps: ExecutorDeps,
+}
+
+#[async_trait]
+impl DomainJobExecutor for ReviewAiFirstResponderHolds {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let (oncall_store, dispatcher, run_message_config) =
+            build_worker_paging_runtime(&self.deps);
+        let deps = ReviewAiHoldsDeps {
+            pool: &self.deps.pool,
+            service: &self.deps.service,
+            cache: self.deps.cache.as_ref(),
+            oncall_store,
+            dispatcher,
+            run_message_config: &run_message_config,
+        };
+        let deadline = ctx.deadline.clone();
+        let has_passed = move || deadline.has_passed();
+        let report = review_ai_first_responder_holds(deps, Utc::now(), &has_passed)
+            .await
+            .map_err(failed)?;
+        Ok(JobExecutionResult {
+            records_processed: report.acted(),
+            summary: format!(
+                "{REVIEW_AI_FIRST_RESPONDER_HOLDS}: {} reviewed, {} kept, {} resolved, {} handed off, {} skipped, {} failed",
+                report.reviewed,
+                report.kept,
+                report.resolved,
+                report.handed_off,
+                report.skipped,
+                report.failed
+            ),
         })
     }
 }

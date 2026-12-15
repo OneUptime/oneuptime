@@ -26,6 +26,7 @@ pub mod executors {
     pub mod ai_and_platform;
     pub mod domain_sweeps;
     pub mod incidents;
+    pub mod instance_capacity;
     pub mod monitors;
     pub mod on_call;
     pub mod owner_notifications;

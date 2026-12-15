@@ -19,6 +19,7 @@
 //! run either server's workers started is settled by either. The server runs them through
 //! [`register_executors`] ([`jobs`]).
 
+pub mod ai_holds;
 pub mod execute_pending;
 pub mod in_flight;
 pub mod jobs;

@@ -13,6 +13,7 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::instance_capacity;
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
@@ -121,7 +122,9 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Instance Health & Server Alerts
             "InstanceHealth:EvaluateInstanceCapacity" => {
-                evaluate_instance_capacity(&self.deps, &ctx.deadline).await?
+                instance_capacity::evaluate_instance_capacity(&self.deps, &ctx.deadline)
+                    .await?
+                    .checks_evaluated
             }
             "InstanceHealth:EvaluateClickhouseCapacity" => {
                 evaluate_clickhouse_capacity(&self.deps, &ctx.deadline).await?
@@ -621,38 +624,6 @@ async fn verify_remediations(
     .await
     .map_err(failed)?;
     Ok(res.rows_affected())
-}
-
-/// Evaluates PostgreSQL instance capacity and records a check entry in `InstanceHealthLog`.
-async fn evaluate_instance_capacity(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let db_bytes: i64 = sqlx::query_scalar("SELECT pg_database_size(current_database())")
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-    let log_id = Uuid::new_v4();
-    let now = Utc::now();
-    let next_check = now + ChronoDuration::minutes(15);
-    sqlx::query(
-        r#"INSERT INTO "InstanceHealthLog"
-           ("_id", "version", "eventType", "status", "message", "completedAt", "nextCheckAt", "metadata")
-           VALUES ($1, 1, 'InstanceCapacityCheck', 'Success', $2, $3, $4, $5)"#,
-    )
-    .bind(log_id)
-    .bind(format!("PostgreSQL database size evaluated ({db_bytes} bytes)."))
-    .bind(now)
-    .bind(next_check)
-    .bind(serde_json::json!({ "postgresDatabaseBytes": db_bytes }))
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(1)
 }
 
 /// Evaluates ClickHouse disk/parts capacity when ClickHouse is configured.
