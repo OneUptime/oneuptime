@@ -50,6 +50,8 @@ pub struct CustomCodeOptions {
     pub trusted_cas: TrustedCas,
     /// Optional TOTP secrets available via `{{monitorSecrets.NAME}}` and `oneuptime.getTotpCode`.
     pub totp_secrets: BTreeMap<String, TotpSecretSpec>,
+    /// Optional refusal hint appended when a private network address is blocked.
+    pub private_network_hint: Option<String>,
 }
 
 impl Default for CustomCodeOptions {
@@ -62,6 +64,7 @@ impl Default for CustomCodeOptions {
             ssrf_policy: SsrfPolicy::default(),
             trusted_cas: TrustedCas::default(),
             totp_secrets: BTreeMap::new(),
+            private_network_hint: None,
         }
     }
 }
@@ -867,6 +870,7 @@ struct EvalContext {
     ssrf_policy: SsrfPolicy,
     trusted_cas: TrustedCas,
     totp: TotpCodeIssuer,
+    private_network_hint: Option<String>,
 }
 
 impl EvalContext {
@@ -1293,6 +1297,7 @@ impl EvalContext {
         );
         cfg.timeout = remaining;
         cfg.trusted_cas = self.trusted_cas.clone();
+        cfg.private_network_hint = self.private_network_hint.clone();
         cfg.max_response_bytes = self.max_memory_bytes.min(1024 * 1024);
 
         let res = execute_http_monitor(&cfg).await;
@@ -1540,6 +1545,7 @@ pub async fn execute_custom_code(options: &CustomCodeOptions) -> CustomCodeMonit
         ssrf_policy: options.ssrf_policy.clone(),
         trusted_cas: options.trusted_cas.clone(),
         totp,
+        private_network_hint: options.private_network_hint.clone(),
     };
 
     // The evaluator checks the deadline itself; the outer timeout only catches an
@@ -1803,6 +1809,7 @@ mod tests {
             },
             trusted_cas: TrustedCas::default(),
             totp_secrets: secrets,
+            private_network_hint: None,
         };
         let res = execute_custom_code(&opts).await;
         assert!(
@@ -2153,6 +2160,7 @@ mod tests {
             ssrf_policy: SsrfPolicy::default(),
             trusted_cas: TrustedCas::default(),
             totp: TotpCodeIssuer::default(),
+            private_network_hint: None,
         };
         let res = ctx
             .sandbox_http_request("GET", "http://127.0.0.1:1/", None, None)

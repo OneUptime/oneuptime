@@ -49,6 +49,8 @@ pub struct ExternalStatusPageConfig {
     pub trusted_cas: TrustedCas,
     /// The proxy the requests go through.
     pub proxy: ProbeProxy,
+    /// Optional private-network refusal hint (`PrivateNetworkMonitorPolicy.getRefusalHint`).
+    pub private_network_hint: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -727,6 +729,7 @@ async fn fetch_status_page(
     http_cfg.timeout = config.timeout;
     http_cfg.trusted_cas = config.trusted_cas.clone();
     http_cfg.proxy = config.proxy.clone();
+    http_cfg.private_network_hint = config.private_network_hint.clone();
 
     let res = execute_http_monitor(&http_cfg).await;
     if !res.is_online {
@@ -982,6 +985,7 @@ mod tests {
             ssrf_policy: loopback_ssrf_policy(),
             trusted_cas: TrustedCas::default(),
             proxy: ProbeProxy::default(),
+            private_network_hint: None,
         };
         let res = check_external_status_page(&cfg, 0, None)
             .await
@@ -1235,6 +1239,7 @@ mod tests {
             ssrf_policy: loopback_ssrf_policy(),
             trusted_cas: TrustedCas::default(),
             proxy: ProbeProxy::default(),
+            private_network_hint: None,
         };
         let empty = check_external_status_page(&cfg, 0, None)
             .await
@@ -1279,6 +1284,7 @@ mod tests {
             ssrf_policy: loopback_ssrf_policy(),
             trusted_cas: TrustedCas::default(),
             proxy: ProbeProxy::default(),
+            private_network_hint: None,
         };
         Ok((cfg, visits))
     }
@@ -1349,11 +1355,7 @@ mod tests {
         let res = check_external_status_page(&cfg, 0, Some(&online))
             .await
             .ok_or("no response")?;
-        assert!(
-            res.failure_cause.starts_with("connection failed: "),
-            "{}",
-            res.failure_cause
-        );
+        assert_eq!(res.failure_cause, "Connection Refused.");
         Ok(())
     }
 

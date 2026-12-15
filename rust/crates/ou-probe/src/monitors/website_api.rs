@@ -3,20 +3,33 @@
 //! HEAD-to-GET fallback, bounded response reading, and `HttpPhaseTimings`.
 
 use crate::monitors::check_budget::cap_attempt_timeout;
+use crate::monitors::ssl::parse_x509_der;
 use crate::monitors::step_limits::{can_retry, RETRY_PAUSE};
 use crate::monitors::totp::{expand_dynamic_placeholders, TotpCodeIssuer, TotpSecretSpec};
 use crate::outbound_proxy::ProbeProxy;
-use crate::proxy_tunnel::{authority, PinnedTunnel};
+use crate::proxy_tunnel::{authority, PinnedTunnel, TunnelError, TunnelErrorKind};
 use crate::trusted_ca::TrustedCas;
 use crate::wire::{HttpPhaseTimings, ProbeAttempt, RequestFailedDetails, RequestFailedPhase};
 use bytes::Bytes;
 use chrono::Utc;
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
-use ou_http_kit::{PinnedDnsResolver, SsrfError, SsrfPolicy};
+use ou_http_kit::{
+    classify_ip, is_forbidden_hostname, AddressTier, PinnedDnsResolver, SsrfError, SsrfPolicy,
+};
+use parking_lot::Mutex;
 use reqwest::{redirect, Client};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::WebPkiServerVerifier;
+use rustls::crypto::aws_lc_rs;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, Error as RustlsError, RootCertStore,
+    SignatureScheme,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::error::Error as StdError;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,6 +86,9 @@ pub struct HttpMonitorRequestConfig {
     /// The proxy the request goes through (`HTTP_PROXY_URL`, `HTTPS_PROXY_URL`, `NO_PROXY`);
     /// none by default.
     pub proxy: ProbeProxy,
+    /// Optional refusal hint appended when a private network address is blocked while
+    /// `allow_private_networks` is false (`PrivateNetworkMonitorPolicy.getRefusalHint`).
+    pub private_network_hint: Option<String>,
 }
 
 impl HttpMonitorRequestConfig {
@@ -94,6 +110,7 @@ impl HttpMonitorRequestConfig {
             totp_secrets: BTreeMap::new(),
             trusted_cas: TrustedCas::default(),
             proxy: ProbeProxy::default(),
+            private_network_hint: None,
         }
     }
 
@@ -121,7 +138,15 @@ impl HttpMonitorRequestConfig {
             totp_secrets: BTreeMap::new(),
             trusted_cas: TrustedCas::default(),
             proxy: ProbeProxy::default(),
+            private_network_hint: None,
         }
+    }
+
+    /// Attaches the private-network refusal hint matching `PrivateNetworkMonitorPolicy.getRefusalHint`.
+    pub fn with_private_network_hint(mut self, hint: impl Into<String>) -> Self {
+        let hint = hint.into();
+        self.private_network_hint = (!hint.is_empty()).then_some(hint);
+        self
     }
 }
 
@@ -211,6 +236,8 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
             }
             Err(fail) => {
                 let redacted_cause = totp.redact_str(&fail.failure_cause);
+                let redacted_desc = totp.redact_str(&fail.error_description);
+                let redacted_raw = fail.raw_error_message.as_deref().map(|r| totp.redact_str(r));
                 attempts.push(ProbeAttempt {
                     attempt_number: attempt_idx,
                     attempted_at,
@@ -239,8 +266,8 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
                     request_failed_details: Some(RequestFailedDetails {
                         failed_phase: fail.phase,
                         error_code: fail.error_code,
-                        error_description: totp.redact_str(&fail.failure_cause),
-                        raw_error_message: None,
+                        error_description: redacted_desc,
+                        raw_error_message: redacted_raw,
                     }),
                     probe_attempts: attempts,
                     total_attempts: attempt_idx,
@@ -260,12 +287,17 @@ async fn expand_and_fill_totp_batch(
         .map(|s| expand_dynamic_placeholders(s))
         .collect();
     let refs: Vec<&str> = expanded.iter().map(String::as_str).collect();
-    totp.fill_many(&refs).await.map_err(|e| AttemptFailure {
-        phase: RequestFailedPhase::Unknown,
-        error_code: Some("TOTP_ERROR".to_string()),
-        failure_cause: e.to_string(),
-        is_timeout: false,
-        refusal: Some(Refusal::InvalidTarget),
+    totp.fill_many(&refs).await.map_err(|e| {
+        let msg = e.to_string();
+        AttemptFailure {
+            phase: RequestFailedPhase::Unknown,
+            error_code: Some("TOTP_ERROR".to_string()),
+            failure_cause: msg.clone(),
+            error_description: format!("Request failed: {msg}"),
+            raw_error_message: Some(msg),
+            is_timeout: false,
+            refusal: Some(Refusal::InvalidTarget),
+        }
     })
 }
 
@@ -273,6 +305,8 @@ struct AttemptFailure {
     phase: RequestFailedPhase,
     error_code: Option<String>,
     failure_cause: String,
+    error_description: String,
+    raw_error_message: Option<String>,
     is_timeout: bool,
     refusal: Option<Refusal>,
 }
@@ -340,8 +374,12 @@ async fn run_single_http_attempt(
     let mut first_dns_ms: Option<f64> = None;
 
     loop {
-        let (validated_url, resolved_ips, dns_ms) =
-            resolve_and_validate_ssrf(&current_url, &config.ssrf_policy).await?;
+        let (validated_url, resolved_ips, dns_ms) = resolve_and_validate_ssrf(
+            &current_url,
+            &config.ssrf_policy,
+            config.private_network_hint.as_deref(),
+        )
+        .await?;
         if first_dns_ms.is_none() {
             first_dns_ms = dns_ms;
         }
@@ -352,16 +390,24 @@ async fn run_single_http_attempt(
             .trim_start_matches('[')
             .trim_end_matches(']')
             .to_string();
+        let target_port = validated_url.port_or_known_default().unwrap_or(80);
+        let destination_authority = authority(raw_host, target_port);
 
-        let mut builder = config
-            .trusted_cas
-            .trusted_by(Client::builder())
-            .redirect(redirect::Policy::none())
-            .timeout(timeout)
-            .no_proxy();
+        let tls_failure: Arc<Mutex<Option<TlsVerifyFailure>>> = Arc::new(Mutex::new(None));
+        let mut builder = match build_classifying_tls_config(
+            &config.trusted_cas,
+            Arc::clone(&tls_failure),
+        ) {
+            Ok(tls_cfg) => Client::builder().use_preconfigured_tls(tls_cfg),
+            Err(_) => config.trusted_cas.trusted_by(Client::builder()),
+        }
+        .redirect(redirect::Policy::none())
+        .timeout(timeout)
+        .no_proxy();
         let mut request_url = validated_url.clone();
         let mut request_headers = req_headers.clone();
         let mut pinned_tunnel = None;
+        let is_ipv6_dest = is_ipv6_destination(&bare_host, &resolved_ips);
         // Through the proxy, the request still goes to the address just approved, as the Node
         // probe's went: the proxy is not left to look the name up again.
         let proxied = config
@@ -369,20 +415,21 @@ async fn run_single_http_attempt(
             .proxy_for(&validated_url)
             .zip(resolved_ips.first());
         if let Some((proxy, &address)) = proxied {
-            let port = validated_url.port_or_known_default().unwrap_or(80);
             if is_https {
                 // reqwest's TLS goes to the URL's name, inside a tunnel to the address.
                 let started = PinnedTunnel::start(
                     proxy,
-                    authority(raw_host, port),
-                    SocketAddr::new(address, port),
+                    destination_authority.clone(),
+                    SocketAddr::new(address, target_port),
                     config.trusted_cas.certificates(),
                 )
                 .await;
-                let tunnel = started.map_err(proxy_failure)?;
-                builder = builder.proxy(
-                    reqwest::Proxy::all(tunnel.url().as_str()).map_err(classify_reqwest_error)?,
-                );
+                let tunnel = started.map_err(|err| {
+                    classify_io_error(&err, &bare_host, is_ipv6_dest, Some(target_port))
+                })?;
+                builder = builder.proxy(reqwest::Proxy::all(tunnel.url().as_str()).map_err(
+                    |e| classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None),
+                )?);
                 pinned_tunnel = Some(tunnel);
             } else {
                 // The proxy is asked for the address, and the server for the name in Host.
@@ -399,14 +446,19 @@ async fn run_single_http_attempt(
                     );
                 }
                 let _ = request_url.set_ip_host(address);
-                builder = builder
-                    .proxy(reqwest::Proxy::all(proxy.as_str()).map_err(classify_reqwest_error)?);
+                builder = builder.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|e| {
+                    classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None)
+                })?);
             }
         } else if !resolved_ips.is_empty() && bare_host.parse::<IpAddr>().is_err() {
-            builder =
-                builder.dns_resolver(Arc::new(PinnedDnsResolver::new(bare_host, resolved_ips)));
+            builder = builder.dns_resolver(Arc::new(PinnedDnsResolver::new(
+                bare_host.clone(),
+                resolved_ips.clone(),
+            )));
         }
-        let client = builder.build().map_err(classify_reqwest_error)?;
+        let client = builder
+            .build()
+            .map_err(|e| classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, None))?;
 
         let send_start = Instant::now();
         let mut req = client
@@ -419,10 +471,14 @@ async fn run_single_http_attempt(
         }
 
         let resp = req.send().await.map_err(|e| {
-            match pinned_tunnel.as_ref().and_then(PinnedTunnel::refusal) {
-                Some(refusal) => proxy_failure(refusal),
-                None => classify_reqwest_error(e),
+            if let Some(refusal) = pinned_tunnel
+                .as_ref()
+                .and_then(PinnedTunnel::refusal_error)
+            {
+                return classify_tunnel_error(&refusal, &destination_authority);
             }
+            let tls_err = tls_failure.lock().take();
+            classify_reqwest_error(e, &bare_host, is_ipv6_dest, timeout, tls_err)
         })?;
         let ttfb_ms = send_start.elapsed().as_secs_f64() * 1000.0;
         let status = resp.status();
@@ -444,23 +500,31 @@ async fn run_single_http_attempt(
                 .and_then(|v| v.to_str().ok())
             {
                 if redirects_followed >= config.max_redirects {
+                    let msg = format!(
+                        "exceeded maximum redirect limit ({})",
+                        config.max_redirects
+                    );
                     return Err(AttemptFailure {
                         phase: RequestFailedPhase::ServerResponse,
                         error_code: Some("MAX_REDIRECTS".to_string()),
-                        failure_cause: format!(
-                            "exceeded maximum redirect limit ({})",
-                            config.max_redirects
-                        ),
+                        failure_cause: msg.clone(),
+                        error_description: format!("Request failed: {msg}"),
+                        raw_error_message: Some(msg),
                         is_timeout: false,
                         refusal: None,
                     });
                 }
-                let next_url = validated_url.join(loc).map_err(|e| AttemptFailure {
-                    phase: RequestFailedPhase::ServerResponse,
-                    error_code: Some("INVALID_REDIRECT".to_string()),
-                    failure_cause: format!("invalid redirect Location '{loc}': {e}"),
-                    is_timeout: false,
-                    refusal: None,
+                let next_url = validated_url.join(loc).map_err(|e| {
+                    let msg = format!("invalid redirect Location '{loc}': {e}");
+                    AttemptFailure {
+                        phase: RequestFailedPhase::ServerResponse,
+                        error_code: Some("INVALID_REDIRECT".to_string()),
+                        failure_cause: msg.clone(),
+                        error_description: format!("Request failed: {msg}"),
+                        raw_error_message: Some(msg),
+                        is_timeout: false,
+                        refusal: None,
+                    }
                 })?;
                 if matches!(
                     status,
@@ -522,24 +586,195 @@ async fn run_single_http_attempt(
     }
 }
 
+/// Canonical RequestFailureDescriptions.ts explanations written by probes so the
+/// Dashboard localizes them by exact match (`RequestFailureDescriptions.ts`).
+const DESC_TARGET_UNREACHABLE: &str = "The probe could not obtain a usable network address for this host, so no connection was attempted and the target was never contacted. Either DNS did not answer, answered with no records, or returned an address this probe is not allowed to dial. Check that the hostname resolves publicly and that its authoritative nameservers are healthy. If this monitor targets an internal host, run it from a self-hosted probe with PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true.";
+const DESC_DNS_RESOLUTION_FAILED: &str = "DNS resolution failed. The hostname could not be resolved to an IP address. Please verify the hostname is correct and that DNS is working properly.";
+const DESC_CONNECTION_REFUSED: &str = "Connection refused. The server actively refused the connection. This usually means no service is listening on the specified port, or a firewall is blocking the connection.";
+const DESC_CONNECTION_RESET: &str = "Connection reset. The connection was forcibly closed by the server or a network device. This can happen due to server restarts, load balancer timeouts, or network issues.";
+const DESC_CONNECTION_ABORTED: &str = "Connection aborted. The request was aborted, possibly due to a timeout or the connection being closed unexpectedly.";
+const DESC_REQUEST_TIMED_OUT: &str = "Request timed out. The server did not respond within the allowed time. This could be due to network latency, server overload, or the server being unresponsive.";
+const DESC_CERTIFICATE_REVOKED: &str = "SSL certificate has been revoked. The certificate's issuer has withdrawn it, so browsers refuse it even though it has not expired. Install a new certificate on the server.";
+const DESC_CERTIFICATE_EXPIRED: &str = "SSL certificate has expired. The server's SSL certificate is no longer valid. The certificate needs to be renewed.";
+const DESC_SELF_SIGNED_CERT: &str = "Self-signed certificate detected. The server is using a self-signed SSL certificate that is not trusted by default. Consider using a certificate from a trusted Certificate Authority.";
+const DESC_CERT_UNKNOWN_AUTHORITY: &str = "SSL certificate signed by unknown authority. The certificate chain could not be verified against known Certificate Authorities.";
+const DESC_TLS_HANDSHAKE_FAILED: &str = "TLS/SSL handshake failed. There was an error establishing a secure connection to the server. This could be due to certificate issues, protocol mismatches, or the server not supporting HTTPS.";
+const DESC_NETWORK_ERROR: &str = "Network error occurred. Unable to reach the server due to network connectivity issues. Please check your network connection and ensure the server is accessible.";
+const DESC_HOST_UNREACHABLE: &str = "Host unreachable. The network path to the server could not be found. This may be due to routing issues or the host being offline.";
+const DESC_NETWORK_UNREACHABLE: &str = "Network unreachable. There is no route to the network where the server resides. This is typically a routing or connectivity issue.";
+const DESC_PROBE_COULD_NOT_CONNECT: &str = "The probe could not open the connection from its own side, so the request was never sent and the server was never contacted. The failure is on the probe, not on the server.";
+const DESC_PROBE_COULD_NOT_CONNECT_IPV6: &str = "The probe could not open the IPv6 connection from its own side, so the request was never sent and the server was never contacted. The failure is on the probe, not on the server.";
+const DESC_PROBE_CANNOT_SEND_IPV6: &str = "The probe cannot send IPv6 traffic, so the request was never sent and the server was never contacted. The failure is on the probe, not on the server.";
+const DESC_NO_IPV6_ROUTE: &str = "There was no IPv6 route to the server. Most likely the probe has no IPv6 route rather than the server being down.";
+
+#[derive(Debug, Clone)]
+enum TlsVerifyFailure {
+    Expired,
+    SelfSigned,
+    UnknownAuthority,
+    Revoked,
+    Handshake(String),
+}
+
+#[derive(Debug)]
+struct ClassifyingTlsVerifier {
+    inner: Arc<WebPkiServerVerifier>,
+    failure: Arc<Mutex<Option<TlsVerifyFailure>>>,
+}
+
+impl ServerCertVerifier for ClassifyingTlsVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
+            Ok(verified) => Ok(verified),
+            Err(err) => {
+                let classified = match &err {
+                    RustlsError::InvalidCertificate(
+                        CertificateError::Expired | CertificateError::ExpiredContext { .. },
+                    ) => TlsVerifyFailure::Expired,
+                    RustlsError::InvalidCertificate(CertificateError::Revoked) => {
+                        TlsVerifyFailure::Revoked
+                    }
+                    RustlsError::InvalidCertificate(CertificateError::UnknownIssuer) => {
+                        let parsed = parse_x509_der(end_entity.as_ref()).ok();
+                        let is_self_signed = parsed
+                            .as_ref()
+                            .is_some_and(|cert| cert.is_self_signed && intermediates.is_empty());
+                        if is_self_signed {
+                            TlsVerifyFailure::SelfSigned
+                        } else {
+                            TlsVerifyFailure::UnknownAuthority
+                        }
+                    }
+                    other => TlsVerifyFailure::Handshake(other.to_string()),
+                };
+                *self.failure.lock() = Some(classified);
+                Err(err)
+            }
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+fn build_classifying_tls_config(
+    trusted_cas: &TrustedCas,
+    failure: Arc<Mutex<Option<TlsVerifyFailure>>>,
+) -> Result<ClientConfig, Box<dyn StdError + Send + Sync>> {
+    let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for cert in trusted_cas.certificates() {
+        let _ = roots.add(cert.clone());
+    }
+    let provider = Arc::new(aws_lc_rs::default_provider());
+    let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+        .build()?;
+    let verifier = Arc::new(ClassifyingTlsVerifier { inner, failure });
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+fn is_ipv6_destination(bare_host: &str, resolved_ips: &[IpAddr]) -> bool {
+    if !resolved_ips.is_empty() {
+        return resolved_ips.iter().all(IpAddr::is_ipv6);
+    }
+    bare_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_ipv6())
+}
+
+fn is_private_only_ssrf_block(
+    policy: &SsrfPolicy,
+    bare_host: &str,
+    resolved_ips: &[IpAddr],
+) -> bool {
+    if policy.allow_private_networks || is_forbidden_hostname(bare_host) {
+        return false;
+    }
+    if policy.allowlist.iter().any(|e| e.matches_host(bare_host)) {
+        return false;
+    }
+    let mut saw_private = false;
+    for &ip in resolved_ips {
+        if policy.allowlist.iter().any(|e| e.matches_ip(ip)) {
+            continue;
+        }
+        match classify_ip(ip) {
+            AddressTier::Forbidden => return false,
+            AddressTier::Private => saw_private = true,
+            AddressTier::Public => {}
+        }
+    }
+    saw_private
+}
+
 async fn resolve_and_validate_ssrf(
     raw_url: &str,
     policy: &SsrfPolicy,
+    private_network_hint: Option<&str>,
 ) -> Result<(Url, Vec<IpAddr>, Option<f64>), AttemptFailure> {
-    let parsed = Url::parse(raw_url).map_err(|e| AttemptFailure {
-        phase: RequestFailedPhase::TargetResolution,
-        error_code: Some("INVALID_URL".to_string()),
-        failure_cause: format!("invalid URL '{raw_url}': {e}"),
-        is_timeout: false,
-        refusal: Some(Refusal::InvalidTarget),
+    let parsed = Url::parse(raw_url).map_err(|e| {
+        let msg = format!("invalid URL '{raw_url}': {e}");
+        AttemptFailure {
+            phase: RequestFailedPhase::TargetResolution,
+            error_code: Some("INVALID_TARGET".to_string()),
+            failure_cause: msg.clone(),
+            error_description: format!(
+                "The monitor's target is not a valid HTTP or HTTPS destination, so no request was attempted. {msg}"
+            ),
+            raw_error_message: Some(msg),
+            is_timeout: false,
+            refusal: Some(Refusal::InvalidTarget),
+        }
     })?;
 
-    let host = parsed.host_str().ok_or_else(|| AttemptFailure {
-        phase: RequestFailedPhase::TargetResolution,
-        error_code: Some("MISSING_HOST".to_string()),
-        failure_cause: "URL missing host".to_string(),
-        is_timeout: false,
-        refusal: Some(Refusal::InvalidTarget),
+    let host = parsed.host_str().ok_or_else(|| {
+        let msg = "URL missing host".to_string();
+        AttemptFailure {
+            phase: RequestFailedPhase::TargetResolution,
+            error_code: Some("INVALID_TARGET".to_string()),
+            failure_cause: msg.clone(),
+            error_description: format!(
+                "The monitor's target is not a valid HTTP or HTTPS destination, so no request was attempted. {msg}"
+            ),
+            raw_error_message: Some(msg),
+            is_timeout: false,
+            refusal: Some(Refusal::InvalidTarget),
+        }
     })?;
     let bare_host = host.trim_start_matches('[').trim_end_matches(']');
 
@@ -548,19 +783,31 @@ async fn resolve_and_validate_ssrf(
     } else {
         let port = parsed.port_or_known_default().unwrap_or(80);
         let dns_start = Instant::now();
-        let addrs = lookup_host((bare_host, port))
-            .await
-            .map_err(|e| AttemptFailure {
-                phase: RequestFailedPhase::TargetResolution,
-                error_code: Some("ENOTFOUND".to_string()),
-                failure_cause: if policy.opaque_errors {
-                    "Target could not be reached.".to_string()
-                } else {
-                    format!("DNS lookup failed for '{bare_host}': {e}")
-                },
-                is_timeout: false,
-                refusal: None,
-            })?;
+        let addrs = lookup_host((bare_host, port)).await.map_err(|_| {
+            if policy.opaque_errors {
+                let msg = "Target could not be reached.".to_string();
+                AttemptFailure {
+                    phase: RequestFailedPhase::TargetResolution,
+                    error_code: Some("TARGET_UNREACHABLE".to_string()),
+                    failure_cause: msg.clone(),
+                    error_description: DESC_TARGET_UNREACHABLE.to_string(),
+                    raw_error_message: Some(msg),
+                    is_timeout: false,
+                    refusal: None,
+                }
+            } else {
+                let raw = format!("getaddrinfo ENOTFOUND {bare_host}");
+                AttemptFailure {
+                    phase: RequestFailedPhase::DnsResolution,
+                    error_code: Some("ENOTFOUND".to_string()),
+                    failure_cause: "Cannot Find Host.".to_string(),
+                    error_description: DESC_DNS_RESOLUTION_FAILED.to_string(),
+                    raw_error_message: Some(raw),
+                    is_timeout: false,
+                    refusal: None,
+                }
+            }
+        })?;
         let elapsed = dns_start.elapsed().as_secs_f64() * 1000.0;
         let ips: Vec<IpAddr> = addrs.map(|sa| sa.ip()).collect();
         (ips, Some(elapsed))
@@ -569,7 +816,7 @@ async fn resolve_and_validate_ssrf(
     let validated = policy
         .validate_url_and_ips(raw_url, &resolved_ips)
         .map_err(|err| {
-            let (msg, refusal) = match err {
+            let (mut msg, refusal) = match err {
                 SsrfError::Blocked(msg) | SsrfError::ResolutionFailed(msg) => {
                     (msg, Refusal::Unreachable)
                 }
@@ -577,10 +824,28 @@ async fn resolve_and_validate_ssrf(
                     (msg, Refusal::InvalidTarget)
                 }
             };
+            if refusal == Refusal::Unreachable
+                && is_private_only_ssrf_block(policy, bare_host, &resolved_ips)
+            {
+                if let Some(hint) = private_network_hint.filter(|h| !h.is_empty()) {
+                    msg.push_str(hint);
+                }
+            }
+            let (error_code, error_description) = match refusal {
+                Refusal::InvalidTarget => (
+                    "INVALID_TARGET",
+                    format!(
+                        "The monitor's target is not a valid HTTP or HTTPS destination, so no request was attempted. {msg}"
+                    ),
+                ),
+                Refusal::Unreachable => ("TARGET_UNREACHABLE", DESC_TARGET_UNREACHABLE.to_string()),
+            };
             AttemptFailure {
                 phase: RequestFailedPhase::TargetResolution,
-                error_code: Some("SSRF_BLOCKED".to_string()),
-                failure_cause: msg,
+                error_code: Some(error_code.to_string()),
+                failure_cause: msg.clone(),
+                error_description,
+                raw_error_message: Some(msg),
                 is_timeout: false,
                 refusal: Some(refusal),
             }
@@ -595,22 +860,51 @@ async fn read_bounded_bytes(
 ) -> Result<Bytes, AttemptFailure> {
     if let Some(len) = resp.content_length() {
         if len > max_bytes as u64 {
+            let msg = format!("response exceeded {max_bytes} bytes limit");
             return Err(AttemptFailure {
                 phase: RequestFailedPhase::ServerResponse,
                 error_code: Some("RESPONSE_TOO_LARGE".to_string()),
-                failure_cause: format!("response exceeded {max_bytes} bytes limit"),
+                failure_cause: msg.clone(),
+                error_description: format!("Request failed: {msg}"),
+                raw_error_message: Some(msg),
                 is_timeout: false,
                 refusal: None,
             });
         }
     }
     let mut acc = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(classify_reqwest_error)? {
+    while let Some(chunk) = resp.chunk().await.map_err(|err| {
+        let raw = err.to_string();
+        if err.is_timeout() {
+            AttemptFailure {
+                phase: RequestFailedPhase::RequestTimeout,
+                error_code: Some("ETIMEDOUT".to_string()),
+                failure_cause: "Timeout Error.".to_string(),
+                error_description: DESC_REQUEST_TIMED_OUT.to_string(),
+                raw_error_message: Some(raw),
+                is_timeout: true,
+                refusal: None,
+            }
+        } else {
+            AttemptFailure {
+                phase: RequestFailedPhase::NetworkError,
+                error_code: None,
+                failure_cause: raw.clone(),
+                error_description: DESC_NETWORK_ERROR.to_string(),
+                raw_error_message: Some(raw),
+                is_timeout: false,
+                refusal: None,
+            }
+        }
+    })? {
         if acc.len().saturating_add(chunk.len()) > max_bytes {
+            let msg = format!("response exceeded {max_bytes} bytes limit");
             return Err(AttemptFailure {
                 phase: RequestFailedPhase::ServerResponse,
                 error_code: Some("RESPONSE_TOO_LARGE".to_string()),
-                failure_cause: format!("response exceeded {max_bytes} bytes limit"),
+                failure_cause: msg.clone(),
+                error_description: format!("Request failed: {msg}"),
+                raw_error_message: Some(msg),
                 is_timeout: false,
                 refusal: None,
             });
@@ -620,48 +914,637 @@ async fn read_bounded_bytes(
     Ok(Bytes::from(acc))
 }
 
-/// The failure for the proxy not carrying a request: why, as `why` says.
-fn proxy_failure(why: impl std::fmt::Display) -> AttemptFailure {
-    AttemptFailure {
-        phase: RequestFailedPhase::TcpConnection,
-        error_code: Some("ECONNREFUSED".to_string()),
-        failure_cause: format!("connection failed: {why}"),
-        is_timeout: false,
-        refusal: None,
+/// Formats a proxy `CONNECT` tunnel refusal in `ProxyTunnelRefusal.ts`'s exact
+/// address-free words (never leaking the outbound proxy's `host:port`).
+pub(crate) fn format_proxy_tunnel_refusal(
+    destination: &str,
+    answer: Option<&str>,
+    status_code: Option<u16>,
+) -> String {
+    if status_code == Some(407) {
+        if let Some(ans) = answer.filter(|s| !s.is_empty()) {
+            return format!(
+                "The outbound proxy answered {ans}: it did not take OneUptime's user name and password, so the request to {destination} was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY."
+            );
+        }
+    }
+    match answer.filter(|s| !s.is_empty()) {
+        Some(ans) => format!(
+            "The outbound proxy did not open a connection to {destination}: it answered {ans}. The request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host."
+        ),
+        None => format!(
+            "The outbound proxy did not open a connection to {destination}, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host."
+        ),
     }
 }
 
-fn classify_reqwest_error(err: reqwest::Error) -> AttemptFailure {
-    if err.is_timeout() {
+fn classify_tunnel_error(err: &TunnelError, destination: &str) -> AttemptFailure {
+    match err.kind() {
+        TunnelErrorKind::Refused {
+            status_line,
+            status_code,
+        } => {
+            let answer = status_code.map(|_| status_line.as_str());
+            let cause = format_proxy_tunnel_refusal(destination, answer, *status_code);
+            AttemptFailure {
+                phase: RequestFailedPhase::TcpConnection,
+                error_code: Some("ERR_PROXY_TUNNEL".to_string()),
+                failure_cause: cause.clone(),
+                error_description: format!("Request failed: {cause}"),
+                raw_error_message: Some(format!(
+                    "Failed to establish tunnel to {destination}: {status_line}"
+                )),
+                is_timeout: false,
+                refusal: None,
+            }
+        }
+        TunnelErrorKind::Unanswered { eof: true, .. } => {
+            let msg = "Proxy connection ended before receiving CONNECT response".to_string();
+            AttemptFailure {
+                phase: RequestFailedPhase::TcpConnection,
+                error_code: Some("ECONNRESET".to_string()),
+                failure_cause: msg.clone(),
+                error_description: DESC_CONNECTION_RESET.to_string(),
+                raw_error_message: Some(msg),
+                is_timeout: false,
+                refusal: None,
+            }
+        }
+        TunnelErrorKind::TlsFailed => AttemptFailure {
+            phase: RequestFailedPhase::TlsHandshake,
+            error_code: Some("TLS_ERROR".to_string()),
+            failure_cause: "TLS/SSL handshake failed.".to_string(),
+            error_description: DESC_TLS_HANDSHAKE_FAILED.to_string(),
+            raw_error_message: Some("TLS handshake with outbound proxy failed".to_string()),
+            is_timeout: false,
+            refusal: None,
+        },
+        TunnelErrorKind::ConnectFailed { io_kind }
+        | TunnelErrorKind::Unanswered {
+            eof: false,
+            io_kind,
+        } => {
+            let synthetic = std::io::Error::from(*io_kind);
+            classify_io_error(&synthetic, destination, false, None)
+        }
+    }
+}
+
+/// Probe-side network failure classification matching `ProbeNetworkFailureUtil` and
+/// `RequestFailedDetailsUtil.getProbeNetworkFailureDescription`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProbeNetworkFailureKind {
+    NoSourceAddress,
+    AddressFamilyNotSupported,
+    NetworkUnreachable,
+}
+
+fn probe_network_failure_kind(io_err: &std::io::Error) -> Option<ProbeNetworkFailureKind> {
+    if io_err.kind() == std::io::ErrorKind::AddrNotAvailable {
+        return Some(ProbeNetworkFailureKind::NoSourceAddress);
+    }
+    if io_err.kind() == std::io::ErrorKind::NetworkUnreachable {
+        return Some(ProbeNetworkFailureKind::NetworkUnreachable);
+    }
+    if let Some(code) = io_err.raw_os_error() {
+        // Linux: EAFNOSUPPORT=97, EADDRNOTAVAIL=99, ENETUNREACH=101
+        // macOS/BSD: EAFNOSUPPORT=47, EADDRNOTAVAIL=49, ENETUNREACH=51
+        if matches!(code, 99 | 49) {
+            return Some(ProbeNetworkFailureKind::NoSourceAddress);
+        }
+        if matches!(code, 97 | 47) {
+            return Some(ProbeNetworkFailureKind::AddressFamilyNotSupported);
+        }
+        if matches!(code, 101 | 51) {
+            return Some(ProbeNetworkFailureKind::NetworkUnreachable);
+        }
+    }
+    let lower = io_err.to_string().to_ascii_lowercase();
+    if lower.contains("cannot assign requested address")
+        || lower.contains("can't assign requested address")
+    {
+        return Some(ProbeNetworkFailureKind::NoSourceAddress);
+    }
+    if lower.contains("address family not supported") {
+        return Some(ProbeNetworkFailureKind::AddressFamilyNotSupported);
+    }
+    if lower.contains("network is unreachable") {
+        return Some(ProbeNetworkFailureKind::NetworkUnreachable);
+    }
+    None
+}
+
+/// Builds the Node-parity failure cause and `RequestFailedDetails` for a probe-side
+/// socket connect error (`EADDRNOTAVAIL`, `EAFNOSUPPORT`, `ENETUNREACH`).
+pub(crate) fn classify_probe_network_failure(
+    kind: ProbeNetworkFailureKind,
+    host: &str,
+    is_ipv6_dest: bool,
+    detail: &str,
+) -> (String, RequestFailedDetails) {
+    let clean_detail = detail.trim().trim_end_matches('.');
+    let code = match kind {
+        ProbeNetworkFailureKind::NoSourceAddress => "EADDRNOTAVAIL",
+        ProbeNetworkFailureKind::AddressFamilyNotSupported => "EAFNOSUPPORT",
+        ProbeNetworkFailureKind::NetworkUnreachable => "ENETUNREACH",
+    };
+    let (cause, description) = match (kind, is_ipv6_dest) {
+        (ProbeNetworkFailureKind::NoSourceAddress, true) => (
+            format!(
+                "This probe could not open an IPv6 connection from its own side ({clean_detail}), so {host} was never contacted. This usually means the probe has no usable IPv6 address or route (less often, that it has run out of local ports); this says nothing about whether {host} is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity."
+            ),
+            DESC_PROBE_COULD_NOT_CONNECT_IPV6,
+        ),
+        (ProbeNetworkFailureKind::AddressFamilyNotSupported, true) => (
+            format!(
+                "This probe cannot send IPv6 traffic ({clean_detail}), so {host} was never contacted. The probe has no usable IPv6 address or route; this says nothing about whether {host} is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity."
+            ),
+            DESC_PROBE_CANNOT_SEND_IPV6,
+        ),
+        (ProbeNetworkFailureKind::NetworkUnreachable, true) => (
+            format!(
+                "This probe could not reach {host} over IPv6 ({clean_detail}). Most likely this probe has no IPv6 route rather than {host} being down. Monitor IPv6 destinations from a probe that has IPv6 connectivity."
+            ),
+            DESC_NO_IPV6_ROUTE,
+        ),
+        (ProbeNetworkFailureKind::NoSourceAddress | ProbeNetworkFailureKind::AddressFamilyNotSupported, false) => (
+            format!(
+                "This probe could not send traffic to {host} ({clean_detail}), so {host} was never contacted. The failure is on the probe, not on {host}."
+            ),
+            DESC_PROBE_COULD_NOT_CONNECT,
+        ),
+        (ProbeNetworkFailureKind::NetworkUnreachable, false) => (
+            detail.to_string(),
+            DESC_NETWORK_UNREACHABLE,
+        ),
+    };
+    (
+        cause,
+        RequestFailedDetails {
+            failed_phase: RequestFailedPhase::TcpConnection,
+            error_code: Some(code.to_string()),
+            error_description: description.to_string(),
+            raw_error_message: Some(detail.to_string()),
+        },
+    )
+}
+
+fn classify_io_error(
+    io_err: &std::io::Error,
+    host: &str,
+    is_ipv6_dest: bool,
+    port: Option<u16>,
+) -> AttemptFailure {
+    let raw = io_err.to_string();
+    if let Some(probe_kind) = probe_network_failure_kind(io_err) {
+        let code = match probe_kind {
+            ProbeNetworkFailureKind::NoSourceAddress => "EADDRNOTAVAIL",
+            ProbeNetworkFailureKind::AddressFamilyNotSupported => "EAFNOSUPPORT",
+            ProbeNetworkFailureKind::NetworkUnreachable => "ENETUNREACH",
+        };
+        let detail = match port {
+            Some(p) => format!("connect {code} {host}:{p}"),
+            None => format!("connect {code} {host}"),
+        };
+        let (cause, details) = classify_probe_network_failure(probe_kind, host, is_ipv6_dest, &detail);
+        return AttemptFailure {
+            phase: details.failed_phase,
+            error_code: details.error_code,
+            failure_cause: cause,
+            error_description: details.error_description,
+            raw_error_message: details.raw_error_message,
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+
+    match io_err.kind() {
+        std::io::ErrorKind::ConnectionRefused => {
+            let node_raw = match port {
+                Some(p) => format!("connect ECONNREFUSED {host}:{p}"),
+                None => format!("connect ECONNREFUSED {host}"),
+            };
+            AttemptFailure {
+                phase: RequestFailedPhase::TcpConnection,
+                error_code: Some("ECONNREFUSED".to_string()),
+                failure_cause: "Connection Refused.".to_string(),
+                error_description: DESC_CONNECTION_REFUSED.to_string(),
+                raw_error_message: Some(node_raw),
+                is_timeout: false,
+                refusal: None,
+            }
+        }
+        std::io::ErrorKind::ConnectionReset => AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("ECONNRESET".to_string()),
+            failure_cause: "Connection Reset.".to_string(),
+            error_description: DESC_CONNECTION_RESET.to_string(),
+            raw_error_message: Some("read ECONNRESET".to_string()),
+            is_timeout: false,
+            refusal: None,
+        },
+        std::io::ErrorKind::ConnectionAborted => AttemptFailure {
+            phase: RequestFailedPhase::RequestAborted,
+            error_code: Some("ECONNABORTED".to_string()),
+            failure_cause: "Connection Aborted.".to_string(),
+            error_description: DESC_CONNECTION_ABORTED.to_string(),
+            raw_error_message: Some("ECONNABORTED".to_string()),
+            is_timeout: false,
+            refusal: None,
+        },
+        std::io::ErrorKind::HostUnreachable => AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("EHOSTUNREACH".to_string()),
+            failure_cause: raw.clone(),
+            error_description: DESC_HOST_UNREACHABLE.to_string(),
+            raw_error_message: Some(raw),
+            is_timeout: false,
+            refusal: None,
+        },
+        std::io::ErrorKind::TimedOut => AttemptFailure {
+            phase: RequestFailedPhase::RequestTimeout,
+            error_code: Some("ETIMEDOUT".to_string()),
+            failure_cause: "Timeout Error.".to_string(),
+            error_description: DESC_REQUEST_TIMED_OUT.to_string(),
+            raw_error_message: Some(raw),
+            is_timeout: true,
+            refusal: None,
+        },
+        std::io::ErrorKind::UnexpectedEof => AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("ECONNRESET".to_string()),
+            failure_cause: "socket hang up".to_string(),
+            error_description: DESC_CONNECTION_RESET.to_string(),
+            raw_error_message: Some("socket hang up".to_string()),
+            is_timeout: false,
+            refusal: None,
+        },
+        _ => classify_error_text(&raw, false),
+    }
+}
+
+fn classify_tls_failure(tls: TlsVerifyFailure) -> AttemptFailure {
+    match tls {
+        TlsVerifyFailure::Expired => AttemptFailure {
+            phase: RequestFailedPhase::CertificateError,
+            error_code: Some("CERT_HAS_EXPIRED".to_string()),
+            failure_cause: "SSL Certificate Expired.".to_string(),
+            error_description: DESC_CERTIFICATE_EXPIRED.to_string(),
+            raw_error_message: Some("certificate has expired".to_string()),
+            is_timeout: false,
+            refusal: None,
+        },
+        TlsVerifyFailure::SelfSigned => AttemptFailure {
+            phase: RequestFailedPhase::CertificateError,
+            error_code: Some("SELF_SIGNED_CERT".to_string()),
+            failure_cause: "Self Signed Certificate.".to_string(),
+            error_description: DESC_SELF_SIGNED_CERT.to_string(),
+            raw_error_message: Some("self-signed certificate".to_string()),
+            is_timeout: false,
+            refusal: None,
+        },
+        TlsVerifyFailure::UnknownAuthority => AttemptFailure {
+            phase: RequestFailedPhase::CertificateError,
+            error_code: Some("CERT_UNKNOWN_AUTHORITY".to_string()),
+            failure_cause: "SSL Certificate Signed By Unknown Authority.".to_string(),
+            error_description: DESC_CERT_UNKNOWN_AUTHORITY.to_string(),
+            raw_error_message: Some("certificate signed by unknown authority".to_string()),
+            is_timeout: false,
+            refusal: None,
+        },
+        TlsVerifyFailure::Revoked => AttemptFailure {
+            phase: RequestFailedPhase::CertificateError,
+            error_code: Some("CERT_REVOKED".to_string()),
+            failure_cause: "certificate has been revoked".to_string(),
+            error_description: DESC_CERTIFICATE_REVOKED.to_string(),
+            raw_error_message: Some("certificate has been revoked".to_string()),
+            is_timeout: false,
+            refusal: None,
+        },
+        TlsVerifyFailure::Handshake(detail) => AttemptFailure {
+            phase: RequestFailedPhase::TlsHandshake,
+            error_code: Some("TLS_ERROR".to_string()),
+            failure_cause: detail.clone(),
+            error_description: DESC_TLS_HANDSHAKE_FAILED.to_string(),
+            raw_error_message: Some(detail),
+            is_timeout: false,
+            refusal: None,
+        },
+    }
+}
+
+/// Port of `API.getFriendlyErrorMessage` (`packages/Common/Utils/API.ts`).
+pub(crate) fn friendly_error_message(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("network error") {
+        return "Network Error.".to_string();
+    }
+    if lower.contains("timeout") {
+        return "Timeout Error.".to_string();
+    }
+    if lower.contains("request aborted") {
+        return "Request Aborted.".to_string();
+    }
+    if lower.contains("canceled") {
+        return "Request Canceled.".to_string();
+    }
+    if lower.contains("connection refused") || lower.contains("econnrefused") {
+        return "Connection Refused.".to_string();
+    }
+    if lower.contains("connection reset") || lower.contains("econnreset") {
+        return "Connection Reset.".to_string();
+    }
+    if lower.contains("connection closed") {
+        return "Connection Closed.".to_string();
+    }
+    if lower.contains("connection failed") {
+        return "Connection Failed.".to_string();
+    }
+    if lower.contains("enotfound") {
+        return "Cannot Find Host.".to_string();
+    }
+    if lower.contains("econnaborted") {
+        return "Connection Aborted.".to_string();
+    }
+    if lower.contains("certificate has expired") {
+        return "SSL Certificate Expired.".to_string();
+    }
+    if lower.contains("certificate signed by unknown authority") {
+        return "SSL Certificate Signed By Unknown Authority.".to_string();
+    }
+    if lower.contains("self-signed certificate") {
+        return "Self Signed Certificate.".to_string();
+    }
+    raw.to_string()
+}
+
+fn classify_error_text(raw: &str, is_timeout: bool) -> AttemptFailure {
+    let lower = raw.to_ascii_lowercase();
+    let friendly = friendly_error_message(raw);
+    if lower.contains("enotfound") {
+        return AttemptFailure {
+            phase: RequestFailedPhase::DnsResolution,
+            error_code: Some("ENOTFOUND".to_string()),
+            failure_cause: "Cannot Find Host.".to_string(),
+            error_description: DESC_DNS_RESOLUTION_FAILED.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("econnrefused") || lower.contains("connection refused") {
+        return AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("ECONNREFUSED".to_string()),
+            failure_cause: "Connection Refused.".to_string(),
+            error_description: DESC_CONNECTION_REFUSED.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("econnreset") || lower.contains("connection reset") {
+        return AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("ECONNRESET".to_string()),
+            failure_cause: "Connection Reset.".to_string(),
+            error_description: DESC_CONNECTION_RESET.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("econnaborted") || lower.contains("connection aborted") {
+        return AttemptFailure {
+            phase: RequestFailedPhase::RequestAborted,
+            error_code: Some("ECONNABORTED".to_string()),
+            failure_cause: "Connection Aborted.".to_string(),
+            error_description: DESC_CONNECTION_ABORTED.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if is_timeout || lower.contains("timeout") || lower.contains("timed out") {
         return AttemptFailure {
             phase: RequestFailedPhase::RequestTimeout,
             error_code: Some("ETIMEDOUT".to_string()),
-            failure_cause: format!("request timed out: {err}"),
+            failure_cause: "Timeout Error.".to_string(),
+            error_description: DESC_REQUEST_TIMED_OUT.to_string(),
+            raw_error_message: Some(raw.to_string()),
             is_timeout: true,
             refusal: None,
         };
     }
-    if err.is_connect() {
+    if lower.contains("certificate has been revoked") || lower.contains("cert_revoked") {
+        return AttemptFailure {
+            phase: RequestFailedPhase::CertificateError,
+            error_code: Some("CERT_REVOKED".to_string()),
+            failure_cause: friendly,
+            error_description: DESC_CERTIFICATE_REVOKED.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("certificate has expired") || lower.contains("cert_has_expired") {
+        return AttemptFailure {
+            phase: RequestFailedPhase::CertificateError,
+            error_code: Some("CERT_HAS_EXPIRED".to_string()),
+            failure_cause: "SSL Certificate Expired.".to_string(),
+            error_description: DESC_CERTIFICATE_EXPIRED.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("self-signed certificate")
+        || lower.contains("self signed certificate")
+        || lower.contains("depth_zero_self_signed_cert")
+    {
+        return AttemptFailure {
+            phase: RequestFailedPhase::CertificateError,
+            error_code: Some("SELF_SIGNED_CERT".to_string()),
+            failure_cause: "Self Signed Certificate.".to_string(),
+            error_description: DESC_SELF_SIGNED_CERT.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("certificate signed by unknown authority")
+        || lower.contains("unable_to_verify_leaf_signature")
+        || lower.contains("unable to verify")
+    {
+        return AttemptFailure {
+            phase: RequestFailedPhase::CertificateError,
+            error_code: Some("CERT_UNKNOWN_AUTHORITY".to_string()),
+            failure_cause: "SSL Certificate Signed By Unknown Authority.".to_string(),
+            error_description: DESC_CERT_UNKNOWN_AUTHORITY.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("ssl")
+        || lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("handshake")
+        || lower.contains("corruptmessage")
+        || lower.contains("invalidcontenttype")
+    {
+        return AttemptFailure {
+            phase: RequestFailedPhase::TlsHandshake,
+            error_code: Some("TLS_ERROR".to_string()),
+            failure_cause: friendly,
+            error_description: DESC_TLS_HANDSHAKE_FAILED.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("host unreachable") {
         return AttemptFailure {
             phase: RequestFailedPhase::TcpConnection,
-            error_code: Some("ECONNREFUSED".to_string()),
-            failure_cause: format!("connection failed: {err}"),
+            error_code: Some("EHOSTUNREACH".to_string()),
+            failure_cause: friendly,
+            error_description: DESC_HOST_UNREACHABLE.to_string(),
+            raw_error_message: Some(raw.to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+    if lower.contains("network unreachable") {
+        return AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("ENETUNREACH".to_string()),
+            failure_cause: friendly,
+            error_description: DESC_NETWORK_UNREACHABLE.to_string(),
+            raw_error_message: Some(raw.to_string()),
             is_timeout: false,
             refusal: None,
         };
     }
     AttemptFailure {
-        phase: RequestFailedPhase::NetworkError,
+        phase: RequestFailedPhase::Unknown,
         error_code: None,
-        failure_cause: err.to_string(),
-        is_timeout: false,
+        failure_cause: friendly.clone(),
+        error_description: format!("Request failed: {friendly}"),
+        raw_error_message: Some(raw.to_string()),
+        is_timeout,
         refusal: None,
     }
+}
+
+fn classify_reqwest_error(
+    err: reqwest::Error,
+    host: &str,
+    is_ipv6_dest: bool,
+    timeout: Duration,
+    tls_failure: Option<TlsVerifyFailure>,
+) -> AttemptFailure {
+    if let Some(tls) = tls_failure {
+        return classify_tls_failure(tls);
+    }
+
+    if err.is_timeout() {
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(0);
+        return AttemptFailure {
+            phase: RequestFailedPhase::RequestTimeout,
+            error_code: Some("ETIMEDOUT".to_string()),
+            failure_cause: "Timeout Error.".to_string(),
+            error_description: DESC_REQUEST_TIMED_OUT.to_string(),
+            raw_error_message: Some(format!("timeout of {timeout_ms}ms exceeded")),
+            is_timeout: true,
+            refusal: None,
+        };
+    }
+
+    // Walk the source chain to find the concrete rustls, std::io, or hyper error.
+    let mut cur: Option<&(dyn StdError + 'static)> = Some(&err);
+    let mut found_hyper_incomplete = false;
+    let mut found_rustls_detail: Option<String> = None;
+    let mut found_io: Option<&std::io::Error> = None;
+    let mut chain_text = String::new();
+
+    while let Some(e) = cur {
+        if !chain_text.is_empty() {
+            chain_text.push_str(": ");
+        }
+        chain_text.push_str(&e.to_string());
+
+        if let Some(rustls_err) = e.downcast_ref::<RustlsError>() {
+            match rustls_err {
+                RustlsError::InvalidCertificate(
+                    CertificateError::Expired | CertificateError::ExpiredContext { .. },
+                ) => return classify_tls_failure(TlsVerifyFailure::Expired),
+                RustlsError::InvalidCertificate(CertificateError::Revoked) => {
+                    return classify_tls_failure(TlsVerifyFailure::Revoked);
+                }
+                RustlsError::InvalidCertificate(CertificateError::UnknownIssuer) => {
+                    return classify_tls_failure(TlsVerifyFailure::UnknownAuthority);
+                }
+                other => {
+                    found_rustls_detail = Some(other.to_string());
+                }
+            }
+        }
+        if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
+            // Check if the io::Error wraps a rustls::Error.
+            if let Some(inner_rustls) = io_err
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<RustlsError>())
+            {
+                match inner_rustls {
+                    RustlsError::InvalidCertificate(
+                        CertificateError::Expired | CertificateError::ExpiredContext { .. },
+                    ) => return classify_tls_failure(TlsVerifyFailure::Expired),
+                    RustlsError::InvalidCertificate(CertificateError::Revoked) => {
+                        return classify_tls_failure(TlsVerifyFailure::Revoked);
+                    }
+                    RustlsError::InvalidCertificate(CertificateError::UnknownIssuer) => {
+                        return classify_tls_failure(TlsVerifyFailure::UnknownAuthority);
+                    }
+                    other => {
+                        found_rustls_detail = Some(other.to_string());
+                    }
+                }
+            }
+            found_io = Some(io_err);
+        }
+        if let Some(hyper_err) = e.downcast_ref::<hyper::Error>() {
+            if hyper_err.is_incomplete_message() || hyper_err.is_closed() {
+                found_hyper_incomplete = true;
+            }
+        }
+        cur = e.source();
+    }
+
+    if let Some(detail) = found_rustls_detail {
+        return classify_tls_failure(TlsVerifyFailure::Handshake(detail));
+    }
+    if let Some(io_err) = found_io {
+        return classify_io_error(io_err, host, is_ipv6_dest, None);
+    }
+    if found_hyper_incomplete {
+        return AttemptFailure {
+            phase: RequestFailedPhase::TcpConnection,
+            error_code: Some("ECONNRESET".to_string()),
+            failure_cause: "socket hang up".to_string(),
+            error_description: DESC_CONNECTION_RESET.to_string(),
+            raw_error_message: Some("socket hang up".to_string()),
+            is_timeout: false,
+            refusal: None,
+        };
+    }
+
+    classify_error_text(&chain_text, err.is_timeout())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::private_network_refusal_hint;
     use crate::monitors::totp::TotpAlgorithm;
     use crate::proxy_tunnel::tests::{FakeProxy, ProxyAnswer};
     use crate::test_support::{joined, serve, serve_raw_http};
@@ -955,7 +1838,18 @@ mod tests {
         ))
         .await;
         assert!(!dns_detailed.is_online);
-        assert!(dns_detailed.failure_cause.contains("DNS lookup failed"));
+        assert_eq!(dns_detailed.failure_cause, "Cannot Find Host.");
+        let dns_details = dns_detailed
+            .request_failed_details
+            .as_ref()
+            .ok_or("missing dns details")?;
+        assert_eq!(dns_details.failed_phase, RequestFailedPhase::DnsResolution);
+        assert_eq!(dns_details.error_code.as_deref(), Some("ENOTFOUND"));
+        assert_eq!(dns_details.error_description, DESC_DNS_RESOLUTION_FAILED);
+        assert!(dns_details
+            .raw_error_message
+            .as_deref()
+            .is_some_and(|m| m.contains("ENOTFOUND")));
 
         let missing_host = execute_http_monitor(&HttpMonitorRequestConfig::website(
             "data:text/plain,hello",
@@ -1352,14 +2246,16 @@ mod tests {
 
         assert!(!res.is_online);
         let port = proxy.url.port().ok_or("no port")?;
+        assert!(!res.failure_cause.contains(&port.to_string()));
         assert_eq!(
             res.failure_cause,
-            format!(
-                "connection failed: the proxy localhost:{port} did not open a tunnel to {address}: it answered \"HTTP/1.1 403 Forbidden\""
-            )
+            "The outbound proxy did not open a connection to localhost:8443: it answered HTTP/1.1 403 Forbidden. The request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host."
         );
         let details = res.request_failed_details.ok_or("missing details")?;
         assert_eq!(details.failed_phase, RequestFailedPhase::TcpConnection);
+        assert_eq!(details.error_code.as_deref(), Some("ERR_PROXY_TUNNEL"));
+        assert!(details.raw_error_message.is_some());
+        let _ = address;
         Ok(())
     }
 
@@ -1402,6 +2298,295 @@ mod tests {
         assert_eq!(details.failed_phase, RequestFailedPhase::NetworkError);
         assert_eq!(details.error_code, None);
         assert!(joined(server).await??.starts_with(b"GET / HTTP/1.1\r\n"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_http_requests_match_node_probe_wording_against_real_endpoints(
+    ) -> Result<(), crate::test_support::BoxError> {
+        // 1. Refused connection
+        let closed_port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            listener.local_addr()?
+        };
+        let refused = execute_http_monitor(&HttpMonitorRequestConfig::website(
+            format!("http://{closed_port}/"),
+            false,
+            loopback_allowlist_policy(),
+        ))
+        .await;
+        assert!(!refused.is_online);
+        assert_eq!(refused.failure_cause, "Connection Refused.");
+        let d = refused.request_failed_details.ok_or("missing details")?;
+        assert_eq!(d.failed_phase, RequestFailedPhase::TcpConnection);
+        assert_eq!(d.error_code.as_deref(), Some("ECONNREFUSED"));
+        assert_eq!(d.error_description, DESC_CONNECTION_REFUSED);
+        assert!(d.raw_error_message.is_some());
+
+        // 2. Socket hang up (peer closes connection without replying)
+        let (hangup_addr, hangup_task) = serve_raw_http(b"").await?;
+        let hangup = execute_http_monitor(&HttpMonitorRequestConfig::website(
+            format!("http://{hangup_addr}/"),
+            false,
+            loopback_allowlist_policy(),
+        ))
+        .await;
+        let _ = joined(hangup_task).await;
+        assert!(!hangup.is_online);
+        assert!(
+            hangup.failure_cause == "socket hang up"
+                || hangup.failure_cause == "Connection Reset.",
+            "unexpected hangup cause: {}",
+            hangup.failure_cause
+        );
+        let d = hangup.request_failed_details.ok_or("missing details")?;
+        assert_eq!(d.failed_phase, RequestFailedPhase::TcpConnection);
+        assert_eq!(d.error_code.as_deref(), Some("ECONNRESET"));
+        assert_eq!(d.error_description, DESC_CONNECTION_RESET);
+
+        // 3. Timeout
+        let slow_app = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                "too late"
+            }),
+        );
+        let slow_addr = serve(slow_app).await?;
+        let mut slow_cfg = HttpMonitorRequestConfig::website(
+            format!("http://{slow_addr}/slow"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        slow_cfg.timeout = Duration::from_millis(80);
+        let timed_out = execute_http_monitor(&slow_cfg).await;
+        assert!(!timed_out.is_online);
+        assert!(timed_out.is_timeout);
+        assert_eq!(timed_out.failure_cause, "Timeout Error.");
+        let d = timed_out.request_failed_details.ok_or("missing details")?;
+        assert_eq!(d.failed_phase, RequestFailedPhase::RequestTimeout);
+        assert_eq!(d.error_code.as_deref(), Some("ETIMEDOUT"));
+        assert_eq!(d.error_description, DESC_REQUEST_TIMED_OUT);
+
+        // 4. Expired TLS certificate (signed by trusted CA)
+        let ca = crate::test_support::TestCa::new()?;
+        let (exp_cert, exp_key) = crate::test_support::expired_localhost_leaf(&ca)?;
+        let (exp_addr, exp_task) =
+            crate::test_support::serve_https_with_cert(exp_cert, exp_key, "{}").await?;
+        let mut exp_cfg = HttpMonitorRequestConfig::website(
+            format!("https://localhost:{}/", exp_addr.port()),
+            false,
+            localhost_policy(),
+        );
+        exp_cfg.trusted_cas = TrustedCas::from_pem(&ca.pem()).0;
+        let expired = execute_http_monitor(&exp_cfg).await;
+        exp_task.abort();
+        assert!(!expired.is_online);
+        assert_eq!(expired.failure_cause, "SSL Certificate Expired.");
+        let d = expired.request_failed_details.ok_or("missing details")?;
+        assert_eq!(d.failed_phase, RequestFailedPhase::CertificateError);
+        assert_eq!(d.error_code.as_deref(), Some("CERT_HAS_EXPIRED"));
+        assert_eq!(d.error_description, DESC_CERTIFICATE_EXPIRED);
+
+        // 5. Self-signed TLS certificate
+        let (ss_cert, ss_key) = crate::test_support::self_signed_localhost_leaf()?;
+        let (ss_addr, ss_task) =
+            crate::test_support::serve_https_with_cert(ss_cert, ss_key, "{}").await?;
+        let ss_cfg = HttpMonitorRequestConfig::website(
+            format!("https://localhost:{}/", ss_addr.port()),
+            false,
+            localhost_policy(),
+        );
+        let self_signed = execute_http_monitor(&ss_cfg).await;
+        ss_task.abort();
+        assert!(!self_signed.is_online);
+        assert_eq!(self_signed.failure_cause, "Self Signed Certificate.");
+        let d = self_signed.request_failed_details.ok_or("missing details")?;
+        assert_eq!(d.failed_phase, RequestFailedPhase::CertificateError);
+        assert_eq!(d.error_code.as_deref(), Some("SELF_SIGNED_CERT"));
+        assert_eq!(d.error_description, DESC_SELF_SIGNED_CERT);
+
+        // 6. Unknown CA TLS certificate (leaf signed by untrusted CA)
+        let untrusted_ca = crate::test_support::TestCa::new()?;
+        let (ua_addr, ua_task) = crate::test_support::serve_https(&untrusted_ca, "{}").await?;
+        let ua_cfg = HttpMonitorRequestConfig::website(
+            format!("https://localhost:{}/", ua_addr.port()),
+            false,
+            localhost_policy(),
+        );
+        let unknown_ca = execute_http_monitor(&ua_cfg).await;
+        ua_task.abort();
+        assert!(!unknown_ca.is_online);
+        assert_eq!(
+            unknown_ca.failure_cause,
+            "SSL Certificate Signed By Unknown Authority."
+        );
+        let d = unknown_ca.request_failed_details.ok_or("missing details")?;
+        assert_eq!(d.failed_phase, RequestFailedPhase::CertificateError);
+        assert_eq!(d.error_code.as_deref(), Some("CERT_UNKNOWN_AUTHORITY"));
+        assert_eq!(d.error_description, DESC_CERT_UNKNOWN_AUTHORITY);
+
+        // 7. Proxy 407 authentication refusal without leaking proxy address
+        let unused: SocketAddr = "127.0.0.1:9".parse()?;
+        let proxy_407 = FakeProxy::start(
+            unused,
+            ProxyAnswer::Answers("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"),
+            None,
+        )
+        .await?;
+        let mut cfg_407 =
+            HttpMonitorRequestConfig::website("https://localhost:8443/", false, localhost_policy());
+        cfg_407.proxy = through("https", &proxy_407, "")?;
+        let res_407 = execute_http_monitor(&cfg_407).await;
+        assert!(!res_407.is_online);
+        assert!(!res_407
+            .failure_cause
+            .contains(&proxy_407.url.port().unwrap_or(0).to_string()));
+        assert_eq!(
+            res_407.failure_cause,
+            "The outbound proxy answered HTTP/1.1 407 Proxy Authentication Required: it did not take OneUptime's user name and password, so the request to localhost:8443 was not sent. Ask whoever runs this OneUptime server to check the user name and password in HTTPS_PROXY, HTTP_PROXY or ALL_PROXY."
+        );
+
+        // 8. Endpoint that is NOT an HTTP proxy (SSH banner)
+        let proxy_ssh = FakeProxy::start(
+            unused,
+            ProxyAnswer::Answers("SSH-2.0-OpenSSH_9.0\r\n\r\n"),
+            None,
+        )
+        .await?;
+        let mut cfg_ssh =
+            HttpMonitorRequestConfig::website("https://localhost:8443/", false, localhost_policy());
+        cfg_ssh.proxy = through("https", &proxy_ssh, "")?;
+        let res_ssh = execute_http_monitor(&cfg_ssh).await;
+        assert!(!res_ssh.is_online);
+        assert!(!res_ssh
+            .failure_cause
+            .contains(&proxy_ssh.url.port().unwrap_or(0).to_string()));
+        assert_eq!(
+            res_ssh.failure_cause,
+            "The outbound proxy did not open a connection to localhost:8443, so the request was not sent. Ask whoever runs this OneUptime server to let the proxy reach that host."
+        );
+
+        // 9. Proxy that closes before CONNECT response
+        let proxy_eof = FakeProxy::start(unused, ProxyAnswer::Closes, None).await?;
+        let mut cfg_eof =
+            HttpMonitorRequestConfig::website("https://localhost:8443/", false, localhost_policy());
+        cfg_eof.proxy = through("https", &proxy_eof, "")?;
+        let res_eof = execute_http_monitor(&cfg_eof).await;
+        assert!(!res_eof.is_online);
+        assert_eq!(
+            res_eof.failure_cause,
+            "Proxy connection ended before receiving CONNECT response"
+        );
+
+        // 10. Probe-side network errors (EADDRNOTAVAIL / EAFNOSUPPORT / ENETUNREACH)
+        let (v6_na, v6_na_det) = classify_probe_network_failure(
+            ProbeNetworkFailureKind::NoSourceAddress,
+            "2001:db8::1",
+            true,
+            "connect EADDRNOTAVAIL 2001:db8::1:443",
+        );
+        assert!(v6_na.starts_with("This probe could not open an IPv6 connection from its own side"));
+        assert_eq!(v6_na_det.error_code.as_deref(), Some("EADDRNOTAVAIL"));
+        assert_eq!(v6_na_det.error_description, DESC_PROBE_COULD_NOT_CONNECT_IPV6);
+
+        let (v6_af, v6_af_det) = classify_probe_network_failure(
+            ProbeNetworkFailureKind::AddressFamilyNotSupported,
+            "2001:db8::1",
+            true,
+            "connect EAFNOSUPPORT 2001:db8::1:443",
+        );
+        assert!(v6_af.starts_with("This probe cannot send IPv6 traffic"));
+        assert_eq!(v6_af_det.error_code.as_deref(), Some("EAFNOSUPPORT"));
+        assert_eq!(v6_af_det.error_description, DESC_PROBE_CANNOT_SEND_IPV6);
+
+        let (v6_nu, v6_nu_det) = classify_probe_network_failure(
+            ProbeNetworkFailureKind::NetworkUnreachable,
+            "2001:db8::1",
+            true,
+            "connect ENETUNREACH 2001:db8::1:443",
+        );
+        assert!(v6_nu.starts_with("This probe could not reach 2001:db8::1 over IPv6"));
+        assert_eq!(v6_nu_det.error_code.as_deref(), Some("ENETUNREACH"));
+        assert_eq!(v6_nu_det.error_description, DESC_NO_IPV6_ROUTE);
+
+        let (v4_nu, v4_nu_det) = classify_probe_network_failure(
+            ProbeNetworkFailureKind::NetworkUnreachable,
+            "198.51.100.1",
+            false,
+            "connect ENETUNREACH 198.51.100.1:80",
+        );
+        assert_eq!(v4_nu, "connect ENETUNREACH 198.51.100.1:80");
+        assert_eq!(v4_nu_det.error_description, DESC_NETWORK_UNREACHABLE);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn private_network_refusal_appends_probe_mode_hint_without_leaking_ip(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let opaque_policy = SsrfPolicy {
+            allow_private_networks: false,
+            opaque_errors: true,
+            ..SsrfPolicy::default()
+        };
+
+        for (is_global, billing, expected_hint) in [
+            (
+                false,
+                false,
+                " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it.",
+            ),
+            (
+                true,
+                false,
+                " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network.",
+            ),
+            (
+                true,
+                true,
+                " Global probes cannot monitor private network addresses. Deploy and select a private probe for this target.",
+            ),
+        ] {
+            let hint = private_network_refusal_hint(is_global, billing);
+            assert_eq!(hint, expected_hint);
+
+            // Private RFC 1918 IP gets the exact opaque message + hint, without leaking the IP.
+            let cfg = HttpMonitorRequestConfig::website(
+                "http://10.12.34.56/",
+                false,
+                opaque_policy.clone(),
+            )
+            .with_private_network_hint(hint);
+            let res = execute_http_monitor(&cfg).await;
+            assert!(!res.is_online);
+            assert_eq!(
+                res.failure_cause,
+                format!("Target could not be reached.{expected_hint}")
+            );
+            assert!(!res.failure_cause.contains("10.12.34.56"));
+
+            // Forbidden IP (IMDS / loopback) does NOT get the private-network hint.
+            let imds_cfg = HttpMonitorRequestConfig::website(
+                "http://169.254.169.254/latest/meta-data/",
+                false,
+                opaque_policy.clone(),
+            )
+            .with_private_network_hint(hint);
+            let imds_res = execute_http_monitor(&imds_cfg).await;
+            assert!(!imds_res.is_online);
+            assert_eq!(imds_res.failure_cause, "Target could not be reached.");
+
+            // DNS failure under opaque policy does NOT get the private-network hint.
+            let dns_cfg = HttpMonitorRequestConfig::website(
+                "http://nonexistent.invalid.test./",
+                false,
+                opaque_policy.clone(),
+            )
+            .with_private_network_hint(hint);
+            let dns_res = execute_http_monitor(&dns_cfg).await;
+            assert!(!dns_res.is_online);
+            assert_eq!(dns_res.failure_cause, "Target could not be reached.");
+        }
         Ok(())
     }
 }

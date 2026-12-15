@@ -34,14 +34,52 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Tunnel for T {}
 /// and a few headers.
 const MAX_HEAD_BYTES: usize = 16 * 1024;
 
+/// Structured classification of a failed outbound proxy tunnel attempt so callers
+/// (such as Website/API checks) can format it in `ProxyTunnelRefusal`'s address-free
+/// words without parsing the display string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelErrorKind {
+    /// Failed to establish TCP connection to the proxy itself.
+    ConnectFailed {
+        /// Underlying IO error kind, if available.
+        io_kind: std::io::ErrorKind,
+    },
+    /// TLS handshake with an `https://` proxy failed.
+    TlsFailed,
+    /// Proxy closed or errored before returning a complete `CONNECT` response head.
+    Unanswered {
+        /// True when the proxy closed the connection (EOF) before answering.
+        eof: bool,
+        /// Underlying IO error kind.
+        io_kind: std::io::ErrorKind,
+    },
+    /// Proxy replied to `CONNECT` with a non-2xx status line (or non-HTTP banner).
+    Refused {
+        /// First line of the proxy's reply (e.g. `HTTP/1.1 403 Forbidden` or `SSH-2.0-OpenSSH`).
+        status_line: String,
+        /// Parsed HTTP status code if the reply began with `HTTP/`.
+        status_code: Option<u16>,
+    },
+}
+
 /// Why a tunnel through the proxy was not opened. It names the proxy by its address only,
 /// never with the user name and password its URL may hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TunnelError(String);
+pub struct TunnelError {
+    message: String,
+    kind: TunnelErrorKind,
+}
+
+impl TunnelError {
+    /// Structured reason this tunnel failed.
+    pub fn kind(&self) -> &TunnelErrorKind {
+        &self.kind
+    }
+}
 
 impl fmt::Display for TunnelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
 }
 
@@ -139,13 +177,15 @@ pub async fn open_tunnel(
     let port = proxy.port_or_known_default().unwrap_or(80);
     let tcp = TcpStream::connect((bare_host, port))
         .await
-        .map_err(|e| TunnelError(format!("could not connect to the proxy {address}: {e}")))?;
+        .map_err(|e| TunnelError {
+            message: format!("could not connect to the proxy {address}: {e}"),
+            kind: TunnelErrorKind::ConnectFailed { io_kind: e.kind() },
+        })?;
     let mut stream: Box<dyn Tunnel> = if proxy.scheme() == "https" {
         let tls = tls_to_proxy(bare_host, tcp, extra_roots).await;
-        Box::new(tls.map_err(|e| {
-            TunnelError(format!(
-                "the TLS handshake with the proxy {address} failed: {e}"
-            ))
+        Box::new(tls.map_err(|e| TunnelError {
+            message: format!("the TLS handshake with the proxy {address} failed: {e}"),
+            kind: TunnelErrorKind::TlsFailed,
         })?)
     } else {
         Box::new(tcp)
@@ -154,19 +194,33 @@ pub async fn open_tunnel(
         .map(|credentials| format!("Proxy-Authorization: Basic {credentials}\r\n"))
         .unwrap_or_default();
     let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{credentials}\r\n");
-    let unanswered =
-        |e: std::io::Error| TunnelError(format!("the proxy {address} did not answer: {e}"));
+    let unanswered = |e: std::io::Error| TunnelError {
+        message: format!("the proxy {address} did not answer: {e}"),
+        kind: TunnelErrorKind::Unanswered {
+            eof: e.kind() == std::io::ErrorKind::UnexpectedEof,
+            io_kind: e.kind(),
+        },
+    };
     stream
         .write_all(request.as_bytes())
         .await
         .map_err(unanswered)?;
     let head = read_head(&mut stream).await.map_err(unanswered)?;
-    match status_of(&head) {
+    let status = status_of(&head);
+    match status {
         Some(200..=299) => Ok(stream),
-        _ => Err(TunnelError(format!(
-            "the proxy {address} did not open a tunnel to {target}: it answered \"{}\"",
-            head.lines().next().unwrap_or_default()
-        ))),
+        _ => {
+            let status_line = head.lines().next().unwrap_or_default().to_string();
+            Err(TunnelError {
+                message: format!(
+                    "the proxy {address} did not open a tunnel to {target}: it answered \"{status_line}\""
+                ),
+                kind: TunnelErrorKind::Refused {
+                    status_line,
+                    status_code: status,
+                },
+            })
+        }
     }
 }
 
@@ -191,7 +245,7 @@ const OPENED: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
 #[derive(Debug)]
 pub struct PinnedTunnel {
     url: Url,
-    refusal: Arc<Mutex<Option<String>>>,
+    refusal: Arc<Mutex<Option<TunnelError>>>,
     closed: CancellationToken,
     task: JoinHandle<()>,
 }
@@ -203,7 +257,7 @@ struct Gate {
     pinned: String,
     proxy: Url,
     extra_roots: Vec<CertificateDer<'static>>,
-    refusal: Arc<Mutex<Option<String>>>,
+    refusal: Arc<Mutex<Option<TunnelError>>>,
 }
 
 impl PinnedTunnel {
@@ -246,6 +300,11 @@ impl PinnedTunnel {
 
     /// Why the tunnel through the probe's proxy was not opened, if it was not.
     pub fn refusal(&self) -> Option<String> {
+        self.refusal.lock().as_ref().map(ToString::to_string)
+    }
+
+    /// Structured reason why the tunnel through the probe's proxy was not opened.
+    pub fn refusal_error(&self) -> Option<TunnelError> {
         self.refusal.lock().clone()
     }
 
@@ -314,7 +373,7 @@ async fn relay(mut local: TcpStream, gate: Arc<Gate>) {
                 return;
             }
             Err(refusal) => {
-                *gate.refusal.lock() = Some(refusal.to_string());
+                *gate.refusal.lock() = Some(refusal);
                 NOT_OPENED
             }
         },

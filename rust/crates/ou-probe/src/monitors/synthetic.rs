@@ -145,6 +145,9 @@ pub struct BrowserRunnerJobRequest {
     pub timeout_ms: u64,
     /// Whether the sidecar's SSRF guard may allow RFC 1918 private IPs.
     pub allow_private_networks: bool,
+    /// Optional refusal hint for private-network addresses (`PrivateNetworkMonitorPolicy.getRefusalHint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_network_hint: Option<String>,
     /// The screenshot bytes this run may keep: its share of the check's budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_screenshot_bytes: Option<u64>,
@@ -346,6 +349,7 @@ pub struct BrowserRunnerClient {
     http: Client,
     limiter: Arc<ConcurrencyLimiter>,
     allow_private_networks: bool,
+    private_network_hint: Option<String>,
     key: BrowserRunnerKey,
     screenshot_bytes_per_check: u64,
     retry_delay: Duration,
@@ -371,6 +375,7 @@ impl BrowserRunnerClient {
             http,
             limiter: Arc::new(ConcurrencyLimiter::new(max_concurrency.max(1))),
             allow_private_networks,
+            private_network_hint: None,
             key: BrowserRunnerKey::Unset,
             screenshot_bytes_per_check: DEFAULT_SYNTHETIC_SCREENSHOT_BYTES_PER_CHECK,
             retry_delay: DEFAULT_SYNTHETIC_RETRY_DELAY,
@@ -388,6 +393,13 @@ impl BrowserRunnerClient {
     /// This client, its checks carrying `key`.
     pub fn with_key(mut self, key: BrowserRunnerKey) -> Self {
         self.key = key;
+        self
+    }
+
+    /// Attaches the private-network refusal hint forwarded to `oneuptime-browser-runner`.
+    pub fn with_private_network_hint(mut self, hint: impl Into<String>) -> Self {
+        let hint = hint.into();
+        self.private_network_hint = (!hint.is_empty()).then_some(hint);
         self
     }
 
@@ -695,6 +707,7 @@ impl BrowserRunnerClient {
             viewport_height,
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(60_000),
             allow_private_networks: self.allow_private_networks,
+            private_network_hint: self.private_network_hint.clone(),
             max_screenshot_bytes: Some(max_screenshot_bytes),
         };
 
@@ -948,6 +961,7 @@ mod tests {
             viewport_height: 1080,
             timeout_ms: 1_000,
             allow_private_networks: false,
+            private_network_hint: None,
             max_screenshot_bytes: None,
         }
     }

@@ -720,6 +720,145 @@ pub(crate) fn localhost_leaf(ca: &TestCa) -> TestResult<(Vec<u8>, PrivateKeyDer<
     ca.issue("leaf", LEAF_SUBJECT, SERVER_EXTENSIONS)
 }
 
+/// Issues a self-signed `localhost` / `127.0.0.1` leaf certificate (subject == issuer).
+pub(crate) fn self_signed_localhost_leaf() -> TestResult<(Vec<u8>, PrivateKeyDer<'static>)> {
+    let dir = tempfile::tempdir()?;
+    let file = |name: &str| dir.path().join(name).display().to_string();
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-keyout",
+        &file("self.key"),
+        "-out",
+        &file("self.pem"),
+        "-days",
+        "30",
+        "-nodes",
+        "-subj",
+        LEAF_SUBJECT,
+        "-addext",
+        "basicConstraints=CA:FALSE",
+        "-addext",
+        "keyUsage=digitalSignature",
+        "-addext",
+        "extendedKeyUsage=serverAuth",
+        "-addext",
+        "subjectAltName=DNS:localhost,IP:127.0.0.1",
+    ])?;
+    openssl(&[
+        "x509",
+        "-in",
+        &file("self.pem"),
+        "-outform",
+        "DER",
+        "-out",
+        &file("self.der"),
+    ])?;
+    let key_base64: String = std::fs::read_to_string(file("self.key"))?
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let key = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key_base64)?;
+    Ok((
+        std::fs::read(file("self.der"))?,
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+    ))
+}
+
+/// Issues a cryptographically valid but expired `localhost` / `127.0.0.1` server
+/// certificate signed by `ca` (validity 2020-01-01 to 2021-01-01).
+pub(crate) fn expired_localhost_leaf(ca: &TestCa) -> TestResult<(Vec<u8>, PrivateKeyDer<'static>)> {
+    let file = |name: &str| ca.dir.path().join(name).display().to_string();
+    std::fs::write(file("index.txt"), "")?;
+    std::fs::write(file("serial"), "1000\n")?;
+    std::fs::create_dir_all(ca.dir.path().join("newcerts"))?;
+    let conf = format!(
+        "[ca]\ndefault_ca = CA_default\n\
+         [CA_default]\ndir = {}\ndatabase = $dir/index.txt\nnew_certs_dir = $dir/newcerts\n\
+         certificate = $dir/ca.pem\nprivate_key = $dir/ca.key\nserial = $dir/serial\n\
+         default_md = sha256\npolicy = policy_any\nx509_extensions = v3_leaf\n\
+         [policy_any]\ncommonName = supplied\norganizationName = optional\norganizationalUnitName = optional\nlocalityName = optional\nstateOrProvinceName = optional\ncountryName = optional\n\
+         [v3_leaf]\n{SERVER_EXTENSIONS}",
+        ca.dir.path().display()
+    );
+    std::fs::write(file("ca.cnf"), conf)?;
+    openssl(&[
+        "req",
+        "-new",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-keyout",
+        &file("expired.key"),
+        "-out",
+        &file("expired.csr"),
+        "-nodes",
+        "-subj",
+        LEAF_SUBJECT,
+    ])?;
+    openssl(&[
+        "ca",
+        "-batch",
+        "-config",
+        &file("ca.cnf"),
+        "-in",
+        &file("expired.csr"),
+        "-out",
+        &file("expired.pem"),
+        "-startdate",
+        "20200101000000Z",
+        "-enddate",
+        "20210101000000Z",
+    ])?;
+    openssl(&[
+        "x509",
+        "-in",
+        &file("expired.pem"),
+        "-outform",
+        "DER",
+        "-out",
+        &file("expired.der"),
+    ])?;
+    let key_base64: String = std::fs::read_to_string(file("expired.key"))?
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let key = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key_base64)?;
+    Ok((
+        std::fs::read(file("expired.der"))?,
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
+    ))
+}
+
+/// Serves HTTPS on 127.0.0.1 with an explicit DER certificate and key.
+pub(crate) async fn serve_https_with_cert(
+    cert: Vec<u8>,
+    key: PrivateKeyDer<'static>,
+    body: &'static str,
+) -> TestResult<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(vec![CertificateDer::from(cert)], key)?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let task = tokio::spawn(async move {
+        loop {
+            let accepted = listener.accept().await;
+            tokio::spawn(answer_https(accepted, acceptor.clone(), body));
+        }
+    });
+    Ok((addr, task))
+}
+
 /// `der` as a PEM certificate block, its base64 in lines of 64 as OpenSSL writes them.
 pub(crate) fn pem_of(der: &[u8]) -> String {
     let base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der);

@@ -89,6 +89,7 @@ const DEFAULT_LOOKUP_RETRIES: u32 = 2;
 #[derive(Debug, Clone)]
 pub struct MonitorExecutor {
     ssrf_policy: SsrfPolicy,
+    private_network_hint: String,
     /// The certificate authorities of your own every check over TLS trusts beside the
     /// public ones (`NODE_EXTRA_CA_CERTS`).
     trusted_cas: TrustedCas,
@@ -135,8 +136,10 @@ impl MonitorExecutor {
         )
         .with_trusted_cas(config.trusted_cas.clone())
         .with_proxy(config.proxy.clone());
+        let private_network_hint = config.private_network_refusal_hint().to_string();
         Self {
             ssrf_policy,
+            private_network_hint: private_network_hint.clone(),
             trusted_cas: config.trusted_cas.clone(),
             proxy: config.proxy.clone(),
             custom_code_timeout: Duration::from_millis(config.custom_code_script_timeout_ms),
@@ -151,6 +154,7 @@ impl MonitorExecutor {
                 config.browser_runner_key.as_deref(),
                 config.browser_runner_key_file.as_deref(),
             ))
+            .with_private_network_hint(private_network_hint)
             .with_screenshot_bytes_per_check(config.synthetic_max_screenshot_bytes_per_check)
             .with_runner_concurrency_discovery(true),
             path_monitor: NetworkPathMonitor::new(config.max_concurrent_traceroutes),
@@ -491,7 +495,8 @@ impl MonitorExecutor {
                     .is_some_and(|m| m.eq_ignore_ascii_case("HEAD"));
                 resp.monitor_destination = Some(TaggedDestination::Url(dest.clone()));
                 let mut cfg =
-                    HttpMonitorRequestConfig::website(dest, use_head, self.ssrf_policy.clone());
+                    HttpMonitorRequestConfig::website(dest, use_head, self.ssrf_policy.clone())
+                        .with_private_network_hint(self.private_network_hint.clone());
                 cfg.trusted_cas = self.trusted_cas.clone();
                 cfg.proxy = self.proxy.clone();
                 cfg.timeout = request_timeout;
@@ -524,7 +529,8 @@ impl MonitorExecutor {
                     headers,
                     body,
                     self.ssrf_policy.clone(),
-                );
+                )
+                .with_private_network_hint(self.private_network_hint.clone());
                 cfg.trusted_cas = self.trusted_cas.clone();
                 cfg.proxy = self.proxy.clone();
                 cfg.timeout = request_timeout;
@@ -897,6 +903,7 @@ impl MonitorExecutor {
                         ssrf_policy: self.ssrf_policy.clone(),
                         trusted_cas: self.trusted_cas.clone(),
                         proxy: self.proxy.clone(),
+                        private_network_hint: Some(self.private_network_hint.clone()),
                     },
                     page_retries,
                     Some(&self.online_check),
@@ -977,6 +984,7 @@ impl MonitorExecutor {
                     ssrf_policy: self.ssrf_policy.clone(),
                     trusted_cas: self.trusted_cas.clone(),
                     totp_secrets,
+                    private_network_hint: Some(self.private_network_hint.clone()),
                     ..CustomCodeOptions::default()
                 })
                 .await;
@@ -1403,6 +1411,7 @@ mod tests {
     use axum::routing::{any, get, post};
     use axum::{Json, Router};
     use ou_config::EnvSource;
+    use parking_lot::Mutex;
     use rustls::crypto::aws_lc_rs;
     use rustls::ServerConfig;
     use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -3301,6 +3310,112 @@ mod tests {
             Some("flaky element not found")
         );
         assert_eq!(history[1].script_error, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn private_network_hint_propagates_to_http_status_page_custom_code_and_synthetic(
+    ) -> TestResult {
+        let seen_hint = Arc::new(Mutex::new(None::<String>));
+        let seen_ref = Arc::clone(&seen_hint);
+        let app = Router::new().route(
+            "/run",
+            post(move |Json(job): Json<Value>| {
+                let seen = Arc::clone(&seen_ref);
+                async move {
+                    *seen.lock() = job
+                        .get("privateNetworkHint")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string);
+                    Json(json!({ "result": "ok", "executionTimeInMS": 5.0 }))
+                }
+            }),
+        );
+        let addr = serve(app).await?;
+        let runner_url = format!("http://{addr}");
+
+        // Self-hosted global probe (REGISTER_PROBE_KEY set, billing off)
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", "http://127.0.0.1:9"),
+            ("PROBE_ID", "probe-global"),
+            ("PROBE_KEY", "a-strong-random-key-global"),
+            ("REGISTER_PROBE_KEY", "reg-key-global"),
+            ("PROBE_BROWSER_RUNNER_URL", runner_url.as_str()),
+            ("PROBE_HOLD_RESULTS_WHEN_OFFLINE", "false"),
+        ]);
+        let cfg = ProbeConfig::from_env(&env, None)?;
+        let expected_hint = cfg.private_network_refusal_hint();
+        assert!(expected_hint.contains("probes.<name>.allowPrivateNetworkMonitors"));
+        let exec = MonitorExecutor::from_config(&cfg);
+
+        // Website
+        let web = run_step(
+            &exec,
+            "Website",
+            json!({ "monitorDestination": "http://10.0.0.5/" }),
+        )
+        .await?;
+        assert_eq!(
+            web.failure_cause,
+            format!("Target could not be reached.{expected_hint}")
+        );
+
+        // API
+        let api = run_step(
+            &exec,
+            "API",
+            json!({ "monitorDestination": "http://192.168.1.10/api", "requestType": "GET" }),
+        )
+        .await?;
+        assert_eq!(
+            api.failure_cause,
+            format!("Target could not be reached.{expected_hint}")
+        );
+
+        // External Status Page
+        let sp = run_step(
+            &exec,
+            "External Status Page",
+            json!({
+                "externalStatusPageMonitor": {
+                    "statusPageUrl": "http://172.16.0.10/summary.json"
+                }
+            }),
+        )
+        .await?;
+        assert_eq!(
+            sp.failure_cause,
+            format!("Target could not be reached.{expected_hint}")
+        );
+
+        // Custom JavaScript Code
+        let cc = run_step(
+            &exec,
+            "Custom JavaScript Code",
+            json!({
+                "customCode": "await axios.get('http://10.0.0.5/');"
+            }),
+        )
+        .await?;
+        assert!(
+            cc.failure_cause.contains(expected_hint),
+            "custom code missing hint: {}",
+            cc.failure_cause
+        );
+        assert!(!cc.failure_cause.contains("10.0.0.5"));
+
+        // Synthetic forwards privateNetworkHint to browser runner
+        let _ = run_step(
+            &exec,
+            "Synthetic Monitor",
+            json!({
+                "customCode": "return 1;",
+                "browserTypes": ["Chromium"],
+                "screenSizeTypes": ["Desktop"]
+            }),
+        )
+        .await?;
+        assert_eq!(seen_hint.lock().as_deref(), Some(expected_hint));
         Ok(())
     }
 

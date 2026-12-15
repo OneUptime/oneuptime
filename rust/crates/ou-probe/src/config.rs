@@ -747,6 +747,13 @@ impl ProbeConfig {
         self.register_probe_key.is_some() && self.billing_enabled
     }
 
+    /// Returns the refusal hint appended when a monitor targets a private network
+    /// address while `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` is false, matching
+    /// `PrivateNetworkMonitorPolicy.getRefusalHint` byte-for-byte.
+    pub fn private_network_refusal_hint(&self) -> &'static str {
+        private_network_refusal_hint(self.register_probe_key.is_some(), self.billing_enabled)
+    }
+
     /// Returns a safe, secret-free startup settings JSON object for `recentProblems.startupSettings`.
     pub fn startup_settings_json(&self) -> Value {
         json!({
@@ -784,6 +791,24 @@ impl ProbeConfig {
             }
         }
         ports
+    }
+}
+
+/// Computes the exact refusal hint for a blocked private-network address matching
+/// `PrivateNetworkMonitorPolicy.getRefusalHint` across all three probe modes:
+/// 1. Hosted multi-tenant global probe (`REGISTER_PROBE_KEY` set + billing enabled),
+/// 2. Self-hosted auto-registered global probe (`REGISTER_PROBE_KEY` set, billing off),
+/// 3. Custom/private probe (`REGISTER_PROBE_KEY` unset).
+pub const fn private_network_refusal_hint(
+    is_auto_registered_global_probe: bool,
+    billing_enabled: bool,
+) -> &'static str {
+    if is_auto_registered_global_probe && billing_enabled {
+        " Global probes cannot monitor private network addresses. Deploy and select a private probe for this target."
+    } else if is_auto_registered_global_probe {
+        " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it (probes.<name>.allowPrivateNetworkMonitors in the Helm chart). This is a global probe, so that allows it for every project on this instance; otherwise, select a private probe deployed on that network."
+    } else {
+        " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it."
     }
 }
 
