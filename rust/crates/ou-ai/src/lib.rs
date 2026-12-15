@@ -75,6 +75,7 @@ pub use agentic::{
     MAX_SCHEMA_REPAIR_ATTEMPTS, MAX_TOOL_RESULT_CHARS, MAX_VALIDATION_DEPTH, MAX_VALIDATION_ERRORS,
     MIN_AGENTIC_MAX_STEPS,
 };
+pub use daily_limits::{apply_ai_daily_limit_rules, coerce_numeric_column_value};
 pub use governance::{
     agent_loop_result_key, canonical_arguments, escape_untrusted_context, fingerprint_text,
     frame_memory_reference, frame_untrusted_tool_result, get_daily_usage_lanes,
@@ -103,6 +104,7 @@ pub use governance::{
     PROJECT_AI_RUN_LIMITS_LOCATION, READ_TOOL_OUTPUT_TOOL_NAME, REPEATED_FAILURE_LIMIT,
     RUNBOOK_AI_STEP_FEATURE, TOOL_OUTPUT_PAGE_CHARS, WORKFLOW_AI_FEATURE,
 };
+pub use hooks::ProjectAiDailyLimitsHooks;
 pub use llm::{
     anthropic_adaptation_for_error, azure_endpoint_uses_v1_api, build_llm_ssrf_policy,
     build_openai_compatible_models_url, build_provider_request_body, describe_anthropic_failure,

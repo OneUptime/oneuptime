@@ -1,7 +1,14 @@
 //! The AI models' hooks, run by the PostgreSQL service where Node's services run them.
 
+use std::sync::Arc;
+
+use ou_ai::daily_limits::{
+    apply_ai_daily_limit_rules, coerce_numeric_column_value,
+    MAX_PROJECT_AI_DAILY_SPEND_LIMIT_IN_USD, MAX_PROJECT_AI_DAILY_TOKEN_LIMIT, SPEND_LIMIT_ERROR,
+    SPEND_LIMIT_NOT_BILLED_ERROR, TOKEN_LIMIT_ERROR,
+};
 use ou_ai::hooks::{
-    register_model_hooks, LlmProviderHooks, PersonalRecordHooks,
+    register_model_hooks, LlmProviderHooks, PersonalRecordHooks, ProjectAiDailyLimitsHooks,
     AI_CONVERSATIONS_ARE_PERSONAL_MESSAGE, BASE_URL_REFUSAL,
 };
 use ou_ai::store::memory::{InMemoryProject, InMemoryRun};
@@ -467,5 +474,227 @@ async fn a_persons_ai_conversations_are_theirs() -> TestResult {
         create.create_by.data.get("isDefault"),
         Some(&Value::Bool(false))
     );
+    Ok(())
+}
+
+#[test]
+fn project_ai_daily_limits_coerce_and_validate_as_node_does() -> TestResult {
+    // NumericColumnValue coercion matches Node's `coerceNumericColumnValue`.
+    assert_eq!(coerce_numeric_column_value(&json!("200000")), json!(200000));
+    assert_eq!(coerce_numeric_column_value(&json!("  42  ")), json!(42));
+    assert_eq!(coerce_numeric_column_value(&json!("1e5")), json!(100000));
+    assert_eq!(coerce_numeric_column_value(&json!("1.5")), json!(1.5));
+    assert_eq!(coerce_numeric_column_value(&json!("-0")), json!(0));
+    assert_eq!(coerce_numeric_column_value(&json!("")), json!(""));
+    assert_eq!(coerce_numeric_column_value(&json!("   ")), json!("   "));
+    assert_eq!(coerce_numeric_column_value(&json!("abc")), json!("abc"));
+    assert_eq!(coerce_numeric_column_value(&json!("NaN")), json!("NaN"));
+    assert_eq!(
+        coerce_numeric_column_value(&json!("Infinity")),
+        json!("Infinity")
+    );
+    assert_eq!(coerce_numeric_column_value(&json!(null)), json!(null));
+    assert_eq!(coerce_numeric_column_value(&json!(true)), json!(true));
+
+    // Unrelated writes are untouched.
+    let mut unrelated = object(json!({"name": "Acme"}));
+    apply_ai_daily_limit_rules(&mut unrelated, false)?;
+    assert_eq!(unrelated, object(json!({"name": "Acme"})));
+
+    // Blank strings clear to null; numeric strings coerce to numbers (billing on).
+    let mut coerced = object(json!({
+        "aiDailyTokenLimit": "200000",
+        "aiDailySpendLimitInUSD": " 25 "
+    }));
+    apply_ai_daily_limit_rules(&mut coerced, true)?;
+    assert_eq!(coerced.get("aiDailyTokenLimit"), Some(&json!(200000)));
+    assert_eq!(coerced.get("aiDailySpendLimitInUSD"), Some(&json!(25)));
+
+    let mut cleared = object(json!({
+        "aiDailyTokenLimit": "",
+        "aiDailySpendLimitInUSD": "   "
+    }));
+    apply_ai_daily_limit_rules(&mut cleared, false)?;
+    assert_eq!(cleared.get("aiDailyTokenLimit"), Some(&Value::Null));
+    assert_eq!(cleared.get("aiDailySpendLimitInUSD"), Some(&Value::Null));
+
+    // Invalid token limits are refused with TOKEN_LIMIT_ERROR.
+    for bad in [
+        json!(0),
+        json!("0"),
+        json!(-1),
+        json!(1.5),
+        json!("1.5"),
+        json!(MAX_PROJECT_AI_DAILY_TOKEN_LIMIT + 1),
+        json!("abc"),
+        json!(true),
+        json!({}),
+    ] {
+        let mut payload = object(json!({"aiDailyTokenLimit": bad}));
+        assert_eq!(
+            apply_ai_daily_limit_rules(&mut payload, true).err(),
+            Some(DbError::BadData(TOKEN_LIMIT_ERROR.to_string()))
+        );
+    }
+
+    // Invalid spend limits are refused with SPEND_LIMIT_ERROR.
+    for bad in [
+        json!(0),
+        json!("0"),
+        json!(-5),
+        json!(2.5),
+        json!("2.5"),
+        json!(MAX_PROJECT_AI_DAILY_SPEND_LIMIT_IN_USD + 1),
+        json!("nope"),
+        json!(false),
+    ] {
+        let mut payload = object(json!({"aiDailySpendLimitInUSD": bad}));
+        assert_eq!(
+            apply_ai_daily_limit_rules(&mut payload, true).err(),
+            Some(DbError::BadData(SPEND_LIMIT_ERROR.to_string()))
+        );
+    }
+
+    // Spend limit cannot be set when billing is off, but clearing to null / blank is allowed.
+    let mut spend_no_billing = object(json!({"aiDailySpendLimitInUSD": "10"}));
+    assert_eq!(
+        apply_ai_daily_limit_rules(&mut spend_no_billing, false).err(),
+        Some(DbError::BadData(SPEND_LIMIT_NOT_BILLED_ERROR.to_string()))
+    );
+    let mut clear_spend_no_billing = object(json!({"aiDailySpendLimitInUSD": null}));
+    apply_ai_daily_limit_rules(&mut clear_spend_no_billing, false)?;
+    assert_eq!(
+        clear_spend_no_billing.get("aiDailySpendLimitInUSD"),
+        Some(&Value::Null)
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_ai_daily_limits_hooks_enforce_coercion_and_validation_on_postgres() -> TestResult {
+    // Part 1: billing enabled -> numeric strings persist as integers, blank clears to NULL,
+    // invalid values fail before hitting PostgreSQL.
+    let mut hooks_billed = registry()?;
+    hooks_billed.register("Project", Arc::new(ProjectAiDailyLimitsHooks::new(true)))?;
+    let stores_billed = ou_testkit::or_skip!(Stores::postgres_with(hooks_billed).await?);
+    let svc_billed = service(&stores_billed)?;
+    let projects_table = table("Project")?;
+
+    let created = svc_billed
+        .create(
+            projects_table,
+            object(json!({
+                "name": "Billed Co",
+                "slug": format!("billed-{}", Uuid::new_v4()),
+                "aiDailyTokenLimit": "200000",
+                "aiDailySpendLimitInUSD": "25"
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    let project_id = created
+        .record
+        .get("_id")
+        .and_then(Value::as_str)
+        .ok_or("missing created _id")?
+        .to_string();
+    assert_eq!(
+        created.record.get("aiDailyTokenLimit"),
+        Some(&json!(200000))
+    );
+    assert_eq!(
+        created.record.get("aiDailySpendLimitInUSD"),
+        Some(&json!(25))
+    );
+
+    // Updating with "0" fails with TOKEN_LIMIT_ERROR.
+    let zero_err = svc_billed
+        .update_by(
+            projects_table,
+            UpdateBy::new(
+                object(json!({"_id": project_id})),
+                object(json!({"aiDailyTokenLimit": "0"})),
+                InteractionProps::root(),
+            ),
+        )
+        .await;
+    assert_eq!(
+        zero_err.err(),
+        Some(DbError::BadData(TOKEN_LIMIT_ERROR.to_string()))
+    );
+
+    // Updating with blank strings clears both columns to NULL in PostgreSQL.
+    let updated = svc_billed
+        .update_by(
+            projects_table,
+            UpdateBy::new(
+                object(json!({"_id": project_id})),
+                object(json!({
+                    "aiDailyTokenLimit": "",
+                    "aiDailySpendLimitInUSD": "   "
+                })),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert_eq!(updated, 1);
+
+    let pool = stores_billed.pool().ok_or("no pool")?;
+    let (tok, spend): (Option<i32>, Option<i32>) = sqlx::query_as(
+        r#"SELECT "aiDailyTokenLimit", "aiDailySpendLimitInUSD" FROM "Project" WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::parse_str(&project_id)?)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(tok, None);
+    assert_eq!(spend, None);
+
+    // Part 2: billing disabled -> spend limit refused, clearing spend limit allowed.
+    let mut hooks_unbilled = registry()?;
+    hooks_unbilled.register("Project", Arc::new(ProjectAiDailyLimitsHooks::new(false)))?;
+    let stores_unbilled = ou_testkit::or_skip!(Stores::postgres_with(hooks_unbilled).await?);
+    let svc_unbilled = service(&stores_unbilled)?;
+
+    let create_spend_err = svc_unbilled
+        .create(
+            projects_table,
+            object(json!({
+                "name": "Self Hosted Co",
+                "slug": format!("self-hosted-{}", Uuid::new_v4()),
+                "aiDailySpendLimitInUSD": "10"
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        create_spend_err.err(),
+        Some(DbError::BadData(SPEND_LIMIT_NOT_BILLED_ERROR.to_string()))
+    );
+
+    let self_hosted = svc_unbilled
+        .create(
+            projects_table,
+            object(json!({
+                "name": "Self Hosted Co",
+                "slug": format!("self-hosted-{}", Uuid::new_v4()),
+                "aiDailyTokenLimit": "500000",
+                "aiDailySpendLimitInUSD": ""
+            })),
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(
+        self_hosted.record.get("aiDailyTokenLimit"),
+        Some(&json!(500000))
+    );
+    assert_eq!(
+        self_hosted.record.get("aiDailySpendLimitInUSD"),
+        Some(&Value::Null)
+    );
+
     Ok(())
 }

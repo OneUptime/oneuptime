@@ -3,7 +3,9 @@
 //! does in a UTC day, and a spend limit over what it is billed for, each `None` for no limit.
 
 use chrono::{DateTime, Duration, NaiveTime, Utc};
+use ou_db_pg::DbError;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Number, Value};
 
 /// Which of a project's daily AI limits stopped its AI (`ProjectAiDailyLimit`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -148,6 +150,78 @@ pub fn get_write_error(
         }
         _ => Some(error),
     }
+}
+
+/// Normalizes a JSON value destined for a numeric database column
+/// (`Common/Types/Database/NumericColumnValue.ts: coerceNumericColumnValue`).
+///
+/// Only strings that parse cleanly to a finite number are converted. Blank strings and
+/// non-numeric strings are left unchanged so callers decide whether blank clears to `null`
+/// and validation refuses garbage with the column's error message.
+pub fn coerce_numeric_column_value(value: &Value) -> Value {
+    let Some(raw) = value.as_str() else {
+        return value.clone();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return value.clone();
+    }
+    if let Ok(integer) = trimmed.parse::<i64>() {
+        return Value::Number(Number::from(integer));
+    }
+    let Ok(parsed) = trimmed.parse::<f64>() else {
+        return value.clone();
+    };
+    if !parsed.is_finite() {
+        return value.clone();
+    }
+    if parsed == 0.0 {
+        return Value::Number(Number::from(0));
+    }
+    if parsed.fract() == 0.0 && parsed >= i64::MIN as f64 && parsed <= i64::MAX as f64 {
+        return Value::Number(Number::from(parsed as i64));
+    }
+    Number::from_f64(parsed).map_or_else(|| value.clone(), Value::Number)
+}
+
+/// Applies `ProjectService.applyAiDailyLimitRules` to a `Project` create/update payload in place:
+/// - absent columns are left untouched;
+/// - blank/whitespace strings normalize to `null` (clears the limit);
+/// - numeric strings (e.g. `"200000"`) coerce to JSON numbers via [`coerce_numeric_column_value`];
+/// - invalid values fail with `DbError::BadData` carrying [`TOKEN_LIMIT_ERROR`] or
+///   [`SPEND_LIMIT_ERROR`];
+/// - non-null spend limits fail with [`SPEND_LIMIT_NOT_BILLED_ERROR`] when `!is_billing_enabled`
+///   (clearing the spend limit to `null` or `""` is always permitted).
+pub fn apply_ai_daily_limit_rules(
+    data: &mut Map<String, Value>,
+    is_billing_enabled: bool,
+) -> Result<(), DbError> {
+    for (column, limit) in [
+        (
+            PROJECT_AI_DAILY_TOKEN_LIMIT_COLUMN,
+            ProjectAiDailyLimit::Tokens,
+        ),
+        (
+            PROJECT_AI_DAILY_SPEND_LIMIT_COLUMN,
+            ProjectAiDailyLimit::Spend,
+        ),
+    ] {
+        let Some(current) = data.get(column) else {
+            continue;
+        };
+        let normalized = match current {
+            Value::String(text) if text.trim().is_empty() => Value::Null,
+            other => coerce_numeric_column_value(other),
+        };
+        if let Some(error) = get_write_error(limit, &normalized) {
+            return Err(DbError::BadData(error.to_string()));
+        }
+        if limit == ProjectAiDailyLimit::Spend && !normalized.is_null() && !is_billing_enabled {
+            return Err(DbError::BadData(SPEND_LIMIT_NOT_BILLED_ERROR.to_string()));
+        }
+        data.insert(column.to_string(), normalized);
+    }
+    Ok(())
 }
 
 /// Where the limits are changed, as every sentence about them names it
