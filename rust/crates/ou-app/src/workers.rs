@@ -324,6 +324,12 @@ pub async fn start_with_auth(
         })
         .map_err(not_started)?;
 
+    // Warn if legacy Node/BullMQ queued or active jobs are still present in Valkey
+    // during a Node-to-Rust worker cutover (#14095).
+    if let Some(valkey) = &composition.datastores.cache {
+        let _ = ou_workers::bullmq_cutover::warn_on_legacy_bullmq_backlog(valkey).await;
+    }
+
     // PostgreSQL answered: the catalog's jobs are on its queue.
     let clickhouse = health::check_clickhouse(&composition.datastores.clickhouse)
         .await

@@ -75,6 +75,18 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
+- **Unreleased (after 18.7.0)** — **Cut the worker tier over from Node to Rust
+  in one step and drain BullMQ first.** Legacy Node workers scheduled repeatable
+  jobs and queued background work in BullMQ (Valkey), while Rust workers
+  schedule and execute jobs in PostgreSQL (`ou_jobs` and `ou_cron_leases`).
+  Running Node workers and Rust workers at the same time executes due scheduled
+  jobs twice (including emails, pages, and notifications), and jobs left queued
+  in BullMQ when Node workers stop are not picked up by Rust workers. Before
+  starting the Rust worker release, stop or scale down the legacy Node worker
+  replicas (for Helm, set `deployment.worker.strategy.type: Recreate` or scale
+  the worker Deployment to `0` while draining), wait for BullMQ queues in Valkey
+  to drain, and then roll out the Rust workers. Rust workers also inspect Valkey
+  at startup and log a warning if leftover BullMQ jobs remain.
 - **Unreleased (after 18.3.0)** — **A new install checks PostgreSQL's
   certificate when you give a CA, too.** With `externalPostgres.ssl.verify`
   empty and a CA, client certificate or key given, `helm install` now checks

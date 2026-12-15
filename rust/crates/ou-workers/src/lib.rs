@@ -6,6 +6,7 @@
 //! Redis queue code and zero `unsafe` blocks.
 
 pub mod backlog;
+pub mod bullmq_cutover;
 pub mod catalog;
 pub mod consumers;
 pub mod cron;
