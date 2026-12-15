@@ -1439,8 +1439,100 @@ pub struct SnmpSystemInfo {
     pub snmp_engine_id: Option<String>,
 }
 
+/// Fibre Channel port metrics and state (`SnmpFibreChannelPort` in `SnmpFibreChannel.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnmpFibreChannelPort {
+    /// Fabric port type (`"E"`, `"F"`, `"FL"`, `"TE"`, `"NP"`, `"Auto"`, `"Other"`, etc.).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port_type: Option<String>,
+    /// Switch-reported reason when port is down (`"No light"`, `"Link failure"`, etc.).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub down_reason: Option<String>,
+    /// Cumulative Fibre Channel counters (`crcErrors`, `invalidTransmissionWords`, `linkFailures`,
+    /// `lossOfSync`, `lossOfSignal`, `discards`, `timeoutDiscards`, `creditLoss`, `bbCreditZero`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counters: Option<BTreeMap<String, u64>>,
+    /// Server-computed per-second growth rates (absent on probe reports).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rates_per_second: Option<BTreeMap<String, f64>>,
+}
+
+/// Device-reported optical transceiver warning/alarm thresholds (`TransceiverThresholds`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnmpTransceiverThresholds {
+    /// Low alarm threshold in display units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_alarm: Option<f64>,
+    /// Low warning threshold in display units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_warning: Option<f64>,
+    /// High warning threshold in display units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_warning: Option<f64>,
+    /// High alarm threshold in display units.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_alarm: Option<f64>,
+}
+
+/// Single optical transceiver DOM reading (`TransceiverReading`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnmpTransceiverReading {
+    /// Reading value in canonical display units (°C, V, mA, dBm).
+    pub value: f64,
+    /// Optional lane number for multi-lane optics (QSFP/QSFP28).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<u32>,
+}
+
+/// One measurement category (e.g. `rxPower`, `temperature`) with readings and optional thresholds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnmpTransceiverMeasurement {
+    /// Observed readings for this measurement kind.
+    pub readings: Vec<SnmpTransceiverReading>,
+    /// Optional device-reported thresholds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thresholds: Option<SnmpTransceiverThresholds>,
+}
+
+/// Optical transceiver DOM snapshot for one switch port (`SnmpTransceiverResult`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnmpTransceiverResult {
+    /// IF-MIB `ifIndex` of the port holding this transceiver.
+    pub interface_index: u32,
+    /// Module vendor name (e.g. `"Cisco"`, `"Arista"`, `"Finisar"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// Module part number / model name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part_number: Option<String>,
+    /// Module serial number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_number: Option<String>,
+    /// Module hardware revision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// Module type description (e.g. `"SFP+ 10GBASE-LR"`).
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub transceiver_type: Option<String>,
+    /// Optical wavelength in nanometers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wavelength_nm: Option<f64>,
+    /// Measurements keyed by canonical kind (`temperature`, `voltage`, `biasCurrent`, `txPower`, `rxPower`).
+    pub measurements: BTreeMap<String, SnmpTransceiverMeasurement>,
+    /// Active fault flags (`"rxLossOfSignal"`, `"txFault"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub faults: Option<Vec<String>>,
+    /// Source MIB name (`"ENTITY-SENSOR-MIB"`, `"CISCO-ENTITY-SENSOR-MIB"`, `"JUNIPER-DOM-MIB"`, etc.).
+    pub source: String,
+}
+
 /// IF-MIB interface entry (`SnmpInterface.ts`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnmpInterface {
     /// Interface index (`ifIndex`).
@@ -1481,6 +1573,9 @@ pub struct SnmpInterface {
     /// Cumulative outbound discards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out_discards: Option<u64>,
+    /// Optional Fibre Channel port state and counters (`SnmpFibreChannelPort`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fibre_channel: Option<SnmpFibreChannelPort>,
 }
 
 /// Single walked SNMP table row (`SnmpTableResultRow`).
@@ -1542,6 +1637,12 @@ pub struct SnmpMonitorResponse {
     /// Walked custom SNMP tables.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table_results: Option<Vec<SnmpTableResult>>,
+    /// Walked optical transceiver DOM readings (when `collectTransceivers` is enabled).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transceivers: Option<Vec<SnmpTransceiverResult>>,
+    /// Optional ENTITY-MIB chassis identity (populated and cached across polls).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entity_info: Option<Value>,
 }
 
 /// SNMPv3 security level (`SnmpSecurityLevel.ts`).
