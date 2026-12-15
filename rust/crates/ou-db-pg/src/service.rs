@@ -16,11 +16,12 @@ use crate::project_references::{self, refusal_message};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
-    compile_m2m_batch_read, compile_paged_find, compile_update, extract_uuid, glob_to_like_pattern,
-    quote_ident, sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar,
-    validate_uuid, CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate,
-    ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam,
-    COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
+    compile_m2m_batch_read, compile_paged_find, compile_update, decode_bytea_value,
+    decode_pg_bytea_hex, encode_bytea_wire, extract_uuid, glob_to_like_pattern, quote_ident,
+    sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid,
+    CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate, ScopedQueryBranch,
+    SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS,
+    EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
 use crate::record_privacy::{
@@ -1507,6 +1508,7 @@ fn bind_sqlx_params<'q>(
             SqlParam::I64(n) => q.bind(*n),
             SqlParam::F64(n) => q.bind(*n),
             SqlParam::Json(v) => q.bind(sqlx::types::Json(v)),
+            SqlParam::Bytes(bytes) => q.bind(bytes),
             SqlParam::Timestamp(ts) => q.bind(*ts),
             SqlParam::TextArray(arr) => q.bind(arr),
             SqlParam::UuidArray(arr) => q.bind(arr),
@@ -1514,6 +1516,61 @@ fn bind_sqlx_params<'q>(
         };
     }
     q
+}
+
+/// Converts PostgreSQL `row_to_json` hex-encoded `bytea` values (`"\\x..."`) back into Node's
+/// `JSONFunctions` `Buffer` wire form (`{"_type": "Buffer", "value": {"type": "Buffer", "data": [...]}}`)
+/// (#14303).
+fn decode_bytea_row(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(raw) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(bytes) = decode_pg_bytea_hex(raw) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
+}
+
+/// Converts valid non-empty base64 string values on `bytea` columns into Node's `JSONFunctions`
+/// `Buffer` wire form before hooks run so scanning hooks (`FileHooks`) scan the exact decoded
+/// bytes that `PgService` will store (#14303). Empty strings and malformed values are left as-is
+/// for hooks and `bind_column_value` to handle.
+fn normalize_bytea_base64_for_hooks(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(encoded) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if encoded.is_empty() {
+            continue;
+        }
+        if let Ok(bytes) = decode_bytea_value(col.name, &Value::String(encoded.to_string())) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
+}
+
+/// Normalizes any remaining valid string values on `bytea` columns (such as `""` or base64 written
+/// by a hook) into Node's `JSONFunctions` `Buffer` wire form right before storage so the returned
+/// record matches what Postgres reads back (#14303).
+fn normalize_bytea_for_wire(table: &PgTableDescriptor, row: &mut PgRow) {
+    for col in table.columns() {
+        if col.sql_type != "bytea" {
+            continue;
+        }
+        let Some(encoded) = row.get(col.name).and_then(Value::as_str) else {
+            continue;
+        };
+        if let Ok(bytes) = decode_bytea_value(col.name, &Value::String(encoded.to_string())) {
+            row.insert(col.name.to_string(), encode_bytea_wire(&bytes));
+        }
+    }
 }
 
 #[async_trait]
@@ -1531,8 +1588,9 @@ impl PgExecutor for SqlxPgExecutor {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let val: Value = row.try_get("_row").map_err(database_error)?;
-            if let Some(obj) = val.as_object() {
-                out.push(obj.clone());
+            if let Some(mut obj) = val.as_object().cloned() {
+                decode_bytea_row(req.table, &mut obj);
+                out.push(obj);
             }
         }
         Ok(out)
@@ -3570,6 +3628,7 @@ impl PgService {
             props,
             fields_left_out: rbac_res.fields_left_out,
         };
+        normalize_bytea_base64_for_hooks(table, &mut create_by.data);
         let checked = hooks.map(|_| create_by.data.clone());
         // Node's CreatePermission.checkParentPermission, before the hooks: a part goes on a
         // private record only through its owners.
@@ -3660,6 +3719,7 @@ impl PgService {
         let mut stored_row = on_create.create_by.data.clone();
         let m2m_writes = extract_m2m_writes(table, &mut stored_row)?;
         self.protect_write_columns(table, &mut stored_row)?;
+        normalize_bytea_for_wire(table, &mut stored_row);
 
         let compiled = compile_insert(table, &stored_row)?;
         self.config
@@ -4588,6 +4648,7 @@ impl PgService {
                     update_by.limit = page_size(ids.len());
                 }
             }
+            normalize_bytea_base64_for_hooks(table, &mut update_by.data);
             // The records the update names are the project's, before the table's own hook.
             project_references::check_update(ctx, hooks, &mut update_by).await?;
             let on_update = match hooks {
@@ -4675,6 +4736,7 @@ impl PgService {
         self.stamp_attribution(table, &mut patch, props, false);
         let mut stored_patch = patch.clone();
         self.protect_write_columns(table, &mut stored_patch)?;
+        normalize_bytea_for_wire(table, &mut stored_patch);
 
         let rows: Vec<(Uuid, Vec<ScopedQueryBranch>)> = match single_pk_lookup_id(branches) {
             Some(id) => vec![(id, branches.to_vec())],
@@ -7583,13 +7645,14 @@ mod tests {
             SqlParam::I64(7),
             SqlParam::F64(3.5),
             SqlParam::Json(json!({"a": 1})),
+            SqlParam::Bytes(vec![0x89, 0x50]),
             SqlParam::Timestamp(Utc::now()),
             SqlParam::TextArray(vec!["a".into()]),
             SqlParam::UuidArray(vec![id1]),
             SqlParam::Null,
         ];
         let _bound = bind_sqlx_params(
-            sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10"),
+            sqlx::query("SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11"),
             &all_params,
         );
         let translated =

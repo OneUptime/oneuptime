@@ -22,7 +22,7 @@ use chrono::{DateTime, Utc};
 use ou_schema_ir::{PgColumnDescriptor, PgRelationDescriptor, PgTableDescriptor};
 use ou_wire::ObjectType;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
@@ -61,6 +61,8 @@ pub enum SqlParam {
     F64(f64),
     /// `JSONB` payload.
     Json(Value),
+    /// `BYTEA` binary bytes.
+    Bytes(Vec<u8>),
     /// `TIMESTAMPTZ`.
     Timestamp(DateTime<Utc>),
     /// `TEXT[]`.
@@ -2241,6 +2243,123 @@ fn value_to_plain_string(val: &Value) -> Result<String, DbError> {
     }
 }
 
+/// Decodes Node's `JSONFunctions` `Buffer` envelope:
+/// `{"_type": "Buffer", "value": {"type": "Buffer", "data": [<0..=255>, ...]}}`.
+/// Matches `ou_domain_core::file_uploads` (`buffer_bytes`) so what is scanned is what is stored.
+pub fn decode_buffer_object(val: &Value) -> Option<Vec<u8>> {
+    let map = val.as_object()?;
+    if map.get("_type")?.as_str()? != "Buffer" {
+        return None;
+    }
+    let inner = map.get("value")?.as_object()?;
+    if inner.get("type")?.as_str()? != "Buffer" {
+        return None;
+    }
+    inner
+        .get("data")?
+        .as_array()?
+        .iter()
+        .map(|item| u8::try_from(item.as_u64()?).ok())
+        .collect()
+}
+
+/// Decodes a standard or URL-safe RFC 4648 base64 string (ignoring ASCII whitespace, supporting
+/// optional `=` padding) into raw bytes.
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut vals: Vec<u8> = Vec::with_capacity(input.len());
+    let mut padding_seen = false;
+    let mut pad_count = 0usize;
+    for byte in input.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if byte == b'=' {
+            padding_seen = true;
+            pad_count += 1;
+            if pad_count > 2 {
+                return None;
+            }
+            continue;
+        }
+        if padding_seen {
+            return None;
+        }
+        let v = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    if vals.len() % 4 == 1 {
+        return None;
+    }
+    if pad_count > 0 && (vals.len() + pad_count) % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    let mut chunks = vals.chunks_exact(4);
+    for chunk in &mut chunks {
+        out.push((chunk[0] << 2) | (chunk[1] >> 4));
+        out.push((chunk[1] << 4) | (chunk[2] >> 2));
+        out.push((chunk[2] << 6) | chunk[3]);
+    }
+    let rem = chunks.remainder();
+    match rem.len() {
+        0 => {}
+        2 => {
+            out.push((rem[0] << 2) | (rem[1] >> 4));
+        }
+        3 => {
+            out.push((rem[0] << 2) | (rem[1] >> 4));
+            out.push((rem[1] << 4) | (rem[2] >> 2));
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// Decodes a `bytea` column value from either Node's `JSONFunctions` `Buffer` wire envelope or a
+/// base64 string (matching `JSONFunctions.deserializeValue` and
+/// `DatabaseService.sanitizeCreateOrUpdate`, #14303).
+pub fn decode_bytea_value(col_name: &str, val: &Value) -> Result<Vec<u8>, DbError> {
+    if let Some(bytes) = decode_buffer_object(val) {
+        return Ok(bytes);
+    }
+    if let Some(encoded) = val.as_str() {
+        return decode_base64(encoded).ok_or_else(|| {
+            DbError::BadData(format!(
+                "Invalid base64 binary value for column '{col_name}'."
+            ))
+        });
+    }
+    Err(DbError::BadData(format!(
+        "Invalid binary value for column '{col_name}'. Expected a Buffer object or base64 string."
+    )))
+}
+
+/// Encodes raw `bytea` bytes as Node's `JSONFunctions` `Buffer` wire object:
+/// `{"_type": "Buffer", "value": {"type": "Buffer", "data": [<byte>, ...]}}`.
+pub fn encode_bytea_wire(bytes: &[u8]) -> Value {
+    let data: Vec<Value> = bytes.iter().map(|&b| Value::from(b)).collect();
+    json!({
+        "_type": "Buffer",
+        "value": {
+            "type": "Buffer",
+            "data": data,
+        }
+    })
+}
+
+/// Decodes PostgreSQL `row_to_json` hex-encoded `bytea` output (`"\\x..."`) into raw bytes.
+pub fn decode_pg_bytea_hex(raw: &str) -> Option<Vec<u8>> {
+    let hex_part = raw.strip_prefix("\\x")?;
+    hex::decode(hex_part).ok()
+}
+
 /// Binds a value according to `col.sql_type` into `ParamBinder`.
 pub fn bind_column_value(
     col: &PgColumnDescriptor,
@@ -2319,6 +2438,10 @@ pub fn bind_column_value(
             Ok(binder.push(SqlParam::Timestamp(ts)))
         }
         "jsonb" => Ok(binder.push(SqlParam::Json(val))),
+        "bytea" => {
+            let bytes = decode_bytea_value(col.name, &val)?;
+            Ok(binder.push(SqlParam::Bytes(bytes)))
+        }
         _ => {
             let s = value_to_plain_string(&val)?;
             Ok(binder.push(SqlParam::Text(s)))
@@ -4203,6 +4326,92 @@ mod tests {
             on_pages("Bad\"Table", true).compile("t0", &mut ParamBinder::new()),
             Err(DbError::BadData(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn bytea_columns_bind_buffer_and_base64_and_reject_malformed_values(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let file_table = find_pg_table("File").ok_or("File")?;
+        let file_col = file_table
+            .columns()
+            .iter()
+            .find(|c| c.name == "file")
+            .ok_or("File.file")?;
+        assert_eq!(file_col.sql_type, "bytea");
+
+        // 1. JSONFunctions Buffer form -> SqlParam::Bytes
+        let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        let buffer_wire = encode_bytea_wire(&png_bytes);
+        assert_eq!(
+            buffer_wire,
+            json!({
+                "_type": "Buffer",
+                "value": { "type": "Buffer", "data": [137, 80, 78, 71, 13, 10, 26, 10] }
+            })
+        );
+        let mut b = ParamBinder::new();
+        assert_eq!(bind_column_value(file_col, &buffer_wire, &mut b)?, "$1");
+        // 2. Standard base64 with padding, unpadded, whitespace-wrapped, URL-safe, and empty.
+        assert_eq!(
+            bind_column_value(file_col, &json!("iVBORw0KGgo="), &mut b)?,
+            "$2"
+        );
+        assert_eq!(
+            bind_column_value(file_col, &json!("SGVs\nbG8"), &mut b)?,
+            "$3"
+        );
+        assert_eq!(bind_column_value(file_col, &json!(""), &mut b)?, "$4");
+        assert_eq!(
+            bind_column_value(file_col, &encode_bytea_wire(&[]), &mut b)?,
+            "$5"
+        );
+        assert_eq!(bind_column_value(file_col, &Value::Null, &mut b)?, "$6");
+        assert_eq!(
+            b.into_params(),
+            vec![
+                SqlParam::Bytes(png_bytes.clone()),
+                SqlParam::Bytes(png_bytes.clone()),
+                SqlParam::Bytes(b"Hello".to_vec()),
+                SqlParam::Bytes(Vec::new()),
+                SqlParam::Bytes(Vec::new()),
+                SqlParam::Null,
+            ]
+        );
+
+        // 3. Postgres row_to_json hex decoding round-trip.
+        assert_eq!(decode_pg_bytea_hex("\\x89504e470d0a1a0a"), Some(png_bytes));
+        assert_eq!(decode_pg_bytea_hex("\\x"), Some(Vec::new()));
+        assert_eq!(decode_pg_bytea_hex("89504e47"), None);
+        assert_eq!(decode_pg_bytea_hex("\\xzz"), None);
+
+        // 4. Rejects out-of-range bytes, floats, wrong envelopes, non-base64 strings, scalars.
+        let invalid_values = [
+            json!(5),
+            json!(true),
+            json!([137, 80]),
+            json!({ "type": "Buffer", "data": [137, 80] }),
+            json!({ "_type": "Base64", "value": "iVBORw0KGgo=" }),
+            json!({ "_type": "Buffer", "value": { "type": "Blob", "data": [137] } }),
+            json!({ "_type": "Buffer", "value": { "type": "Buffer", "data": [137, 256] } }),
+            json!({ "_type": "Buffer", "value": { "type": "Buffer", "data": [-1] } }),
+            json!({ "_type": "Buffer", "value": { "type": "Buffer", "data": [1.5] } }),
+            json!({ "_type": "Buffer", "value": { "type": "Buffer", "data": "iVBORw0KGgo=" } }),
+            json!("not!valid@base64"),
+            json!("A"),
+            json!("AA="),
+            json!("AA=A"),
+        ];
+        for bad_val in invalid_values {
+            let mut binder = ParamBinder::new();
+            assert!(
+                matches!(
+                    bind_column_value(file_col, &bad_val, &mut binder),
+                    Err(DbError::BadData(_))
+                ),
+                "expected BadData for {bad_val}"
+            );
+        }
         Ok(())
     }
 }

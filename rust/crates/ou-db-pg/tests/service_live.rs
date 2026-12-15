@@ -4,8 +4,9 @@
 
 use async_trait::async_trait;
 use ou_db_pg::{
-    compute_move_in_list, CompiledSql, DbError, InteractionProps, ListChange, ListChanges,
-    MoveInListExecRequest, PgExecutor, PgService, PgServiceConfig, PlanType, SqlParam,
+    compute_move_in_list, decode_buffer_object, encode_bytea_wire, CompiledSql, CreateBy, DbError,
+    HookContext, InteractionProps, ListChange, ListChanges, ModelHooks, MoveInListExecRequest,
+    OnCreate, PgExecutor, PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlParam,
     SqlxPgExecutor, UserPermission, UserTenantAccessPermission, WorkflowTriggerEmitter,
     WorkflowTriggerEvent,
 };
@@ -723,5 +724,264 @@ async fn updates_and_soft_deletes_of_private_capable_records_report_workflows_an
     // public ones started workflows after querying Postgres!
     assert_eq!(emitter.received.lock().len(), 24);
     assert_eq!(*emitter.started.lock(), expected_started);
+    Ok(())
+}
+
+/// Mimics `ou_domain_core::FileHooks`: captures the `file` value passed into `on_before_create`
+/// and verifies non-empty uploads arrive as a `JSONFunctions` `Buffer` so malware scanning scans
+/// the exact bytes Postgres stores (#14303).
+struct CapturingFileScanHook {
+    seen_values: Mutex<Vec<Value>>,
+    scanned_bytes: Mutex<Vec<Vec<u8>>>,
+}
+
+impl CapturingFileScanHook {
+    fn new() -> Self {
+        Self {
+            seen_values: Mutex::new(Vec::new()),
+            scanned_bytes: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for CapturingFileScanHook {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if let Some(val) = create_by.data.get("file") {
+            self.seen_values.lock().push(val.clone());
+            if let Some(bytes) = decode_buffer_object(val) {
+                self.scanned_bytes.lock().push(bytes);
+            }
+        }
+        Ok(OnCreate::new(create_by))
+    }
+}
+
+#[tokio::test]
+async fn file_bytea_writes_reads_updates_relations_and_base64_hook_scanning_match_node(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    seed(&pool).await?;
+
+    let scan_hook = Arc::new(CapturingFileScanHook::new());
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("File", scan_hook.clone())?;
+    let service = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let file_table = table("File")?;
+    let user_table = table("User")?;
+    let owner = project_owner();
+    let root = InteractionProps::root();
+
+    let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    let png_wire = encode_bytea_wire(&png_bytes);
+
+    // 1. Create with JSONFunctions Buffer form (what Dashboard FilePicker / MarkdownEditor sends).
+    let created_buf = service
+        .create(
+            file_table,
+            object(json!({
+                "name": "logo.png",
+                "fileType": "image/png",
+                "isPublic": true,
+                "file": png_wire,
+            }))?,
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(created_buf.record.get("file"), Some(&png_wire));
+    let buf_id = Uuid::parse_str(
+        created_buf
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("buf _id")?,
+    )?;
+    let raw_stored: Vec<u8> = sqlx::query_scalar("SELECT file FROM \"File\" WHERE _id = $1")
+        .bind(buf_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(raw_stored, png_bytes);
+
+    // Reading back via find_one_by_id decodes Postgres's `row_to_json` "\\x..." hex into Buffer form.
+    let mut file_select = Map::new();
+    file_select.insert("name".into(), json!(true));
+    file_select.insert("file".into(), json!(true));
+    let read_buf = service
+        .find_one_by_id(file_table, buf_id, Some(&file_select), &root)
+        .await?
+        .ok_or("stored file missing")?;
+    assert_eq!(read_buf.get("file"), Some(&png_wire));
+
+    // 2. Create with base64 string payload -> hook receives Buffer form with decoded bytes,
+    //    Postgres stores exact raw bytes, and read returns Buffer form.
+    let created_b64 = service
+        .create(
+            file_table,
+            object(json!({
+                "name": "from-base64.png",
+                "fileType": "image/png",
+                "isPublic": false,
+                "file": "iVBORw0KGgo=",
+            }))?,
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(created_b64.record.get("file"), Some(&png_wire));
+    let b64_id = Uuid::parse_str(
+        created_b64
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("b64 _id")?,
+    )?;
+    let raw_b64: Vec<u8> = sqlx::query_scalar("SELECT file FROM \"File\" WHERE _id = $1")
+        .bind(b64_id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(raw_b64, png_bytes);
+    let read_b64 = service
+        .find_one_by_id(file_table, b64_id, Some(&file_select), &root)
+        .await?
+        .ok_or("base64 file missing")?;
+    assert_eq!(read_b64.get("file"), Some(&png_wire));
+
+    // Both uploads (Buffer and base64) delivered exact Buffer bytes to on_before_create!
+    assert_eq!(
+        *scan_hook.scanned_bytes.lock(),
+        vec![png_bytes.clone(), png_bytes.clone()]
+    );
+
+    // 3. Empty base64 `""` -> hook still sees `""` (falsy, skipped by scanner), Postgres stores
+    //    empty bytea `\\x`, and read decodes back to empty Buffer wire object.
+    let empty_wire = encode_bytea_wire(&[]);
+    let created_empty = service
+        .create(
+            file_table,
+            object(json!({
+                "name": "empty.txt",
+                "fileType": "text/plain",
+                "isPublic": false,
+                "file": "",
+            }))?,
+            &owner,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(created_empty.record.get("file"), Some(&empty_wire));
+    assert_eq!(scan_hook.seen_values.lock().last(), Some(&json!("")));
+    let empty_id = Uuid::parse_str(
+        created_empty
+            .record
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("empty _id")?,
+    )?;
+    let read_empty = service
+        .find_one_by_id(file_table, empty_id, Some(&file_select), &root)
+        .await?
+        .ok_or("empty file missing")?;
+    assert_eq!(read_empty.get("file"), Some(&empty_wire));
+
+    // 4. Update bytea with both base64 and Buffer wire objects.
+    let updated_bytes = b"hello world!".to_vec();
+    let updated_wire = encode_bytea_wire(&updated_bytes);
+    assert_eq!(
+        service
+            .update_one_by_id(
+                file_table,
+                b64_id,
+                object(json!({ "file": "aGVsbG8gd29ybGQh" }))?,
+                None,
+                &root,
+            )
+            .await?,
+        1
+    );
+    let read_updated = service
+        .find_one_by_id(file_table, b64_id, Some(&file_select), &root)
+        .await?
+        .ok_or("updated file missing")?;
+    assert_eq!(read_updated.get("file"), Some(&updated_wire));
+
+    let bytes2 = vec![0x00, 0xff, 0x42];
+    let wire2 = encode_bytea_wire(&bytes2);
+    assert_eq!(
+        service
+            .update_one_by_id(
+                file_table,
+                b64_id,
+                object(json!({ "file": wire2 }))?,
+                None,
+                &root,
+            )
+            .await?,
+        1
+    );
+    let read_updated2 = service
+        .find_one_by_id(file_table, b64_id, Some(&file_select), &root)
+        .await?
+        .ok_or("updated2 file missing")?;
+    assert_eq!(read_updated2.get("file"), Some(&wire2));
+
+    // 5. Reading File through a relation (`User.profilePictureFile`) decodes nested bytea too!
+    sqlx::query(&format!(
+        "UPDATE \"User\" SET \"profilePictureId\" = $1 WHERE _id = '{OWNER}'"
+    ))
+    .bind(buf_id)
+    .execute(&pool)
+    .await?;
+    let user_row = service
+        .find_one_by_id(
+            user_table,
+            Uuid::parse_str(OWNER)?,
+            Some(&object(json!({
+                "email": true,
+                "profilePictureFile": { "_id": true, "file": true }
+            }))?),
+            &root,
+        )
+        .await?
+        .ok_or("owner user missing")?;
+    assert_eq!(
+        user_row
+            .get("profilePictureFile")
+            .and_then(|v| v.get("file")),
+        Some(&png_wire)
+    );
+
+    // 6. Malformed Buffer and invalid base64 are refused with 400 BadData.
+    for bad in [
+        json!({ "_type": "Buffer", "value": { "type": "Buffer", "data": [137, 256] } }),
+        json!("not!valid@base64"),
+    ] {
+        let err = service
+            .create(
+                file_table,
+                object(json!({
+                    "name": "bad.png",
+                    "fileType": "image/png",
+                    "isPublic": false,
+                    "file": bad,
+                }))?,
+                &owner,
+                Vec::new(),
+            )
+            .await
+            .err()
+            .ok_or("expected BadData refusal")?;
+        assert!(matches!(err, DbError::BadData(_)), "got {err:?}");
+    }
     Ok(())
 }
