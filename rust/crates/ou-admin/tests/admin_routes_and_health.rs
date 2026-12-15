@@ -1165,7 +1165,11 @@ async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> T
             None,
         )
         .await?;
-        assert_eq!(st_forbid, StatusCode::UNPROCESSABLE_ENTITY, "{path} non-admin");
+        assert_eq!(
+            st_forbid,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path} non-admin"
+        );
     }
 
     // Master API key works on the API-key-allowed routes, and returns 401 on session-only routes.
