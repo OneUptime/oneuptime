@@ -1796,16 +1796,27 @@ impl IdentityStore for PgIdentityStore {
         let (Some(id), Some(user)) = (id_of(token), id_of(user_id)) else {
             return Ok(());
         };
-        sqlx::query(
+        let project_id: Option<Uuid> = sqlx::query_scalar(
             r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = true,
                "invitationAcceptedAt" = now(), "userId" = $2, "updatedAt" = now(),
-               "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+               "version" = "version" + 1 WHERE "_id" = $1 AND "deletedAt" IS NULL
+               RETURNING "projectId""#,
         )
         .bind(id)
         .bind(user)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(failed)?;
+        if let Some(project) = project_id {
+            if let Err(err) =
+                crate::default_notification_settings::seed_default_notification_settings_for_user(
+                    &self.pool, project, user,
+                )
+                .await
+            {
+                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting invitation");
+            }
+        }
         Ok(())
     }
 
@@ -1972,6 +1983,16 @@ impl IdentityStore for PgIdentityStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
+        if done.rows_affected() > 0 {
+            if let Err(err) =
+                crate::default_notification_settings::seed_default_notification_settings_for_user(
+                    &self.pool, project, user,
+                )
+                .await
+            {
+                tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after accepting project invitations");
+            }
+        }
         Ok(usize::try_from(done.rows_affected()).unwrap_or(0))
     }
 
@@ -2426,7 +2447,30 @@ impl IdentityStore for PgIdentityStore {
             .await
             .map_err(failed)?;
         }
+        if let Err(err) =
+            crate::default_notification_settings::seed_default_notification_settings_for_user(
+                &self.pool, project, user,
+            )
+            .await
+        {
+            tracing::warn!(%err, %project, %user, "Failed to seed default notification settings after SSO team join");
+        }
         Ok(SsoTeamMembershipOutcome::Added)
+    }
+
+    async fn on_email_verified(&self, user_id: &str) -> Result<(), AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(());
+        };
+        if let Err(err) = crate::default_notification_settings::seed_default_notification_settings_for_user_all_projects(
+            &self.pool,
+            user,
+        )
+        .await
+        {
+            tracing::warn!(%err, %user, "Failed to seed default notification settings after email verification");
+        }
+        Ok(())
     }
 
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError> {

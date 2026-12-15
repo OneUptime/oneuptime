@@ -31,11 +31,13 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
+use ou_auth::default_notification_settings::seed_default_notification_settings_for_user;
 use ou_db_pg::{PlanType, Slug};
 use serde_json::{json, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::HashMap;
+use tracing::warn;
 use uuid::Uuid;
 
 /// Every product, in the order the products menu lists them (Node's
@@ -941,6 +943,18 @@ impl ProjectStore for PgCoreStore {
         .execute(&self.pool)
         .await
         .map_err(failed)?;
+        if member.has_accepted_invitation {
+            if let Err(err) =
+                seed_default_notification_settings_for_user(&self.pool, project, user).await
+            {
+                warn!(
+                    project_id = %project,
+                    user_id = %user,
+                    error = %err,
+                    "failed to seed default notification settings after team member upsert"
+                );
+            }
+        }
         Ok(())
     }
 

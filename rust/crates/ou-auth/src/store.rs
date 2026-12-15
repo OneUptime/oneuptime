@@ -993,6 +993,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_id: &str,
         team_ids: &[String],
     ) -> Result<SsoTeamMembershipOutcome, AuthError>;
+
+    /// Called once a user's email address is verified so default notification
+    /// settings can be seeded across every project the user already belongs to
+    /// (`#14336`, Node's `UserService.onUpdateSuccess`).
+    async fn on_email_verified(&self, _user_id: &str) -> Result<(), AuthError> {
+        Ok(())
+    }
     /// Projects `user_id` currently belongs to.
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError>;
 

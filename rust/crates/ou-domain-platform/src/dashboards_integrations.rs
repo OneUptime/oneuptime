@@ -291,7 +291,7 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         )
         .route(
             "/telemetry/message-queues/topology",
-            refusing(MethodFilter::POST, &MESSAGE_QUEUE_TOPOLOGY),
+            post(crate::message_queue_topology::post_message_queue_topology),
         )
         .route(
             "/telemetry/service-dependency-timeseries",
@@ -999,19 +999,6 @@ static TOPOLOGY_ITEMS: Unserved = Unserved::thrown(
 
 /// What the trace routes refuse a caller who may not read traces with.
 const TRACES_REFUSED: &str = "You do not have permission to read traces for this project.";
-
-/// `/telemetry/message-queues/topology`.
-static MESSAGE_QUEUE_TOPOLOGY: Unserved = Unserved::thrown(
-    &[
-        Check::TenantScoped,
-        Check::OneProjectAtATime("The queues topology is read one project at a time."),
-        Check::Holds(
-            Holding::ModelRead(Model::Analytics("SpanItemV3")),
-            TRACES_REFUSED,
-        ),
-    ],
-    "The message queue topology is not served by this OneUptime server yet.",
-);
 
 /// `/telemetry/service-dependency-timeseries`.
 static SERVICE_DEPENDENCY_TIMESERIES: Unserved = Unserved::thrown(

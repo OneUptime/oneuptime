@@ -742,7 +742,7 @@ impl Unserved {
     /// The first of Node's refusals the caller meets (without live state). A
     /// route that asks nothing of its caller does not read the caller at all,
     /// as Node's routes that have no user middleware do not.
-    fn refuse_caller(&self, headers: &RequestHeaders, body: &Value) -> Option<Response> {
+    pub(crate) fn refuse_caller(&self, headers: &RequestHeaders, body: &Value) -> Option<Response> {
         if self.checks.is_empty() {
             return None;
         }

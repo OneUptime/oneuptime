@@ -2374,6 +2374,7 @@ async fn handle_verify_email(
     }
     user.is_email_verified = true;
     let user = state.store.upsert_user(user).await?;
+    let _ = state.store.on_email_verified(&user.id).await;
     state
         .mailer
         .send(AccountMail {

@@ -749,6 +749,27 @@ impl PgHookRegistry {
         Ok(())
     }
 
+    /// Composes `hooks` after any existing own hooks already registered for `table_name`
+    /// (or registers `hooks` as the table's own hooks if none are registered yet).
+    pub fn register_additional(
+        &mut self,
+        table_name: &str,
+        hooks: Arc<dyn ModelHooks>,
+    ) -> Result<(), HookRegistryError> {
+        let table = find_table(table_name)
+            .ok_or_else(|| HookRegistryError::UnknownTable(table_name.to_string()))?;
+        let next = match self.own.remove(table.table_name) {
+            Some(existing) => Arc::new(Layered {
+                base: existing,
+                own: hooks,
+            }) as Arc<dyn ModelHooks>,
+            None => hooks,
+        };
+        self.own.insert(table.table_name, next);
+        self.compose(table.table_name);
+        Ok(())
+    }
+
     /// Registers `hooks` as those of the Node base class the service of `table_name` extends
     /// (`LabelAndOwnerRuleBaseService`, say): they run before the table's own, which a crate
     /// registers with `register`, before or after. A table no model has, and a table with a

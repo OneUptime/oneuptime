@@ -11,9 +11,11 @@ use ou_db_pg::{
     CarryForward, CreateBy, DbError, HookContext, HookRegistryError, InteractionProps, ModelHooks,
     OnCreate, OnUpdate, PgHookRegistry, PgRow, PlanType, UpdateBy,
 };
+use ou_i18n::{to_supported_language, ServerTranslator};
 use ou_model_hooks::js;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
+use tracing::warn;
 use uuid::Uuid;
 
 /// Registers the hooks of on-call duty's models.
@@ -118,11 +120,86 @@ impl ModelHooks for ShiftReminderHooks {
 
 /// When an on-call policy's feed starts (`OnCallDutyPolicyCreateCarryForward`): the moment
 /// `onBeforeCreate` ran, before the policy is written and so before any entry about it can
-/// be, handed to the create's later hooks.
+/// be, handed to the create's later hooks, along with whether the policy was created with
+/// "Page for every new incident and alert" checked (#14336).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OnCallDutyPolicyCreateCarryForward {
     /// When the policy's feed starts.
     pub feed_starts_at: DateTime<Utc>,
+    /// Whether `miscDataProps.pageForEveryNewIncidentAndAlert` asked to add default rules.
+    pub page_for_every_new_incident_and_alert: bool,
+    /// Explicit supported language requested for the auto-created rules, if any.
+    pub every_new_event_rules_language: Option<&'static str>,
+}
+
+/// Key in `miscDataProps` asking `PolicyHooks` to create catch-all incident and alert
+/// routing rules for a newly created on-call policy (`PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY`).
+const PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY: &str = "pageForEveryNewIncidentAndAlert";
+/// Optional language override for those catch-all rules (`EVERY_NEW_EVENT_RULES_LANGUAGE_KEY`).
+const EVERY_NEW_EVENT_RULES_LANGUAGE_KEY: &str = "everyNewEventRulesLanguage";
+/// Zero UUID used when pre-checking create RBAC on the rule tables before the policy has an ID.
+const RULE_RBAC_PLACEHOLDER_ID: &str = "00000000-0000-0000-0000-000000000000";
+/// Maximum character length for generated catch-all rule names (`ColumnLength.Name`).
+const MAX_RULE_NAME_CHARS: usize = 100;
+
+fn parse_page_for_every_new_incident_and_alert(
+    misc_data_props: &Map<String, Value>,
+) -> Result<bool, DbError> {
+    match misc_data_props.get(PAGE_FOR_EVERY_NEW_INCIDENT_AND_ALERT_KEY) {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Ok(false),
+        Some(Value::Bool(true)) => Ok(true),
+        Some(Value::String(raw)) => {
+            let trimmed = js::trim(raw);
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("false") {
+                Ok(false)
+            } else if trimmed.eq_ignore_ascii_case("true") {
+                Ok(true)
+            } else {
+                refuse("pageForEveryNewIncidentAndAlert must be true or false.")
+            }
+        }
+        Some(_) => refuse("pageForEveryNewIncidentAndAlert must be true or false."),
+    }
+}
+
+fn parse_every_new_event_rules_language(
+    misc_data_props: &Map<String, Value>,
+) -> Option<&'static str> {
+    misc_data_props
+        .get(EVERY_NEW_EVENT_RULES_LANGUAGE_KEY)
+        .and_then(Value::as_str)
+        .and_then(to_supported_language)
+}
+
+fn build_catch_all_rule_name(
+    translator: ServerTranslator,
+    template_key: &str,
+    policy_name: &str,
+) -> String {
+    let trimmed = js::trim(policy_name);
+    let fallback_policy = translator.translate_text("the new on-call policy");
+    let display_policy = if trimmed.is_empty() {
+        fallback_policy.as_str()
+    } else {
+        trimmed
+    };
+    let around = translator
+        .translate_template(template_key, &[("policy", "x")])
+        .chars()
+        .count()
+        .saturating_sub(1);
+    let room = MAX_RULE_NAME_CHARS.saturating_sub(around).max(2);
+    let truncated: String = if display_policy.chars().count() > room {
+        let mut s: String = display_policy
+            .chars()
+            .take(room.saturating_sub(1))
+            .collect();
+        s.push('…');
+        s
+    } else {
+        display_policy.to_string()
+    };
+    translator.translate_template(template_key, &[("policy", truncated.as_str())])
 }
 
 /// An on-call policy (`OnCallDutyPolicyService`).
@@ -132,18 +209,171 @@ struct PolicyHooks;
 impl ModelHooks for PolicyHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         // base: ProjectReferencesService.onBeforeCreate checks the create's references to
         // the project, in PgService's shared layer, before this hook.
+        let page_for_every =
+            parse_page_for_every_new_incident_and_alert(&create_by.misc_data_props)?;
+        let requested_language = parse_every_new_event_rules_language(&create_by.misc_data_props);
+
+        if page_for_every {
+            let Some(project_id) =
+                project_of(&create_by.data, create_by.props.tenant_id.as_deref())
+            else {
+                return refuse(
+                    "A project is required to page a new on-call policy for every incident and alert.",
+                );
+            };
+            if !create_by.props.is_root && !create_by.props.is_master_admin {
+                let mut placeholder = Map::new();
+                placeholder.insert("projectId".to_string(), Value::String(project_id));
+                placeholder.insert("name".to_string(), Value::String("Rule".to_string()));
+                placeholder.insert(
+                    "description".to_string(),
+                    Value::String("Pages this on-call policy.".to_string()),
+                );
+                placeholder.insert("isEnabled".to_string(), Value::Bool(true));
+                placeholder.insert(
+                    "onCallDutyPolicies".to_string(),
+                    json!([RULE_RBAC_PLACEHOLDER_ID]),
+                );
+                for rule_table_name in ["IncidentOnCallRule", "AlertOnCallRule"] {
+                    let rule_table = table(rule_table_name)?;
+                    ctx.service.rbac().check_create_permission(
+                        rule_table,
+                        &placeholder,
+                        &create_by.props,
+                        Vec::new(),
+                    )?;
+                }
+            }
+        }
+
         let carry_forward = OnCallDutyPolicyCreateCarryForward {
             feed_starts_at: Utc::now(),
+            page_for_every_new_incident_and_alert: page_for_every,
+            every_new_event_rules_language: requested_language,
         };
         Ok(OnCreate::with_carry_forward(
             create_by,
             CarryForward::new(carry_forward),
         ))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(carried) = on_create
+            .carry_forward
+            .get::<OnCallDutyPolicyCreateCarryForward>()
+            .copied()
+        else {
+            return Ok(created);
+        };
+        if !carried.page_for_every_new_incident_and_alert {
+            return Ok(created);
+        }
+
+        let Some(policy_id) = created.get("_id").and_then(read_id) else {
+            return Ok(created);
+        };
+        let Some(project_id) = project_of(&created, on_create.create_by.props.tenant_id.as_deref())
+        else {
+            return Ok(created);
+        };
+        let policy_name = created
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+
+        let mut language = carried.every_new_event_rules_language;
+        if language.is_none() {
+            let creator_id = on_create
+                .create_by
+                .props
+                .user_id
+                .clone()
+                .or_else(|| created.get("createdByUserId").and_then(read_id));
+            if let (Some(creator_id), Ok(user_table)) = (creator_id, table("User")) {
+                let mut uselect = Map::new();
+                uselect.insert("_id".to_string(), Value::Bool(true));
+                uselect.insert("language".to_string(), Value::Bool(true));
+                if let Ok(creator_uuid) = Uuid::parse_str(&creator_id) {
+                    if let Ok(Some(user)) = ctx
+                        .service
+                        .find_one_by_id(
+                            user_table,
+                            creator_uuid,
+                            Some(&uselect),
+                            &InteractionProps::root(),
+                        )
+                        .await
+                    {
+                        language = user
+                            .get("language")
+                            .and_then(Value::as_str)
+                            .and_then(to_supported_language);
+                    }
+                }
+            }
+        }
+
+        let translator = ServerTranslator::for_reader(language);
+        let specs = [
+            (
+                "IncidentOnCallRule",
+                "Page {{policy}} for every incident",
+                "Pages this on-call policy for every new incident. Added when the policy was created.",
+            ),
+            (
+                "AlertOnCallRule",
+                "Page {{policy}} for every alert",
+                "Pages this on-call policy for every new alert. Added when the policy was created.",
+            ),
+        ];
+
+        for (rule_table_name, name_tpl, desc_key) in specs {
+            let Ok(rule_table) = table(rule_table_name) else {
+                continue;
+            };
+            let rule_name = build_catch_all_rule_name(translator, name_tpl, policy_name);
+            let rule_desc = translator.translate_text(desc_key);
+            let mut data = Map::new();
+            data.insert("projectId".to_string(), Value::String(project_id.clone()));
+            data.insert("name".to_string(), Value::String(rule_name));
+            data.insert("description".to_string(), Value::String(rule_desc));
+            data.insert("isEnabled".to_string(), Value::Bool(true));
+            data.insert(
+                "onCallDutyPolicies".to_string(),
+                json!([policy_id.as_str()]),
+            );
+            if let Some(uid) = on_create.create_by.props.user_id.as_deref() {
+                data.insert(
+                    "createdByUserId".to_string(),
+                    Value::String(uid.to_string()),
+                );
+            }
+            if let Err(err) = ctx
+                .service
+                .create(rule_table, data, &InteractionProps::root(), Vec::new())
+                .await
+            {
+                warn!(
+                    table = rule_table_name,
+                    policy_id = %policy_id,
+                    project_id = %project_id,
+                    error = %err,
+                    "failed to create catch-all on-call rule for new policy"
+                );
+            }
+        }
+
+        Ok(created)
     }
 }
 
@@ -690,6 +920,110 @@ mod tests {
             .get::<OnCallDutyPolicyCreateCarryForward>()
             .ok_or("nothing carried forward")?;
         assert!(before <= carried.feed_starts_at && carried.feed_starts_at <= Utc::now());
+        assert!(!carried.page_for_every_new_incident_and_alert);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn policy_hooks_create_localized_catch_all_rules_and_enforce_validation(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let executor = Arc::new(InMemoryPgExecutor::new());
+        let mut hooks = PgHookRegistry::new();
+        hooks.register("OnCallDutyPolicy", Arc::new(PolicyHooks))?;
+        let cfg = PgServiceConfig {
+            hooks,
+            ..Default::default()
+        };
+        let service = PgService::new(Arc::clone(&executor) as Arc<dyn ou_db_pg::PgExecutor>, cfg);
+
+        let policy_table = super::super::table("OnCallDutyPolicy")?;
+        let ctx = HookContext {
+            service: &service,
+            table: policy_table,
+        };
+
+        // Invalid boolean value in miscDataProps is refused.
+        let mut bad_create = CreateBy::new(Map::new(), InteractionProps::root());
+        bad_create.misc_data_props.insert(
+            "pageForEveryNewIncidentAndAlert".to_string(),
+            json!("maybe"),
+        );
+        assert!(matches!(
+            PolicyHooks.on_before_create(ctx, bad_create).await,
+            Err(DbError::BadData(msg)) if msg.contains("must be true or false")
+        ));
+
+        // Non-root caller lacking CreateIncidentOnCallRule / CreateAlertOnCallRule is refused.
+        let project_id = Uuid::new_v4().to_string();
+        let mut access_map = std::collections::HashMap::new();
+        access_map.insert(
+            project_id.clone(),
+            ou_db_pg::UserTenantAccessPermission {
+                permissions: vec![ou_db_pg::UserPermission {
+                    permission: "ReadOnCallDutyPolicy".to_string(),
+                    label_ids: Vec::new(),
+                    is_block_permission: false,
+                    scope: Some(ou_db_pg::PermissionScope::All),
+                    team_id: None,
+                    team_name: None,
+                }],
+                is_sso_sign_in_awaited: false,
+            },
+        );
+        let limited_props = InteractionProps {
+            tenant_id: Some(project_id.clone()),
+            user_id: Some(Uuid::new_v4().to_string()),
+            user_tenant_access_permission: access_map,
+            ..Default::default()
+        };
+        let mut limited_data = Map::new();
+        limited_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+        let mut limited_create = CreateBy::new(limited_data, limited_props);
+        limited_create
+            .misc_data_props
+            .insert("pageForEveryNewIncidentAndAlert".to_string(), json!(true));
+        assert!(matches!(
+            PolicyHooks.on_before_create(ctx, limited_create).await,
+            Err(DbError::NotAuthorized(_))
+        ));
+
+        // Long policy name truncates cleanly to <= 100 chars with ellipsis.
+        let long_name = "A".repeat(120);
+        let en_translator = ServerTranslator::for_reader(Some("en"));
+        let built = build_catch_all_rule_name(
+            en_translator,
+            "Page {{policy}} for every incident",
+            &long_name,
+        );
+        assert!(built.chars().count() <= MAX_RULE_NAME_CHARS);
+        assert!(built.contains('…'));
+
+        // Root create with pageForEveryNewIncidentAndAlert=true creates both catch-all rules.
+        let policy_id = Uuid::new_v4().to_string();
+        let mut create_data = Map::new();
+        create_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+        create_data.insert("name".to_string(), json!("Primary On-Call"));
+        let mut create_by = CreateBy::new(create_data.clone(), InteractionProps::root());
+        create_by
+            .misc_data_props
+            .insert("pageForEveryNewIncidentAndAlert".to_string(), json!(true));
+        create_by
+            .misc_data_props
+            .insert("everyNewEventRulesLanguage".to_string(), json!("fr"));
+        let mut on_create = PolicyHooks.on_before_create(ctx, create_by).await?;
+        let mut created = create_data;
+        created.insert("_id".to_string(), Value::String(policy_id.clone()));
+        executor.seed_row("OnCallDutyPolicy", created.clone());
+        PolicyHooks
+            .on_create_success(ctx, &mut on_create, created)
+            .await?;
+
+        let inc_rules = executor.all_rows("IncidentOnCallRule");
+        let alert_rules = executor.all_rows("AlertOnCallRule");
+        assert_eq!(inc_rules.len(), 1);
+        assert_eq!(alert_rules.len(), 1);
+        assert_eq!(inc_rules[0].get("isEnabled"), Some(&Value::Bool(true)));
+        assert_eq!(alert_rules[0].get("isEnabled"), Some(&Value::Bool(true)));
         Ok(())
     }
 }
