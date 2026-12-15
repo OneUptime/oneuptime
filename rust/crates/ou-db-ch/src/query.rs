@@ -18,6 +18,12 @@ use serde_json::{Map, Value};
 
 /// Maximum recursion depth for detecting embedded TypeORM operators.
 const MAX_FILTER_DEPTH_SEARCHED: usize = 8;
+/// Maximum nesting depth for `$or` predicate groups.
+const MAX_OR_GROUP_DEPTH: usize = 4;
+/// Synthetic query key holding an array of query objects joined with `OR`
+/// (`AND ((branch_0) OR (branch_1) ...)`), used to scope multi-project reads
+/// independently per project (`ModelPermission.addTenantScopeToQuery`).
+pub const QUERY_OR_GROUPS_KEY: &str = "$or";
 /// Maximum rows inspected by `exceptionScope` subquery.
 pub const EXCEPTION_SCOPE_MAX_OCCURRENCES: usize = 10_000;
 /// Time slack added around outer query bounds for `exceptionScope` (minutes).
@@ -1190,6 +1196,28 @@ impl<'a> StatementGenerator<'a> {
         query: &Map<String, Value>,
         table_alias: Option<&str>,
     ) -> Result<Statement, ClickHouseError> {
+        self.to_where_statement_inner(query, table_alias, 0)
+    }
+
+    /// Compiles a list of query maps joined with `OR` (`AND ((branch_0) OR (branch_1) ...)`),
+    /// or `AND 0` when `branches` is empty.
+    pub fn to_where_or_branches(
+        &self,
+        branches: &[Map<String, Value>],
+        table_alias: Option<&str>,
+    ) -> Result<Statement, ClickHouseError> {
+        let mut stmt = Statement::new();
+        let values: Vec<Value> = branches.iter().cloned().map(Value::Object).collect();
+        self.append_or_groups(&mut stmt, &Value::Array(values), table_alias, 0)?;
+        Ok(stmt)
+    }
+
+    fn to_where_statement_inner(
+        &self,
+        query: &Map<String, Value>,
+        table_alias: Option<&str>,
+        depth: usize,
+    ) -> Result<Statement, ClickHouseError> {
         let mut stmt = Statement::new();
         for (key, value) in query {
             // A null filter is no filter. Node binds null as `\N`, which
@@ -1210,8 +1238,12 @@ impl<'a> StatementGenerator<'a> {
                 continue;
             }
 
-            // 2. Synthetic scope keys
+            // 2. Synthetic scope & OR group keys
             match key.as_str() {
+                QUERY_OR_GROUPS_KEY => {
+                    self.append_or_groups(&mut stmt, value, table_alias, depth)?;
+                    continue;
+                }
                 "entityScope" => {
                     self.append_entity_scope(&mut stmt, value, table_alias)?;
                     continue;
@@ -1243,6 +1275,54 @@ impl<'a> StatementGenerator<'a> {
             self.append_column_predicate(&mut stmt, col, value, table_alias)?;
         }
         Ok(stmt)
+    }
+
+    fn append_or_groups(
+        &self,
+        stmt: &mut Statement,
+        value: &Value,
+        table_alias: Option<&str>,
+        depth: usize,
+    ) -> Result<(), ClickHouseError> {
+        if depth >= MAX_OR_GROUP_DEPTH {
+            return Err(ClickHouseError::BadQuery(
+                "OR filter nesting exceeds maximum depth".to_string(),
+            ));
+        }
+        let Some(branches) = value.as_array() else {
+            return Err(ClickHouseError::BadQuery(format!(
+                "{QUERY_OR_GROUPS_KEY} filter must be an array of query objects"
+            )));
+        };
+        if branches.is_empty() {
+            stmt.push_sql(" AND 0");
+            return Ok(());
+        }
+        stmt.push_sql(" AND (");
+        for (idx, branch_val) in branches.iter().enumerate() {
+            let Some(branch_map) = branch_val.as_object() else {
+                return Err(ClickHouseError::BadQuery(format!(
+                    "{QUERY_OR_GROUPS_KEY} filter branch must be a query object"
+                )));
+            };
+            if idx > 0 {
+                stmt.push_sql(" OR ");
+            }
+            let mut branch_stmt =
+                self.to_where_statement_inner(branch_map, table_alias, depth + 1)?;
+            if let Some(stripped) = branch_stmt.sql.strip_prefix(" AND ") {
+                branch_stmt.sql = stripped.to_string();
+            }
+            if branch_stmt.is_empty() {
+                stmt.push_sql("(TRUE)");
+            } else {
+                stmt.push_sql("(");
+                stmt.append(&branch_stmt);
+                stmt.push_sql(")");
+            }
+        }
+        stmt.push_sql(")");
+        Ok(())
     }
 
     fn append_column_predicate(

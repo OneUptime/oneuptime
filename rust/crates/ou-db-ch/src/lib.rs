@@ -29,6 +29,7 @@ pub use query::{
     CountRequest, FindRequest, SortOrder, StatementGenerator, TopKConfig, TopKRankBy,
     EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS, EXCEPTION_SCOPE_MAX_OCCURRENCES,
     EXCEPTION_SCOPE_TIME_SLACK_MINUTES, MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_TOP_K_GROUPS,
+    QUERY_OR_GROUPS_KEY,
 };
 pub use rollup::{
     classic_histogram_fanout_expression, compute_entity_key,

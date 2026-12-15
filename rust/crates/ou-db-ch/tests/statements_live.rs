@@ -8,7 +8,7 @@
 
 use ou_db_ch::{
     append_attribute_filters, ClickHouseClient, ClickHouseError, QuerySettings, Statement,
-    StatementGenerator,
+    StatementGenerator, QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -352,6 +352,36 @@ fn column_filters() -> Vec<(&'static str, &'static str, Value, Answer)> {
             "LogItemV3",
             json!({"entityKeys": ["ek-b", "ek-a"]}),
             reads(&["l2"]),
+        ),
+        (
+            "an $or group mixing a whole project with a narrowed project",
+            "LogItemV3",
+            json!({
+                "projectId": {"_type": "Includes", "value": ["p1", "p2"]},
+                QUERY_OR_GROUPS_KEY: [
+                    {"projectId": "p1", "primaryEntityId": {"_type": "Includes", "value": ["svc-b"]}},
+                    {"projectId": "p2"}
+                ]
+            }),
+            reads(&["l3", "l4", "l6"]),
+        ),
+        (
+            "an $or group with a whole project and a blocked entity in the other",
+            "LogItemV3",
+            json!({
+                "projectId": {"_type": "Includes", "value": ["p1", "p2"]},
+                QUERY_OR_GROUPS_KEY: [
+                    {"projectId": "p1", "primaryEntityId": {"_type": "IncludesNone", "value": ["svc-b"]}},
+                    {"projectId": "p2", "primaryEntityId": {"_type": "Includes", "value": ["svc-z"]}}
+                ]
+            }),
+            reads(&["l1", "l2", "l5", "l6"]),
+        ),
+        (
+            "an empty $or group matches nothing",
+            "LogItemV3",
+            json!({QUERY_OR_GROUPS_KEY: []}),
+            reads(&[]),
         ),
     ]
 }
