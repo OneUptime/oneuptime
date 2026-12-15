@@ -18,13 +18,15 @@ use crate::auth::{
     BudgetRefusal, BudgetRefusalKind, BudgetScope, BudgetSignal, QueueShedder, RpmDecision,
     RpmRateLimiter,
 };
+use crate::wal_writer::WalBatchWriter;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fred::clients::Client;
 use fred::interfaces::{ClientLike, KeysInterface, LuaInterface};
 use fred::types::{ClusterHash, CustomCommand};
 use ou_cache::CacheBackend;
-use ou_db_ch::ClickHouseError;
+use ou_config::EnvSource;
+use ou_db_ch::{is_permanent_clickhouse_insert_error, ClickHouseError};
 use ou_workers::TELEMETRY_INSERT_BACKPRESSURE_KEY;
 use parking_lot::RwLock;
 use rand::Rng;
@@ -32,7 +34,7 @@ use sha1::{Digest, Sha1};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -205,23 +207,18 @@ pub fn is_retryable_clickhouse_insert_error(err: &ClickHouseError) -> bool {
     match err {
         ClickHouseError::Timeout(_) | ClickHouseError::Backpressure { .. } => true,
         ClickHouseError::Http(msg) => {
+            if is_permanent_clickhouse_insert_error(err) {
+                return false;
+            }
             let upper = msg.to_ascii_uppercase();
-            // Non-retryable parse/schema/auth/data errors never indicate overload.
-            let non_retryable = [
-                "TOO_MANY_PARTITIONS_PER_INSERT_BLOCK",
-                "CANNOT_PARSE",
-                "NO_SUCH_COLUMN",
-                "TYPE_MISMATCH",
-                "UNKNOWN_TABLE",
-                "UNKNOWN_DATABASE",
+            // Auth/access refusals never indicate ClickHouse overload.
+            let auth_refusals = [
                 "AUTHENTICATION_FAILED",
                 "ACCESS_DENIED",
-                "HTTP 400",
                 "HTTP 401",
                 "HTTP 403",
-                "HTTP 404",
             ];
-            if non_retryable.iter().any(|needle| upper.contains(needle)) {
+            if auth_refusals.iter().any(|needle| upper.contains(needle)) {
                 return false;
             }
             // Retryable overload, server, or transport errors.
@@ -342,6 +339,12 @@ pub const DEFAULT_SHED_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 /// Snapshot age past which shedding fails open (`STALE_AFTER_MS` = 60s).
 pub const DEFAULT_SHED_STALE_AFTER: Duration = Duration::from_secs(60);
 
+/// Default local WAL utilization percentage threshold at which bulk signals shed early (`85%`).
+pub const DEFAULT_WAL_HIGH_WATER_PERCENT: u64 = 85;
+/// Default per-project share of pending WAL bytes above which a single noisy sender is
+/// shed first once the WAL reaches 50% utilization (`50%`).
+pub const DEFAULT_PROJECT_WAL_SHARE_PERCENT: u64 = 50;
+
 /// Tuning settings for [`ValkeyQueueShedder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueShedderSettings {
@@ -357,6 +360,12 @@ pub struct QueueShedderSettings {
     pub stale_after: Duration,
     /// When `true`, an active [`TELEMETRY_INSERT_BACKPRESSURE_KEY`] in Valkey also sheds bulk telemetry.
     pub shed_on_clickhouse_backpressure: bool,
+    /// Local WAL disk+memory utilization percentage at which bulk signals shed early
+    /// (with 80% hysteresis release; `0` disables).
+    pub wal_high_water_percent: u64,
+    /// Once local WAL utilization reaches 50%, shed any single project holding at least
+    /// this percentage of pending WAL bytes first (`0` disables).
+    pub project_wal_share_percent: u64,
 }
 
 impl Default for QueueShedderSettings {
@@ -368,6 +377,39 @@ impl Default for QueueShedderSettings {
             refresh_interval: DEFAULT_SHED_REFRESH_INTERVAL,
             stale_after: DEFAULT_SHED_STALE_AFTER,
             shed_on_clickhouse_backpressure: false,
+            wal_high_water_percent: DEFAULT_WAL_HIGH_WATER_PERCENT,
+            project_wal_share_percent: DEFAULT_PROJECT_WAL_SHARE_PERCENT,
+        }
+    }
+}
+
+impl QueueShedderSettings {
+    /// Reads queue-shedding thresholds from `env` via `EnvSource`.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let mut warnings = Vec::new();
+        let project_queue_limit = u64::try_from(env.parse_int(
+            "TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT",
+            i64::try_from(DEFAULT_PROJECT_QUEUE_LIMIT).unwrap_or(i64::MAX),
+            Some(0),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_PROJECT_QUEUE_LIMIT);
+        let valkey_memory_limit_percent = u64::try_from(env.parse_int(
+            "TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT",
+            i64::try_from(DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT).unwrap_or(85),
+            Some(0),
+            Some(100),
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT);
+        for warning in &warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        Self {
+            project_queue_limit,
+            valkey_memory_limit_percent,
+            ..Self::default()
         }
     }
 }
@@ -478,13 +520,16 @@ WHERE "queue" = 'Telemetry'
 LIMIT 20000
 "#;
 
-/// Production [`QueueShedder`] reading PostgreSQL `ou_jobs` queue depth and
-/// Valkey memory / ClickHouse backpressure state.
+/// Production [`QueueShedder`] reading PostgreSQL `ou_jobs` queue depth,
+/// Valkey memory / ClickHouse backpressure state, and local `WalBatchWriter`
+/// disk/memory pressure + per-project fair-share attribution.
 pub struct ValkeyQueueShedder {
     pool: Option<PgPool>,
     valkey: Option<Client>,
     settings: QueueShedderSettings,
     snapshot: RwLock<SheddingSnapshot>,
+    wal_writer: RwLock<Option<Arc<WalBatchWriter>>>,
+    wal_shedding_active: AtomicBool,
 }
 
 impl fmt::Debug for ValkeyQueueShedder {
@@ -497,6 +542,10 @@ impl fmt::Debug for ValkeyQueueShedder {
             .field(
                 "clickhouse_backpressure",
                 &snap.is_clickhouse_backpressure_active,
+            )
+            .field(
+                "wal_shedding_active",
+                &self.wal_shedding_active.load(Ordering::Relaxed),
             )
             .finish()
     }
@@ -514,7 +563,96 @@ impl ValkeyQueueShedder {
             valkey,
             settings,
             snapshot: RwLock::new(SheddingSnapshot::default()),
+            wal_writer: RwLock::new(None),
+            wal_shedding_active: AtomicBool::new(false),
         }
+    }
+
+    /// Attaches a [`WalBatchWriter`] so local WAL high-water pressure and noisy-neighbor
+    /// per-project WAL share trigger early `429` shedding before the disk buffer overflows.
+    pub fn with_wal_writer(self, wal_writer: Arc<WalBatchWriter>) -> Self {
+        *self.wal_writer.write() = Some(wal_writer);
+        self
+    }
+
+    /// Attaches (or replaces) the observed [`WalBatchWriter`] on an existing shedder.
+    pub fn attach_wal_writer(&self, wal_writer: Arc<WalBatchWriter>) {
+        *self.wal_writer.write() = Some(wal_writer);
+    }
+
+    fn check_wal_pressure(&self, project_id: &str, signal: BudgetSignal) -> Option<BudgetRefusal> {
+        let wal = self.wal_writer.read().clone()?;
+        let snap = wal.pressure_snapshot();
+        if snap.wal_max_bytes == 0 {
+            return None;
+        }
+
+        let used_bytes = snap
+            .wal_disk_bytes
+            .saturating_add(snap.in_memory_bytes as u64);
+        let retry = self.settings.retry_after_seconds.max(1);
+        let resets_at = Utc::now() + ChronoDuration::seconds(i64::try_from(retry).unwrap_or(30));
+
+        // 1. Global WAL high-water mark with 80% hysteresis release.
+        if self.settings.wal_high_water_percent > 0 {
+            let high_pct = self.settings.wal_high_water_percent.min(100);
+            let release_pct = ((high_pct as f64) * SHEDDING_RELEASE_SHARE).ceil() as u64;
+            let was_shedding = self.wal_shedding_active.load(Ordering::Relaxed);
+            let threshold_pct = if was_shedding { release_pct } else { high_pct };
+            let over_high_water = u128::from(used_bytes) * 100
+                >= u128::from(snap.wal_max_bytes) * u128::from(threshold_pct);
+            self.wal_shedding_active
+                .store(over_high_water, Ordering::Relaxed);
+            if over_high_water {
+                return Some(BudgetRefusal {
+                    kind: BudgetRefusalKind::RateLimited,
+                    scope: BudgetScope::QueueShedding,
+                    message: format!(
+                        "OneUptime's telemetry buffer is nearly full, so it is not taking {} for now. Retry in {retry} seconds.",
+                        signal.words()
+                    ),
+                    resets_at,
+                    retry_after_seconds: Some(retry),
+                });
+            }
+        }
+
+        // 2. Fair per-project noisy-neighbor shedding once the WAL reaches 50% full:
+        // shed the dominant project first so quieter projects keep landing telemetry.
+        if self.settings.project_wal_share_percent > 0
+            && u128::from(used_bytes) * 100 >= u128::from(snap.wal_max_bytes) * 50
+        {
+            let normalized = project_id.trim().to_ascii_lowercase();
+            let proj_bytes = snap
+                .project_pending_bytes
+                .get(&normalized)
+                .copied()
+                .unwrap_or(0);
+            let tracked_total: u64 = snap
+                .project_pending_bytes
+                .values()
+                .copied()
+                .fold(0u64, |acc, v| acc.saturating_add(v));
+            if tracked_total > 0
+                && proj_bytes > 0
+                && u128::from(proj_bytes) * 100
+                    >= u128::from(tracked_total)
+                        * u128::from(self.settings.project_wal_share_percent.min(100))
+            {
+                return Some(BudgetRefusal {
+                    kind: BudgetRefusalKind::RateLimited,
+                    scope: BudgetScope::QueueShedding,
+                    message: format!(
+                        "OneUptime has not yet stored the {} this project already sent, and the telemetry buffer is busy. Retry in {retry} seconds.",
+                        signal.words()
+                    ),
+                    resets_at,
+                    retry_after_seconds: Some(retry),
+                });
+            }
+        }
+
+        None
     }
 
     /// Returns a copy of the latest refreshed shedding snapshot.
@@ -677,6 +815,10 @@ impl ValkeyQueueShedder {
 
 impl QueueShedder for ValkeyQueueShedder {
     fn check_shed(&self, project_id: &str, signal: BudgetSignal) -> Option<BudgetRefusal> {
+        if let Some(refusal) = self.check_wal_pressure(project_id, signal) {
+            return Some(refusal);
+        }
+
         let snap = self.snapshot.read();
         let read_at = snap.read_at?;
         if read_at.elapsed() > self.settings.stale_after {

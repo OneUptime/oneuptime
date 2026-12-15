@@ -3,11 +3,26 @@
 
 use crate::ClickHouseError;
 use async_trait::async_trait;
+use chrono::{SecondsFormat, Utc};
+use ou_config::EnvSource;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Default maximum total bytes buffered across all WAL segments (512 MiB).
+pub const DEFAULT_WAL_MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// Default segment rotation threshold in bytes (32 MiB, matching `TELEMETRY_FANIN_MAX_BATCH_BYTES`).
+pub const DEFAULT_WAL_MAX_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
+/// Default maximum size of the dead-letter log before rotation (32 MiB).
+pub const DEFAULT_WAL_MAX_DEAD_LETTER_BYTES: u64 = 32 * 1024 * 1024;
+
+const DEFAULT_WAL_PENDING_BYTES_BASE: u64 = 128 * 1024 * 1024;
+const WAL_DISK_TO_PENDING_MULTIPLIER: u64 = 4;
+const DEAD_LETTER_FILE_NAME: &str = "dead-letter.jsonl";
+const DEAD_LETTER_ROTATED_NAME: &str = "dead-letter.jsonl.1";
 
 /// A single telemetry batch record persisted in an `IngestBuffer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,17 +58,66 @@ pub struct WalConfig {
     pub fsync_on_write: bool,
     /// HTTP status code surfaced on backpressure (`429` or `503`).
     pub backpressure_status: u16,
+    /// Maximum bytes for `dead-letter.jsonl` before rotating to `dead-letter.jsonl.1`.
+    pub max_dead_letter_bytes: u64,
 }
 
 impl WalConfig {
-    /// Creates a `WalConfig` with safe bounded defaults (64 MiB total, 8 MiB segments, fsync on).
+    /// Creates a `WalConfig` with safe bounded defaults (512 MiB total, 32 MiB segments, fsync on).
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            max_total_bytes: 64 * 1024 * 1024,
-            max_segment_bytes: 8 * 1024 * 1024,
+            max_total_bytes: DEFAULT_WAL_MAX_TOTAL_BYTES,
+            max_segment_bytes: DEFAULT_WAL_MAX_SEGMENT_BYTES,
             fsync_on_write: true,
             backpressure_status: 503,
+            max_dead_letter_bytes: DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,
+        }
+    }
+
+    /// Reads WAL directory and size limits from `env`, scaling disk capacity from
+    /// registered `TELEMETRY_FANIN_MAX_PENDING_BYTES` and segment rotation from
+    /// `TELEMETRY_FANIN_MAX_BATCH_BYTES`.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let dir = env
+            .get_non_empty("TELEMETRY_WAL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("oneuptime-telemetry-wal"));
+        Self::from_env_with_dir(dir, env)
+    }
+
+    /// Reads WAL size limits from `env` using an explicit WAL directory `dir`.
+    pub fn from_env_with_dir(dir: impl Into<PathBuf>, env: &EnvSource) -> Self {
+        let mut warnings = Vec::new();
+        let max_segment_bytes = u64::try_from(env.parse_int(
+            "TELEMETRY_FANIN_MAX_BATCH_BYTES",
+            i64::try_from(DEFAULT_WAL_MAX_SEGMENT_BYTES).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_WAL_MAX_SEGMENT_BYTES);
+        let pending_bytes = u64::try_from(env.parse_int(
+            "TELEMETRY_FANIN_MAX_PENDING_BYTES",
+            i64::try_from(DEFAULT_WAL_PENDING_BYTES_BASE).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_WAL_PENDING_BYTES_BASE);
+        for warning in &warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        let max_total_bytes = pending_bytes
+            .saturating_mul(WAL_DISK_TO_PENDING_MULTIPLIER)
+            .max(max_segment_bytes);
+        Self {
+            dir: dir.into(),
+            max_total_bytes,
+            max_segment_bytes,
+            fsync_on_write: true,
+            backpressure_status: 503,
+            max_dead_letter_bytes: DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,
         }
     }
 }
@@ -72,6 +136,9 @@ struct WalState {
 pub struct LocalDiskWal {
     config: WalConfig,
     state: Mutex<WalState>,
+    flush_lock: tokio::sync::Mutex<()>,
+    dead_letter_lock: Mutex<()>,
+    dead_letter_count: AtomicU64,
 }
 
 impl std::fmt::Debug for LocalDiskWal {
@@ -80,7 +147,12 @@ impl std::fmt::Debug for LocalDiskWal {
         f.debug_struct("LocalDiskWal")
             .field("dir", &self.config.dir)
             .field("total_bytes", &s.total_bytes)
+            .field("max_total_bytes", &self.config.max_total_bytes)
             .field("active_segment_id", &s.active_segment_id)
+            .field(
+                "dead_letter_count",
+                &self.dead_letter_count.load(Ordering::Relaxed),
+            )
             .finish()
     }
 }
@@ -89,11 +161,73 @@ fn protocol_err<E: std::fmt::Display>(err: E) -> ClickHouseError {
     ClickHouseError::Protocol(err.to_string())
 }
 
+fn encode_wal_frame(record: &WalRecord) -> Result<Vec<u8>, ClickHouseError> {
+    let table_bytes = record.table.as_bytes();
+    let table_len = u16::try_from(table_bytes.len()).map_err(protocol_err)?;
+    let body_len = 2usize
+        .saturating_add(table_bytes.len())
+        .saturating_add(record.payload.len());
+    let frame_len = u32::try_from(body_len).map_err(protocol_err)?;
+
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(&table_len.to_le_bytes());
+    hasher.update(table_bytes);
+    hasher.update(&record.payload);
+    let crc = hasher.finalize();
+
+    let mut frame = Vec::with_capacity(8usize.saturating_add(body_len));
+    frame.extend_from_slice(&frame_len.to_le_bytes());
+    frame.extend_from_slice(&crc.to_le_bytes());
+    frame.extend_from_slice(&table_len.to_le_bytes());
+    frame.extend_from_slice(table_bytes);
+    frame.extend_from_slice(&record.payload);
+    Ok(frame)
+}
+
+fn append_bytes_to_segment(
+    path: &Path,
+    bytes: &[u8],
+    prev_len: u64,
+    fsync: bool,
+) -> Result<(), std::io::Error> {
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    if let Err(err) = file
+        .write_all(bytes)
+        .and_then(|()| if fsync { file.sync_data() } else { Ok(()) })
+    {
+        if prev_len == 0 {
+            let _ = fs::remove_file(path);
+        } else if let Ok(trunc) = OpenOptions::new().write(true).open(path) {
+            let _ = trunc.set_len(prev_len);
+            if fsync {
+                let _ = trunc.sync_data();
+            }
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn cleanup_temp_segments(dir: &Path) -> Result<(), ClickHouseError> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with("wal-") && name_str.ends_with(".seg.tmp") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
+}
+
 impl LocalDiskWal {
     /// Opens or creates a `LocalDiskWal` directory, recovering and truncating any
     /// partial torn frames from a previous crash.
     pub fn open(config: WalConfig) -> Result<Self, ClickHouseError> {
         fs::create_dir_all(&config.dir)?;
+        cleanup_temp_segments(&config.dir)?;
         let segments = list_segment_files(&config.dir)?;
         let mut total_bytes = 0u64;
         let mut last_id = 1u64;
@@ -113,24 +247,42 @@ impl LocalDiskWal {
                 active_segment_bytes: last_size,
                 total_bytes,
             }),
+            flush_lock: tokio::sync::Mutex::new(()),
+            dead_letter_lock: Mutex::new(()),
+            dead_letter_count: AtomicU64::new(0),
         })
+    }
+
+    /// Returns the WAL configuration.
+    pub fn config(&self) -> &WalConfig {
+        &self.config
+    }
+
+    /// Returns the configured maximum total bytes across all WAL segments.
+    pub fn max_total_bytes(&self) -> u64 {
+        self.config.max_total_bytes
+    }
+
+    /// Returns the path of the WAL dead-letter JSONL file.
+    pub fn dead_letter_path(&self) -> PathBuf {
+        self.config.dir.join(DEAD_LETTER_FILE_NAME)
+    }
+
+    /// Returns the number of permanently rejected records moved to the dead-letter log
+    /// during this process's lifetime.
+    pub fn dead_letter_count(&self) -> u64 {
+        self.dead_letter_count.load(Ordering::Relaxed)
+    }
+
+    /// Serializes concurrent flushes on this WAL without blocking `append_sync`.
+    pub(crate) async fn lock_flush(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.flush_lock.lock().await
     }
 
     /// Synchronously appends a CRC32-framed record with optional `fsync`.
     pub fn append_sync(&self, record: &WalRecord) -> Result<u64, ClickHouseError> {
-        let table_bytes = record.table.as_bytes();
-        let table_len = u16::try_from(table_bytes.len()).map_err(protocol_err)?;
-        let body_len = 2usize
-            .saturating_add(table_bytes.len())
-            .saturating_add(record.payload.len());
-        let frame_len = u32::try_from(body_len).map_err(protocol_err)?;
-        let total_frame_bytes = 8u64 + u64::from(frame_len);
-
-        let mut hasher = crc32fast::Hasher::new();
-        hasher.update(&table_len.to_le_bytes());
-        hasher.update(table_bytes);
-        hasher.update(&record.payload);
-        let crc = hasher.finalize();
+        let frame = encode_wal_frame(record)?;
+        let total_frame_bytes = frame.len() as u64;
 
         let mut guard = self.state.lock();
         if guard.total_bytes.saturating_add(total_frame_bytes) > self.config.max_total_bytes {
@@ -146,27 +298,276 @@ impl LocalDiskWal {
             && guard.active_segment_bytes.saturating_add(total_frame_bytes)
                 > self.config.max_segment_bytes
         {
-            guard.active_segment_id += 1;
+            guard.active_segment_id = guard.active_segment_id.saturating_add(1);
             guard.active_segment_bytes = 0;
         }
 
         let seg_path = segment_path(&self.config.dir, guard.active_segment_id);
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&seg_path)?;
-        file.write_all(&frame_len.to_le_bytes())?;
-        file.write_all(&crc.to_le_bytes())?;
-        file.write_all(&table_len.to_le_bytes())?;
-        file.write_all(table_bytes)?;
-        file.write_all(&record.payload)?;
-        if self.config.fsync_on_write {
-            file.sync_data()?;
-        }
+        let prev_len = guard.active_segment_bytes;
+        append_bytes_to_segment(&seg_path, &frame, prev_len, self.config.fsync_on_write)?;
 
         guard.active_segment_bytes = guard.active_segment_bytes.saturating_add(total_frame_bytes);
         guard.total_bytes = guard.total_bytes.saturating_add(total_frame_bytes);
         Ok(guard.active_segment_id)
+    }
+
+    /// Atomically appends every record in `records` under a single capacity check
+    /// and group `fsync`. Either every record fits and is persisted to disk, or
+    /// zero records are written and `Backpressure` / `Io` is returned.
+    pub fn append_batch_sync(&self, records: &[WalRecord]) -> Result<u64, ClickHouseError> {
+        if records.is_empty() {
+            return Ok(self.state.lock().active_segment_id);
+        }
+
+        let mut frames = Vec::with_capacity(records.len());
+        let mut batch_bytes = 0u64;
+        for record in records {
+            let frame = encode_wal_frame(record)?;
+            batch_bytes = batch_bytes.saturating_add(frame.len() as u64);
+            frames.push(frame);
+        }
+
+        let mut guard = self.state.lock();
+        if guard.total_bytes.saturating_add(batch_bytes) > self.config.max_total_bytes {
+            return Err(ClickHouseError::Backpressure {
+                status_code: self.config.backpressure_status,
+                used_bytes: guard.total_bytes,
+                incoming_bytes: batch_bytes,
+                max_bytes: self.config.max_total_bytes,
+            });
+        }
+
+        // Plan which segment each frame lands in so we perform at most one write+fsync
+        // per touched segment and can roll back cleanly on I/O failure.
+        let mut seg_id = guard.active_segment_id;
+        let mut seg_bytes = guard.active_segment_bytes;
+        let mut writes: Vec<(u64, u64, Vec<u8>)> = Vec::new();
+
+        for frame in frames {
+            let frame_len = frame.len() as u64;
+            if seg_bytes > 0 && seg_bytes.saturating_add(frame_len) > self.config.max_segment_bytes
+            {
+                seg_id = seg_id.saturating_add(1);
+                seg_bytes = 0;
+            }
+            match writes.last_mut() {
+                Some((last_id, _, buf)) if *last_id == seg_id => {
+                    buf.extend_from_slice(&frame);
+                }
+                _ => {
+                    writes.push((seg_id, seg_bytes, frame));
+                }
+            }
+            seg_bytes = seg_bytes.saturating_add(frame_len);
+        }
+
+        let mut committed: Vec<(PathBuf, u64)> = Vec::with_capacity(writes.len());
+        for (target_seg_id, prev_len, buf) in writes {
+            let path = segment_path(&self.config.dir, target_seg_id);
+            if let Err(err) =
+                append_bytes_to_segment(&path, &buf, prev_len, self.config.fsync_on_write)
+            {
+                // Best-effort rollback of earlier segments written in this batch.
+                for (done_path, orig_len) in committed {
+                    if orig_len == 0 {
+                        let _ = fs::remove_file(&done_path);
+                    } else if let Ok(trunc) = OpenOptions::new().write(true).open(&done_path) {
+                        let _ = trunc.set_len(orig_len);
+                        if self.config.fsync_on_write {
+                            let _ = trunc.sync_data();
+                        }
+                    }
+                }
+                return Err(err.into());
+            }
+            committed.push((path, prev_len));
+        }
+
+        guard.active_segment_id = seg_id;
+        guard.active_segment_bytes = seg_bytes;
+        guard.total_bytes = guard.total_bytes.saturating_add(batch_bytes);
+        Ok(guard.active_segment_id)
+    }
+
+    /// Rotates any non-empty active segment into an immutable sealed segment.
+    ///
+    /// Returns the new `active_segment_id`: every segment with `seg_id < returned_id`
+    /// is sealed and will never receive further appends.
+    pub fn seal_active_segment(&self) -> u64 {
+        let mut guard = self.state.lock();
+        if guard.active_segment_bytes > 0 {
+            guard.active_segment_id = guard.active_segment_id.saturating_add(1);
+            guard.active_segment_bytes = 0;
+        }
+        guard.active_segment_id
+    }
+
+    /// Atomically seals any non-empty active segment under the WAL lock, releases
+    /// the lock, and reads all sealed segments (`seg_id < active_segment_id`) in
+    /// chronological order.
+    ///
+    /// Records concurrently appended after rotation land in `active_segment_id` or
+    /// higher and are never included in this snapshot or deleted when these sealed
+    /// segments are compacted.
+    pub fn read_sealed_segments_sync(&self) -> Result<Vec<(u64, Vec<WalRecord>)>, ClickHouseError> {
+        let sealed_files: Vec<(u64, PathBuf)> = {
+            let mut guard = self.state.lock();
+            if guard.active_segment_bytes > 0 {
+                guard.active_segment_id = guard.active_segment_id.saturating_add(1);
+                guard.active_segment_bytes = 0;
+            }
+            let active_id = guard.active_segment_id;
+            list_segment_files(&self.config.dir)?
+                .into_iter()
+                .filter(|(seg_id, _)| *seg_id < active_id)
+                .collect()
+        };
+
+        let mut out = Vec::with_capacity(sealed_files.len());
+        for (seg_id, path) in sealed_files {
+            let records = read_segment_records(&path)?;
+            out.push((seg_id, records));
+        }
+        Ok(out)
+    }
+
+    /// Deletes a single sealed segment (`segment_id < active_segment_id`) after
+    /// all of its records have been flushed or dead-lettered.
+    ///
+    /// Refuses to delete the active segment or any newer segment.
+    pub fn compact_sealed_segment(&self, segment_id: u64) -> Result<bool, ClickHouseError> {
+        let mut guard = self.state.lock();
+        if segment_id >= guard.active_segment_id {
+            return Ok(false);
+        }
+        let path = segment_path(&self.config.dir, segment_id);
+        match fs::metadata(&path) {
+            Ok(meta) => {
+                let len = meta.len();
+                fs::remove_file(&path)?;
+                guard.total_bytes = guard.total_bytes.saturating_sub(len);
+                Ok(true)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Deletes all sealed segments up to and including `max_segment_id`, strictly
+    /// refusing to touch the active segment (`seg_id >= active_segment_id`).
+    pub fn compact_sealed_through(&self, max_segment_id: u64) -> Result<usize, ClickHouseError> {
+        let mut guard = self.state.lock();
+        let active_id = guard.active_segment_id;
+        let segments = list_segment_files(&self.config.dir)?;
+        let mut removed = 0usize;
+        for (seg_id, path) in segments {
+            if seg_id <= max_segment_id && seg_id < active_id {
+                let len = fs::metadata(&path).map_or(0, |m| m.len());
+                fs::remove_file(&path)?;
+                guard.total_bytes = guard.total_bytes.saturating_sub(len);
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Atomically rewrites a sealed segment (`segment_id < active_segment_id`) to
+    /// hold only `remaining` unsent records, preserving FIFO order and preventing
+    /// already-delivered records in the same segment from being re-sent on retry.
+    pub fn rewrite_sealed_segment(
+        &self,
+        segment_id: u64,
+        remaining: &[WalRecord],
+    ) -> Result<(), ClickHouseError> {
+        if remaining.is_empty() {
+            let _ = self.compact_sealed_segment(segment_id)?;
+            return Ok(());
+        }
+
+        let mut encoded = Vec::new();
+        for rec in remaining {
+            let frame = encode_wal_frame(rec)?;
+            encoded.extend_from_slice(&frame);
+        }
+
+        let seg_path = segment_path(&self.config.dir, segment_id);
+        let tmp_path = temp_segment_path(&self.config.dir, segment_id);
+        {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&tmp_path)?;
+            file.write_all(&encoded)?;
+            if self.config.fsync_on_write {
+                file.sync_data()?;
+            }
+        }
+
+        let mut guard = self.state.lock();
+        if segment_id >= guard.active_segment_id {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ClickHouseError::Protocol(format!(
+                "refusing to rewrite non-sealed WAL segment {segment_id} (active={})",
+                guard.active_segment_id
+            )));
+        }
+        let old_len = fs::metadata(&seg_path).map_or(0, |m| m.len());
+        if let Err(err) = fs::rename(&tmp_path, &seg_path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
+        guard.total_bytes = guard
+            .total_bytes
+            .saturating_sub(old_len)
+            .saturating_add(encoded.len() as u64);
+        Ok(())
+    }
+
+    /// Appends a permanently rejected record (e.g. ClickHouse 4xx schema/parse error)
+    /// to a bounded `dead-letter.jsonl` file inside the WAL directory so it can be
+    /// inspected by operators without blocking subsequent WAL segments.
+    pub fn dead_letter_record(
+        &self,
+        record: &WalRecord,
+        reason: &str,
+    ) -> Result<PathBuf, ClickHouseError> {
+        let dlq_path = self.dead_letter_path();
+        let rotated_path = self.config.dir.join(DEAD_LETTER_ROTATED_NAME);
+        let entry = serde_json::json!({
+            "timestamp": Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            "table": record.table,
+            "reason": reason,
+            "payloadBytes": record.payload.len(),
+            "payload": String::from_utf8_lossy(&record.payload),
+        });
+        let mut line = serde_json::to_vec(&entry).map_err(protocol_err)?;
+        line.push(b'\n');
+
+        {
+            let _guard = self.dead_letter_lock.lock();
+            if self.config.max_dead_letter_bytes > 0 {
+                let current_len = fs::metadata(&dlq_path).map_or(0, |m| m.len());
+                if current_len > 0
+                    && current_len.saturating_add(line.len() as u64)
+                        > self.config.max_dead_letter_bytes
+                {
+                    let _ = fs::remove_file(&rotated_path);
+                    let _ = fs::rename(&dlq_path, &rotated_path);
+                }
+            }
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&dlq_path)?;
+            file.write_all(&line)?;
+            if self.config.fsync_on_write {
+                file.sync_data()?;
+            }
+        }
+
+        self.dead_letter_count.fetch_add(1, Ordering::Relaxed);
+        Ok(dlq_path)
     }
 
     /// Reads all valid records across all WAL segments in chronological order.
@@ -193,7 +594,7 @@ impl LocalDiskWal {
                 fs::remove_file(&path)?;
                 guard.total_bytes = guard.total_bytes.saturating_sub(len);
                 if seg_id == guard.active_segment_id {
-                    guard.active_segment_id += 1;
+                    guard.active_segment_id = guard.active_segment_id.saturating_add(1);
                     guard.active_segment_bytes = 0;
                 }
                 removed += 1;
@@ -229,6 +630,10 @@ impl IngestBuffer for LocalDiskWal {
 
 pub(crate) fn segment_path(dir: &Path, id: u64) -> PathBuf {
     dir.join(format!("wal-{id:08}.seg"))
+}
+
+pub(crate) fn temp_segment_path(dir: &Path, id: u64) -> PathBuf {
+    dir.join(format!("wal-{id:08}.seg.tmp"))
 }
 
 pub(crate) fn list_segment_files(dir: &Path) -> Result<Vec<(u64, PathBuf)>, ClickHouseError> {
@@ -324,6 +729,8 @@ pub(crate) fn read_segment_records(path: &Path) -> Result<Vec<WalRecord>, ClickH
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::ffi::OsStrExt;
     use tempfile::tempdir;
 
     #[tokio::test]
@@ -336,6 +743,7 @@ mod tests {
             max_segment_bytes: 90,
             fsync_on_write: true,
             backpressure_status: 429,
+            max_dead_letter_bytes: DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,
         };
         let wal = LocalDiskWal::open(cfg.clone())?;
         let _ = format!("{wal:?}");
@@ -428,7 +836,6 @@ mod tests {
         fs::write(dir.path().join("wal").join("wal-notanumber.seg"), b"x")?;
         #[cfg(unix)]
         {
-            use std::os::unix::ffi::OsStrExt;
             let non_utf8 = std::ffi::OsStr::from_bytes(b"wal-\xff.seg");
             fs::write(dir.path().join("wal").join(non_utf8), b"x")?;
         }
@@ -457,5 +864,130 @@ mod tests {
         assert!(read_segment_records(&trunc_seg)?.is_empty());
 
         Ok(())
+    }
+
+    #[test]
+    fn sealed_rotation_protects_concurrent_appends_and_supports_partial_rewrite(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+
+        let r1 = WalRecord {
+            table: "LogItemV3".into(),
+            payload: b"{\"n\":1}\n".to_vec(),
+        };
+        let r2 = WalRecord {
+            table: "LogItemV3".into(),
+            payload: b"{\"n\":2}\n".to_vec(),
+        };
+        let r3 = WalRecord {
+            table: "LogItemV3".into(),
+            payload: b"{\"n\":3}\n".to_vec(),
+        };
+
+        let seg1 = wal.append_sync(&r1)?;
+        assert_eq!(wal.append_sync(&r2)?, seg1);
+
+        // Sealing rotates active_segment_id past seg1 so subsequent appends land in seg2.
+        let sealed = wal.read_sealed_segments_sync()?;
+        assert_eq!(sealed.len(), 1);
+        assert_eq!(sealed[0].0, seg1);
+        assert_eq!(sealed[0].1, vec![r1.clone(), r2.clone()]);
+
+        let seg2 = wal.append_sync(&r3)?;
+        assert!(seg2 > seg1);
+
+        // compact_sealed_segment refuses to delete the active segment (seg2).
+        assert!(!wal.compact_sealed_segment(seg2)?);
+        assert_eq!(wal.compact_sealed_through(seg2)?, 1);
+        assert_eq!(wal.read_all_sync()?, vec![(seg2, r3.clone())]);
+
+        // Rewriting a sealed segment drops delivered records while keeping remaining ones in order.
+        let r4 = WalRecord {
+            table: "SpanItemV3".into(),
+            payload: b"{\"n\":4}\n".to_vec(),
+        };
+        assert_eq!(wal.append_sync(&r4)?, seg2);
+        let sealed2 = wal.read_sealed_segments_sync()?;
+        assert_eq!(sealed2.len(), 1);
+        assert_eq!(sealed2[0].0, seg2);
+        let bytes_before = wal.total_bytes();
+        wal.rewrite_sealed_segment(seg2, std::slice::from_ref(&r4))?;
+        assert!(wal.total_bytes() < bytes_before);
+        assert_eq!(wal.read_all_sync()?, vec![(seg2, r4.clone())]);
+
+        // Compacting seg2 clears the WAL completely.
+        assert!(wal.compact_sealed_segment(seg2)?);
+        assert_eq!(wal.total_bytes(), 0);
+        assert!(wal.read_all_sync()?.is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn append_batch_sync_is_all_or_nothing_and_dead_letter_rotates(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempdir()?;
+        let mut cfg = WalConfig::new(dir.path().join("wal"));
+        cfg.max_total_bytes = 120;
+        cfg.max_dead_letter_bytes = 180;
+        let wal = LocalDiskWal::open(cfg.clone())?;
+
+        let log_rec = WalRecord {
+            table: "LogItemV3".into(),
+            payload: b"{\"msg\":\"hello\"}\n".to_vec(),
+        };
+        let exc_rec = WalRecord {
+            table: "ExceptionItemV3".into(),
+            payload: b"{\"err\":\"boom\"}\n".to_vec(),
+        };
+        let huge_rec = WalRecord {
+            table: "ExceptionItemV3".into(),
+            payload: vec![b'z'; 150],
+        };
+
+        // Combined batch exceeds max_total_bytes -> neither record is written!
+        assert!(matches!(
+            wal.append_batch_sync(&[log_rec.clone(), huge_rec]),
+            Err(ClickHouseError::Backpressure { .. })
+        ));
+        assert_eq!(wal.total_bytes(), 0);
+        assert!(wal.read_all_sync()?.is_empty());
+
+        // Combined batch that fits writes both records atomically.
+        wal.append_batch_sync(&[log_rec.clone(), exc_rec.clone()])?;
+        let pending: Vec<WalRecord> = wal.read_all_sync()?.into_iter().map(|(_, r)| r).collect();
+        assert_eq!(pending, vec![log_rec.clone(), exc_rec]);
+
+        // Dead-letter writes are isolated from segments and bounded by rotation.
+        let dlq1 = wal.dead_letter_record(&log_rec, "HTTP 400: bad json")?;
+        assert!(dlq1.exists());
+        assert_eq!(wal.dead_letter_count(), 1);
+        let _ = wal.dead_letter_record(&log_rec, "HTTP 400: second bad record")?;
+        assert_eq!(wal.dead_letter_count(), 2);
+        assert!(cfg.dir.join(DEAD_LETTER_ROTATED_NAME).exists());
+
+        // Stale temp segment files are cleaned up on open.
+        let stale_tmp = temp_segment_path(&cfg.dir, 99);
+        fs::write(&stale_tmp, b"partial")?;
+        let _reopened = LocalDiskWal::open(cfg)?;
+        assert!(!stale_tmp.exists());
+
+        Ok(())
+    }
+
+    #[test]
+    fn wal_config_from_env_scales_disk_and_segment_limits() {
+        let env = EnvSource::from_pairs([
+            ("TELEMETRY_WAL_DIR", "/var/lib/oneuptime/wal"),
+            ("TELEMETRY_FANIN_MAX_BATCH_BYTES", "16777216"),
+            ("TELEMETRY_FANIN_MAX_PENDING_BYTES", "67108864"),
+        ]);
+        let cfg = WalConfig::from_env(&env);
+        assert_eq!(cfg.dir, PathBuf::from("/var/lib/oneuptime/wal"));
+        assert_eq!(cfg.max_segment_bytes, 16 * 1024 * 1024);
+        assert_eq!(cfg.max_total_bytes, 256 * 1024 * 1024);
+        assert!(cfg.fsync_on_write);
+        assert_eq!(cfg.backpressure_status, 503);
     }
 }

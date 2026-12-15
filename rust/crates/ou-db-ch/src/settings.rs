@@ -1,7 +1,16 @@
 //! ClickHouse `SETTINGS` clause builder and read-tier guardrails matching
 //! `packages/Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper.ts`.
 
+use ou_config::EnvSource;
 use std::collections::BTreeMap;
+
+/// Default maximum partitions allowed per single ClickHouse insert block
+/// (matches Node's `TOO_MANY_PARTITIONS_RETRY_MAX_PARTITIONS` = 1,000 days, #12221 / #12509).
+pub const DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK: u64 = 1_000;
+/// Default ClickHouse `async_insert_max_data_size` (100 MiB, matching Node's `TelemetryFanInWriter`).
+pub const DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES: u64 = 100 * 1024 * 1024;
+/// Default ClickHouse `async_insert_busy_timeout_ms` (1,000 ms, matching Node's `TelemetryFanInWriter`).
+pub const DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS: u64 = 1_000;
 
 /// 3 GiB default per-query memory ceiling.
 pub const DEFAULT_MAX_MEMORY_USAGE_BYTES: u64 = 3_221_225_472;
@@ -403,4 +412,199 @@ fn is_valid_setting_key(key: &str) -> bool {
         _ => return false,
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Per-insert ClickHouse HTTP settings sent with `INSERT INTO ... FORMAT JSONEachRow`
+/// (matching Node's `TelemetryFanInWriter` and `ClickhouseDatabase.ts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClickHouseInsertSettings {
+    /// `max_partitions_per_insert_block` (default `1000` so collectors backfilling
+    /// more than 100 daily partitions are stored rather than permanently refused).
+    pub max_partitions_per_insert_block: u64,
+    /// `async_insert` (`true` => `1`, `false` => `0`; default `true`).
+    pub async_insert: bool,
+    /// `wait_for_async_insert` (`true` => `1`, `false` => `0`; default `true`).
+    /// Ignored when `async_insert` is `false`.
+    pub wait_for_async_insert: bool,
+    /// `async_insert_max_data_size` in bytes (default `100 MiB`).
+    /// Ignored when `async_insert` is `false`.
+    pub async_insert_max_data_size_bytes: u64,
+    /// `async_insert_busy_timeout_ms` in milliseconds (default `1000`).
+    /// Ignored when `async_insert` is `false`.
+    pub async_insert_busy_timeout_ms: u64,
+    /// Additional validated ClickHouse HTTP settings appended as query parameters.
+    pub additional_settings: BTreeMap<String, String>,
+}
+
+impl Default for ClickHouseInsertSettings {
+    fn default() -> Self {
+        Self {
+            max_partitions_per_insert_block: DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK,
+            async_insert: true,
+            wait_for_async_insert: true,
+            async_insert_max_data_size_bytes: DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES,
+            async_insert_busy_timeout_ms: DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+            additional_settings: BTreeMap::new(),
+        }
+    }
+}
+
+impl ClickHouseInsertSettings {
+    /// Builds insert settings from `env`, reading Node's registered telemetry
+    /// ClickHouse async-insert settings through `EnvSource`.
+    pub fn from_env(env: &EnvSource) -> Self {
+        let mut warnings = Vec::new();
+        let mut wait_for_async_insert = env.parse_bool(
+            "TELEMETRY_WAIT_FOR_ASYNC_INSERT",
+            true,
+            false,
+            &mut warnings,
+        );
+        if let Some(writer_override) = env.get_non_empty("TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT") {
+            match writer_override.to_ascii_lowercase().as_str() {
+                "true" | "1" => wait_for_async_insert = true,
+                "false" | "0" => wait_for_async_insert = false,
+                _ => {}
+            }
+        }
+        let max_data_size = u64::try_from(env.parse_int(
+            "TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES",
+            i64::try_from(DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES);
+        let busy_timeout_ms = u64::try_from(env.parse_int(
+            "TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS",
+            i64::try_from(DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS).unwrap_or(i64::MAX),
+            Some(1),
+            None,
+            &mut warnings,
+        ))
+        .unwrap_or(DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS);
+        for warning in &warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        Self {
+            max_partitions_per_insert_block: DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK,
+            async_insert: true,
+            wait_for_async_insert,
+            async_insert_max_data_size_bytes: max_data_size,
+            async_insert_busy_timeout_ms: busy_timeout_ms,
+            additional_settings: BTreeMap::new(),
+        }
+    }
+
+    /// Returns a synchronous copy (`async_insert = false`) keeping the configured
+    /// partition limit and additional settings.
+    pub fn synchronous(&self) -> Self {
+        Self {
+            async_insert: false,
+            ..self.clone()
+        }
+    }
+
+    /// Adds a custom validated ClickHouse HTTP setting.
+    pub fn with_additional(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.additional_settings.insert(key.into(), value.into());
+        self
+    }
+
+    /// Formats these settings as ClickHouse HTTP query parameters.
+    pub fn to_http_query_pairs(&self) -> Vec<(String, String)> {
+        let mut pairs = Vec::with_capacity(6 + self.additional_settings.len());
+        if self.max_partitions_per_insert_block > 0 {
+            pairs.push((
+                "max_partitions_per_insert_block".to_string(),
+                self.max_partitions_per_insert_block.to_string(),
+            ));
+        }
+        pairs.push((
+            "async_insert".to_string(),
+            if self.async_insert { "1" } else { "0" }.to_string(),
+        ));
+        if self.async_insert {
+            pairs.push((
+                "wait_for_async_insert".to_string(),
+                if self.wait_for_async_insert { "1" } else { "0" }.to_string(),
+            ));
+            if self.async_insert_max_data_size_bytes > 0 {
+                pairs.push((
+                    "async_insert_max_data_size".to_string(),
+                    self.async_insert_max_data_size_bytes.to_string(),
+                ));
+            }
+            if self.async_insert_busy_timeout_ms > 0 {
+                pairs.push((
+                    "async_insert_busy_timeout_ms".to_string(),
+                    self.async_insert_busy_timeout_ms.to_string(),
+                ));
+            }
+        }
+        for (key, value) in &self.additional_settings {
+            if is_valid_setting_key(key) {
+                pairs.push((key.clone(), value.clone()));
+            }
+        }
+        pairs
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_settings_defaults_and_from_env() {
+        let defaults = ClickHouseInsertSettings::default();
+        assert_eq!(defaults.max_partitions_per_insert_block, 1_000);
+        assert!(defaults.async_insert);
+        assert!(defaults.wait_for_async_insert);
+        assert_eq!(defaults.async_insert_max_data_size_bytes, 100 * 1024 * 1024);
+        assert_eq!(defaults.async_insert_busy_timeout_ms, 1_000);
+
+        let pairs = defaults
+            .clone()
+            .with_additional("insert_quorum", "2")
+            .with_additional("bad;key", "1")
+            .to_http_query_pairs();
+        assert!(pairs.contains(&(
+            "max_partitions_per_insert_block".to_string(),
+            "1000".to_string()
+        )));
+        assert!(pairs.contains(&("async_insert".to_string(), "1".to_string())));
+        assert!(pairs.contains(&("wait_for_async_insert".to_string(), "1".to_string())));
+        assert!(pairs.contains(&(
+            "async_insert_max_data_size".to_string(),
+            "104857600".to_string()
+        )));
+        assert!(pairs.contains(&(
+            "async_insert_busy_timeout_ms".to_string(),
+            "1000".to_string()
+        )));
+        assert!(pairs.contains(&("insert_quorum".to_string(), "2".to_string())));
+        assert!(!pairs.iter().any(|(k, _)| k == "bad;key"));
+
+        let sync_pairs = defaults.synchronous().to_http_query_pairs();
+        assert!(sync_pairs.contains(&("async_insert".to_string(), "0".to_string())));
+        assert!(!sync_pairs.iter().any(|(k, _)| k == "wait_for_async_insert"));
+
+        let env = EnvSource::from_pairs([
+            ("TELEMETRY_WAIT_FOR_ASYNC_INSERT", "false"),
+            ("TELEMETRY_ASYNC_INSERT_MAX_DATA_SIZE_BYTES", "52428800"),
+            ("TELEMETRY_ASYNC_INSERT_BUSY_TIMEOUT_MS", "2500"),
+        ]);
+        let parsed = ClickHouseInsertSettings::from_env(&env);
+        assert!(!parsed.wait_for_async_insert);
+        assert_eq!(parsed.async_insert_max_data_size_bytes, 52_428_800);
+        assert_eq!(parsed.async_insert_busy_timeout_ms, 2_500);
+
+        let env_writer_override = EnvSource::from_pairs([
+            ("TELEMETRY_WAIT_FOR_ASYNC_INSERT", "false"),
+            ("TELEMETRY_WRITER_WAIT_FOR_ASYNC_INSERT", "1"),
+        ]);
+        let overridden = ClickHouseInsertSettings::from_env(&env_writer_override);
+        assert!(overridden.wait_for_async_insert);
+    }
 }

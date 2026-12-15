@@ -1,25 +1,26 @@
 use chrono::{Duration, TimeZone, Utc};
 use ou_db_ch::{
     classic_histogram_fanout_expression, compute_entity_key,
-    distribution_aware_aggregation_expression, is_classic_histogram_bucket_name,
-    is_clickhouse_timeout_response, is_distribution_point_type, is_lightweight_delete_refusal,
-    key_for_container, key_for_host, key_for_k8s_cluster, key_for_service,
-    percentile_sample_fanout_expression, rollup_aggregation_expression, AggregateRequest,
-    AggregationType, ChParamType, ClickHouseClient, ClickHouseConfig, ClickHouseError,
-    CountRequest, IngestBuffer, LocalDiskWal, LogProjectionRouter, LogProjectionTarget,
-    MetricRollupRouter, MetricRouteTarget, MetricRoutingHints, MinuteRollupRange, QuerySettings,
-    RollupWindowPlan, RowDeletionKind, RowDeletionStatements, SortOrder, SpanProjectionRouter,
-    SpanProjectionTarget, Statement, WalConfig, WalRecord,
+    distribution_aware_aggregation_expression, gzip_decompress_bounded,
+    is_classic_histogram_bucket_name, is_clickhouse_timeout_response, is_distribution_point_type,
+    is_lightweight_delete_refusal, key_for_container, key_for_host, key_for_k8s_cluster,
+    key_for_service, percentile_sample_fanout_expression, rollup_aggregation_expression,
+    AggregateRequest, AggregationType, ChParamType, ClickHouseClient, ClickHouseConfig,
+    ClickHouseError, CountRequest, IngestBuffer, LocalDiskWal, LogProjectionRouter,
+    LogProjectionTarget, MetricRollupRouter, MetricRouteTarget, MetricRoutingHints,
+    MinuteRollupRange, QuerySettings, RollupWindowPlan, RowDeletionKind, RowDeletionStatements,
+    SortOrder, SpanProjectionRouter, SpanProjectionTarget, Statement, WalConfig, WalRecord,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
 };
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 /// ClickHouse's answer to a query it stopped at its `max_execution_time`.
 const TIMED_OUT: &str = "Code: 159. DB::Exception: Timeout exceeded: elapsed 1000.206 ms, maximum: 1000 ms. (TIMEOUT_EXCEEDED) (version 26.7.38.18 (official build))";
@@ -1892,5 +1893,318 @@ fn a_metric_read_with_no_range_on_its_time_reads_the_raw_rows(
             weighted_quantile: false,
         }
     );
+    Ok(())
+}
+
+struct CapturedHttpInsert {
+    request_line: String,
+    body_text: String,
+}
+
+async fn read_http_request(
+    sock: &mut tokio::net::TcpStream,
+) -> Result<Option<CapturedHttpInsert>, std::io::Error> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut content_len = 0usize;
+    let mut is_gzip = false;
+    loop {
+        let n = sock.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(None);
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let header_str = String::from_utf8_lossy(&raw[..pos]);
+            let mut lines = header_str.lines();
+            let request_line = lines.next().unwrap_or_default().to_string();
+            for line in lines {
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("content-length") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    } else if k.eq_ignore_ascii_case("content-encoding")
+                        && v.trim().eq_ignore_ascii_case("gzip")
+                    {
+                        is_gzip = true;
+                    }
+                }
+            }
+            let body_start = pos + 4;
+            while raw.len() < body_start + content_len {
+                let m = sock.read(&mut buf).await?;
+                if m == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..m]);
+            }
+            let end = (body_start + content_len).min(raw.len());
+            let body_slice = &raw[body_start..end];
+            let decoded = if is_gzip && !body_slice.is_empty() {
+                gzip_decompress_bounded(body_slice, 4 * 1024 * 1024).unwrap_or_default()
+            } else {
+                body_slice.to_vec()
+            };
+            let body_text = String::from_utf8_lossy(&decoded).into_owned();
+            return Ok(Some(CapturedHttpInsert {
+                request_line,
+                body_text,
+            }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn flush_wal_preserves_records_appended_concurrently_during_network_io(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Regression test for #14434 Finding 1: records appended to the WAL while
+    // `flush_wal` is blocked on ClickHouse network I/O must NEVER be deleted by
+    // compaction and MUST be delivered on the subsequent flush.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let first_in_flight = Arc::new(Notify::new());
+    let release_first = Arc::new(Notify::new());
+    let delivered = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+
+    let server_in_flight = Arc::clone(&first_in_flight);
+    let server_release = Arc::clone(&release_first);
+    let server_delivered = Arc::clone(&delivered);
+    let req_num = Arc::new(AtomicUsize::new(0));
+    let server_req_num = Arc::clone(&req_num);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let Ok(Some(req)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            let idx = server_req_num.fetch_add(1, Ordering::SeqCst);
+            if idx == 0 {
+                // Signal test that flush_wal is mid-flight, then pause until concurrent
+                // appends have been written to the WAL.
+                server_in_flight.notify_one();
+                server_release.notified().await;
+            }
+            server_delivered.lock().push(req.body_text);
+            let resp = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = tempdir()?;
+    let wal = Arc::new(LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?);
+    let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+
+    wal.append(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"seq\":1}\n".to_vec(),
+    })
+    .await?;
+
+    let flush_client = client.clone();
+    let flush_wal = Arc::clone(&wal);
+    let flush_task = tokio::spawn(async move { flush_client.flush_wal(&flush_wal).await });
+
+    // Wait deterministically until the first ClickHouse INSERT is in flight.
+    first_in_flight.notified().await;
+
+    // Concurrently append two more records while flush_wal is awaiting network I/O!
+    wal.append(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"seq\":2}\n".to_vec(),
+    })
+    .await?;
+    wal.append(&WalRecord {
+        table: "SpanItemV3".into(),
+        payload: b"{\"seq\":3}\n".to_vec(),
+    })
+    .await?;
+
+    // Release the first ClickHouse INSERT so flush_wal finishes and compacts.
+    release_first.notify_one();
+    let first_flushed = flush_task.await??;
+    assert_eq!(first_flushed, 1);
+
+    // Concurrent records MUST still be on disk untouched!
+    assert!(wal.total_bytes() > 0);
+    let still_pending = wal.read_pending().await?;
+    assert_eq!(still_pending.len(), 2);
+    assert_eq!(still_pending[0].payload, b"{\"seq\":2}\n");
+    assert_eq!(still_pending[1].payload, b"{\"seq\":3}\n");
+
+    // Next flush delivers both concurrent records and empties the WAL cleanly.
+    let second_flushed = client.flush_wal(&wal).await?;
+    assert_eq!(second_flushed, 2);
+    assert_eq!(wal.total_bytes(), 0);
+    assert!(wal.read_pending().await?.is_empty());
+
+    let seen = delivered.lock().clone();
+    assert_eq!(
+        seen,
+        vec![
+            "{\"seq\":1}\n".to_string(),
+            "{\"seq\":2}\n".to_string(),
+            "{\"seq\":3}\n".to_string(),
+        ]
+    );
+
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn flush_wal_dead_letters_4xx_poison_batches_compacts_per_segment_and_sends_insert_settings(
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Regression test for #14434 Finding 3:
+    // - Insert settings (`max_partitions_per_insert_block=1000`, `async_insert=1`,
+    //   `wait_for_async_insert=1`) are sent on every ClickHouse insert.
+    // - Permanent 4xx batch is dead-lettered (and multi-line batches are bisected so
+    //   good lines still land in ClickHouse) without halting subsequent telemetry.
+    // - Transient 5xx stops without advancing past the failing segment, while earlier
+    //   segments are already compacted so they are never duplicated on retry.
+    // - TOO_MANY_PARTITIONS under async_insert retries synchronously and succeeds.
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+
+    let fail_transient = Arc::new(AtomicBool::new(true));
+    let seen_requests = Arc::new(parking_lot::Mutex::new(Vec::<(String, String)>::new()));
+    let accepted_bodies = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+
+    let srv_fail = Arc::clone(&fail_transient);
+    let srv_seen = Arc::clone(&seen_requests);
+    let srv_accepted = Arc::clone(&accepted_bodies);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let Ok(Some(req)) = read_http_request(&mut sock).await else {
+                continue;
+            };
+            srv_seen
+                .lock()
+                .push((req.request_line.clone(), req.body_text.clone()));
+
+            let (status, body) = if req.body_text.contains("POISON_LINE") {
+                (
+                    "400 Bad Request",
+                    "Code: 27. DB::Exception: Cannot parse input (CANNOT_PARSE_INPUT_ASSERTION_FAILED)",
+                )
+            } else if req.body_text.contains("BACKFILL_PARTITIONS")
+                && req.request_line.contains("async_insert=1")
+            {
+                (
+                    "500 Internal Server Error",
+                    "Code: 252. DB::Exception: Too many partitions for single insert block (more than 100) (TOO_MANY_PARTS)",
+                )
+            } else if req.body_text.contains("TRANSIENT_SEG2") && srv_fail.load(Ordering::SeqCst) {
+                (
+                    "503 Service Unavailable",
+                    "ClickHouse temporarily overloaded",
+                )
+            } else {
+                srv_accepted.lock().push(req.body_text);
+                ("200 OK", "")
+            };
+
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let dir = tempdir()?;
+    let mut wal_cfg = WalConfig::new(dir.path().join("wal"));
+    wal_cfg.max_segment_bytes = 64; // force distinct segments
+    let wal = LocalDiskWal::open(wal_cfg)?;
+    let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+
+    // 1. Poison + good lines in one record, followed by a backfill record and a good record.
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"ok\":1}\n{\"bad\":\"POISON_LINE\"}\n{\"ok\":2}\n".to_vec(),
+    })?;
+    wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"kind\":\"BACKFILL_PARTITIONS\"}\n".to_vec(),
+    })?;
+    wal.append_sync(&WalRecord {
+        table: "MetricItemV3".into(),
+        payload: b"{\"metric\":\"after_poison\"}\n".to_vec(),
+    })?;
+
+    let report = client.flush_wal_detailed(&wal).await?;
+    assert_eq!(report.flushed_records, 3);
+    assert_eq!(report.dead_lettered_records, 1);
+    assert!(report.compacted_segments >= 2);
+    assert_eq!(wal.total_bytes(), 0);
+    assert_eq!(wal.dead_letter_count(), 1);
+
+    let dlq = std::fs::read_to_string(wal.dead_letter_path())?;
+    assert!(dlq.contains("POISON_LINE"));
+    assert!(!dlq.contains("\"ok\":1"));
+
+    {
+        let accepted = accepted_bodies.lock();
+        assert!(accepted.iter().any(|b| b.contains("\"ok\":1")));
+        assert!(accepted.iter().any(|b| b.contains("\"ok\":2")));
+        assert!(accepted.iter().any(|b| b.contains("BACKFILL_PARTITIONS")));
+        assert!(accepted.iter().any(|b| b.contains("after_poison")));
+    }
+
+    // Verify insert settings were sent on ClickHouse HTTP requests.
+    {
+        let reqs = seen_requests.lock();
+        assert!(reqs.iter().any(|(line, _)| {
+            line.contains("max_partitions_per_insert_block=1000")
+                && line.contains("async_insert=1")
+                && line.contains("wait_for_async_insert=1")
+        }));
+        assert!(reqs
+            .iter()
+            .any(|(line, body)| body.contains("BACKFILL_PARTITIONS")
+                && line.contains("async_insert=0")));
+    }
+
+    // 2. Segment-by-segment compaction on transient 503 prevents duplicating Segment 1!
+    accepted_bodies.lock().clear();
+    let s1 = wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"seg\":1,\"payload\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}\n".to_vec(),
+    })?;
+    let s2 = wal.append_sync(&WalRecord {
+        table: "LogItemV3".into(),
+        payload: b"{\"seg\":2,\"tag\":\"TRANSIENT_SEG2\",\"pad\":\"yyyyyyyyyyyyyyyy\"}\n".to_vec(),
+    })?;
+    assert!(s2 > s1);
+
+    // First drain: Segment 1 succeeds and is immediately compacted; Segment 2 fails with 503.
+    let err = client
+        .flush_wal_detailed(&wal)
+        .await
+        .err()
+        .ok_or("expected 503 error")?;
+    assert!(matches!(err, ClickHouseError::Http(msg) if msg.contains("503")));
+    assert_eq!(accepted_bodies.lock().len(), 1);
+    assert!(accepted_bodies.lock()[0].contains("\"seg\":1"));
+    // Only Segment 2 remains on disk!
+    let remaining = wal.read_pending().await?;
+    assert_eq!(remaining.len(), 1);
+    assert!(String::from_utf8_lossy(&remaining[0].payload).contains("TRANSIENT_SEG2"));
+
+    // ClickHouse recovers -> retry delivers ONLY Segment 2 (zero duplicate of Segment 1!).
+    fail_transient.store(false, Ordering::SeqCst);
+    let recovery = client.flush_wal_detailed(&wal).await?;
+    assert_eq!(recovery.flushed_records, 1);
+    assert_eq!(wal.total_bytes(), 0);
+    assert_eq!(accepted_bodies.lock().len(), 2);
+    assert!(accepted_bodies.lock()[1].contains("TRANSIENT_SEG2"));
+
+    server.abort();
     Ok(())
 }

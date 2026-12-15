@@ -12,7 +12,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Frame;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ou_cache::LocalCacheBackend;
-use ou_db_ch::{IngestBuffer, WalConfig};
+use ou_db_ch::{IngestBuffer, LocalDiskWal, WalConfig};
 use ou_telemetry::auth::{
     BudgetLimits, BudgetSignal, InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder,
     InMemoryRpmLimiter, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
@@ -1747,5 +1747,115 @@ fn a_dropped_grpc_server_handle_leaves_the_server_serving_and_idle() -> TestResu
     // Half a second of an accept loop spinning on its closed shutdown
     // channel is ~50 ticks; a waiting one spends none.
     assert!(spent < 10, "idle server spent {spent} CPU ticks");
+    Ok(())
+}
+
+#[tokio::test]
+async fn otlp_http_persists_durably_before_200_and_rejects_multi_table_overflow_atomically(
+) -> TestResult {
+    // Regression test for #14434 Findings 4 & 5:
+    // 1. Default WalBatcherConfig persists (and fsyncs) OTLP HTTP batches directly to
+    //    LocalDiskWal BEFORE answering 200 OK even when max_batch_rows = 100_000.
+    // 2. When a multi-table request (LogItemV3 + ExceptionItemV3) exceeds WAL capacity
+    //    even though LogItemV3 alone would fit, the refusal is 100% all-or-nothing:
+    //    503 + Retry-After: 5 and ZERO rows persisted to disk or memory.
+    let h = TestHarness::new()?;
+    let durable_dir = tempfile::tempdir()?;
+    let wal_path = durable_dir.path().join("wal-durable");
+    let default_cfg = WalBatcherConfig::new(WalConfig::new(&wal_path));
+    assert_eq!(default_cfg.max_batch_rows, 100_000);
+    assert!(default_cfg.durable_commit_on_accept);
+
+    let durable_wal = Arc::new(WalBatchWriter::open(default_cfg)?);
+    let durable_svc = Arc::new(OtlpIngestService {
+        switch: Arc::clone(&h.switch),
+        key_lookup: Arc::clone(&h._keys) as _,
+        rpm_limiter: Arc::clone(&h._rpm) as _,
+        shedder: Arc::clone(&h.shedder) as _,
+        budget_gate: Arc::clone(&h.budget) as _,
+        scrub_store: Arc::clone(&h.scrub_store) as _,
+        pipeline_config: Arc::clone(&h.pipeline_cfg) as _,
+        wal_writer: Arc::clone(&durable_wal),
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: service_resolver(),
+    });
+    let durable_app = build_otlp_http_router(durable_svc);
+
+    let resp = durable_app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(sample_logs_pb()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(durable_wal.stats().in_memory_rows, 0);
+
+    // Simulate instant crash right after 200 OK (no flush_all_to_wal call!):
+    // reopen fresh LocalDiskWal and verify both LogItemV3 and ExceptionItemV3 are on disk.
+    drop(durable_wal);
+    let recovered = LocalDiskWal::open(WalConfig::new(&wal_path))?;
+    let recovered_records = recovered.read_pending().await?;
+    assert!(recovered_records.iter().any(|r| r.table == "LogItemV3"));
+    assert!(recovered_records
+        .iter()
+        .any(|r| r.table == "ExceptionItemV3"));
+
+    let log_record = recovered_records
+        .iter()
+        .find(|r| r.table == "LogItemV3")
+        .ok_or("missing LogItemV3 record")?;
+    let log_only_framed = 10u64 + log_record.table.len() as u64 + log_record.payload.len() as u64;
+    let total_framed = recovered.total_bytes();
+    assert!(total_framed > log_only_framed);
+
+    // 2. Atomic multi-table backpressure: WAL cap fits LogItemV3 alone, NOT Log + Exception.
+    let tight_dir = tempfile::tempdir()?;
+    let mut tight_wal_cfg = WalConfig::new(tight_dir.path().join("wal-tight"));
+    tight_wal_cfg.max_total_bytes = log_only_framed + 16;
+    assert!(tight_wal_cfg.max_total_bytes < total_framed);
+    let tight_wal = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(tight_wal_cfg))?);
+    let tight_svc = Arc::new(OtlpIngestService {
+        switch: Arc::clone(&h.switch),
+        key_lookup: Arc::clone(&h._keys) as _,
+        rpm_limiter: Arc::clone(&h._rpm) as _,
+        shedder: Arc::clone(&h.shedder) as _,
+        budget_gate: Arc::clone(&h.budget) as _,
+        scrub_store: Arc::clone(&h.scrub_store) as _,
+        pipeline_config: Arc::clone(&h.pipeline_cfg) as _,
+        wal_writer: Arc::clone(&tight_wal),
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: service_resolver(),
+    });
+    let tight_app = build_otlp_http_router(tight_svc);
+
+    let resp = tight_app
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/otlp/v1/logs")
+                .header(HEADER_ONEUPTIME_TOKEN, "srv-token")
+                .header("content-type", "application/x-protobuf")
+                .body(Body::from(sample_logs_pb()))?,
+        )
+        .await?;
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        resp.headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok()),
+        Some("5")
+    );
+    assert_eq!(tight_wal.stats().wal_disk_bytes, 0);
+    assert_eq!(tight_wal.stats().in_memory_rows, 0);
+    assert!(tight_wal.wal().read_pending().await?.is_empty());
+
     Ok(())
 }

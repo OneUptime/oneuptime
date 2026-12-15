@@ -1,16 +1,21 @@
-use std::sync::Arc;
-use std::time::Duration;
+mod logged;
 
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::routing::post;
 use axum::Router;
 use flate2::read::GzDecoder;
+use logged::Logged;
+use ou_config::EnvSource;
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig, IngestBuffer, WalConfig};
+use ou_telemetry::auth::{BudgetSignal, QueueShedder};
+use ou_telemetry::valkey_gates::{QueueShedderSettings, ValkeyQueueShedder};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig, WalWriterError};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::io::Read;
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -343,6 +348,307 @@ async fn wal_writer_flush_rollback_preserves_in_memory_batch_on_disk_full() -> T
     ));
     assert_eq!(writer.stats().in_memory_rows, 1);
     assert!(writer.stats().in_memory_bytes > 0);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn full_wal_restores_all_unsent_table_batches_not_only_the_failed_one() -> TestResult {
+    // Regression test for #14434 Finding 2: when `flush_all_to_wal` / `flush_expired_to_wal`
+    // hits WAL disk backpressure partway through multiple due tables, EVERY unsent table batch
+    // must be restored to memory (zero accepted telemetry dropped!).
+    let dir = tempfile::tempdir()?;
+    let mut wal_cfg = WalConfig::new(dir.path().join("wal-multi-rollback"));
+    // Fits any single small table batch (54..66 bytes framed), never 2+ tables (>= 108 bytes).
+    wal_cfg.max_total_bytes = 80;
+    wal_cfg.backpressure_status = 503;
+
+    let mut cfg = WalBatcherConfig::new(wal_cfg);
+    cfg.max_batch_rows = 100;
+    cfg.max_batch_bytes = 64 * 1024;
+    cfg.max_in_memory_bytes = 64 * 1024;
+    cfg.flush_interval = Duration::from_millis(10);
+
+    let writer = WalBatchWriter::open(cfg)?;
+    let tables = ["LogItemV3", "SpanItemV3", "MetricItemV3", "ExceptionItemV3"];
+    for (idx, table) in tables.iter().enumerate() {
+        writer
+            .enqueue_row(
+                table,
+                &TestRow {
+                    id: idx as u64 + 1,
+                    msg: format!("row-for-{table}"),
+                },
+            )
+            .await?;
+    }
+    let initial_bytes = writer.stats().in_memory_bytes;
+    assert_eq!(writer.stats().in_memory_rows, 4);
+
+    // Wait past flush_interval so all 4 tables are due, then flush_expired_to_wal -> hits WAL cap!
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let err = writer
+        .flush_expired_to_wal()
+        .await
+        .err()
+        .ok_or("expected WAL backpressure across 4 tables")?;
+    assert!(matches!(
+        err,
+        WalWriterError::Backpressure {
+            status_code: 503,
+            ..
+        }
+    ));
+
+    // Every single row across all 4 tables must still be accounted for: either committed to WAL
+    // (before capacity was hit) OR restored intact in memory — ZERO rows dropped!
+    let pending_wal = writer.wal().read_pending().await?;
+    let wal_rows: usize = pending_wal
+        .iter()
+        .map(|rec| {
+            rec.payload
+                .split(|&b| b == b'\n')
+                .filter(|line| !line.is_empty())
+                .count()
+        })
+        .sum();
+    let stats_after = writer.stats();
+    assert_eq!(
+        wal_rows + stats_after.in_memory_rows,
+        4,
+        "all 4 rows must be preserved across WAL ({wal_rows}) + memory ({})",
+        stats_after.in_memory_rows
+    );
+    assert!(stats_after.in_memory_rows >= 3);
+    assert!(stats_after.in_memory_bytes > 0);
+    assert!(stats_after.in_memory_bytes <= initial_bytes);
+
+    // Drain what fit in the WAL to mock ClickHouse, then keep flushing + draining until empty ->
+    // verify all 4 tables' rows land in ClickHouse with zero loss!
+    let (ch_url, received, ch_stop) = start_mock_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    for _ in 0..8 {
+        let _ = writer.drain_wal_to_clickhouse(&ch).await?;
+        if writer.stats().in_memory_rows == 0 && writer.stats().wal_disk_bytes == 0 {
+            break;
+        }
+        let _ = writer.flush_all_to_wal().await;
+    }
+    let _ = writer.drain_wal_to_clickhouse(&ch).await?;
+
+    assert_eq!(writer.stats().in_memory_rows, 0);
+    assert_eq!(writer.stats().wal_disk_bytes, 0);
+    let combined: String = received
+        .lock()
+        .iter()
+        .map(|(_, body)| body.as_str())
+        .collect::<Vec<_>>()
+        .join("");
+    for table in tables {
+        assert!(
+            combined.contains(&format!("row-for-{table}")),
+            "missing row for {table} in ClickHouse inserts: {combined}"
+        );
+    }
+
+    let _ = ch_stop.send(());
+    Ok(())
+}
+
+#[tokio::test]
+async fn enqueue_raw_lines_preserves_exact_prev_row_count_and_does_not_retain_rejected_rows(
+) -> TestResult {
+    // Regression test for #14434 Finding 2 & 5 (`row_count` accounting at wal_writer.rs:306-324):
+    // When 2 previously accepted rows are buffered and a 3rd incoming row triggers a WAL flush
+    // that fails with Backpressure, only the 2 previously accepted rows remain in memory (exact
+    // row count = 2, exact byte count = bytes_of_2_rows) so the rejected 3rd row is NOT duplicated
+    // when the caller retries on 503.
+    let dir = tempfile::tempdir()?;
+    let mut wal_cfg = WalConfig::new(dir.path().join("wal-rowcount"));
+    wal_cfg.max_total_bytes = 24; // guarantees the 3-row flush fails with Backpressure
+    wal_cfg.backpressure_status = 503;
+
+    let mut cfg = WalBatcherConfig::new(wal_cfg);
+    cfg.max_batch_rows = 3;
+    cfg.max_batch_bytes = 64 * 1024;
+    cfg.max_in_memory_bytes = 64 * 1024;
+
+    let writer = WalBatchWriter::open(cfg)?;
+    writer
+        .enqueue_raw_lines("LogItemV3", b"{\"id\":1}\n", 1)
+        .await?;
+    writer
+        .enqueue_raw_lines("LogItemV3", b"{\"id\":2}\n", 1)
+        .await?;
+    assert_eq!(writer.stats().in_memory_rows, 2);
+    let bytes_for_two = writer.stats().in_memory_bytes;
+
+    let err = writer
+        .enqueue_raw_lines("LogItemV3", b"{\"id\":3}\n", 1)
+        .await
+        .err()
+        .ok_or("expected WAL backpressure on 3rd row")?;
+    assert!(matches!(
+        err,
+        WalWriterError::Backpressure {
+            status_code: 503,
+            ..
+        }
+    ));
+    assert_eq!(
+        writer.stats().in_memory_rows,
+        2,
+        "must preserve exact pre-existing row count (2), not overwrite with incoming row_count (1) or retain rejected row (3)"
+    );
+    assert_eq!(writer.stats().in_memory_bytes, bytes_for_two);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn background_flusher_logs_drain_errors_and_durable_commit_survives_crash() -> TestResult {
+    // 1. Background flusher logs errors instead of discarding them with `let _ = ...`.
+    let (logged, _guard) = Logged::start();
+    let dir = tempfile::tempdir()?;
+    let wal_dir = dir.path().join("wal-bg-log");
+    let mut cfg = WalBatcherConfig::new(WalConfig::new(&wal_dir));
+    cfg.flush_interval = Duration::from_millis(20);
+    cfg.retry_base_delay = Duration::from_millis(20);
+    cfg.retry_max_delay = Duration::from_millis(40);
+
+    let writer = Arc::new(WalBatchWriter::open(cfg.clone())?);
+    // Durable request commit writes directly to WAL before returning Ok!
+    let committed = writer
+        .commit_request_batches_for_project(
+            "proj-durable",
+            vec![(
+                "LogItemV3".to_string(),
+                b"{\"body\":\"survives-crash\"}\n".to_vec(),
+                1,
+            )],
+        )
+        .await?;
+    assert_eq!(committed, 1);
+    assert_eq!(writer.stats().in_memory_rows, 0);
+    assert!(writer.stats().wal_disk_bytes > 0);
+
+    let bad_ch = ClickHouseClient::new(ClickHouseConfig {
+        request_timeout: Duration::from_millis(200),
+        ..ClickHouseConfig::new("http://127.0.0.1:1")
+    })?;
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let handle = writer.spawn_background_flusher(bad_ch, stop_rx);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let _ = stop_tx.send(true);
+    let _ = handle.await;
+
+    assert!(
+        !logged.with("WAL drain to ClickHouse failed").is_empty(),
+        "expected background flusher to log ClickHouse drain failure, got: {:?}",
+        logged.lines()
+    );
+
+    // 2. Drop the writer (simulating crash after ClickHouse failure) and reopen:
+    // the durably committed batch is still on disk and drains cleanly once ClickHouse is back!
+    drop(writer);
+    let recovered = WalBatchWriter::open(cfg)?;
+    let (ch_url, received, ch_stop) = start_mock_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    let drained = recovered.drain_wal_to_clickhouse(&ch).await?;
+    assert_eq!(drained, 1);
+    assert_eq!(recovered.stats().wal_disk_bytes, 0);
+    assert!(received.lock()[0].1.contains("survives-crash"));
+    let _ = ch_stop.send(());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn env_source_configures_wal_limits_and_shedder_enforces_fair_per_project_backpressure(
+) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let env = EnvSource::from_pairs([
+        ("TELEMETRY_FANIN_MAX_BATCH_ROWS", "25000"),
+        ("TELEMETRY_FANIN_MAX_BATCH_BYTES", "8388608"),
+        ("TELEMETRY_FANIN_MAX_PENDING_BYTES", "67108864"),
+        ("TELEMETRY_FANIN_MAX_WAIT_MS", "2500"),
+        ("TELEMETRY_FANIN_RETRY_BASE_DELAY_MS", "150"),
+        ("TELEMETRY_FANIN_RETRY_MAX_DELAY_MS", "4500"),
+        ("TELEMETRY_INGEST_PROJECT_QUEUE_LIMIT", "5000"),
+        ("TELEMETRY_INGEST_VALKEY_MEMORY_LIMIT_PERCENT", "80"),
+    ]);
+
+    let cfg = WalBatcherConfig::from_env(dir.path().join("wal-env"), &env);
+    assert_eq!(cfg.max_batch_rows, 25_000);
+    assert_eq!(cfg.max_batch_bytes, 8 * 1024 * 1024);
+    assert_eq!(cfg.max_in_memory_bytes, 64 * 1024 * 1024);
+    assert_eq!(cfg.wal.max_segment_bytes, 8 * 1024 * 1024);
+    assert_eq!(cfg.wal.max_total_bytes, 256 * 1024 * 1024);
+    assert_eq!(cfg.flush_interval, Duration::from_millis(2_500));
+    assert_eq!(cfg.retry_base_delay, Duration::from_millis(150));
+    assert_eq!(cfg.retry_max_delay, Duration::from_millis(4_500));
+    assert!(cfg.durable_commit_on_accept);
+
+    let shed_settings = QueueShedderSettings::from_env(&env);
+    assert_eq!(shed_settings.project_queue_limit, 5_000);
+    assert_eq!(shed_settings.valkey_memory_limit_percent, 80);
+
+    // Fair per-project WAL shedding: noisy project fills > 50% of WAL -> noisy project is
+    // shed with 429 while quiet project continues to be admitted!
+    let mut small_wal = WalConfig::new(dir.path().join("wal-shed"));
+    small_wal.max_total_bytes = 1_000;
+    let writer = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(small_wal))?);
+    let shedder = ValkeyQueueShedder::new(None, None, QueueShedderSettings::default())
+        .with_wal_writer(Arc::clone(&writer));
+
+    // Below 50% WAL usage -> neither project shed.
+    assert!(shedder
+        .check_shed("proj-noisy", BudgetSignal::Logs)
+        .is_none());
+    assert!(shedder
+        .check_shed("proj-quiet", BudgetSignal::Logs)
+        .is_none());
+
+    // Noisy project writes ~600 bytes (60% of 1000-byte WAL -> >= 50% WAL, < 85% high-water).
+    let noisy_payload = format!("{{\"msg\":\"{}\"}}\n", "a".repeat(580)).into_bytes();
+    writer
+        .commit_request_batches_for_project(
+            "proj-noisy",
+            vec![("LogItemV3".to_string(), noisy_payload, 1)],
+        )
+        .await?;
+
+    // Noisy project is shed first; quiet project is NOT shed!
+    assert!(shedder
+        .check_shed("proj-noisy", BudgetSignal::Logs)
+        .is_some());
+    assert!(shedder
+        .check_shed("proj-quiet", BudgetSignal::Logs)
+        .is_none());
+
+    // Push WAL past 85% high-water mark -> global shedding engages for all projects.
+    let more_payload = format!("{{\"msg\":\"{}\"}}\n", "b".repeat(280)).into_bytes();
+    writer
+        .commit_request_batches_for_project(
+            "proj-quiet",
+            vec![("LogItemV3".to_string(), more_payload, 1)],
+        )
+        .await?;
+    assert!(shedder
+        .check_shed("proj-quiet", BudgetSignal::Logs)
+        .is_some());
+
+    // Drain WAL to ClickHouse -> WAL empties and both projects are admitted again!
+    let (ch_url, _, ch_stop) = start_mock_clickhouse().await?;
+    let ch = ClickHouseClient::new(ClickHouseConfig::new(ch_url))?;
+    writer.drain_wal_to_clickhouse(&ch).await?;
+    assert!(shedder
+        .check_shed("proj-noisy", BudgetSignal::Logs)
+        .is_none());
+    assert!(shedder
+        .check_shed("proj-quiet", BudgetSignal::Logs)
+        .is_none());
+    let _ = ch_stop.send(());
 
     Ok(())
 }
