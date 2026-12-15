@@ -32,6 +32,7 @@ pub mod runner;
 pub mod secrets;
 pub mod settings;
 pub mod update;
+pub mod update_parity;
 pub mod upgrade_postgres;
 pub mod verify;
 pub mod wait_for;

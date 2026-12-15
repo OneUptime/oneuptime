@@ -13,6 +13,8 @@ use serde_json::Value;
 
 use crate::compose::{compose, words};
 use crate::dumps::{clean_version, package_version};
+use crate::http::{ask, Request};
+use crate::ingress::ingress_of;
 use crate::postgres::PgTarget;
 use crate::runner::{Command, Runner};
 use crate::settings::{Environment, Settings};
@@ -104,6 +106,75 @@ impl Install {
         }
         let package = fs::read_to_string(self.folder.join("package.json")).unwrap_or_default();
         clean_version(&package_version(&package).unwrap_or_default())
+    }
+
+    /// `RunningVersion.js::readRunningVersion`: detects the release that runs
+    /// here without reading `package.json`, in exact priority order:
+    /// 1. App container metadata via `docker inspect` (`APP_VERSION` env or
+    ///    `org.opencontainers.image.version` label; running containers first,
+    ///    then stopped containers).
+    /// 2. `GET /version` at this server's local ingress.
+    /// 3. `.oneuptime/running-version`.
+    pub async fn running_version(&self, runner: &dyn Runner) -> RunningVersionResult {
+        let found = self.inspect_app_container_version(runner);
+        if let Some(version) = found.version {
+            return RunningVersionResult {
+                version: Some(version),
+                source: Some(RunningVersionSource::Container),
+                answered: found.answered,
+                containers: found.containers,
+            };
+        }
+
+        if let Some(version) = self.server_version().await {
+            return RunningVersionResult {
+                version: Some(version),
+                source: Some(RunningVersionSource::Server),
+                answered: found.answered,
+                containers: found.containers,
+            };
+        }
+
+        if let Some(version) = recorded_running_version(&self.folder) {
+            return RunningVersionResult {
+                version: Some(version),
+                source: Some(RunningVersionSource::Recorded),
+                answered: found.answered,
+                containers: found.containers,
+            };
+        }
+
+        RunningVersionResult {
+            version: None,
+            source: None,
+            answered: found.answered,
+            containers: found.containers,
+        }
+    }
+
+    /// `RunningVersion.js::serverVersion`: asks `GET /version` at the local ingress.
+    pub async fn server_version(&self) -> Option<String> {
+        let ingress = ingress_of(self.env.config());
+        let req = Request {
+            method: reqwest::Method::GET,
+            url: format!("{}/version", ingress.url),
+            host: ingress.host,
+            headers: Vec::new(),
+            body: None,
+            limit: 64 * 1024,
+            timeout: Duration::from_secs(3),
+            ca: None,
+        };
+        let answer = ask(&req).await.ok()?;
+        if answer.status != 200 {
+            return None;
+        }
+        let version = answer
+            .json
+            .as_ref()
+            .and_then(|json| json.get("version"))
+            .and_then(Value::as_str)?;
+        parse_release_version(version)
     }
 
     /// Inspects app containers for this Compose install via `docker inspect`
@@ -223,6 +294,48 @@ impl Install {
     }
 }
 
+/// Where [`Install::running_version`] learned the running release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunningVersionSource {
+    /// App container (`APP_VERSION` env or `org.opencontainers.image.version` label).
+    Container,
+    /// `GET /version` at this server's local ingress.
+    Server,
+    /// `.oneuptime/running-version`.
+    Recorded,
+}
+
+impl RunningVersionSource {
+    /// Human-readable source description (`RunningVersion.js::SOURCES`).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Container => "the app container",
+            Self::Server => "OneUptime's /version",
+            Self::Recorded => ".oneuptime/running-version",
+        }
+    }
+}
+
+/// Result of [`Install::running_version`] (`RunningVersion.js::readRunningVersion`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningVersionResult {
+    /// Detected release version (e.g. `18.7.0`), or `None`.
+    pub version: Option<String>,
+    /// Which source produced `version`.
+    pub source: Option<RunningVersionSource>,
+    /// Whether Docker answered the container query.
+    pub answered: bool,
+    /// Number of app containers found.
+    pub containers: usize,
+}
+
+/// Reads `.oneuptime/running-version`, parsing as a release version.
+pub fn recorded_running_version(folder: &Path) -> Option<String> {
+    fs::read_to_string(folder.join(".oneuptime/running-version"))
+        .ok()
+        .and_then(|raw| parse_release_version(&raw))
+}
+
 /// Outcome of inspecting app containers for their running OneUptime release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerVersionResult {
@@ -251,9 +364,7 @@ pub fn container_ids_of(output: &str) -> Vec<String> {
 /// Returns `None` for floating tags (`release`, `unknown`, empty, major == 0).
 pub fn parse_release_version(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    let stripped = trimmed
-        .strip_prefix("enterprise-")
-        .unwrap_or(trimmed);
+    let stripped = trimmed.strip_prefix("enterprise-").unwrap_or(trimmed);
     let stripped = stripped
         .strip_prefix('v')
         .or_else(|| stripped.strip_prefix('V'))

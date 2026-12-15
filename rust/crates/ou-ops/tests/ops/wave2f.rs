@@ -39,7 +39,7 @@ use ou_ops::encryption_secret::{
     RotationState, ENCRYPTION_KEY_CHECK_TEXT, EXIT_REFUSED, KEYED_LOOKUP_HASH_COLUMNS,
     KEY_CHECK_ROW_ID,
 };
-use ou_ops::install::Context;
+use ou_ops::install::{Context, Install, RunningVersionSource};
 use ou_ops::offsite::{
     copy_backup, decrypt_config_bytes, encrypt_config_bytes, encrypted_config_name,
     parse_destination, redact_secrets, test_destination, upload_file_to_s3_with_chunk_size,
@@ -50,6 +50,12 @@ use ou_ops::runner::Finished;
 use ou_ops::settings::{Environment, Settings};
 use ou_ops::update::{
     check_major_version_jump, merge_env_template, parse_version, run as run_update, UpdateArgs,
+};
+use ou_ops::update_parity::{
+    apply_changed_defaults, describe_breaking_changes, facts_of_psql_output, is_covering_backup,
+    judge_pre_upgrade_run, migration_timestamps_of, parse_breaking_changes_ledger,
+    pending_migration_count, BackupRunRow, PreUpgradeVerdict, LICENSE_REQUIRED_MESSAGE,
+    STOPPED_AFTER_MS, UNCLAIMED_AFTER_MS,
 };
 use ou_ops::upgrade_postgres::{
     major_of, row_count_differences, row_counts_of, run as run_upgrade_pg, uses_bundled_postgres,
@@ -1307,6 +1313,409 @@ FLUENT_LOGS_CONCURRENCY=4
         fs::read_to_string(folder.path().join(".oneuptime/previous-version"))?,
         "18.6.0\n"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_parity_running_version_breaking_changes_changed_defaults_and_pre_upgrade_backup(
+) -> TestResult {
+    // 1. RunningVersion.js parity: stopped container label -> GET /version -> .oneuptime/running-version (never package.json)
+    let rv_dir = tempfile::tempdir()?;
+    fs::write(
+        rv_dir.path().join("package.json"),
+        r#"{"version":"99.9.9"}"#,
+    )?;
+
+    // 1a. Stopped container with OCI label
+    let stopped_runner = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":false},\"Config\":{\"Env\":[],\"Labels\":{\"org.opencontainers.image.version\":\"18.5.0\"}}}]\n"),
+        ),
+    ]);
+    let install_stopped = Install::load(rv_dir.path(), HashMap::new());
+    let rv = install_stopped.running_version(&stopped_runner).await;
+    assert_eq!(rv.version.as_deref(), Some("18.5.0"));
+    assert_eq!(rv.source, Some(RunningVersionSource::Container));
+
+    // 1b. GET /version fallback when no containers exist
+    let version_router = Router::new().route(
+        "/version",
+        get(|| async { (StatusCode::OK, r#"{"version":"18.6.2","commit":"abc"}"#) }),
+    );
+    let version_addr = serve(version_router).await?;
+    fs::write(
+        rv_dir.path().join("config.env"),
+        format!("ONEUPTIME_HTTP_PORT={version_addr}\n"),
+    )?;
+    let no_containers = World::with(&[
+        ("ps --all --quiet app", ok("")),
+        ("docker ps --all", ok("")),
+    ]);
+    let install_srv = Install::load(rv_dir.path(), HashMap::new());
+    let rv_srv = install_srv.running_version(&no_containers).await;
+    assert_eq!(rv_srv.version.as_deref(), Some("18.6.2"));
+    assert_eq!(rv_srv.source, Some(RunningVersionSource::Server));
+
+    // 1c. .oneuptime/running-version fallback (never package.json)
+    fs::write(
+        rv_dir.path().join("config.env"),
+        "ONEUPTIME_HTTP_PORT=127.0.0.1:1\n",
+    )?;
+    let install_none = Install::load(rv_dir.path(), HashMap::new());
+    let rv_none = install_none.running_version(&no_containers).await;
+    assert_eq!(rv_none.version, None);
+    fs::create_dir_all(rv_dir.path().join(".oneuptime"))?;
+    fs::write(rv_dir.path().join(".oneuptime/running-version"), "18.4.1\n")?;
+    let rv_rec = install_none.running_version(&no_containers).await;
+    assert_eq!(rv_rec.version.as_deref(), Some("18.4.1"));
+    assert_eq!(rv_rec.source, Some(RunningVersionSource::Recorded));
+
+    // 2. BreakingChanges.js parity: parse, filter, stop on 'n', proceed on 'y'
+    let ledger_json = r#"{
+        "through": "18.7.0",
+        "releases": [
+            {"version": "18.5.0", "breakingChanges": ["Old change"]},
+            {"version": "18.7.0", "breakingChanges": ["Helm: new value required"]},
+            {"version": "18.6.0", "breakingChanges": ["Postgres: minimum 15"]}
+        ]
+    }"#;
+    let ledger = parse_breaking_changes_ledger(ledger_json).ok_or("ledger parse")?;
+    let (bc_count, bc_lines) = describe_breaking_changes(&ledger, "18.5.0", "18.8.0");
+    assert_eq!(bc_count, 2);
+    assert!(bc_lines
+        .iter()
+        .any(|l| l.contains("2 breaking changes between 18.5.0 and 18.8.0")));
+    assert!(bc_lines.iter().any(|l| l.contains("stops at 18.7.0")));
+
+    // Interactive 'n' aborts update before git checkout / docker compose up
+    let bc_dir = tempfile::tempdir()?;
+    fs::write(
+        bc_dir.path().join("config.env"),
+        "HOST=prod.example.com\nAPP_TAG=18.5.0\n",
+    )?;
+    fs::set_permissions(
+        bc_dir.path().join("config.env"),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    let bc_world = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.5.0\"]}}]\n"),
+        ),
+        ("git rev-parse --is-inside-work-tree", ok("true\n")),
+        ("git rev-parse --verify", ok("deadbeef\n")),
+        ("breaking-changes.json", ok(ledger_json)),
+    ]);
+    let mut abort_term = Terminal::answering("n\n");
+    let abort_code = run_update(
+        &UpdateArgs {
+            folder: bc_dir.path().to_path_buf(),
+            to: Some("18.7.0".to_string()),
+            ..UpdateArgs::default()
+        },
+        &make_ctx(&bc_world, &[]),
+        &mut abort_term.console(),
+    )
+    .await;
+    assert_eq!(abort_code, 1);
+    assert!(abort_term
+        .said()
+        .contains("Update stopped before anything was backed up"));
+    assert_eq!(bc_world.ran("git checkout"), 0);
+    assert_eq!(bc_world.ran("compose pull"), 0);
+
+    // 3. ChangedDefaults.js parity: auto migration, --keep-old-defaults, tellWhen predicates, idempotency
+    let template = Settings::parse(
+        "TELEMETRY_WAIT_FOR_ASYNC_INSERT=true\n\
+         LOG_LEVEL=INFO\n\
+         SESSION_REPLAY_ENABLED_BY_DEFAULT=false\n\
+         DATABASE_SSL_REJECT_UNAUTHORIZED=true\n\
+         VALKEY_HOST=\n",
+    );
+    let old_cfg = "\
+TELEMETRY_WAIT_FOR_ASYNC_INSERT=false
+LOG_LEVEL=ERROR
+SESSION_REPLAY_ENABLED_BY_DEFAULT=true
+DATABASE_SSL_ENABLED=true
+DATABASE_SSL_REJECT_UNAUTHORIZED=false
+COMPOSE_PROFILES=ha
+VALKEY_HOST=valkey
+";
+    let migrated = apply_changed_defaults(old_cfg, Some(&template), Some("18.8.0"), None);
+    assert!(migrated
+        .contents
+        .contains("TELEMETRY_WAIT_FOR_ASYNC_INSERT=true"));
+    assert!(migrated.contents.contains("LOG_LEVEL=INFO"));
+    assert!(migrated.contents.contains(
+        "# npm run update to 18.8.0 changed TELEMETRY_WAIT_FOR_ASYNC_INSERT from false:"
+    ));
+    // tellWhen kept DATABASE_SSL_REJECT_UNAUTHORIZED=false (TLS enabled) and VALKEY_HOST=valkey (ha profile)
+    assert!(migrated
+        .contents
+        .contains("DATABASE_SSL_REJECT_UNAUTHORIZED=false"));
+    assert!(migrated.contents.contains("VALKEY_HOST=valkey"));
+    // "tell" setting left unchanged
+    assert!(migrated
+        .contents
+        .contains("SESSION_REPLAY_ENABLED_BY_DEFAULT=true"));
+    assert!(migrated
+        .said
+        .iter()
+        .any(|(ok, msg)| !ok && msg.contains("config.env reaches PostgreSQL over TLS")));
+    assert!(migrated
+        .said
+        .iter()
+        .any(|(ok, msg)| !ok && msg.contains("Compose HA or scale profile")));
+
+    // --keep-old-defaults keeps all old defaults untouched
+    let kept = apply_changed_defaults(old_cfg, Some(&template), Some("18.8.0"), Some("true"));
+    assert!(kept
+        .contents
+        .contains("TELEMETRY_WAIT_FOR_ASYNC_INSERT=false"));
+    assert!(kept
+        .said
+        .iter()
+        .any(|(ok, msg)| !ok && msg.contains("Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT")));
+
+    // Running again after operator manually reverted under the update comment does not overwrite again
+    let reverted = migrated
+        .contents
+        .replace("LOG_LEVEL=INFO", "LOG_LEVEL=ERROR");
+    let second = apply_changed_defaults(&reverted, Some(&template), Some("18.9.0"), None);
+    assert!(second.contents.contains("LOG_LEVEL=ERROR"));
+
+    // Wire check: `UpdateArgs.keep_old_defaults` prevents rewriting in `run_update`
+    let kd_dir = tempfile::tempdir()?;
+    let kd_bundle = tempfile::tempdir()?;
+    fs::write(
+        kd_dir.path().join("config.env"),
+        "HOST=prod.example.com\nAPP_TAG=18.6.0\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=false\n",
+    )?;
+    fs::set_permissions(
+        kd_dir.path().join("config.env"),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    fs::write(
+        kd_dir.path().join("config.example.env"),
+        "HOST=localhost\nAPP_TAG=release\nTELEMETRY_WAIT_FOR_ASYNC_INSERT=true\n",
+    )?;
+    fs::write(kd_bundle.path().join("version.txt"), "18.7.0\n")?;
+    fs::write(kd_bundle.path().join("images.tar"), b"tar")?;
+    let kd_world = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.6.0\"]}}]\n"),
+        ),
+        ("git rev-parse", failed(1, "")),
+        ("docker load", ok("Loaded\n")),
+        ("compose up", ok("")),
+    ]);
+    let mut kd_term = Terminal::default();
+    let kd_code = run_update(
+        &UpdateArgs {
+            folder: kd_dir.path().to_path_buf(),
+            bundle: Some(kd_bundle.path().to_path_buf()),
+            keep_old_defaults: true,
+            ..UpdateArgs::default()
+        },
+        &make_ctx(&kd_world, &[]),
+        &mut kd_term.console(),
+    )
+    .await;
+    assert_eq!(kd_code, 0, "{}{}", kd_term.said(), kd_term.warned());
+    assert!(fs::read_to_string(kd_dir.path().join("config.env"))?
+        .contains("TELEMETRY_WAIT_FOR_ASYNC_INSERT=false"));
+    assert!(kd_term
+        .said()
+        .contains("Kept TELEMETRY_WAIT_FOR_ASYNC_INSERT"));
+
+    // 4. PreUpgradeBackup.js parity: migration parsing, verdicts, and end-to-end EE BackupRun queueing
+    let tsv_ts = migration_timestamps_of("1700000000001\tFirstMig\n1700000000002\tSecondMig\n")
+        .ok_or("tsv")?;
+    assert_eq!(tsv_ts, vec![1700000000001, 1700000000002]);
+    let idx_ts = migration_timestamps_of("export default [MigA1700000000001, MigB1700000000002];")
+        .ok_or("index")?;
+    assert_eq!(idx_ts, vec![1700000000001, 1700000000002]);
+    assert_eq!(
+        pending_migration_count(Some(&tsv_ts), Some(&[1700000000001])),
+        Some(1)
+    );
+
+    let run_base = BackupRunRow {
+        id: "11111111-1111-1111-1111-111111111111".to_string(),
+        status: "queued".to_string(),
+        created_at_ms: 1_000,
+        ..BackupRunRow::default()
+    };
+    assert_eq!(
+        judge_pre_upgrade_run(
+            &run_base,
+            1_000 + UNCLAIMED_AFTER_MS,
+            10_000,
+            3_600_000,
+            None
+        ),
+        PreUpgradeVerdict::NoWorker
+    );
+    assert_eq!(
+        judge_pre_upgrade_run(
+            &BackupRunRow {
+                status: "running".to_string(),
+                started_at_ms: Some(1_000),
+                heartbeat_at_ms: Some(2_000),
+                ..run_base.clone()
+            },
+            2_000 + STOPPED_AFTER_MS + 1,
+            10_000,
+            3_600_000,
+            None
+        ),
+        PreUpgradeVerdict::Stopped
+    );
+    assert_eq!(
+        judge_pre_upgrade_run(
+            &BackupRunRow {
+                status: "failed".to_string(),
+                error: Some(LICENSE_REQUIRED_MESSAGE.to_string()),
+                ..run_base.clone()
+            },
+            2_000,
+            1_000,
+            3_600_000,
+            None
+        ),
+        PreUpgradeVerdict::NotLicensed
+    );
+    assert!(is_covering_backup(
+        &BackupRunRow {
+            status: "succeeded".to_string(),
+            finished_at_ms: Some(10_000),
+            last_migration: Some("Mig1".to_string()),
+            ..run_base.clone()
+        },
+        Some("Mig1"),
+        20_000
+    ));
+
+    // End-to-end EE pre-upgrade backup queued & completed before `docker compose up`
+    let ee_dir = tempfile::tempdir()?;
+    let ee_bundle = tempfile::tempdir()?;
+    fs::write(
+        ee_dir.path().join("config.env"),
+        "HOST=prod.example.com\nIS_ENTERPRISE_EDITION=true\nAPP_TAG=enterprise-18.6.0\nDATABASE_PASSWORD=pw\n",
+    )?;
+    fs::set_permissions(
+        ee_dir.path().join("config.env"),
+        fs::Permissions::from_mode(0o600),
+    )?;
+    fs::create_dir_all(ee_dir.path().join("rust/crates/ou-db-pg/baseline"))?;
+    fs::write(
+        ee_dir
+            .path()
+            .join("rust/crates/ou-db-pg/baseline/typeorm_migrations.tsv"),
+        "1700000000001\tFirstMig\n1700000000002\tSecondMig\n",
+    )?;
+    fs::write(ee_bundle.path().join("version.txt"), "18.7.0\n")?;
+    fs::write(ee_bundle.path().join("images.tar"), b"tar")?;
+
+    let backup_id = "22222222-2222-2222-2222-222222222222";
+    let facts_out = "oneuptime-pre-upgrade-backup:now:100000\n\
+                     oneuptime-pre-upgrade-backup:applied:1700000000001\n\
+                     oneuptime-pre-upgrade-backup:newest:FirstMig\n\
+                     oneuptime-pre-upgrade-backup:setting:{\"isEnabled\":true}\n";
+    let parsed_facts = facts_of_psql_output(facts_out);
+    assert_eq!(parsed_facts.setting_enabled, Some(true));
+
+    let running_row = format!(
+        "oneuptime-pre-upgrade-backup:run:{{\"id\":\"{backup_id}\",\"status\":\"running\",\"createdAtMs\":100000,\"startedAtMs\":101000,\"heartbeatAtMs\":105000,\"nowMs\":106000}}"
+    );
+    let done_row = format!(
+        "oneuptime-pre-upgrade-backup:run:{{\"id\":\"{backup_id}\",\"status\":\"succeeded\",\"createdAtMs\":100000,\"startedAtMs\":101000,\"finishedAtMs\":146000,\"nowMs\":146000}}"
+    );
+    let ee_world = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.6.0\"]}}]\n"),
+        ),
+        ("git rev-parse", failed(1, "")),
+        (
+            "in-container doctor",
+            ok("oneuptime-doctor-json:{\"status\":200,\"json\":{\"areScheduledBackupsOn\":true}}\n"),
+        ),
+        ("has_backups", ok(facts_out)),
+        (
+            "INSERT INTO \"BackupRun\"",
+            ok(&format!("oneuptime-pre-upgrade-backup:queued:{backup_id}\n")),
+        ),
+        ("#2 otherActivityAtMs", ok(&done_row)),
+        ("otherActivityAtMs", ok(&running_row)),
+        ("docker load", ok("Loaded\n")),
+        ("compose up", ok("")),
+    ]);
+    let mut ee_term = Terminal::default();
+    let ee_code = run_update(
+        &UpdateArgs {
+            folder: ee_dir.path().to_path_buf(),
+            bundle: Some(ee_bundle.path().to_path_buf()),
+            ..UpdateArgs::default()
+        },
+        &make_ctx(&ee_world, &[]),
+        &mut ee_term.console(),
+    )
+    .await;
+    assert_eq!(ee_code, 0, "{}{}", ee_term.said(), ee_term.warned());
+    assert!(ee_term.said().contains(&format!(
+        "Backed up PostgreSQL before this update in 45 s: backup {backup_id}"
+    )));
+    assert_eq!(ee_world.ran("oneuptime-pre-upgrade-backup"), 4);
+
+    // Failed EE pre-upgrade backup stops update before loading images or compose up
+    let ee_fail_world = World::with(&[
+        ("ps --all --quiet app", ok("abcdef012345\n")),
+        (
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.6.0\"]}}]\n"),
+        ),
+        ("git rev-parse", failed(1, "")),
+        (
+            "in-container doctor",
+            ok("oneuptime-doctor-json:{\"status\":200,\"json\":{\"areScheduledBackupsOn\":true}}\n"),
+        ),
+        ("has_backups", ok(facts_out)),
+        (
+            "INSERT INTO \"BackupRun\"",
+            ok(&format!("oneuptime-pre-upgrade-backup:queued:{backup_id}\n")),
+        ),
+        (
+            "otherActivityAtMs",
+            ok(&format!(
+                "oneuptime-pre-upgrade-backup:run:{{\"id\":\"{backup_id}\",\"status\":\"failed\",\"error\":\"S3 bucket denied\",\"createdAtMs\":100000,\"nowMs\":105000}}"
+            )),
+        ),
+    ]);
+    let mut ee_fail_term = Terminal::default();
+    let ee_fail_code = run_update(
+        &UpdateArgs {
+            folder: ee_dir.path().to_path_buf(),
+            bundle: Some(ee_bundle.path().to_path_buf()),
+            ..UpdateArgs::default()
+        },
+        &make_ctx(&ee_fail_world, &[]),
+        &mut ee_fail_term.console(),
+    )
+    .await;
+    assert_eq!(ee_fail_code, 1);
+    assert!(ee_fail_term
+        .said()
+        .contains("Pre-update backup failed, so nothing new was pulled or started."));
+    assert!(ee_fail_term.said().contains("S3 bucket denied"));
+    assert_eq!(ee_fail_world.ran("docker load"), 0);
+    assert_eq!(ee_fail_world.ran("compose up"), 0);
     Ok(())
 }
 
