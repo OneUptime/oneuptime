@@ -153,6 +153,8 @@ impl ProbeDaemon {
     /// it pings, and whether it reaches the internet.
     fn diagnostics(&self, now: DateTime<Utc>) -> Value {
         let icmp = self.executor.icmp_status();
+        let (playwright_ready, playwright_error) = self.executor.playwright_status();
+        let (rss_bytes, heap_used_bytes) = read_process_memory_bytes();
         let monitor_total = self.config.max_concurrent_monitor_checks();
         let monitor_used = monitor_total.saturating_sub(self.lightweight_sem.available_permits());
         let synthetic_total = self.config.synthetic_max_concurrency.max(1);
@@ -171,6 +173,8 @@ impl ProbeDaemon {
             "monitorSlotsTotal": monitor_total,
             "syntheticSlotsUsed": synthetic_used,
             "syntheticSlotsTotal": synthetic_total,
+            "syntheticWaiterCount": self.executor.synthetic_waiter_count(),
+            "syntheticRejectedCount": self.executor.synthetic_rejected_count(),
             "devicePollSlotsUsed": nd_snap.in_flight,
             "devicePollSlotsTotal": nd_snap.limit,
             "devicePollSaturated": nd_snap.saturated,
@@ -178,9 +182,15 @@ impl ProbeDaemon {
             "monitorBatcherDroppedCount": self.batcher.dropped_count(),
             "deviceBatcherQueueSize": self.network_device_batcher.pending_count(),
             "deviceBatcherDroppedCount": self.network_device_batcher.dropped_count(),
+            "eventLoopMaxDriftMs": 0,
+            "rssBytes": rss_bytes,
+            "heapUsedBytes": heap_used_bytes,
             "icmpCapable": icmp.icmp_capable,
             "icmpError": icmp.icmp_error,
             "icmpFallbackActive": icmp.icmp_fallback_active,
+            "playwrightReady": playwright_ready,
+            "playwrightError": playwright_error,
+            "devShmFreeBytes": Value::Null,
         });
         if let Some(ref prefix) = self.config.config_env_prefix {
             diagnostics["configEnvPrefix"] = Value::String(prefix.clone());
@@ -1136,6 +1146,29 @@ impl ProbeDaemon {
     }
 }
 
+/// Reads the current process RSS and data/heap memory usage in bytes from `/proc/self/status`
+/// on Linux (`VmRSS` and `VmData`, converted from KiB to bytes). Returns `(0, 0)` when
+/// unavailable so heartbeat diagnostics never block or fail.
+fn read_process_memory_bytes() -> (u64, u64) {
+    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
+        return (0, 0);
+    };
+    let mut rss_bytes = 0u64;
+    let mut heap_bytes = 0u64;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            if let Some(kb) = rest.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) {
+                rss_bytes = kb.saturating_mul(1024);
+            }
+        } else if let Some(rest) = line.strip_prefix("VmData:") {
+            if let Some(kb) = rest.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()) {
+                heap_bytes = kb.saturating_mul(1024);
+            }
+        }
+    }
+    (rss_bytes, heap_bytes)
+}
+
 /// Current Unix timestamp in milliseconds (clamped at 0 for pre-epoch clocks).
 fn now_epoch_ms() -> u64 {
     u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
@@ -1509,6 +1542,17 @@ mod tests {
         );
         assert!(reported_at.ends_with('Z'), "{reported_at}");
         assert!(diagnostics["uptimeSeconds"].is_u64());
+        assert!(diagnostics["rssBytes"].is_u64());
+        assert!(diagnostics["heapUsedBytes"].is_u64());
+        #[cfg(target_os = "linux")]
+        assert!(
+            diagnostics["rssBytes"].as_u64().unwrap_or(0) > 0,
+            "Linux heartbeat diagnostics should report positive rssBytes"
+        );
+        assert!(diagnostics["playwrightReady"].is_boolean());
+        assert!(diagnostics["syntheticWaiterCount"].is_u64());
+        assert!(diagnostics["syntheticRejectedCount"].is_u64());
+        assert!(diagnostics["eventLoopMaxDriftMs"].is_u64());
         assert!(diagnostics["icmpCapable"].is_boolean());
         assert!(diagnostics["icmpFallbackActive"].is_boolean());
         assert_eq!(diagnostics["egress"]["hasReached"], json!(true));

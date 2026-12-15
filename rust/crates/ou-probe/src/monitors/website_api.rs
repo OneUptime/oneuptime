@@ -40,6 +40,41 @@ use url::Url;
 pub const MAX_HTTP_MONITOR_BODY_BYTES: usize = 5 * 1024 * 1024;
 /// Default maximum redirects followed per check.
 pub const DEFAULT_MAX_REDIRECTS: usize = 10;
+/// Responses slower than 10 seconds are retried unless the step's criteria ignore response time
+/// (`SLOW_RESPONSE_RETRY_AFTER_MS` in `MonitorRetry.ts`).
+pub const SLOW_RESPONSE_RETRY_AFTER_MS: f64 = 10_000.0;
+
+/// Inclusive HTTP status code range (`StatusCodeRange` in `Common/Types/Monitor/StatusCodeRanges.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatusCodeRange {
+    /// Minimum status code (inclusive).
+    pub min: u16,
+    /// Maximum status code (inclusive).
+    pub max: u16,
+}
+
+impl StatusCodeRange {
+    /// Returns `true` when `code` lies within `[self.min, self.max]`.
+    pub const fn contains(self, code: u16) -> bool {
+        code >= self.min && code <= self.max
+    }
+}
+
+/// Returns `true` if `status_code` is a 4xx/5xx error status that is NOT listed in
+/// `healthy_error_status_codes` (`MonitorRetry.isRetriedStatusCode`).
+pub fn is_retried_status_code(
+    status_code: Option<u16>,
+    healthy_error_status_codes: Option<&[StatusCodeRange]>,
+) -> bool {
+    let Some(code) = status_code else {
+        return false;
+    };
+    if !(400..600).contains(&code) {
+        return false;
+    }
+    !healthy_error_status_codes
+        .is_some_and(|ranges| ranges.iter().any(|range| range.contains(code)))
+}
 
 /// Request payload format for `ApiMonitor` (`anyRequestBody`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +124,12 @@ pub struct HttpMonitorRequestConfig {
     /// Optional refusal hint appended when a private network address is blocked while
     /// `allow_private_networks` is false (`PrivateNetworkMonitorPolicy.getRefusalHint`).
     pub private_network_hint: Option<String>,
+    /// Error status codes (`400..=599`) treated as healthy by monitor criteria and therefore
+    /// not retried (`MonitorStep.healthyErrorStatusCodes`).
+    pub healthy_error_status_codes: Option<Vec<StatusCodeRange>>,
+    /// Whether slow answers (`> 10s`) should be retried (`MonitorStep.retrySlowResponses`).
+    /// `None` defaults to `true`, matching Node's `MonitorRetry.isRetriedSlowResponse`.
+    pub retry_slow_responses: Option<bool>,
 }
 
 impl HttpMonitorRequestConfig {
@@ -111,6 +152,8 @@ impl HttpMonitorRequestConfig {
             trusted_cas: TrustedCas::default(),
             proxy: ProbeProxy::default(),
             private_network_hint: None,
+            healthy_error_status_codes: None,
+            retry_slow_responses: None,
         }
     }
 
@@ -139,6 +182,8 @@ impl HttpMonitorRequestConfig {
             trusted_cas: TrustedCas::default(),
             proxy: ProbeProxy::default(),
             private_network_hint: None,
+            healthy_error_status_codes: None,
+            retry_slow_responses: None,
         }
     }
 
@@ -221,15 +266,32 @@ pub async fn execute_http_monitor(config: &HttpMonitorRequestConfig) -> HttpMoni
 
         match outcome {
             Ok(mut success) => {
+                let status_code = success.response_code;
+                let attempt_failure_cause = status_code
+                    .filter(|&code| (400..600).contains(&code))
+                    .map(|code| format!("Server returned {code}"));
                 attempts.push(ProbeAttempt {
                     attempt_number: attempt_idx,
                     attempted_at,
                     response_received_at: received_at,
                     response_time_in_ms: Some(elapsed_ms),
-                    response_code: success.response_code,
+                    response_code: status_code,
                     is_online: true,
-                    failure_cause: None,
+                    failure_cause: attempt_failure_cause,
                 });
+                let retry_status = is_retried_status_code(
+                    status_code,
+                    config.healthy_error_status_codes.as_deref(),
+                );
+                let retry_slow = elapsed_ms > SLOW_RESPONSE_RETRY_AFTER_MS
+                    && config.retry_slow_responses != Some(false);
+                if (retry_status || retry_slow) && can_retry(attempt_idx, config.retries) {
+                    if !config.retry_delay.is_zero() {
+                        tokio::time::sleep(config.retry_delay).await;
+                    }
+                    attempt_idx += 1;
+                    continue;
+                }
                 success.probe_attempts = attempts;
                 success.total_attempts = attempt_idx;
                 return success;
@@ -1557,6 +1619,7 @@ mod tests {
     };
     use ou_http_kit::AllowlistEntry;
     use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn loopback_allowlist_policy() -> SsrfPolicy {
         SsrfPolicy {
@@ -2587,6 +2650,75 @@ mod tests {
             assert!(!dns_res.is_online);
             assert_eq!(dns_res.failure_cause, "Target could not be reached.");
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn website_and_api_retry_error_statuses_unless_marked_healthy(
+    ) -> Result<(), crate::test_support::BoxError> {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let flaky_calls = Arc::clone(&calls);
+        let healthy_calls = Arc::new(AtomicUsize::new(0));
+        let hc = Arc::clone(&healthy_calls);
+
+        let app = Router::new()
+            .route(
+                "/flaky",
+                get(move || {
+                    let n = flaky_calls.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        if n < 2 {
+                            (StatusCode::SERVICE_UNAVAILABLE, "overloaded")
+                        } else {
+                            (StatusCode::OK, "recovered")
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/expected-401",
+                get(move || {
+                    hc.fetch_add(1, Ordering::SeqCst);
+                    async move { (StatusCode::UNAUTHORIZED, "login required") }
+                }),
+            );
+        let addr = serve(app).await?;
+
+        // 503 fails twice then recovers on attempt 3.
+        let mut cfg = HttpMonitorRequestConfig::website(
+            format!("http://{addr}/flaky"),
+            false,
+            loopback_allowlist_policy(),
+        );
+        cfg.retries = 2;
+        cfg.retry_delay = Duration::ZERO;
+        let res = execute_http_monitor(&cfg).await;
+        assert!(res.is_online);
+        assert_eq!(res.response_code, Some(200));
+        assert_eq!(res.total_attempts, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            res.probe_attempts[0].failure_cause.as_deref(),
+            Some("Server returned 503")
+        );
+        assert_eq!(res.probe_attempts[2].failure_cause, None);
+
+        // 401 listed in healthy_error_status_codes is NOT retried.
+        let mut healthy_cfg = HttpMonitorRequestConfig::api(
+            format!("http://{addr}/expected-401"),
+            Method::GET,
+            BTreeMap::new(),
+            ApiRequestBody::None,
+            loopback_allowlist_policy(),
+        );
+        healthy_cfg.retries = 2;
+        healthy_cfg.retry_delay = Duration::ZERO;
+        healthy_cfg.healthy_error_status_codes = Some(vec![StatusCodeRange { min: 401, max: 401 }]);
+        let res401 = execute_http_monitor(&healthy_cfg).await;
+        assert!(res401.is_online);
+        assert_eq!(res401.response_code, Some(401));
+        assert_eq!(res401.total_attempts, 1);
+        assert_eq!(healthy_calls.load(Ordering::SeqCst), 1);
         Ok(())
     }
 }

@@ -6,7 +6,7 @@
 //! - `DomainMonitor`: domain normalization, RDAP JSON parser (RFC 9083), WHOIS text parser
 //!   + live TCP WHOIS / HTTP RDAP client.
 
-use crate::monitors::network::wildcard_bind_addr;
+use crate::monitors::network::{wildcard_bind_addr, HostResolver, SystemResolver};
 use crate::monitors::online_check::OnlineCheck;
 use crate::monitors::sql::is_js_space;
 use crate::monitors::step_limits::{can_retry, probe_timeout_failure_cause, RETRY_PAUSE};
@@ -28,6 +28,15 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
+
+/// Default IANA WHOIS server (`whois.iana.org:43`) for WHOIS referral lookups.
+pub const DEFAULT_WHOIS_SERVER: &str = "whois.iana.org:43";
+/// Maximum WHOIS referral hops followed (`WhoisLookup.ts`: `follow: 2`).
+const MAX_WHOIS_REFERRALS: usize = 2;
+/// Overall DNSSEC attempt timeout multiplier (`DNSSEC_TOTAL_TIMEOUT_MULTIPLIER` in `DnssecMonitor.ts`).
+const DNSSEC_TOTAL_TIMEOUT_MULTIPLIER: u32 = 3;
+/// Maximum authoritative nameservers queried for consistency per sweep.
+const MAX_DNSSEC_NAMESERVERS: usize = 16;
 
 /// DNS wire RRTYPE for DS (RFC 4034).
 pub const RRTYPE_DS: u16 = 43;
@@ -662,11 +671,7 @@ pub fn evaluate_dnssec(
     let resolver_consensus_ad =
         !answering_resolvers.is_empty() && answering_resolvers.iter().all(|r| r.ad_flag);
 
-    let soa_serials: BTreeSet<&str> = nameserver_checks
-        .iter()
-        .filter_map(|ns| ns.soa_serial.as_deref())
-        .collect();
-    let is_nameserver_consistent = soa_serials.len() <= 1;
+    let is_nameserver_consistent = are_nameservers_consistent(&nameserver_checks);
 
     let ds_matches_dnskey = parent_ds_records.iter().any(|ds| {
         dnskeys
@@ -745,11 +750,69 @@ pub(crate) async fn query_dnssec(
     }
 }
 
-/// Runs a live `DnssecMonitor` check against a set of validating resolvers.
+/// Evaluates whether authoritative nameserver checks agree on a single SOA serial without errors
+/// (`DnssecMonitorUtil.areNameserversConsistent`).
+fn are_nameservers_consistent(checks: &[DnssecNameserverCheck]) -> bool {
+    if checks.is_empty() {
+        return true;
+    }
+    let mut serials = BTreeSet::new();
+    for c in checks {
+        if c.error.is_some() {
+            return false;
+        }
+        let Some(ref serial) = c.soa_serial else {
+            return false;
+        };
+        serials.insert(serial.as_str());
+    }
+    serials.len() <= 1
+}
+
+/// Shared deadline bounding every query leg of a single DNSSEC attempt
+/// (`DnssecTimeBudget` in `DnssecMonitor.ts`).
+struct DnssecTimeBudget {
+    per_leg: Duration,
+    deadline: Instant,
+    ran_out_of_time: bool,
+}
+
+impl DnssecTimeBudget {
+    fn new(per_leg: Duration) -> Self {
+        let total = per_leg.saturating_mul(DNSSEC_TOTAL_TIMEOUT_MULTIPLIER);
+        Self {
+            per_leg,
+            deadline: Instant::now() + total,
+            ran_out_of_time: false,
+        }
+    }
+
+    fn next_leg_timeout(&mut self) -> Option<Duration> {
+        let now = Instant::now();
+        if now >= self.deadline {
+            self.ran_out_of_time = true;
+            return None;
+        }
+        Some(self.per_leg.min(self.deadline.saturating_duration_since(now)))
+    }
+}
+
+/// Runs a live `DnssecMonitor` check against a set of validating resolvers, bounded by an
+/// overall time budget (`timeout * 3`) and including authoritative nameserver consistency checks.
 pub async fn check_dnssec(
     domain: &str,
     resolvers: &[SocketAddr],
     timeout: Duration,
+) -> DnssecMonitorResponse {
+    check_dnssec_with_ns_resolver(domain, resolvers, timeout, &SystemResolver).await
+}
+
+/// [`check_dnssec`] resolving authoritative nameserver hostnames through `ns_resolver`.
+pub(crate) async fn check_dnssec_with_ns_resolver(
+    domain: &str,
+    resolvers: &[SocketAddr],
+    timeout: Duration,
+    ns_resolver: &dyn HostResolver,
 ) -> DnssecMonitorResponse {
     let start = Instant::now();
     let primary = match resolvers.first().copied() {
@@ -779,38 +842,51 @@ pub async fn check_dnssec(
         }
     };
 
-    let dnskeys: Vec<DnssecKeyRecord> =
-        match query_dns_wire(primary, domain, RRTYPE_DNSKEY, true, false, timeout).await {
-            Ok(msg) => msg
-                .answers
-                .iter()
-                .filter(|rr| rr.rtype == RRTYPE_DNSKEY)
-                .filter_map(|rr| parse_dnskey_rdata(&rr.rdata))
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+    let mut budget = DnssecTimeBudget::new(timeout);
 
-    let ds_records: Vec<DnssecDsRecord> =
-        match query_dns_wire(primary, domain, RRTYPE_DS, true, false, timeout).await {
-            Ok(msg) => msg
-                .answers
-                .iter()
-                .filter(|rr| rr.rtype == RRTYPE_DS)
-                .filter_map(|rr| parse_ds_rdata(&rr.rdata))
-                .collect(),
-            Err(_) => Vec::new(),
-        };
+    let dnskeys: Vec<DnssecKeyRecord> = match budget.next_leg_timeout() {
+        Some(leg_timeout) => {
+            match query_dns_wire(primary, domain, RRTYPE_DNSKEY, true, false, leg_timeout).await {
+                Ok(msg) => msg
+                    .answers
+                    .iter()
+                    .filter(|rr| rr.rtype == RRTYPE_DNSKEY)
+                    .filter_map(|rr| parse_dnskey_rdata(&rr.rdata))
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+        None => Vec::new(),
+    };
+
+    let ds_records: Vec<DnssecDsRecord> = match budget.next_leg_timeout() {
+        Some(leg_timeout) => {
+            match query_dns_wire(primary, domain, RRTYPE_DS, true, false, leg_timeout).await {
+                Ok(msg) => msg
+                    .answers
+                    .iter()
+                    .filter(|rr| rr.rtype == RRTYPE_DS)
+                    .filter_map(|rr| parse_ds_rdata(&rr.rdata))
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+        None => Vec::new(),
+    };
 
     let mut rrsigs: Vec<DnssecRrsigRecord> = Vec::new();
     let mut resolver_checks = Vec::new();
     for &res_addr in resolvers {
+        let Some(leg_timeout) = budget.next_leg_timeout() else {
+            break;
+        };
         match query_dns_wire(
             res_addr,
             domain,
             DnsRecordType::A.wire_code(),
             true,
             false,
-            timeout,
+            leg_timeout,
         )
         .await
         {
@@ -824,16 +900,19 @@ pub async fn check_dnssec(
                         .collect();
                 }
                 let servfail_when_validating = if msg.rcode == 2 {
-                    query_dns_wire(
-                        res_addr,
-                        domain,
-                        DnsRecordType::A.wire_code(),
-                        true,
-                        true,
-                        timeout,
-                    )
-                    .await
-                    .is_ok_and(|cd_msg| cd_msg.rcode == 0)
+                    match budget.next_leg_timeout() {
+                        Some(cd_timeout) => query_dns_wire(
+                            res_addr,
+                            domain,
+                            DnsRecordType::A.wire_code(),
+                            true,
+                            true,
+                            cd_timeout,
+                        )
+                        .await
+                        .is_ok_and(|cd_msg| cd_msg.rcode == 0),
+                        None => false,
+                    }
                 } else {
                     false
                 };
@@ -855,16 +934,154 @@ pub async fn check_dnssec(
         }
     }
 
-    evaluate_dnssec(
+    // Leg 5: Authoritative nameserver consistency check (NS enumeration -> per-NS SOA + RRSIG).
+    let nameserver_checks =
+        check_nameserver_consistency(domain, primary, &mut budget, ns_resolver).await;
+
+    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let all_resolvers_failed = !resolver_checks.is_empty()
+        && resolver_checks.iter().all(|c| c.error.is_some());
+    let mut resp = evaluate_dnssec(
         domain,
         dnskeys,
         ds_records,
         rrsigs,
         resolver_checks,
-        Vec::new(),
-        start.elapsed().as_secs_f64() * 1000.0,
+        nameserver_checks,
+        elapsed_ms,
         Utc::now(),
+    );
+    if budget.ran_out_of_time
+        && resp.dnskeys.is_empty()
+        && resp.parent_ds_records.is_empty()
+        && (resp.resolver_checks.is_empty() || all_resolvers_failed)
+    {
+        resp.is_online = false;
+        resp.is_timeout = Some(true);
+        resp.failure_cause = format!(
+            "DNSSEC check timed out after {}ms.",
+            timeout.saturating_mul(DNSSEC_TOTAL_TIMEOUT_MULTIPLIER).as_millis()
+        );
+    }
+    resp
+}
+
+async fn check_nameserver_consistency(
+    domain: &str,
+    primary: SocketAddr,
+    budget: &mut DnssecTimeBudget,
+    ns_resolver: &dyn HostResolver,
+) -> Vec<DnssecNameserverCheck> {
+    let Some(enum_timeout) = budget.next_leg_timeout() else {
+        return Vec::new();
+    };
+    let ns_list: Vec<String> = match query_dns_wire(
+        primary,
+        domain,
+        DnsRecordType::NS.wire_code(),
+        false,
+        false,
+        enum_timeout,
     )
+    .await
+    {
+        Ok(msg) => {
+            let mut seen = BTreeSet::new();
+            let mut names = Vec::new();
+            for rr in &msg.answers {
+                if rr.rtype == DnsRecordType::NS.wire_code() {
+                    let ns = normalize_domain(&rr.display_value);
+                    if !ns.is_empty() && seen.insert(ns.clone()) {
+                        names.push(ns);
+                        if names.len() >= MAX_DNSSEC_NAMESERVERS {
+                            break;
+                        }
+                    }
+                }
+            }
+            names
+        }
+        Err(_) => return Vec::new(),
+    };
+
+    let mut checks = Vec::with_capacity(ns_list.len());
+    for ns in ns_list {
+        let Some(leg_timeout) = budget.next_leg_timeout() else {
+            break;
+        };
+        let ns_addr = if let Ok(sa) = ns.parse::<SocketAddr>() {
+            Ok(sa)
+        } else if let Ok(ip) = ns.parse::<IpAddr>() {
+            Ok(SocketAddr::new(ip, DNS_PORT))
+        } else {
+            match tokio::time::timeout(leg_timeout, ns_resolver.lookup(&ns, DNS_PORT)).await {
+                Ok(Ok(addrs)) => addrs
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| format!("DNS returned no addresses for nameserver {ns}")),
+                Ok(Err(e)) => Err(e.to_string()),
+                Err(_) => Err(format!("resolving nameserver {ns} timed out")),
+            }
+        };
+
+        let ns_addr = match ns_addr {
+            Ok(addr) => addr,
+            Err(error) => {
+                checks.push(DnssecNameserverCheck {
+                    name_server: ns,
+                    soa_serial: None,
+                    rrsig_expiration: None,
+                    error: Some(error),
+                });
+                continue;
+            }
+        };
+
+        let Some(soa_timeout) = budget.next_leg_timeout() else {
+            break;
+        };
+        match query_dns_wire(
+            ns_addr,
+            domain,
+            DnsRecordType::SOA.wire_code(),
+            true,
+            false,
+            soa_timeout,
+        )
+        .await
+        {
+            Ok(soa_msg) => {
+                let soa_serial = soa_msg
+                    .answers
+                    .iter()
+                    .find(|rr| rr.rtype == DnsRecordType::SOA.wire_code())
+                    .and_then(|rr| rr.display_value.split_whitespace().nth(2))
+                    .map(ToString::to_string);
+                let rrsig_expiration = soa_msg
+                    .answers
+                    .iter()
+                    .filter(|rr| rr.rtype == RRTYPE_RRSIG)
+                    .filter_map(|rr| parse_rrsig_rdata(&rr.rdata))
+                    .find(|sig| sig.type_covered == "SOA" || sig.expiration.is_some())
+                    .and_then(|sig| sig.expiration);
+                checks.push(DnssecNameserverCheck {
+                    name_server: ns,
+                    soa_serial,
+                    rrsig_expiration,
+                    error: None,
+                });
+            }
+            Err(e) => {
+                checks.push(DnssecNameserverCheck {
+                    name_server: ns,
+                    soa_serial: None,
+                    rrsig_expiration: None,
+                    error: Some(e.to_string()),
+                });
+            }
+        }
+    }
+    checks
 }
 
 // ---------------------------------------------------------------------------
@@ -1172,11 +1389,9 @@ pub async fn query_rdap_url(
     ))
 }
 
-/// Looks `domain_name` up at `rdap_url` as the TS probe's `DomainMonitorUtil.query` does: a
-/// lookup that fails, the domain not being registered too, is tried again a second later,
-/// `retries` times. One that still fails is reported, a timeout in the probe's words, unless
-/// the failure may be the network's and `online_check` says this probe itself is offline:
-/// then nothing is.
+/// Looks `domain_name` up according to `lookup_method` (`Auto`: RDAP first with WHOIS
+/// fallback when RDAP fails for a non-404 reason; `Rdap`: RDAP only; `Whois`: WHOIS only),
+/// matching `DomainMonitorUtil.query` in `packages/Probe/Utils/Monitors/MonitorTypes/DomainMonitor.ts`.
 pub(crate) async fn lookup_domain(
     domain_name: &str,
     rdap_url: &str,
@@ -1191,14 +1406,7 @@ pub(crate) async fn lookup_domain(
         let attempt_number = attempts.len() as u32 + 1;
         let attempted_at = Utc::now();
         let started = Instant::now();
-        let result = query_rdap_url(
-            domain_name,
-            rdap_url,
-            timeout,
-            egress.trusted_cas,
-            egress.proxy,
-        )
-        .await;
+        let result = lookup_domain_once(domain_name, rdap_url, timeout, lookup_method, egress).await;
         let response_time_in_ms = started.elapsed().as_secs_f64() * 1000.0;
         let failure = match result {
             Ok(mut record) => {
@@ -1226,7 +1434,7 @@ pub(crate) async fn lookup_domain(
             is_online: false,
             failure_cause: Some(failure.message.clone()),
         });
-        if can_retry(attempt_number, retries) {
+        if failure.is_retryable && can_retry(attempt_number, retries) {
             tokio::time::sleep(RETRY_PAUSE).await;
             continue;
         }
@@ -1260,12 +1468,72 @@ pub(crate) async fn lookup_domain(
     }
 }
 
-/// How a Domain check's RDAP requests go out: trusting `trusted_cas` beside the public
-/// certificate authorities, and through `proxy`.
+async fn lookup_domain_once(
+    domain_name: &str,
+    rdap_url: &str,
+    timeout: Duration,
+    lookup_method: DomainLookupMethod,
+    egress: RdapEgress<'_>,
+) -> Result<DomainMonitorResponse, DomainLookupFailure> {
+    match lookup_method {
+        DomainLookupMethod::Rdap => {
+            query_rdap_url(
+                domain_name,
+                rdap_url,
+                timeout,
+                egress.trusted_cas,
+                egress.proxy,
+            )
+            .await
+        }
+        DomainLookupMethod::Whois => {
+            let server = egress.whois_server.unwrap_or(DEFAULT_WHOIS_SERVER);
+            query_whois_with_referrals(domain_name, server, timeout).await
+        }
+        DomainLookupMethod::Auto => {
+            let rdap_err = match query_rdap_url(
+                domain_name,
+                rdap_url,
+                timeout,
+                egress.trusted_cas,
+                egress.proxy,
+            )
+            .await
+            {
+                Ok(record) => return Ok(record),
+                Err(err) => {
+                    // Authoritative RDAP 404 (domain not registered) does NOT fall back to WHOIS.
+                    if !err.is_retryable {
+                        return Err(err);
+                    }
+                    err
+                }
+            };
+            let Some(whois_server) = egress.whois_server else {
+                return Err(rdap_err);
+            };
+            match query_whois_with_referrals(domain_name, whois_server, timeout).await {
+                Ok(record) => Ok(record),
+                Err(whois_err) => Err(DomainLookupFailure {
+                    message: format!(
+                        "Could not read registration data for {domain_name}. RDAP: {} WHOIS: {}",
+                        rdap_err.message, whois_err.message
+                    ),
+                    is_timeout: rdap_err.is_timeout && whois_err.is_timeout,
+                    is_retryable: rdap_err.is_retryable || whois_err.is_retryable,
+                }),
+            }
+        }
+    }
+}
+
+/// How a Domain check's RDAP and WHOIS requests go out: trusting `trusted_cas` beside the
+/// public certificate authorities, through `proxy`, and falling back to `whois_server`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RdapEgress<'a> {
     pub(crate) trusted_cas: &'a TrustedCas,
     pub(crate) proxy: &'a ProbeProxy,
+    pub(crate) whois_server: Option<&'a str>,
 }
 
 /// Issues the RDAP `GET` (a client that cannot be built fails like the request itself),
@@ -1341,13 +1609,243 @@ pub async fn query_whois_server(
     ))
 }
 
+/// Sends a single raw WHOIS TCP query and returns the UTF-8 response text.
+async fn query_whois_raw(
+    domain_name: &str,
+    server: SocketAddr,
+    timeout: Duration,
+) -> Result<String, DomainLookupFailure> {
+    let mut stream = tokio::time::timeout(timeout, TcpStream::connect(server))
+        .await
+        .map_err(|_| DomainLookupFailure {
+            message: format!("WHOIS connect to {server} timed out"),
+            is_timeout: true,
+            is_retryable: true,
+        })?
+        .map_err(|e| DomainLookupFailure {
+            message: whois_io_error("connect")(e),
+            is_timeout: false,
+            is_retryable: true,
+        })?;
+
+    let query = format!("{}\r\n", normalize_domain(domain_name));
+    stream
+        .write_all(query.as_bytes())
+        .await
+        .map_err(|e| DomainLookupFailure {
+            message: whois_io_error("write")(e),
+            is_timeout: false,
+            is_retryable: true,
+        })?;
+
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        match tokio::time::timeout_at(deadline, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => {
+                raw.extend_from_slice(&chunk[..n]);
+                if raw.len() >= WHOIS_MAX_RESPONSE_BYTES {
+                    break;
+                }
+            }
+            Ok(Err(e)) => {
+                return Err(DomainLookupFailure {
+                    message: whois_io_error("read")(e),
+                    is_timeout: false,
+                    is_retryable: true,
+                });
+            }
+            Err(_) => {
+                return Err(DomainLookupFailure {
+                    message: "WHOIS read timed out".to_string(),
+                    is_timeout: true,
+                    is_retryable: true,
+                });
+            }
+        }
+    }
+    Ok(String::from_utf8_lossy(&raw).into_owned())
+}
+
+/// Resolves a WHOIS server specifier (`"host:port"`, `"[::1]:43"`, or bare `"whois.iana.org"`).
+async fn resolve_whois_server(
+    spec: &str,
+    timeout: Duration,
+) -> Result<SocketAddr, DomainLookupFailure> {
+    let trimmed = spec.trim();
+    if let Ok(sa) = trimmed.parse::<SocketAddr>() {
+        return Ok(sa);
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, 43));
+    }
+    let host_port = if trimmed.contains(':') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}:43")
+    };
+    let addrs = tokio::time::timeout(timeout, tokio::net::lookup_host(host_port))
+        .await
+        .map_err(|_| DomainLookupFailure {
+            message: format!("WHOIS DNS lookup for {trimmed} timed out"),
+            is_timeout: true,
+            is_retryable: true,
+        })?
+        .map_err(|e| DomainLookupFailure {
+            message: format!("WHOIS DNS lookup for {trimmed} failed: {e}"),
+            is_timeout: false,
+            is_retryable: true,
+        })?;
+    addrs.into_iter().next().ok_or_else(|| DomainLookupFailure {
+        message: format!("WHOIS DNS lookup for {trimmed} returned no addresses"),
+        is_timeout: false,
+        is_retryable: true,
+    })
+}
+
+/// Extracts a WHOIS referral server (`refer:`, `whois:`, `registrar whois server:`).
+fn extract_whois_referral(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('%') || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        if matches!(
+            key.as_str(),
+            "refer" | "whois" | "whois server" | "registrar whois server"
+        ) {
+            let candidate = raw_val
+                .trim()
+                .trim_start_matches("whois://")
+                .trim_start_matches("http://")
+                .trim_start_matches("https://")
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .trim_end_matches('/');
+            if !candidate.is_empty() {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn whois_has_registration_data(rec: &DomainMonitorResponse) -> bool {
+    rec.registrar.is_some()
+        || rec.created_date.is_some()
+        || rec.updated_date.is_some()
+        || rec.expires_date.is_some()
+        || rec.name_servers.as_ref().is_some_and(|ns| !ns.is_empty())
+        || rec.domain_status.as_ref().is_some_and(|st| !st.is_empty())
+}
+
+fn whois_is_not_registered(rec: &DomainMonitorResponse) -> bool {
+    let Some(statuses) = rec.domain_status.as_ref() else {
+        return false;
+    };
+    !statuses.is_empty()
+        && statuses.iter().all(|s| {
+            let lower = s.trim().to_ascii_lowercase();
+            matches!(lower.as_str(), "free" | "available" | "not registered")
+        })
+}
+
+/// Performs a WHOIS lookup starting at `initial_server`, following up to
+/// [`MAX_WHOIS_REFERRALS`] referral hops and validating that registration data was returned
+/// (`WhoisLookup.lookup`).
+pub async fn query_whois_with_referrals(
+    domain_name: &str,
+    initial_server: &str,
+    timeout: Duration,
+) -> Result<DomainMonitorResponse, DomainLookupFailure> {
+    let started = Instant::now();
+    let deadline = Instant::now() + timeout;
+    let mut visited = BTreeSet::new();
+    let mut current_spec = initial_server.to_string();
+    let mut hop_texts = Vec::new();
+
+    for hop in 0..=MAX_WHOIS_REFERRALS {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DomainLookupFailure {
+                message: "WHOIS lookup timed out".to_string(),
+                is_timeout: true,
+                is_retryable: true,
+            });
+        }
+        let key = current_spec.to_ascii_lowercase();
+        if !visited.insert(key) {
+            break;
+        }
+        let addr = resolve_whois_server(&current_spec, remaining).await?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DomainLookupFailure {
+                message: "WHOIS lookup timed out".to_string(),
+                is_timeout: true,
+                is_retryable: true,
+            });
+        }
+        let text = query_whois_raw(domain_name, addr, remaining).await?;
+        let referral = extract_whois_referral(&text);
+        hop_texts.push(text);
+        if hop < MAX_WHOIS_REFERRALS {
+            if let Some(next_server) = referral {
+                if !visited.contains(&next_server.to_ascii_lowercase()) {
+                    current_spec = next_server;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
+
+    // Parse from most specific (final referral hop) back to earlier hops so registrar/registry
+    // fields win over IANA headers.
+    let merged_text = hop_texts.into_iter().rev().collect::<Vec<_>>().join("\n");
+    let record = parse_whois_text(
+        domain_name,
+        &merged_text,
+        started.elapsed().as_secs_f64() * 1000.0,
+    );
+    if whois_is_not_registered(&record) {
+        let statuses = record.domain_status.unwrap_or_default().join(", ");
+        return Err(DomainLookupFailure {
+            message: format!(
+                "The WHOIS server for {domain_name} reports that this domain is not registered (status: {statuses})."
+            ),
+            is_timeout: false,
+            is_retryable: false,
+        });
+    }
+    if !whois_has_registration_data(&record) {
+        return Err(DomainLookupFailure {
+            message: format!(
+                "The WHOIS server for {domain_name} answered without any registration data. The TLD's WHOIS service may be unavailable, rate limiting, or no longer supported - try the RDAP or Auto lookup method."
+            ),
+            is_timeout: false,
+            is_retryable: true,
+        });
+    }
+    Ok(record)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::{dns_reply, joined, FakeDns, DNS_FLAG_TC};
+    use async_trait::async_trait;
     use axum::{routing::get, Json, Router};
     use chrono::TimeZone;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use std::future::IntoFuture;
     use tokio::net::{TcpListener, TcpSocket};
     use tokio::task::JoinHandle;
@@ -2197,8 +2695,8 @@ mod tests {
 
     #[tokio::test]
     async fn check_dnssec_validates_a_correctly_signed_zone() -> TestResult {
-        // DNSKEY and DS from the primary resolver, then one A query per resolver.
-        let (addr, server) = start_udp_dns(4, respond_signed_zone).await?;
+        // DNSKEY and DS from the primary resolver, one A query per resolver, then NS enumeration.
+        let (addr, server) = start_udp_dns(5, respond_signed_zone).await?;
         let res = check_dnssec("example.com", &[addr, addr], Duration::from_secs(5)).await;
 
         assert!(res.is_zone_signed);
@@ -2214,14 +2712,14 @@ mod tests {
             .is_some_and(|d| d > 9.0 && d <= 10.0));
         let queries = joined(server).await??;
         let qtypes: Vec<u16> = queries.iter().map(Vec::as_slice).map(query_type).collect();
-        assert_eq!(qtypes, vec![RRTYPE_DNSKEY, RRTYPE_DS, 1, 1]);
+        assert_eq!(qtypes, vec![RRTYPE_DNSKEY, RRTYPE_DS, 1, 1, 2]);
         Ok(())
     }
 
     #[tokio::test]
     async fn check_dnssec_detects_servfail_only_when_validating() -> TestResult {
-        // DNSKEY, DS and A SERVFAIL; the A retry with CD (checking disabled) succeeds.
-        let (addr, server) = start_udp_dns(4, respond_bogus_zone).await?;
+        // DNSKEY, DS, A SERVFAIL, A retry with CD (checking disabled), and NS enumeration.
+        let (addr, server) = start_udp_dns(5, respond_bogus_zone).await?;
         let res = check_dnssec("bogus.example.com", &[addr], Duration::from_secs(5)).await;
 
         assert!(!res.is_chain_valid);
@@ -2237,7 +2735,7 @@ mod tests {
         );
         let queries = joined(server).await??;
         let cd_bits: Vec<bool> = queries.iter().map(|q| q[3] & FLAG_CD != 0).collect();
-        assert_eq!(cd_bits, vec![false, false, false, true]);
+        assert_eq!(cd_bits, vec![false, false, false, true, false]);
         Ok(())
     }
 
@@ -2705,6 +3203,244 @@ mod tests {
             query_whois_server("e.com", addr, Duration::from_millis(200)).await,
             Err(format!("WHOIS connect to {addr} timed out"))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn domain_lookup_auto_falls_back_to_whois_with_referrals_and_combines_failures(
+    ) -> TestResult {
+        // Fake RDAP server returning 503 for example.com and 404 for missing.com.
+        let rdap_app = Router::new()
+            .route(
+                "/domain/example.com",
+                get(|| async { http::StatusCode::SERVICE_UNAVAILABLE }),
+            )
+            .route(
+                "/domain/missing.com",
+                get(|| async { http::StatusCode::NOT_FOUND }),
+            );
+        let rdap_addr = crate::test_support::serve(rdap_app).await?;
+
+        // Hop 2 registrar WHOIS server returning actual registration record.
+        let registrar_body = b"Domain Name: EXAMPLE.COM\r\nRegistrar: Example Registrar LLC\r\nRegistry Expiry Date: 2031-05-01T00:00:00Z\r\nName Server: ns1.example.com\r\n";
+        let (reg_addr, reg_server) = start_whois(registrar_body, false).await?;
+
+        // Hop 1 IANA-style WHOIS server returning a referral to reg_addr.
+        let iana_body = format!("refer: {reg_addr}\r\n");
+        let (iana_addr, iana_server) = start_whois(iana_body.as_bytes(), false).await?;
+        let iana_spec = iana_addr.to_string();
+
+        let trusted_cas = TrustedCas::default();
+        let proxy = ProbeProxy::default();
+        let egress = RdapEgress {
+            trusted_cas: &trusted_cas,
+            proxy: &proxy,
+            whois_server: Some(&iana_spec),
+        };
+
+        // Auto mode falls back to WHOIS when RDAP fails with 503 and follows referral.
+        let res = lookup_domain(
+            "example.com",
+            &format!("http://{rdap_addr}/domain/example.com"),
+            Duration::from_secs(5),
+            0,
+            DomainLookupMethod::Auto,
+            None,
+            egress,
+        )
+        .await
+        .ok_or("expected domain response")?;
+        assert!(res.is_online, "{}", res.failure_cause);
+        assert_eq!(res.lookup_method, Some(DomainLookupMethod::Whois));
+        assert_eq!(res.registrar.as_deref(), Some("Example Registrar LLC"));
+        assert_eq!(res.expires_date.as_deref(), Some("2031-05-01T00:00:00Z"));
+        joined(iana_server).await??;
+        joined(reg_server).await??;
+
+        // Auto mode does NOT fall back to WHOIS when RDAP returns authoritative 404.
+        let missing = lookup_domain(
+            "missing.com",
+            &format!("http://{rdap_addr}/domain/missing.com"),
+            Duration::from_secs(5),
+            0,
+            DomainLookupMethod::Auto,
+            None,
+            egress,
+        )
+        .await
+        .ok_or("expected missing domain response")?;
+        assert!(!missing.is_online);
+        assert_eq!(missing.failure_cause, "RDAP returned HTTP 404 Not Found");
+
+        // When both RDAP and WHOIS fail, Auto combines both errors in Node's exact sentence.
+        let closed_whois = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed_spec = closed_whois.to_string();
+        let both_fail_egress = RdapEgress {
+            trusted_cas: &trusted_cas,
+            proxy: &proxy,
+            whois_server: Some(&closed_spec),
+        };
+        let combined = lookup_domain(
+            "example.com",
+            &format!("http://{rdap_addr}/domain/example.com"),
+            Duration::from_secs(2),
+            0,
+            DomainLookupMethod::Auto,
+            None,
+            both_fail_egress,
+        )
+        .await
+        .ok_or("expected combined failure response")?;
+        assert!(!combined.is_online);
+        assert!(
+            combined
+                .failure_cause
+                .starts_with("Could not read registration data for example.com. RDAP: "),
+            "{}",
+            combined.failure_cause
+        );
+        assert!(
+            combined.failure_cause.contains(" WHOIS: "),
+            "{}",
+            combined.failure_cause
+        );
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct MapNsResolver(BTreeMap<String, SocketAddr>);
+
+    #[async_trait]
+    impl HostResolver for MapNsResolver {
+        async fn lookup(&self, host: &str, _port: u16) -> std::io::Result<Vec<SocketAddr>> {
+            self.0
+                .get(host)
+                .copied()
+                .map(|sa| vec![sa])
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "unknown ns"))
+        }
+    }
+
+    fn build_soa_rdata(serial: u32) -> Vec<u8> {
+        let mut rdata = Vec::new();
+        let _ = encode_dns_name("ns1.example.com", &mut rdata);
+        let _ = encode_dns_name("hostmaster.example.com", &mut rdata);
+        rdata.extend_from_slice(&serial.to_be_bytes());
+        rdata.extend_from_slice(&3600u32.to_be_bytes());
+        rdata.extend_from_slice(&600u32.to_be_bytes());
+        rdata.extend_from_slice(&86400u32.to_be_bytes());
+        rdata.extend_from_slice(&300u32.to_be_bytes());
+        rdata
+    }
+
+    fn build_ns_list_response(id: u16, domain: &str, nameservers: &[&str]) -> Vec<u8> {
+        let mut p = Vec::new();
+        p.extend_from_slice(&id.to_be_bytes());
+        p.extend_from_slice(&0x8180u16.to_be_bytes());
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&(nameservers.len() as u16).to_be_bytes());
+        p.extend_from_slice(&0u16.to_be_bytes());
+        p.extend_from_slice(&0u16.to_be_bytes());
+        let _ = encode_dns_name(domain, &mut p);
+        p.extend_from_slice(&DnsRecordType::NS.wire_code().to_be_bytes());
+        p.extend_from_slice(&1u16.to_be_bytes());
+        for ns in nameservers {
+            let mut rdata = Vec::new();
+            let _ = encode_dns_name(ns, &mut rdata);
+            p.extend_from_slice(&[0xc0, 0x0c]);
+            p.extend_from_slice(&DnsRecordType::NS.wire_code().to_be_bytes());
+            p.extend_from_slice(&1u16.to_be_bytes());
+            p.extend_from_slice(&300u32.to_be_bytes());
+            p.extend_from_slice(&(rdata.len() as u16).to_be_bytes());
+            p.extend_from_slice(&rdata);
+        }
+        p
+    }
+
+    #[tokio::test]
+    async fn check_dnssec_verifies_authoritative_nameserver_consistency_and_overall_budget(
+    ) -> TestResult {
+        // Two authoritative nameservers with different SOA serials -> inconsistent!
+        let (ns1_addr, ns1_srv) = start_udp_dns(1, |q| {
+            let id = u16::from_be_bytes([q[0], q[1]]);
+            build_mock_dns_response(
+                id,
+                "example.com",
+                DnsRecordType::SOA.wire_code(),
+                true,
+                &build_soa_rdata(2026121501),
+            )
+        })
+        .await?;
+        let (ns2_addr, ns2_srv) = start_udp_dns(1, |q| {
+            let id = u16::from_be_bytes([q[0], q[1]]);
+            build_mock_dns_response(
+                id,
+                "example.com",
+                DnsRecordType::SOA.wire_code(),
+                true,
+                &build_soa_rdata(2026121502),
+            )
+        })
+        .await?;
+
+        // Primary resolver answers DNSKEY, DS, A, and NS -> [ns1.example.com, ns2.example.com].
+        let (primary_addr, primary_srv) = start_udp_dns(4, |q| {
+            if query_type(q) == DnsRecordType::NS.wire_code() {
+                let id = u16::from_be_bytes([q[0], q[1]]);
+                build_ns_list_response(id, "example.com", &["ns1.example.com", "ns2.example.com"])
+            } else {
+                respond_signed_zone(q)
+            }
+        })
+        .await?;
+
+        let mut ns_map = BTreeMap::new();
+        ns_map.insert("ns1.example.com".to_string(), ns1_addr);
+        ns_map.insert("ns2.example.com".to_string(), ns2_addr);
+
+        let res = check_dnssec_with_ns_resolver(
+            "example.com",
+            &[primary_addr],
+            Duration::from_secs(2),
+            &MapNsResolver(ns_map),
+        )
+        .await;
+
+        joined(primary_srv).await??;
+        joined(ns1_srv).await??;
+        joined(ns2_srv).await??;
+
+        assert_eq!(res.nameserver_checks.len(), 2);
+        assert_eq!(
+            res.nameserver_checks[0].soa_serial.as_deref(),
+            Some("2026121501")
+        );
+        assert_eq!(
+            res.nameserver_checks[1].soa_serial.as_deref(),
+            Some("2026121502")
+        );
+        assert!(
+            !res.is_nameserver_consistent,
+            "differing SOA serials across nameservers must report inconsistent"
+        );
+
+        // Overall 3x time budget caps total runtime even with many silent resolvers.
+        let silent = UdpSocket::bind("127.0.0.1:0").await?;
+        let silent_addr = silent.local_addr()?;
+        let started = Instant::now();
+        let timed_out = check_dnssec(
+            "slow.example.com",
+            &[silent_addr, silent_addr, silent_addr, silent_addr, silent_addr],
+            Duration::from_millis(50),
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "DNSSEC sweep must honor 3x overall budget instead of per-leg sum; took {elapsed:?}"
+        );
+        assert_eq!(timed_out.is_timeout, Some(true));
         Ok(())
     }
 }

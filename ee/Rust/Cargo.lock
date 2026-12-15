@@ -2597,6 +2597,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ou-log-redaction"
+version = "18.7.0"
+dependencies = [
+ "regex-automata",
+ "serde_json",
+]
+
+[[package]]
 name = "ou-markdown"
 version = "18.7.0"
 dependencies = [
@@ -2779,6 +2787,7 @@ dependencies = [
 name = "ou-probe"
 version = "18.7.0"
 dependencies = [
+ "aes",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -2796,6 +2805,7 @@ dependencies = [
  "md-5",
  "ou-config",
  "ou-http-kit",
+ "ou-log-redaction",
  "ou-runtime",
  "parking_lot",
  "percent-encoding",
@@ -2820,6 +2830,7 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots 0.26.11",
+ "x509-parser",
 ]
 
 [[package]]

@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+aes.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
@@ -25,6 +26,7 @@ hyper-util.workspace = true
 md-5.workspace = true
 ou-config.workspace = true
 ou-http-kit.workspace = true
+ou-log-redaction = { path = "../ou-log-redaction" }
 ou-runtime.workspace = true
 parking_lot.workspace = true
 percent-encoding.workspace = true
@@ -49,6 +51,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
 webpki-roots.workspace = true
+x509-parser.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

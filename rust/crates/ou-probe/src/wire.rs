@@ -669,6 +669,25 @@ pub struct SslMonitorResponse {
     /// True only when leaf issuer == subject or self-signed chain.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_self_signed: Option<bool>,
+    /// Issuer revocation verdict (`"Not Revoked"`, `"Revoked"`, or `"Unknown"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocation_status: Option<String>,
+    /// Revocation source (`"Stapled OCSP"`, `"OCSP"`, or `"CRL"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocation_check_method: Option<String>,
+    /// Timestamp when the issuer revoked the certificate.
+    #[serde(
+        default,
+        with = "iso8601_utc_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub revoked_at: Option<DateTime<Utc>>,
+    /// Human-readable CRL revocation reason (`"Key Compromise"`, etc.).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocation_reason: Option<String>,
+    /// Explanation when `revocation_status` is `"Unknown"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revocation_check_error: Option<String>,
     /// Certificate NotBefore timestamp.
     #[serde(
         default,

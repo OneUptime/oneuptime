@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use rand::Rng;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -821,10 +821,54 @@ fn ntp_candidates(addrs: &[SocketAddr]) -> Vec<SocketAddr> {
         .collect()
 }
 
+/// Formats a timeout in seconds matching Node's `writeProbeSeconds` in `ProbeFailureCauses.ts`
+/// (`"1 second"`, `"2.5 seconds"`, `"5 seconds"`).
+pub(crate) fn write_probe_seconds(timeout: Duration) -> String {
+    let ms = timeout.as_secs_f64() * 1000.0;
+    let tenths = ((ms / 100.0) + 0.5).floor() as u64;
+    let whole = tenths / 10;
+    let frac = tenths % 10;
+    if tenths == 10 {
+        "1 second".to_string()
+    } else if frac == 0 {
+        format!("{whole} seconds")
+    } else {
+        format!("{whole}.{frac} seconds")
+    }
+}
+
+/// Formats `host` and `port` matching Node's `HostAddressUtil.formatHostAndPort`
+/// (IPv6 literals get brackets).
+fn format_host_and_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// Builds Node's `NtpNoReply` or `NtpNoReplyIgnoredPackets` failure cause.
+fn ntp_no_reply_cause(target: &str, timeout: Duration, ignored_replies: &[String]) -> String {
+    let seconds = write_probe_seconds(timeout);
+    match ignored_replies {
+        [] => format!("No NTP reply from {target} within {seconds}."),
+        [first] => format!(
+            "No NTP reply from {target} within {seconds}. The probe ignored a packet that did not answer its request: {first}."
+        ),
+        [first, ..] => format!(
+            "No NTP reply from {target} within {seconds}. The probe ignored {} packets that did not answer its request: {first}.",
+            ignored_replies.len()
+        ),
+    }
+}
+
 /// Asks `candidates` in turn until `deadline`, as the TS `NtpMonitor.exchange` does: the next
 /// one only when the request could not even leave this probe for the one before. A missing
 /// reply, a refusal or a bad answer ends the attempt.
 async fn first_answer<T, F, Fut>(
+    host: &str,
+    port: u16,
+    full_timeout: Duration,
     candidates: &[SocketAddr],
     deadline: tokio::time::Instant,
     mut exchange: F,
@@ -844,13 +888,10 @@ where
             Err(failure) => return Err(failure),
         }
     }
-    let first = candidates.iter().map(ToString::to_string).next();
+    let target = format_host_and_port(host, port);
     Err(last_failure.unwrap_or_else(|| {
         NtpFailure::new(
-            format!(
-                "NTP server {} did not reply within timeout",
-                first.unwrap_or_default()
-            ),
+            ntp_no_reply_cause(&target, full_timeout, &[]),
             true,
             RequestFailedPhase::RequestTimeout,
         )
@@ -880,9 +921,12 @@ async fn ntp_exchange(
             }
             Err(_) => {
                 return Err(NtpFailure::new(
-                    format!("DNS resolution timed out for '{host}'"),
+                    format!(
+                        "Looking up {host} did not finish within {}.",
+                        write_probe_seconds(timeout)
+                    ),
                     true,
-                    RequestFailedPhase::RequestTimeout,
+                    RequestFailedPhase::DnsResolution,
                 ));
             }
         }
@@ -895,8 +939,9 @@ async fn ntp_exchange(
             RequestFailedPhase::DnsResolution,
         ));
     }
-    first_answer(&candidates, deadline, |target| {
-        ntp_exchange_with(target, deadline, dns_ms)
+    let target_label = format_host_and_port(host, port);
+    first_answer(host, port, timeout, &candidates, deadline, |target| {
+        ntp_exchange_with(target, &target_label, timeout, deadline, dns_ms)
     })
     .await
 }
@@ -906,6 +951,8 @@ async fn ntp_exchange(
 /// port unreachable as a refusal instead of leaving the check to wait out its time.
 async fn ntp_exchange_with(
     target: SocketAddr,
+    target_label: &str,
+    full_timeout: Duration,
     deadline: tokio::time::Instant,
     dns_ms: Option<f64>,
 ) -> Result<NtpMonitorResponse, NtpFailure> {
@@ -928,12 +975,13 @@ async fn ntp_exchange_with(
         .map_err(ntp_socket_error("send", target))?;
 
     let mut recv_buf = [0u8; 256];
+    let mut ignored_replies: Vec<String> = Vec::new();
     loop {
         let len = tokio::time::timeout_at(deadline, socket.recv(&mut recv_buf))
             .await
             .map_err(|_| {
                 NtpFailure::new(
-                    format!("NTP server {target} timed out"),
+                    ntp_no_reply_cause(target_label, full_timeout, &ignored_replies),
                     true,
                     RequestFailedPhase::RequestTimeout,
                 )
@@ -941,18 +989,23 @@ async fn ntp_exchange_with(
             .map_err(ntp_socket_error("recv", target))?;
         let t4_ms = Utc::now().timestamp_millis() as f64;
         let rtt_ms = send_start.elapsed().as_secs_f64() * 1000.0;
-        if let Ok(reply) = NtpPacket::parse_server_reply(&recv_buf[..len], &nonce) {
-            return Ok(reply.evaluate(
-                &nonce,
-                t1_ms,
-                t4_ms,
-                rtt_ms,
-                target.ip().to_string(),
-                target.port(),
-                dns_ms,
-            ));
+        match NtpPacket::parse_server_reply(&recv_buf[..len], &nonce) {
+            Ok(reply) => {
+                return Ok(reply.evaluate(
+                    &nonce,
+                    t1_ms,
+                    t4_ms,
+                    rtt_ms,
+                    target.ip().to_string(),
+                    target.port(),
+                    dns_ms,
+                ));
+            }
+            Err(reason) => {
+                // Not this request's reply: keep waiting for the real one until the deadline.
+                ignored_replies.push(reason.to_string());
+            }
         }
-        // Not this request's reply: keep waiting for the real one until the deadline.
     }
 }
 
@@ -1024,14 +1077,26 @@ fn ntp_error_response(
 #[derive(Debug, Clone)]
 pub struct NetworkPathMonitor {
     concurrency_sem: Arc<Semaphore>,
+    max_concurrent_traces: usize,
+    traceroute_program: PathBuf,
 }
 
 impl NetworkPathMonitor {
     /// Creates a new `NetworkPathMonitor` bounded to `max_concurrent_traces`.
     pub fn new(max_concurrent_traces: usize) -> Self {
+        let cap = max_concurrent_traces.max(1);
         Self {
-            concurrency_sem: Arc::new(Semaphore::new(max_concurrent_traces.max(1))),
+            concurrency_sem: Arc::new(Semaphore::new(cap)),
+            max_concurrent_traces: cap,
+            traceroute_program: PathBuf::from(TRACEROUTE_PROGRAM),
         }
+    }
+
+    /// Overrides the traceroute binary path (used in tests).
+    #[cfg(test)]
+    pub(crate) fn with_traceroute_program(mut self, program: PathBuf) -> Self {
+        self.traceroute_program = program;
+        self
     }
 
     /// Runs a DNS lookup and optional traceroute diagnostic for `destination`.
@@ -1043,7 +1108,7 @@ impl NetworkPathMonitor {
     ) -> NetworkPathTrace {
         self.diagnose_with(
             &SystemResolver,
-            Path::new(TRACEROUTE_PROGRAM),
+            &self.traceroute_program,
             destination,
             run_traceroute,
             timeout,
@@ -1060,7 +1125,31 @@ impl NetworkPathMonitor {
         run_traceroute: bool,
         timeout: Duration,
     ) -> NetworkPathTrace {
-        let _permit = self.concurrency_sem.acquire().await.ok();
+        let _permit = if run_traceroute {
+            match self.concurrency_sem.try_acquire() {
+                Ok(p) => Some(p),
+                Err(_) => {
+                    return NetworkPathTrace {
+                        dns_lookup: None,
+                        trace_route: Some(TraceRoute {
+                            hops: Vec::new(),
+                            destination_address: destination.to_string(),
+                            destination_host_name: None,
+                            is_complete: false,
+                            total_hops: 0,
+                            failed_hop: None,
+                            failure_message: Some(format!(
+                                "Network path trace skipped: probe reached its limit of {} concurrent traceroutes.",
+                                self.max_concurrent_traces
+                            )),
+                        }),
+                        timestamp: Utc::now(),
+                    };
+                }
+            }
+        } else {
+            self.concurrency_sem.acquire().await.ok()
+        };
         let dns_start = Instant::now();
         let dns_lookup = if let Ok(ip) = destination.parse::<IpAddr>() {
             DnsLookupResult {
@@ -1783,7 +1872,9 @@ mod tests {
         assert_eq!(ntp_res.is_timeout, Some(true));
         assert_eq!(
             ntp_res.failure_cause,
-            format!("NTP server {addr} timed out")
+            format!(
+                "No NTP reply from {addr} within 0.1 seconds. The probe ignored a packet that did not answer its request: NTP packet shorter than 48 bytes (10 bytes)."
+            )
         );
         Ok(())
     }
@@ -1807,7 +1898,7 @@ mod tests {
         assert!(started.elapsed() >= RETRY_PAUSE);
         assert!(!ntp_res.is_online);
         assert_eq!(ntp_res.is_timeout, Some(true));
-        let cause = format!("NTP server {addr} timed out");
+        let cause = format!("No NTP reply from {addr} within 0.1 seconds.");
         assert_eq!(ntp_res.failure_cause, format!("{cause} Tried 2 times."));
         assert_eq!(ntp_res.port, Some(addr.port()));
         assert_eq!(ntp_res.total_attempts, Some(2));
@@ -1862,7 +1953,7 @@ mod tests {
         .ok_or("no result")?;
         assert_eq!(
             ntp_res.failure_cause,
-            format!("NTP server {addr} timed out")
+            format!("No NTP reply from {addr} within 0.1 seconds.")
         );
         assert_eq!(ntp_res.total_attempts, Some(1));
         Ok(())
@@ -1877,7 +1968,7 @@ mod tests {
         assert_eq!(ntp_res.is_timeout, Some(true));
         assert_eq!(
             ntp_res.failure_cause,
-            format!("NTP server {addr} did not reply within timeout")
+            format!("No NTP reply from {addr} within 0 seconds.")
         );
         Ok(())
     }
@@ -1963,24 +2054,44 @@ mod tests {
         };
 
         // The IPv6 request never left the probe: the IPv4 address is asked and answers.
-        let answered = first_answer(&[v6, v4], deadline, answering_over_v4(true)).await;
+        let answered = first_answer(
+            "ntp.example",
+            123,
+            Duration::from_secs(5),
+            &[v6, v4],
+            deadline,
+            answering_over_v4(true),
+        )
+        .await;
         assert_eq!(answered.ok(), Some(v4));
 
         // The IPv6 request went out and was refused or met silence: that is the verdict.
         let mut asked = Vec::new();
         let v6_exchange = answering_over_v4(false);
-        let answered = first_answer(&[v6, v4], deadline, |addr| {
-            asked.push(addr);
-            v6_exchange(addr)
-        })
+        let answered = first_answer(
+            "ntp.example",
+            123,
+            Duration::from_secs(5),
+            &[v6, v4],
+            deadline,
+            |addr| {
+                asked.push(addr);
+                v6_exchange(addr)
+            },
+        )
         .await;
         assert!(answered.is_err_and(|failure| !failure.could_not_send));
         assert_eq!(asked, [v6]);
 
         // Neither could be sent: the last failure is the verdict.
-        let answered: Result<SocketAddr, NtpFailure> = first_answer(&[v6, v4], deadline, |_| {
-            std::future::ready(Err(ntp_failure(true)))
-        })
+        let answered: Result<SocketAddr, NtpFailure> = first_answer(
+            "ntp.example",
+            123,
+            Duration::from_secs(5),
+            &[v6, v4],
+            deadline,
+            |_| std::future::ready(Err(ntp_failure(true))),
+        )
         .await;
         assert!(answered.is_err_and(|failure| failure.could_not_send));
         Ok(())
@@ -2056,9 +2167,9 @@ mod tests {
             (
                 FakeResolver::hanging(),
                 Duration::from_millis(50),
-                "DNS resolution timed out for 'time.example'",
+                "Looking up time.example did not finish within 0.1 seconds.",
                 true,
-                RequestFailedPhase::RequestTimeout,
+                RequestFailedPhase::DnsResolution,
             ),
         ] {
             let res = check_ntp_with(&resolver, "time.example", 123, timeout).await;

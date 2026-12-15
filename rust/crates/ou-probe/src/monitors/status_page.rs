@@ -429,7 +429,9 @@ fn parse_xml_feed(
                 }
                 let tag = String::from_utf8_lossy(e.local_name().as_ref()).to_ascii_lowercase();
                 if depth == 1 {
-                    if tag == "rss" {
+                    if tag == "html" {
+                        return Err("HTML document is not an RSS or Atom feed".to_string());
+                    } else if tag == "rss" {
                         provider = ExternalStatusPageProviderType::Rss;
                     } else if tag == "feed" {
                         provider = ExternalStatusPageProviderType::Atom;
@@ -759,12 +761,43 @@ async fn fetch_status_page(
         return (response, Some(res));
     }
 
+    let status_code = res.response_code.unwrap_or(200);
+    if status_code >= 400 {
+        let response = ExternalStatusPageMonitorResponse {
+            is_online: false,
+            overall_status: "unreachable".to_string(),
+            component_statuses: Vec::new(),
+            active_incident_count: 0,
+            response_time_in_ms: res.response_time_in_ms,
+            failure_cause: format!("HTTP status {status_code}"),
+            provider: None,
+            component_group_name: config.component_group_name.clone(),
+            component_name: config.component_names.first().cloned(),
+            component_names: if config.component_names.is_empty() {
+                None
+            } else {
+                Some(config.component_names.clone())
+            },
+            unmatched_component_names: None,
+            incidents_outside_scope_count: None,
+            active_incident_names: None,
+            raw_body: None,
+            is_timeout: Some(false),
+            probe_attempts: None,
+            total_attempts: None,
+        };
+        return (response, None);
+    }
+
     let body_text = match res.response_body {
         Some(Value::String(s)) => s,
         Some(other) => other.to_string(),
         None => String::new(),
     };
 
+    // Match Node's `ExternalStatusPageMonitorUtil.tryBasicHttpCheck`: when an HTTP 2xx/3xx
+    // response cannot be parsed as a known status-page provider or feed, fall back to a
+    // basic reachability result (`isOnline: true`, `overallStatus: "reachable"`).
     let response = match parse_status_page_payload(
         &body_text,
         config.provider,
@@ -774,18 +807,26 @@ async fn fetch_status_page(
         Utc::now(),
     ) {
         Ok(parsed) => parsed,
-        Err(err) => ExternalStatusPageMonitorResponse {
-            is_online: false,
-            overall_status: "unknown".to_string(),
+        Err(_) => ExternalStatusPageMonitorResponse {
+            is_online: true,
+            overall_status: "reachable".to_string(),
             component_statuses: Vec::new(),
             active_incident_count: 0,
             response_time_in_ms: res.response_time_in_ms,
-            failure_cause: err,
-            provider: Some(config.provider.as_str().to_string()),
+            failure_cause: String::new(),
+            provider: None,
             component_group_name: config.component_group_name.clone(),
-            component_name: None,
-            component_names: None,
-            unmatched_component_names: None,
+            component_name: config.component_names.first().cloned(),
+            component_names: if config.component_names.is_empty() {
+                None
+            } else {
+                Some(config.component_names.clone())
+            },
+            unmatched_component_names: if config.component_names.is_empty() {
+                None
+            } else {
+                Some(config.component_names.clone())
+            },
             incidents_outside_scope_count: None,
             active_incident_names: None,
             raw_body: None,
@@ -993,7 +1034,8 @@ mod tests {
         assert!(res.is_online);
         assert_eq!(res.overall_status, "operational");
 
-        // Error branches: offline target & unparseable response payload
+        // Unparseable HTTP 200 payload falls back to reachable online (tryBasicHttpCheck),
+        // while an unreachable target reports offline.
         let bad_app = Router::new().route("/bad", get(|| async { "not valid json or xml" }));
         let bad_addr = serve(bad_app).await?;
 
@@ -1002,7 +1044,9 @@ mod tests {
         let bad_res = check_external_status_page(&bad_cfg, 0, None)
             .await
             .ok_or("no response")?;
-        assert!(!bad_res.is_online);
+        assert!(bad_res.is_online);
+        assert_eq!(bad_res.overall_status, "reachable");
+        assert!(bad_res.failure_cause.is_empty());
 
         let mut offline_cfg = cfg.clone();
         offline_cfg.url = "http://127.0.0.1:1/unreachable".to_string();
@@ -1227,11 +1271,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_check_reports_empty_bodies_and_keeps_names_when_offline(
+    async fn live_check_reports_unparseable_200_as_reachable_and_keeps_names_when_offline(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let addr = serve(Router::new().route("/empty", get(|| async { "" }))).await?;
+        let addr = serve(
+            Router::new()
+                .route("/html", get(|| async { "<html><body>All Systems OK</body></html>" }))
+                .route("/empty", get(|| async { "" })),
+        )
+        .await?;
         let mut cfg = ExternalStatusPageConfig {
-            url: format!("http://{addr}/empty"),
+            url: format!("http://{addr}/html"),
             provider: AUTO,
             component_group_name: None,
             component_names: vec!["Web".to_string()],
@@ -1241,11 +1290,21 @@ mod tests {
             proxy: ProbeProxy::default(),
             private_network_hint: None,
         };
+        let html = check_external_status_page(&cfg, 0, None)
+            .await
+            .ok_or("no response")?;
+        assert!(html.is_online);
+        assert_eq!(html.overall_status, "reachable");
+        assert!(html.failure_cause.is_empty());
+        assert_eq!(html.provider, None);
+        assert_eq!(html.unmatched_component_names, Some(vec!["Web".to_string()]));
+
+        cfg.url = format!("http://{addr}/empty");
         let empty = check_external_status_page(&cfg, 0, None)
             .await
             .ok_or("no response")?;
-        assert!(!empty.is_online);
-        assert_eq!(empty.failure_cause, "status page returned empty body");
+        assert!(empty.is_online);
+        assert_eq!(empty.overall_status, "reachable");
 
         cfg.url = "http://127.0.0.1:1/down".to_string();
         let offline = check_external_status_page(&cfg, 0, None)
@@ -1270,7 +1329,7 @@ mod tests {
                 counter.fetch_add(1, Ordering::SeqCst);
                 async move {
                     tokio::time::sleep(delay).await;
-                    ""
+                    (http::StatusCode::SERVICE_UNAVAILABLE, "maintenance")
                 }
             }),
         );
@@ -1298,7 +1357,7 @@ mod tests {
     #[tokio::test]
     async fn a_page_that_cannot_be_read_is_read_again_a_second_later(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let (cfg, visits) = counted_page("/empty", Duration::ZERO).await?;
+        let (cfg, visits) = counted_page("/unavailable", Duration::ZERO).await?;
         let started = std::time::Instant::now();
 
         let res = check_external_status_page(&cfg, 1, Some(&offline()?))
@@ -1309,13 +1368,15 @@ mod tests {
         assert_eq!(visits.load(Ordering::SeqCst), 2);
         // The page answered: whether the probe is online is not asked.
         assert!(!res.is_online);
-        assert_eq!(res.failure_cause, "status page returned empty body");
+        assert_eq!(res.overall_status, "unreachable");
+        assert_eq!(res.failure_cause, "HTTP status 503");
         assert_eq!(res.is_timeout, Some(false));
         assert_eq!(res.total_attempts, Some(2));
         let attempts = res.probe_attempts.ok_or("no attempts")?;
         assert!(attempts.iter().map(|a| a.attempt_number).eq([1, 2]));
-        assert!(attempts.iter().all(|a| !a.is_online
-            && a.failure_cause.as_deref() == Some("status page returned empty body")));
+        assert!(attempts
+            .iter()
+            .all(|a| !a.is_online && a.failure_cause.as_deref() == Some("HTTP status 503")));
         Ok(())
     }
 

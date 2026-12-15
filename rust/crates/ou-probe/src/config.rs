@@ -144,6 +144,9 @@ pub struct ProbeConfig {
     /// Whether recent WARN/ERROR logs, disconnections, and startup settings are sent in `/alive`
     /// (`PROBE_SEND_RECENT_LOGS`, default `true`, `#14223`).
     pub send_recent_logs: bool,
+    /// Whether SSL checks verify certificate revocation via OCSP/CRL
+    /// (`PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`, default `true`).
+    pub certificate_revocation_check_enabled: bool,
     /// Operator-configured host IP addresses for containerized probes without host networking
     /// (`PROBE_HOST_IP_ADDRESSES`, `#10633`, `#14222`).
     pub host_ip_addresses: Vec<String>,
@@ -431,6 +434,12 @@ impl ProbeConfig {
         .unwrap_or(10_000);
 
         let send_recent_logs = env.parse_bool("PROBE_SEND_RECENT_LOGS", true, false, &mut warnings);
+        let certificate_revocation_check_enabled = env.parse_bool(
+            "PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED",
+            true,
+            false,
+            &mut warnings,
+        );
 
         let parsed_host_ips =
             read_host_addresses_setting(env.get_non_empty("PROBE_HOST_IP_ADDRESSES").as_deref());
@@ -702,6 +711,7 @@ impl ProbeConfig {
             api_request_timeout_ms,
             api_slow_request_threshold_ms,
             send_recent_logs,
+            certificate_revocation_check_enabled,
             host_ip_addresses,
             config_env_prefix,
             helm_deployment,

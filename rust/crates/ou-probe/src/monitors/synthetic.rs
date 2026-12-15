@@ -229,7 +229,11 @@ impl BrowserRunnerKey {
 #[derive(Debug)]
 struct LimiterState {
     active: usize,
+    waiters: usize,
+    rejected: u64,
     runner_concurrency: Option<usize>,
+    runner_ready: Option<bool>,
+    runner_error: Option<String>,
     last_synced: Option<Instant>,
 }
 
@@ -262,7 +266,11 @@ impl ConcurrencyLimiter {
             probe_max_concurrency: probe_max_concurrency.max(1),
             state: Mutex::new(LimiterState {
                 active: 0,
+                waiters: 0,
+                rejected: 0,
                 runner_concurrency: None,
+                runner_ready: None,
+                runner_error: None,
                 last_synced: None,
             }),
             notify: Notify::new(),
@@ -286,7 +294,7 @@ impl ConcurrencyLimiter {
             .is_none_or(|ts| ts.elapsed() >= RUNNER_CONCURRENCY_REFRESH_INTERVAL)
     }
 
-    fn mark_synced(&self, runner_concurrency: Option<usize>) {
+    fn mark_synced(&self, runner_concurrency: Option<usize>, ready: bool, error: Option<String>) {
         let should_notify = {
             let mut state = self.state.lock();
             let prev = state
@@ -298,6 +306,8 @@ impl ConcurrencyLimiter {
             if let Some(c) = runner_concurrency.filter(|&c| c >= 1) {
                 state.runner_concurrency = Some(c);
             }
+            state.runner_ready = Some(ready);
+            state.runner_error = error;
             state.last_synced = Some(Instant::now());
             let next = state
                 .runner_concurrency
@@ -310,6 +320,19 @@ impl ConcurrencyLimiter {
         if should_notify {
             self.notify.notify_waiters();
         }
+    }
+
+    fn waiter_count(&self) -> usize {
+        self.state.lock().waiters
+    }
+
+    fn rejected_count(&self) -> u64 {
+        self.state.lock().rejected
+    }
+
+    fn runner_health(&self) -> (Option<bool>, Option<String>) {
+        let state = self.state.lock();
+        (state.runner_ready, state.runner_error.clone())
     }
 
     async fn acquire_timeout(self: &Arc<Self>, timeout: Duration) -> Option<ConcurrencyPermit> {
@@ -329,13 +352,23 @@ impl ConcurrencyLimiter {
                         limiter: Arc::clone(self),
                     });
                 }
+                state.waiters += 1;
                 self.notify.notified()
             };
             let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return None;
+            let wait_res = if remaining.is_zero() {
+                Err(())
+            } else {
+                tokio::time::timeout(remaining, notified).await.map_err(|_| ())
+            };
+            {
+                let mut state = self.state.lock();
+                state.waiters = state.waiters.saturating_sub(1);
+                if wait_res.is_err() {
+                    state.rejected = state.rejected.saturating_add(1);
+                }
             }
-            if tokio::time::timeout(remaining, notified).await.is_err() {
+            if wait_res.is_err() {
                 return None;
             }
         }
@@ -426,12 +459,34 @@ impl BrowserRunnerClient {
         self.endpoint.is_some()
     }
 
+    /// Returns `(playwrightReady, playwrightError)` for heartbeat `ProbeReplicaDiagnostics`.
+    pub fn playwright_status(&self) -> (bool, Option<String>) {
+        if self.endpoint.is_none() {
+            return (
+                false,
+                Some("Browser runner is not configured (PROBE_BROWSER_RUNNER_URL unset).".to_string()),
+            );
+        }
+        let (ready, err) = self.limiter.runner_health();
+        (ready.unwrap_or(true), err)
+    }
+
+    /// Current number of synthetic checks waiting for a runner slot.
+    pub fn waiter_count(&self) -> usize {
+        self.limiter.waiter_count()
+    }
+
+    /// Total number of synthetic checks rejected after timing out waiting for a slot.
+    pub fn rejected_count(&self) -> u64 {
+        self.limiter.rejected_count()
+    }
+
     /// Queries `GET /healthz` on the configured browser runner, updates the effective
     /// concurrency ceiling when `{ "concurrency": N }` is reported, and returns the
     /// discovered runner concurrency (if any).
     pub async fn sync_runner_concurrency(&self) -> Option<usize> {
         let endpoint = self.endpoint.as_ref()?;
-        let discovered = match endpoint {
+        let res = match endpoint {
             BrowserRunnerEndpoint::Http(base_url) => {
                 self.fetch_healthz_concurrency_http(base_url).await
             }
@@ -439,8 +494,16 @@ impl BrowserRunnerClient {
                 self.fetch_healthz_concurrency_unix(sock_path).await
             }
         };
-        self.limiter.mark_synced(discovered);
-        discovered
+        match res {
+            Ok(discovered) => {
+                self.limiter.mark_synced(discovered, true, None);
+                discovered
+            }
+            Err(err) => {
+                self.limiter.mark_synced(None, false, Some(err));
+                None
+            }
+        }
     }
 
     async fn maybe_sync_runner_concurrency(&self) {
@@ -449,7 +512,7 @@ impl BrowserRunnerClient {
         }
     }
 
-    async fn fetch_healthz_concurrency_http(&self, base_url: &str) -> Option<usize> {
+    async fn fetch_healthz_concurrency_http(&self, base_url: &str) -> Result<Option<usize>, String> {
         let url = format!("{base_url}/healthz");
         let resp = self
             .http
@@ -457,15 +520,24 @@ impl BrowserRunnerClient {
             .timeout(RUNNER_HEALTHZ_TIMEOUT)
             .send()
             .await
-            .ok()?;
+            .map_err(|e| format!("Browser runner health check failed: {e}"))?;
         if !resp.status().is_success() {
-            return None;
+            return Err(format!(
+                "Browser runner health check returned HTTP {}",
+                resp.status().as_u16()
+            ));
         }
-        let body = resp.bytes().await.ok()?;
-        parse_healthz_concurrency(&body)
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| format!("Failed reading browser runner health response: {e}"))?;
+        Ok(parse_healthz_concurrency(&body))
     }
 
-    async fn fetch_healthz_concurrency_unix(&self, socket_path: &PathBuf) -> Option<usize> {
+    async fn fetch_healthz_concurrency_unix(
+        &self,
+        socket_path: &PathBuf,
+    ) -> Result<Option<usize>, String> {
         let mut req = Request::new(Full::new(Bytes::new()));
         *req.method_mut() = Method::GET;
         *req.uri_mut() = Uri::from_static("/healthz");
@@ -473,20 +545,34 @@ impl BrowserRunnerClient {
             .insert(header::HOST, HeaderValue::from_static("localhost"));
 
         let fut = async move {
-            let stream = UnixStream::connect(socket_path).await.ok()?;
-            let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await.ok()?;
+            let stream = UnixStream::connect(socket_path)
+                .await
+                .map_err(|e| format!("Browser runner Unix socket connect failed: {e}"))?;
+            let (mut sender, conn) = http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|e| format!("Browser runner Unix socket HTTP handshake failed: {e}"))?;
             tokio::spawn(conn);
-            let resp = sender.send_request(req).await.ok()?;
+            let resp = sender
+                .send_request(req)
+                .await
+                .map_err(|e| format!("Browser runner Unix socket health request failed: {e}"))?;
             if !resp.status().is_success() {
-                return None;
+                return Err(format!(
+                    "Browser runner health check returned HTTP {}",
+                    resp.status().as_u16()
+                ));
             }
-            let bytes = resp.into_body().collect().await.ok()?.to_bytes();
-            parse_healthz_concurrency(&bytes)
+            let bytes = resp
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| format!("Failed reading browser runner health body: {e}"))?
+                .to_bytes();
+            Ok(parse_healthz_concurrency(&bytes))
         };
         tokio::time::timeout(RUNNER_HEALTHZ_TIMEOUT, fut)
             .await
-            .ok()
-            .flatten()
+            .map_err(|_| "Browser runner Unix socket health check timed out".to_string())?
     }
 
     /// Executes `script` across every `(browser, screen_size)` combination with full
@@ -806,7 +892,7 @@ impl BrowserRunnerClient {
             .and_then(|s| s.trim().parse::<usize>().ok())
             .filter(|&n| n >= 1)
         {
-            self.limiter.mark_synced(Some(c));
+            self.limiter.mark_synced(Some(c), true, None);
         }
         let status = resp.status();
         let body = resp
@@ -865,7 +951,7 @@ impl BrowserRunnerClient {
                 .and_then(|s| s.trim().parse::<usize>().ok())
                 .filter(|&n| n >= 1)
             {
-                self.limiter.mark_synced(Some(c));
+                self.limiter.mark_synced(Some(c), true, None);
             }
             let status = resp.status();
             let bytes = resp
