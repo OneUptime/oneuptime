@@ -260,35 +260,35 @@ pub fn api_routes() -> Router<Arc<PlatformDomainState>> {
         // -- TopologyAPI & Telemetry Dependency/Status/Gaps/RuleRun --
         .route(
             "/telemetry/topology/service-map",
-            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+            post(crate::topology::post_service_map),
         )
         .route(
             "/telemetry/topology/infrastructure",
-            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+            post(crate::topology::post_infrastructure),
         )
         .route(
             "/telemetry/topology/infrastructure/collection",
-            refusing(MethodFilter::POST, &TOPOLOGY_ITEMS),
+            post(crate::topology::post_infrastructure_collection),
         )
         .route(
             "/telemetry/topology/infrastructure/collection-search",
-            refusing(MethodFilter::POST, &TOPOLOGY_ITEMS),
+            post(crate::topology::post_infrastructure_collection_search),
         )
         .route(
             "/telemetry/topology/entity",
-            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+            post(crate::topology::post_entity),
         )
         .route(
             "/telemetry/topology/entity/connections",
-            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+            post(crate::topology::post_entity_connections),
         )
         .route(
             "/telemetry/topology/entity/all-time",
-            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+            post(crate::topology::post_entity_all_time),
         )
         .route(
             "/telemetry/topology/entity/all-time/connections",
-            refusing(MethodFilter::POST, &TOPOLOGY_MAP),
+            post(crate::topology::post_entity_all_time_connections),
         )
         .route(
             "/telemetry/message-queues/topology",
@@ -1274,12 +1274,6 @@ static ZOOM_TRANSCRIPT_RECONNECT: Unserved = Unserved::thrown(
     "Finding the Zoom connections to reconnect is not served by this OneUptime server yet.",
 );
 
-/// What the topology routes are refused with here.
-pub const TOPOLOGY_NOT_SERVED: &str = "Topology is not served by this OneUptime server yet.";
-
-/// `authorizeTopologyRead`'s refusal of a request across projects.
-const TOPOLOGY_ONE_PROJECT: &str = "Topology is read one project at a time.";
-
 /// Who may read inventory items and their relationships, as both models
 /// declare it.
 const INVENTORY_READERS: &[(&str, &str)] = &[
@@ -1312,28 +1306,6 @@ pub static INVENTORY_ITEM_RELATIONSHIP_READ: TableRead = TableRead {
     records: "inventory item relationships",
     permissions: INVENTORY_READERS,
 };
-
-/// A topology route that reads items and their relationships: the maps
-/// and an entity's.
-static TOPOLOGY_MAP: Unserved = Unserved::thrown(
-    &[
-        Check::TenantScoped,
-        Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
-        Check::Reads(&INVENTORY_ITEM_READ),
-        Check::Reads(&INVENTORY_ITEM_RELATIONSHIP_READ),
-    ],
-    TOPOLOGY_NOT_SERVED,
-);
-
-/// A topology route that reads items alone: a collection's page and search.
-static TOPOLOGY_ITEMS: Unserved = Unserved::thrown(
-    &[
-        Check::TenantScoped,
-        Check::OneProjectAtATime(TOPOLOGY_ONE_PROJECT),
-        Check::Reads(&INVENTORY_ITEM_READ),
-    ],
-    TOPOLOGY_NOT_SERVED,
-);
 
 /// What the trace routes refuse a caller who may not read traces with.
 const TRACES_REFUSED: &str = "You do not have permission to read traces for this project.";

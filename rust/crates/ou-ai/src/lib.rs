@@ -246,7 +246,8 @@ impl From<ou_db_pg::DbError> for AiError {
     fn from(err: ou_db_pg::DbError) -> Self {
         match err {
             ou_db_pg::DbError::BadData(m) => Self::BadData(m),
-            ou_db_pg::DbError::NameTaken { message, .. }
+            ou_db_pg::DbError::ReauthenticationRequired { message, .. }
+            | ou_db_pg::DbError::NameTaken { message, .. }
             | ou_db_pg::DbError::ValueTaken { message, .. } => Self::BadData(message),
             ou_db_pg::DbError::PaymentRequired(m) => Self::PaymentRequired(m),
             ou_db_pg::DbError::NotAuthenticated(m) => Self::Unauthorized(m),

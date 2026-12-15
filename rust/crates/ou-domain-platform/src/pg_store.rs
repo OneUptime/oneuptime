@@ -14,9 +14,14 @@ use crate::state::{
     PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
     SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
     SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberFull,
-    StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult, StoredFile,
-    ToolImportRunRecord, UnsubscribedSubscriberOutcome,
+    StatusPageContent, StatusPageDomainRecord, StatusPageMasterPageRecord, StatusPageRecord,
+    StatusPageSubscriberFull, StatusPageSubscriberPolicy, StatusPageSubscriberRecord, StoreResult,
+    StoredFile, ToolImportRunRecord, UnsubscribedSubscriberOutcome,
+};
+use crate::topology::{
+    TopologyCollectionRequest, TopologyCollectionSearchRequest,
+    TopologyEntityAllTimeConnectionsRequest, TopologyEntityAllTimeRequest,
+    TopologyEntityConnectionsRequest, TopologyEntityRequest,
 };
 use crate::PlatformError;
 use async_trait::async_trait;
@@ -639,6 +644,29 @@ impl PlatformStore for PgPlatformStore {
         self.domains_of(id).await.map_err(failed)
     }
 
+    async fn has_verified_status_page_custom_domain(
+        &self,
+        status_page_id: &str,
+        normalized_host: &str,
+    ) -> StoreResult<bool> {
+        self.pg_has_verified_status_page_custom_domain(status_page_id, normalized_host)
+            .await
+    }
+
+    async fn get_status_page_master_page(
+        &self,
+        status_page_id: &str,
+        include_customizations: bool,
+        include_image_files: bool,
+    ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
+        self.pg_get_status_page_master_page(
+            status_page_id,
+            include_customizations,
+            include_image_files,
+        )
+        .await
+    }
+
     async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
         sqlx::query_scalar(
             r#"SELECT "challenge" FROM "AcmeChallenge"
@@ -1110,5 +1138,84 @@ impl PlatformStore for PgPlatformStore {
 
     async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()> {
         self.pg_upsert_tool_import_run(record).await
+    }
+
+    async fn topology_service_map(
+        &self,
+        project_id: &str,
+        range_start: DateTime<Utc>,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.pg_topology_service_map(project_id, range_start, generated_at)
+            .await
+    }
+
+    async fn topology_infrastructure(
+        &self,
+        project_id: &str,
+        range_start: DateTime<Utc>,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.pg_topology_infrastructure(project_id, range_start, generated_at)
+            .await
+    }
+
+    async fn topology_collection_page(
+        &self,
+        project_id: &str,
+        req: &TopologyCollectionRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.pg_topology_collection_page(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_collection_search(
+        &self,
+        project_id: &str,
+        req: &TopologyCollectionSearchRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.pg_topology_collection_search(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_entity(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.pg_topology_entity(project_id, req, generated_at).await
+    }
+
+    async fn topology_entity_connections(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityConnectionsRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.pg_topology_entity_connections(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_entity_all_time(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityAllTimeRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.pg_topology_entity_all_time(project_id, req, generated_at)
+            .await
+    }
+
+    async fn topology_entity_all_time_connections(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityAllTimeConnectionsRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        self.pg_topology_entity_all_time_connections(project_id, req, generated_at)
+            .await
     }
 }

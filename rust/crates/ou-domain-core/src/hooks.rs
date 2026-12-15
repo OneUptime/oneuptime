@@ -11,6 +11,7 @@ use crate::billing_projects::{
     recharge_if_balance_is_low, AI_AUTO_RECHARGE_FAILED_PREFIX, DIRECT_PLAN_UPDATE_REFUSED_MESSAGE,
     SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
 };
+use crate::monitors_parity::validate_monitor_steps_sync_fields;
 use crate::monitors_probes::{
     KEPT_STATUS_HISTORY_DAYS, MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE,
     MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
@@ -127,6 +128,7 @@ pub fn register_model_hooks_with_relays(
         "MonitorStatusTimeline",
         Arc::new(MonitorStatusTimelineHooks),
     )?;
+    registry.register_additional("MonitorTemplate", Arc::new(MonitorTemplateHooks))?;
     registry.register(
         "TeamMember",
         Arc::new(TeamMemberHooks::default().with_permissions(permissions.clone())),
@@ -425,7 +427,7 @@ impl ModelHooks for ProjectHooks {
     async fn on_before_create(
         &self,
         ctx: HookContext<'_>,
-        create_by: CreateBy,
+        mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         if !create_by.props.is_root && !create_by.props.ignore_hooks {
             let require_sso = create_by
@@ -446,6 +448,25 @@ impl ModelHooks for ProjectHooks {
                 )
                 .await?;
             }
+        }
+        // Match ProjectService.onBeforeCreate (#6803): a new project never had the
+        // checklist before this one, so it starts with `{ "startedWithOutcomes": true }`
+        // and no caller-provided `goals`.
+        if !create_by.props.is_root {
+            create_by.data.insert(
+                "welcomeChecklistState".to_string(),
+                json!({ "startedWithOutcomes": true }),
+            );
+            create_by.data.remove("goals");
+        } else if create_by
+            .data
+            .get("welcomeChecklistState")
+            .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "welcomeChecklistState".to_string(),
+                json!({ "startedWithOutcomes": true }),
+            );
         }
         Ok(OnCreate::new(create_by))
     }
@@ -2139,5 +2160,64 @@ impl ModelHooks for TeamPermissionHooks {
             self.invalidate_team_members(ctx, &teams).await;
         }
         Ok(())
+    }
+}
+
+/// `MonitorTemplate` hooks validating per-step `doNotSyncFields` against the template's
+/// `monitorType` on create and update (`MonitorTemplateService.validateSyncFields`).
+#[derive(Debug, Clone, Default)]
+pub struct MonitorTemplateHooks;
+
+#[async_trait]
+impl ModelHooks for MonitorTemplateHooks {
+    async fn on_before_create(
+        &self,
+        _ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let monitor_type = create_by.data.get("monitorType").and_then(Value::as_str);
+        let monitor_steps = create_by.data.get("monitorSteps");
+        validate_monitor_steps_sync_fields(monitor_steps, monitor_type)
+            .map_err(|err| DbError::BadData(err.to_string()))?;
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        let updates_steps = update_by.data.contains_key("monitorSteps");
+        let updates_type = update_by.data.contains_key("monitorType");
+        if !updates_steps && !updates_type {
+            return Ok(OnUpdate::new(update_by));
+        }
+
+        let select: Map<String, Value> = [
+            ("_id".to_string(), Value::Bool(true)),
+            ("monitorSteps".to_string(), Value::Bool(true)),
+            ("monitorType".to_string(), Value::Bool(true)),
+        ]
+        .into_iter()
+        .collect();
+        let templates = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
+            .await?;
+
+        let updated_steps = update_by.data.get("monitorSteps");
+        let updated_type = update_by.data.get("monitorType").and_then(Value::as_str);
+        for row in &templates {
+            let effective_steps = if updates_steps {
+                updated_steps
+            } else {
+                row.get("monitorSteps")
+            };
+            let effective_type =
+                updated_type.or_else(|| row.get("monitorType").and_then(Value::as_str));
+            validate_monitor_steps_sync_fields(effective_steps, effective_type)
+                .map_err(|err| DbError::BadData(err.to_string()))?;
+        }
+        Ok(OnUpdate::new(update_by))
     }
 }

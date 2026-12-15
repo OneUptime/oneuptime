@@ -284,6 +284,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
         [
             "File",
             "MonitorStatusTimeline",
+            "MonitorTemplate",
             "Project",
             "TableView",
             "TeamMember",
@@ -1417,9 +1418,12 @@ async fn project_hooks_enforce_sso_lockout_guard_and_announce_access_changes() -
 
     // 1. Creating a project with requireSsoForLogin = true without an enabled global provider fails.
     let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
-    let mut create_props = owner(ADA);
-    create_props.tenant_id = None;
+    let mut create_props = InteractionProps::for_user(ADA, None::<&str>);
     create_props.is_multi_tenant_request = true;
+    create_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
     let create_err = svc
         .create(
             project_table,
@@ -1619,6 +1623,176 @@ async fn project_hooks_enforce_sso_lockout_guard_and_announce_access_changes() -
         vec![AccessChange::ProjectBlockChanged {
             project_id: PROJECT.to_string(),
         }]
+    );
+
+    Ok(())
+}
+
+/// Creating a `Project` initializes `welcomeChecklistState` to `{ "startedWithOutcomes": true }`
+/// and strips caller-provided `goals` for non-root callers (`ProjectService.ts:1443-1446`).
+#[tokio::test]
+async fn project_hooks_initialize_welcome_checklist_state_and_strip_goals() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+
+    // Regular user creating a project: forged welcomeChecklistState is overwritten.
+    let mut create_props = InteractionProps::for_user(ADA, None::<&str>);
+    create_props.is_multi_tenant_request = true;
+    create_props.user_global_access_permission = Some(UserGlobalAccessPermission {
+        project_ids: Vec::new(),
+        global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+    });
+    let created = svc
+        .create(
+            project_table,
+            object(json!({
+                "name": "Fresh Project",
+                "welcomeChecklistState": { "finishedAt": "2026-01-01T00:00:00.000Z" }
+            })),
+            &create_props,
+            Vec::new(),
+        )
+        .await?;
+    let project_id = created
+        .record
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("created project id")?;
+
+    let (stored_goals, stored_state): (Option<Value>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "goals", "welcomeChecklistState" FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(stored_goals, None);
+    assert_eq!(stored_state, Some(json!({ "startedWithOutcomes": true })));
+
+    // Master admin creating a project: caller-supplied goals are stripped too.
+    let mut master_props = master_admin();
+    master_props.tenant_id = None;
+    master_props.is_multi_tenant_request = true;
+    let master_created = svc
+        .create(
+            project_table,
+            object(json!({
+                "name": "Master Project",
+                "goals": ["uptime"],
+                "welcomeChecklistState": { "finishedAt": "2026-01-01T00:00:00.000Z" }
+            })),
+            &master_props,
+            Vec::new(),
+        )
+        .await?;
+    let master_project_id = master_created
+        .record
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("master project id")?;
+    let (master_goals, master_state): (Option<Value>, Option<Value>) = sqlx::query_as(
+        r#"SELECT "goals", "welcomeChecklistState" FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&master_project_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(master_goals, None);
+    assert_eq!(master_state, Some(json!({ "startedWithOutcomes": true })));
+
+    Ok(())
+}
+
+/// `MonitorTemplateHooks` rejects unsupported `doNotSyncFields` values on create and update
+/// (`MonitorTemplateService.validateSyncFields`).
+#[tokio::test]
+async fn monitor_template_hooks_reject_unsupported_do_not_sync_fields() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let svc = service(&pool)?;
+    let template_table =
+        ou_db_pg::metadata::find_table("MonitorTemplate").ok_or("MonitorTemplate table")?;
+
+    let valid_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "doNotSyncFields": ["monitorDestination", "requestHeaders"]
+                }
+            }]
+        }
+    });
+    let invalid_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "doNotSyncFields": ["monitorCriteria"]
+                }
+            }]
+        }
+    });
+
+    let bad_create = create(
+        &svc,
+        "MonitorTemplate",
+        json!({
+            "projectId": PROJECT,
+            "templateName": "Bad API Template",
+            "monitorType": "API",
+            "monitorSteps": invalid_steps
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert!(
+        matches!(bad_create, Err(DbError::BadData(m)) if m.contains("Unsupported do not sync field"))
+    );
+
+    let created = svc
+        .create(
+            template_table,
+            object(json!({
+                "projectId": PROJECT,
+                "templateName": "Good API Template",
+                "monitorType": "API",
+                "monitorSteps": valid_steps
+            })),
+            &owner(ADA),
+            Vec::new(),
+        )
+        .await?;
+    let template_id = created
+        .record
+        .get("_id")
+        .and_then(ou_db_pg::relation_id::read)
+        .ok_or("created template id")?;
+
+    let wrong_type_steps = json!({
+        "_type": "MonitorSteps",
+        "value": {
+            "monitorStepsInstanceArray": [{
+                "_type": "MonitorStep",
+                "value": {
+                    "id": "step-1",
+                    "doNotSyncFields": ["databaseMonitor.connection"]
+                }
+            }]
+        }
+    });
+    let bad_update = update(
+        &svc,
+        "MonitorTemplate",
+        &template_id,
+        json!({ "monitorSteps": wrong_type_steps }),
+        &owner(ADA),
+    )
+    .await?;
+    assert!(
+        matches!(bad_update, Err(DbError::BadData(m)) if m.contains("Unsupported do not sync field"))
     );
 
     Ok(())

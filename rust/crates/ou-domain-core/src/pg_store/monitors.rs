@@ -28,8 +28,8 @@ use crate::probe_valkey;
 use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
 use crate::state::{
     AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, GlobalProbeMove,
-    MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord, MonitorStatusRecord,
-    MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
+    GlobalRunnerRecord, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
+    MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
     MonitorTemplateChangeSettings, MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord,
     SeriesOpenRecord, MANUAL_MONITOR_TYPE,
 };
@@ -1789,6 +1789,37 @@ impl MonitorStore for PgCoreStore {
             enrich_probe_from_valkey(self, probe).await;
         }
         Ok(probes)
+    }
+
+    async fn list_global_runners(&self) -> Result<Vec<GlobalRunnerRecord>, DomainError> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "name", "description", "lastAlive", "canRunRunbooks",
+                      "isGlobalRunner", "canRunCodeFixes", "takesCodeFixes", "agentVersion"
+               FROM "Runner"
+               WHERE "isGlobalRunner" = TRUE AND "deletedAt" IS NULL
+               ORDER BY "name" ASC"#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(|row| {
+                Ok(GlobalRunnerRecord {
+                    id: row.try_get::<Uuid, _>("_id")?.to_string(),
+                    name: text(row, "name")?,
+                    description: row.try_get("description")?,
+                    last_alive_ms: ms_of(row, "lastAlive")?,
+                    can_run_runbooks: row
+                        .try_get::<Option<bool>, _>("canRunRunbooks")?
+                        .unwrap_or(true),
+                    is_global_runner: flag(row, "isGlobalRunner")?,
+                    can_run_code_fixes: row.try_get("canRunCodeFixes")?,
+                    takes_code_fixes: row.try_get("takesCodeFixes")?,
+                    agent_version: row.try_get("agentVersion")?,
+                })
+            })
+            .collect::<Result<Vec<_>, sqlx::Error>>()
+            .map_err(failed)
     }
 
     async fn get_probe_device_poll_demand(

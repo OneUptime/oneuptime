@@ -633,6 +633,7 @@ impl LlmCallTelemetry {
             }
             CallFailure::Db(err) => match err {
                 ou_db_pg::DbError::BadData(_)
+                | ou_db_pg::DbError::ReauthenticationRequired { .. }
                 | ou_db_pg::DbError::NameTaken { .. }
                 | ou_db_pg::DbError::ValueTaken { .. } => "BadDataException".to_string(),
                 ou_db_pg::DbError::NotAuthenticated(_) => "NotAuthenticatedException".to_string(),

@@ -10,8 +10,9 @@ use crate::monitors_parity::{
 };
 use crate::probe_valkey;
 use crate::state::{
-    AuditLogEntry, CoreDomainState, MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow,
-    MonitorTemplateChangeRecord, MonitorTemplateChangeSettings, MonitorTemplateRecord, ProbeRecord,
+    AuditLogEntry, CoreDomainState, GlobalRunnerRecord, MonitorRecord, MonitorStatusRecord,
+    MonitorStatusTimelineRow, MonitorTemplateChangeRecord, MonitorTemplateChangeSettings,
+    MonitorTemplateRecord, ProbeRecord,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -461,8 +462,9 @@ pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
             "/monitor-group/uptime-summary/{monitorGroupId}",
             get(monitor_group_uptime_summary),
         )
-        // ProbeAPI
+        // ProbeAPI & RunnerAPI
         .route("/probe/global-probes", post(list_global_probes))
+        .route("/runner/global-runners", post(list_global_runners))
         .route("/probe/work-status", get(probe_work_status))
         .route(
             "/probe/{id}/device-poll-capacity",
@@ -1417,7 +1419,7 @@ async fn template_sync_linked(
             if mon.project_id.eq_ignore_ascii_case(&project_id)
                 && may_reach_record(&MONITOR, &props, update, &mon.label_ids)
             {
-                apply_template_fields_to_monitor(&tpl, &mut mon, &fields);
+                apply_template_fields_to_monitor(&tpl, &mut mon, &fields)?;
                 state.store.upsert_monitor(mon).await?;
                 synced += 1;
             }
@@ -1461,7 +1463,7 @@ async fn template_sync_one(
     {
         return Err(DomainError::BadData(MONITOR_NOT_LINKED_MESSAGE.to_string()));
     }
-    apply_template_fields_to_monitor(&tpl, &mut mon, &fields);
+    apply_template_fields_to_monitor(&tpl, &mut mon, &fields)?;
     state.store.upsert_monitor(mon).await?;
     Ok(Json(json!({})))
 }
@@ -1521,7 +1523,7 @@ async fn template_link_monitor(
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect();
-            apply_template_fields_to_monitor(&tpl, &mut mon, &default_fields);
+            apply_template_fields_to_monitor(&tpl, &mut mon, &default_fields)?;
         }
         state.store.upsert_monitor_template(tpl).await?;
         state.store.upsert_monitor(mon).await?;
@@ -2621,6 +2623,137 @@ async fn list_global_probes(
     })))
 }
 
+/// First release in which a global Runner takes AI code fixes (`GLOBAL_RUNNER_CODE_FIXES_SINCE_VERSION`).
+pub const GLOBAL_RUNNER_CODE_FIXES_SINCE_VERSION: &str = "14.0.94";
+
+fn is_valid_semver_tag_list(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
+fn parse_semver_version(raw: &str) -> Option<(u64, u64, u64, Option<String>)> {
+    let trimmed = raw.trim();
+    let capped: String = trimmed.chars().take(100).collect();
+    let normalized = capped
+        .strip_prefix('v')
+        .or_else(|| capped.strip_prefix('V'))
+        .unwrap_or(&capped);
+    if normalized.is_empty() {
+        return None;
+    }
+    let (before_build, build_opt) = match normalized.split_once('+') {
+        Some((left, right)) => (left, Some(right)),
+        None => (normalized, None),
+    };
+    if let Some(build) = build_opt {
+        if !is_valid_semver_tag_list(build) {
+            return None;
+        }
+    }
+    let (core, pre_opt) = match before_build.split_once('-') {
+        Some((left, right)) => (left, Some(right)),
+        None => (before_build, None),
+    };
+    if let Some(pre) = pre_opt {
+        if !is_valid_semver_tag_list(pre) {
+            return None;
+        }
+    }
+    let mut parts = core.split('.');
+    let major_s = parts.next()?;
+    let minor_s = parts.next()?;
+    let patch_s = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    for part in [major_s, minor_s, patch_s] {
+        if part.is_empty() || part.len() > 10 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let major = major_s.parse::<u64>().ok()?;
+    let minor = minor_s.parse::<u64>().ok()?;
+    let patch = patch_s.parse::<u64>().ok()?;
+    Some((major, minor, patch, pre_opt.map(str::to_string)))
+}
+
+fn is_global_runner_release_taking_code_fixes(version: Option<&str>) -> bool {
+    let Some((major, minor, patch, prerelease)) = version.and_then(parse_semver_version) else {
+        return false;
+    };
+    match (major, minor, patch).cmp(&(14, 0, 94)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => prerelease.is_none(),
+    }
+}
+
+/// Computes whether a global Runner takes AI code fixes (`RunnerCodeFixes.doesRunnerTakeCodeFixes`).
+pub fn does_runner_take_code_fixes(runner: &GlobalRunnerRecord) -> bool {
+    if runner.can_run_code_fixes == Some(false) {
+        return false;
+    }
+    if runner.takes_code_fixes == Some(true) {
+        return true;
+    }
+    if runner.takes_code_fixes == Some(false) {
+        return false;
+    }
+    if runner.last_alive_ms.is_none() {
+        return true;
+    }
+    is_global_runner_release_taking_code_fixes(runner.agent_version.as_deref())
+}
+
+fn serialize_global_runner(runner: &GlobalRunnerRecord) -> Value {
+    let mut obj = Map::new();
+    obj.insert("_id".to_string(), Value::String(runner.id.clone()));
+    obj.insert("name".to_string(), Value::String(runner.name.clone()));
+    obj.insert(
+        "description".to_string(),
+        runner
+            .description
+            .clone()
+            .map_or(Value::Null, Value::String),
+    );
+    obj.insert("lastAlive".to_string(), opt_iso(runner.last_alive_ms));
+    obj.insert(
+        "canRunRunbooks".to_string(),
+        Value::Bool(runner.can_run_runbooks),
+    );
+    obj.insert(
+        "isGlobalRunner".to_string(),
+        Value::Bool(runner.is_global_runner),
+    );
+    obj.insert(
+        "takesCodeFixes".to_string(),
+        Value::Bool(does_runner_take_code_fixes(runner)),
+    );
+    Value::Object(obj)
+}
+
+async fn list_global_runners(
+    State(state): State<Arc<CoreDomainState>>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_credentials_present(&props)?;
+
+    let runners = state.store.list_global_runners().await?;
+    let count = runners.len();
+    let data: Vec<Value> = runners.iter().map(serialize_global_runner).collect();
+
+    Ok(Json(json!({
+        "data": data,
+        "count": count,
+        "skip": 0,
+        "limit": count,
+    })))
+}
+
 async fn probe_work_status(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
@@ -3159,4 +3292,218 @@ async fn packet_capture_download(
         "sizeInBytes": size_in_bytes,
         "base64": base64,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build_router_without_webauthn;
+    use crate::state::{CoreDomainConfig, CoreStore, InMemoryCoreStore};
+    use axum::body::Body;
+    use axum::http::{Method, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use ou_base_api::{AuthResolver, InMemoryAuthResolver, UserSessionClaims};
+    use ou_db_pg::UserGlobalAccessPermission;
+    use tower::ServiceExt;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn runner(
+        id: &str,
+        name: &str,
+        can_run_code_fixes: Option<bool>,
+        takes_code_fixes: Option<bool>,
+        agent_version: Option<&str>,
+        last_alive_ms: Option<i64>,
+    ) -> GlobalRunnerRecord {
+        GlobalRunnerRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: Some(format!("Desc for {name}")),
+            last_alive_ms,
+            can_run_runbooks: true,
+            is_global_runner: true,
+            can_run_code_fixes,
+            takes_code_fixes,
+            agent_version: agent_version.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn does_runner_take_code_fixes_matches_runner_code_fixes_rules() {
+        let alive = Some(1_767_225_600_000);
+        // 1. Server switch off always refuses, even when runner says true
+        assert!(!does_runner_take_code_fixes(&runner(
+            "1",
+            "a",
+            Some(false),
+            Some(true),
+            Some("18.0.0"),
+            alive,
+        )));
+        // 2. Explicit true from heartbeat
+        assert!(does_runner_take_code_fixes(&runner(
+            "2",
+            "a",
+            Some(true),
+            Some(true),
+            Some("10.0.0"),
+            alive,
+        )));
+        // 3. Explicit false from heartbeat
+        assert!(!does_runner_take_code_fixes(&runner(
+            "3",
+            "a",
+            Some(true),
+            Some(false),
+            Some("18.0.0"),
+            alive,
+        )));
+        // 4a. Never heartbeated -> true even with placeholder 1.0.0
+        assert!(does_runner_take_code_fixes(&runner(
+            "4",
+            "a",
+            Some(true),
+            None,
+            Some("1.0.0"),
+            None,
+        )));
+        // 4b. Version checks around 14.0.94
+        assert!(does_runner_take_code_fixes(&runner(
+            "5",
+            "a",
+            None,
+            None,
+            Some("14.0.94"),
+            alive,
+        )));
+        assert!(does_runner_take_code_fixes(&runner(
+            "6",
+            "a",
+            None,
+            None,
+            Some("v14.0.95-rc.1"),
+            alive,
+        )));
+        assert!(!does_runner_take_code_fixes(&runner(
+            "7",
+            "a",
+            None,
+            None,
+            Some("14.0.94-rc.1"),
+            alive,
+        )));
+        assert!(!does_runner_take_code_fixes(&runner(
+            "8",
+            "a",
+            None,
+            None,
+            Some("14.0.93"),
+            alive,
+        )));
+        assert!(!does_runner_take_code_fixes(&runner(
+            "9",
+            "a",
+            None,
+            None,
+            Some("unknown"),
+            alive,
+        )));
+        assert!(!does_runner_take_code_fixes(&runner(
+            "10", "a", None, None, None, alive,
+        )));
+    }
+
+    #[tokio::test]
+    async fn post_global_runners_requires_auth_ignores_caller_query_and_hides_private_columns(
+    ) -> TestResult {
+        let store = Arc::new(InMemoryCoreStore::new());
+        store.insert_global_runner(runner(
+            "00000000-0000-4000-8000-000000000002",
+            "Zulu Global",
+            Some(false),
+            Some(true),
+            Some("18.0.0"),
+            Some(1_767_225_600_000),
+        ));
+        store.insert_global_runner(runner(
+            "00000000-0000-4000-8000-000000000001",
+            "Alpha Global",
+            Some(true),
+            None,
+            Some("15.0.0"),
+            Some(1_767_225_600_000),
+        ));
+        store.insert_global_runner(GlobalRunnerRecord {
+            id: "00000000-0000-4000-8000-000000000003".to_string(),
+            name: "Project Runner".to_string(),
+            is_global_runner: false,
+            ..GlobalRunnerRecord::default()
+        });
+
+        let resolver = Arc::new(InMemoryAuthResolver::new("global-runners-test-jwt"));
+        let user_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        resolver.set_user_global_permissions(
+            user_id,
+            UserGlobalAccessPermission {
+                project_ids: Vec::new(),
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        let token = resolver.sign_user_jwt(&UserSessionClaims {
+            user_id: user_id.to_string(),
+            session_id: Some("sess-1".to_string()),
+            is_master_admin: false,
+            exp: None,
+        })?;
+
+        let state = Arc::new(CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            Arc::clone(&resolver) as Arc<dyn AuthResolver>,
+            Arc::clone(&store) as Arc<dyn CoreStore>,
+        ));
+        let app = build_router_without_webauthn(state);
+
+        // Anonymous -> 401
+        let unauth_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/runner/global-runners")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"query":{},"select":{"key":true}}"#))?;
+        let unauth_resp = app.clone().oneshot(unauth_req).await?;
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Signed-in user with NO project permissions -> 200, sorted by name, private columns absent
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/runner/global-runners")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"query":{"_id":"nope"},"select":{"key":true,"hostInfo":true,"agentVersion":true,"canRunCodeFixes":true},"sort":{"name":-1},"limit":1,"skip":5}"#,
+            ))?;
+        let resp = app.oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(body["count"], 2);
+        assert_eq!(body["skip"], 0);
+        assert_eq!(body["limit"], 2);
+        let rows = body["data"].as_array().ok_or("data array")?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "Alpha Global");
+        assert_eq!(rows[0]["takesCodeFixes"], true);
+        assert_eq!(rows[0]["isGlobalRunner"], true);
+        assert_eq!(rows[0]["canRunRunbooks"], true);
+        assert_eq!(rows[1]["name"], "Zulu Global");
+        assert_eq!(rows[1]["takesCodeFixes"], false);
+        for row in rows {
+            let obj = row.as_object().ok_or("runner object")?;
+            assert!(!obj.contains_key("key"));
+            assert!(!obj.contains_key("hostInfo"));
+            assert!(!obj.contains_key("agentVersion"));
+            assert!(!obj.contains_key("canRunCodeFixes"));
+        }
+        Ok(())
+    }
 }

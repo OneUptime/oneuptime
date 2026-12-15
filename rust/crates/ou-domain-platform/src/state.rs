@@ -5,6 +5,13 @@ use crate::live_data_source::{clickhouse_config_from_settings, LiveDataSourceExe
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
 use crate::status_page_subscribers::LiveSubscriberNotifier;
+use crate::topology::{
+    evaluate_collection_page, evaluate_collection_search, evaluate_entity,
+    evaluate_entity_all_time, evaluate_entity_all_time_connections, evaluate_entity_connections,
+    evaluate_infrastructure, evaluate_service_map, TopologyCollectionRequest,
+    TopologyCollectionSearchRequest, TopologyEntityAllTimeConnectionsRequest,
+    TopologyEntityAllTimeRequest, TopologyEntityConnectionsRequest, TopologyEntityRequest,
+};
 use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
@@ -685,6 +692,277 @@ pub struct StatusPageRecord {
     pub embedded_form_ids: Vec<String>,
     /// Its images (favicon, logo, dark-theme-logo, cover-image) by key.
     pub assets: BTreeMap<String, Vec<u8>>,
+}
+
+/// One header or footer link returned in a status page's master-page payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageMasterPageLink {
+    /// Link UUID (`_id`).
+    pub id: String,
+    /// Link display title.
+    pub title: String,
+    /// Link target URL string.
+    pub link: String,
+    /// Sort order (`order ASC`).
+    pub order: Option<i32>,
+}
+
+/// Minimal form metadata read by `StatusPageAPI.readMasterPage` to decide `hasForms`.
+/// Never serialized into the response.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageMasterPageForm {
+    /// Form UUID.
+    pub id: String,
+    /// Project UUID owning the form.
+    pub project_id: String,
+    /// Whether the form is enabled.
+    pub is_enabled: bool,
+    /// Whether the form requires visitor sign-in.
+    pub require_sign_in: bool,
+}
+
+/// Ownership metadata (and optional bytes for `POST /master-page`) of a status page image.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageMasterPageImage {
+    /// File UUID (`_id`).
+    pub id: String,
+    /// Owning project UUID (used by `keepOwnStatusPageImages`, never serialized).
+    pub project_id: Option<String>,
+    /// File name.
+    pub name: String,
+    /// File MIME type.
+    pub file_type: String,
+    /// Raw file bytes (populated only on `POST /master-page`).
+    pub bytes: Option<Vec<u8>>,
+}
+
+/// Complete settings row and related metadata read by `GET|POST /status-page/master-page/{id}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusPageMasterPageRecord {
+    /// Status Page UUID (`_id`).
+    pub id: String,
+    /// Owning project UUID (never serialized).
+    pub project_id: String,
+    /// Whether the owning project is blocked by a master admin.
+    pub is_project_blocked: bool,
+    /// Whether the owning project's billing plan includes Forms (`PlanType::Growth`).
+    pub project_on_forms_plan: bool,
+    /// Whether the status page is archived.
+    pub is_archived: bool,
+    /// Internal page name (fallback for `pageTitle`; never serialized as `name`).
+    pub name: String,
+    /// URL slug.
+    pub slug: Option<String>,
+    /// Cover image file UUID.
+    pub cover_image_file_id: Option<String>,
+    /// Logo file UUID.
+    pub logo_file_id: Option<String>,
+    /// Dark theme logo file UUID.
+    pub dark_theme_logo_file_id: Option<String>,
+    /// Favicon file UUID.
+    pub favicon_file_id: Option<String>,
+    /// Cover image file record (for ownership check and POST inlining).
+    pub cover_image_file: Option<StatusPageMasterPageImage>,
+    /// Logo file record.
+    pub logo_file: Option<StatusPageMasterPageImage>,
+    /// Dark theme logo file record.
+    pub dark_theme_logo_file: Option<StatusPageMasterPageImage>,
+    /// Favicon file record.
+    pub favicon_file: Option<StatusPageMasterPageImage>,
+    /// Logo alt text.
+    pub logo_alt_text: Option<String>,
+    /// Cover image alt text.
+    pub cover_image_alt_text: Option<String>,
+    /// Public page title.
+    pub page_title: Option<String>,
+    /// Public page description.
+    pub page_description: Option<String>,
+    /// Footer copyright text.
+    pub copyright_text: Option<String>,
+    /// Whether to hide "Powered by OneUptime" branding.
+    pub hide_powered_by_oneuptime_branding: bool,
+    /// Email subscribers enabled.
+    pub enable_email_subscribers: bool,
+    /// Slack subscribers enabled.
+    pub enable_slack_subscribers: bool,
+    /// Microsoft Teams subscribers enabled.
+    pub enable_microsoft_teams_subscribers: bool,
+    /// Webhook subscribers enabled.
+    pub enable_webhook_subscribers: bool,
+    /// SMS subscribers enabled.
+    pub enable_sms_subscribers: bool,
+    /// Whether the status page is public.
+    pub is_public_status_page: bool,
+    /// Raw `enableMasterPassword` switch stored on the row.
+    pub enable_master_password: bool,
+    /// Whether a non-empty `masterPassword` hash is stored (hash never leaves server).
+    pub has_master_password: bool,
+    /// Whether subscribers may choose specific resources.
+    pub allow_subscribers_to_choose_resources: bool,
+    /// Whether subscribers may choose specific event types.
+    pub allow_subscribers_to_choose_event_types: bool,
+    /// Whether subscribers are limited to private users.
+    pub limit_subscribers_to_private_users: bool,
+    /// Whether SSO is required for login.
+    pub require_sso_for_login: bool,
+    /// Raw `enableMagicLinkLogin` switch stored on the row.
+    pub enable_magic_link_login: bool,
+    /// Whether incidents tab is shown.
+    pub show_incidents_on_status_page: bool,
+    /// Whether announcements tab is shown.
+    pub show_announcements_on_status_page: bool,
+    /// Whether scheduled maintenance tab is shown.
+    pub show_scheduled_maintenance_events_on_status_page: bool,
+    /// Whether subscriber page is shown.
+    pub show_subscriber_page_on_status_page: bool,
+    /// Default language code.
+    pub default_language: Option<String>,
+    /// Enabled language codes JSON array.
+    pub enabled_languages: Option<Value>,
+    /// Color theme (`Light`, `Dark`, `System`).
+    pub theme: Option<String>,
+    /// Visual theme preset (`Modern`, `Bold`, `Minimal`, `Compact`).
+    pub visual_theme: Option<String>,
+    /// IP allowlist text (used only for `isOpenToEveryone`, never serialized).
+    pub ip_whitelist: Option<String>,
+    /// Custom CSS (populated ONLY when `allowStatusPageCustomizations == true`).
+    pub custom_css: Option<String>,
+    /// Custom JavaScript (populated ONLY when `allowStatusPageCustomizations == true`).
+    pub custom_javascript: Option<String>,
+    /// Custom header HTML (populated ONLY when `allowStatusPageCustomizations == true`).
+    pub header_html: Option<String>,
+    /// Custom footer HTML (populated ONLY when `allowStatusPageCustomizations == true`).
+    pub footer_html: Option<String>,
+    /// Header links ordered by `order ASC`.
+    pub header_links: Vec<StatusPageMasterPageLink>,
+    /// Footer links ordered by `order ASC`.
+    pub footer_links: Vec<StatusPageMasterPageLink>,
+    /// Count of enabled `StatusPageSSO` rows.
+    pub has_enabled_sso: u64,
+    /// Attached forms read solely to evaluate `hasForms`.
+    pub forms: Vec<StatusPageMasterPageForm>,
+}
+
+impl Default for StatusPageMasterPageRecord {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            project_id: String::new(),
+            is_project_blocked: false,
+            project_on_forms_plan: true,
+            is_archived: false,
+            name: String::new(),
+            slug: None,
+            cover_image_file_id: None,
+            logo_file_id: None,
+            dark_theme_logo_file_id: None,
+            favicon_file_id: None,
+            cover_image_file: None,
+            logo_file: None,
+            dark_theme_logo_file: None,
+            favicon_file: None,
+            logo_alt_text: None,
+            cover_image_alt_text: None,
+            page_title: None,
+            page_description: None,
+            copyright_text: None,
+            hide_powered_by_oneuptime_branding: false,
+            enable_email_subscribers: true,
+            enable_slack_subscribers: false,
+            enable_microsoft_teams_subscribers: false,
+            enable_webhook_subscribers: false,
+            enable_sms_subscribers: false,
+            is_public_status_page: true,
+            enable_master_password: false,
+            has_master_password: false,
+            allow_subscribers_to_choose_resources: false,
+            allow_subscribers_to_choose_event_types: false,
+            limit_subscribers_to_private_users: false,
+            require_sso_for_login: false,
+            enable_magic_link_login: true,
+            show_incidents_on_status_page: true,
+            show_announcements_on_status_page: true,
+            show_scheduled_maintenance_events_on_status_page: true,
+            show_subscriber_page_on_status_page: true,
+            default_language: Some("en".to_string()),
+            enabled_languages: None,
+            theme: Some("Light".to_string()),
+            visual_theme: Some("Modern".to_string()),
+            ip_whitelist: None,
+            custom_css: None,
+            custom_javascript: None,
+            header_html: None,
+            footer_html: None,
+            header_links: Vec::new(),
+            footer_links: Vec::new(),
+            has_enabled_sso: 0,
+            forms: Vec::new(),
+        }
+    }
+}
+
+/// One `InventoryItem` row for Topology queries and in-memory / twin testing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyInventoryItemRecord {
+    /// Item UUID (`_id`).
+    pub id: String,
+    /// Project UUID (`projectId`).
+    pub project_id: String,
+    /// Unique entity key (`entityKey`).
+    pub entity_key: String,
+    /// Entity type (`entityType`, e.g. `"service"`, `"k8s.pod"`, `"network.device"`).
+    pub entity_type: String,
+    /// Human-readable display name (`displayName`).
+    pub display_name: Option<String>,
+    /// Lifecycle source (`"discovered"`, `"inventory"`, `"manual"`).
+    pub source: String,
+    /// First time observed (`firstSeenAt`).
+    pub first_seen_at: Option<DateTime<Utc>>,
+    /// Most recent heartbeat (`lastSeenAt`).
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Linked typed table name (`resourceType`).
+    pub resource_type: Option<String>,
+    /// Linked typed table UUID (`resourceId`).
+    pub resource_id: Option<String>,
+    /// Identifying resource attributes (`identifyingAttributes`).
+    pub identifying_attributes: Option<Map<String, Value>>,
+    /// Descriptive resource attributes (`descriptiveAttributes`).
+    pub descriptive_attributes: Option<Map<String, Value>>,
+    /// Whether archived (`isArchived`).
+    pub is_archived: bool,
+    /// Row creation instant (`createdAt`, used for duplicate-key tie-breaking).
+    pub created_at: DateTime<Utc>,
+}
+
+/// One `InventoryItemRelationship` row for Topology queries and in-memory / twin testing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopologyInventoryRelationshipRecord {
+    /// Relationship UUID (`_id`).
+    pub id: String,
+    /// Project UUID (`projectId`).
+    pub project_id: String,
+    /// Source entity key (`fromEntityKey`).
+    pub from_entity_key: String,
+    /// Target entity key (`toEntityKey`).
+    pub to_entity_key: String,
+    /// Relationship type (`"depends-on"`, `"runs-on"`, `"hosted-on"`, `"part-of"`, `"member-of"`, ...).
+    pub relationship_type: String,
+    /// Observed call count (`callCount`).
+    pub call_count: Option<i64>,
+    /// Observed error count (`errorCount`).
+    pub error_count: Option<i64>,
+    /// Observed average latency in ms (`avgDurationMs`).
+    pub avg_duration_ms: Option<i64>,
+    /// Most recent observation (`lastSeenAt`).
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Row creation instant (`createdAt`).
+    pub created_at: DateTime<Utc>,
 }
 
 /// What a status page shows, as the overview routes here give it. Node
@@ -1961,6 +2239,21 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         &self,
         status_page_id: &str,
     ) -> StoreResult<Vec<StatusPageDomainRecord>>;
+    /// Whether `normalized_host` is a verified custom domain bound to `status_page_id`
+    /// (`StatusPageDomain.isCnameVerified = true` AND `Domain.isVerified = true`, non-deleted).
+    async fn has_verified_status_page_custom_domain(
+        &self,
+        status_page_id: &str,
+        normalized_host: &str,
+    ) -> StoreResult<bool>;
+    /// Loads the full master-page settings, header/footer links, SSO count,
+    /// attached forms, and image ownership/bytes for `status_page_id`.
+    async fn get_status_page_master_page(
+        &self,
+        status_page_id: &str,
+        include_customizations: bool,
+        include_image_files: bool,
+    ) -> StoreResult<Option<StatusPageMasterPageRecord>>;
     /// The answer to an ACME HTTP-01 challenge (`AcmeChallenge.challenge`
     /// by its `token`).
     async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>>;
@@ -2280,6 +2573,64 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<ToolImportRunRecord>>;
     /// Upserts a ToolImport run.
     async fn upsert_tool_import_run(&self, record: ToolImportRunRecord) -> StoreResult<()>;
+
+    // -- Topology (`/api/telemetry/topology/*`) -----------------------------
+    /// Computes the Service Map payload (`POST /telemetry/topology/service-map`).
+    async fn topology_service_map(
+        &self,
+        project_id: &str,
+        range_start: DateTime<Utc>,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value>;
+    /// Computes the Infrastructure payload (`POST /telemetry/topology/infrastructure`).
+    async fn topology_infrastructure(
+        &self,
+        project_id: &str,
+        range_start: DateTime<Utc>,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value>;
+    /// Computes one page of a flat infrastructure collection (`POST /telemetry/topology/infrastructure/collection`).
+    async fn topology_collection_page(
+        &self,
+        project_id: &str,
+        req: &TopologyCollectionRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value>;
+    /// Computes search match counts per flat collection (`POST /telemetry/topology/infrastructure/collection-search`).
+    async fn topology_collection_search(
+        &self,
+        project_id: &str,
+        req: &TopologyCollectionSearchRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value>;
+    /// Computes the ranged entity drawer payload (`POST /telemetry/topology/entity`).
+    async fn topology_entity(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value>;
+    /// Computes one ranged connection section page (`POST /telemetry/topology/entity/connections`).
+    async fn topology_entity_connections(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityConnectionsRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value>;
+    /// Computes the all-time entity detail payload (`POST /telemetry/topology/entity/all-time`).
+    async fn topology_entity_all_time(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityAllTimeRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value>;
+    /// Computes one all-time connection section page (`POST /telemetry/topology/entity/all-time/connections`).
+    async fn topology_entity_all_time_connections(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityAllTimeConnectionsRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value>;
 }
 
 // ============================================================================
@@ -2387,6 +2738,8 @@ pub struct InMemoryPlatformStore {
     burn_rate_rules: RwLock<HashMap<String, Vec<SloBurnRateRuleRecord>>>,
     policy_tiers: RwLock<HashMap<String, Vec<SloErrorBudgetPolicyTierRecord>>>,
     status_pages: RwLock<HashMap<String, StatusPageRecord>>,
+    status_page_master_pages: RwLock<HashMap<String, StatusPageMasterPageRecord>>,
+    status_page_verified_domains: RwLock<HashMap<String, Vec<(String, bool, bool)>>>,
     status_page_contents: RwLock<HashMap<String, StatusPageContent>>,
     status_page_domains: RwLock<HashMap<String, Vec<StatusPageDomainRecord>>>,
     acme_challenges: RwLock<HashMap<String, String>>,
@@ -2414,6 +2767,8 @@ pub struct InMemoryPlatformStore {
     calendar_shifts: RwLock<HashMap<String, Vec<CalendarShiftEvent>>>,
     short_links: RwLock<HashMap<String, ShortLinkRecord>>,
     tool_import_runs: RwLock<HashMap<(String, String), ToolImportRunRecord>>,
+    inventory_items: RwLock<Vec<TopologyInventoryItemRecord>>,
+    inventory_relationships: RwLock<Vec<TopologyInventoryRelationshipRecord>>,
 }
 
 impl InMemoryPlatformStore {
@@ -2428,6 +2783,43 @@ impl InMemoryPlatformStore {
             .write()
             .insert(page.id.clone(), page.domains.clone());
         self.status_pages.write().insert(page.id.clone(), page);
+    }
+
+    /// Seeds a full master-page settings record for in-memory tests.
+    pub fn seed_status_page_master_page(&self, record: StatusPageMasterPageRecord) {
+        self.status_page_master_pages
+            .write()
+            .insert(record.id.to_ascii_lowercase(), record);
+    }
+
+    /// Seeds an explicit custom-domain verification entry (`isCnameVerified`, `Domain.isVerified`)
+    /// for a status page in memory.
+    pub fn seed_status_page_verified_domain(
+        &self,
+        status_page_id: &str,
+        full_domain: &str,
+        is_cname_verified: bool,
+        is_domain_verified: bool,
+    ) {
+        self.status_page_verified_domains
+            .write()
+            .entry(status_page_id.to_ascii_lowercase())
+            .or_default()
+            .push((
+                full_domain.to_ascii_lowercase(),
+                is_cname_verified,
+                is_domain_verified,
+            ));
+    }
+
+    /// Seeds an `InventoryItem` record for in-memory Topology tests.
+    pub fn seed_inventory_item(&self, item: TopologyInventoryItemRecord) {
+        self.inventory_items.write().push(item);
+    }
+
+    /// Seeds an `InventoryItemRelationship` record for in-memory Topology tests.
+    pub fn seed_inventory_relationship(&self, rel: TopologyInventoryRelationshipRecord) {
+        self.inventory_relationships.write().push(rel);
     }
 
     /// Keeps what a status page shows.
@@ -2676,6 +3068,112 @@ impl PlatformStore for InMemoryPlatformStore {
             .get(status_page_id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    async fn has_verified_status_page_custom_domain(
+        &self,
+        status_page_id: &str,
+        normalized_host: &str,
+    ) -> StoreResult<bool> {
+        let key = status_page_id.to_ascii_lowercase();
+        if let Some(entries) = self.status_page_verified_domains.read().get(&key) {
+            return Ok(entries.iter().any(|(dom, cname, domain_ok)| {
+                dom.eq_ignore_ascii_case(normalized_host) && *cname && *domain_ok
+            }));
+        }
+        let domains_guard = self.status_page_domains.read();
+        let matched = domains_guard
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(status_page_id))
+            .flat_map(|(_, list)| list.iter())
+            .any(|d| d.is_cname_verified && d.full_domain.eq_ignore_ascii_case(normalized_host));
+        Ok(matched)
+    }
+
+    async fn get_status_page_master_page(
+        &self,
+        status_page_id: &str,
+        include_customizations: bool,
+        include_image_files: bool,
+    ) -> StoreResult<Option<StatusPageMasterPageRecord>> {
+        let key = status_page_id.to_ascii_lowercase();
+        if let Some(mut record) = self.status_page_master_pages.read().get(&key).cloned() {
+            if record.is_project_blocked {
+                return Ok(None);
+            }
+            if !include_customizations {
+                record.custom_css = None;
+                record.custom_javascript = None;
+                record.header_html = None;
+                record.footer_html = None;
+            }
+            if !include_image_files {
+                for img in [
+                    &mut record.cover_image_file,
+                    &mut record.logo_file,
+                    &mut record.dark_theme_logo_file,
+                    &mut record.favicon_file,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    img.bytes = None;
+                }
+            }
+            record.header_links.sort_by(|a, b| {
+                (a.order.is_none(), a.order, &a.id).cmp(&(b.order.is_none(), b.order, &b.id))
+            });
+            record.footer_links.sort_by(|a, b| {
+                (a.order.is_none(), a.order, &a.id).cmp(&(b.order.is_none(), b.order, &b.id))
+            });
+            return Ok(Some(record));
+        }
+        let page = self
+            .status_pages
+            .read()
+            .values()
+            .find(|p| p.id.eq_ignore_ascii_case(status_page_id))
+            .cloned();
+        let Some(page) = page else {
+            return Ok(None);
+        };
+        let forms_guard = self.forms.read();
+        let forms: Vec<StatusPageMasterPageForm> = page
+            .embedded_form_ids
+            .iter()
+            .filter_map(|fid| {
+                forms_guard
+                    .values()
+                    .find(|f| f.id.eq_ignore_ascii_case(fid))
+                    .map(|f| StatusPageMasterPageForm {
+                        id: f.id.clone(),
+                        project_id: f.project_id.clone(),
+                        is_enabled: f.is_enabled,
+                        require_sign_in: f.require_sign_in,
+                    })
+            })
+            .collect();
+        let has_pw = page.master_password.is_some();
+        Ok(Some(StatusPageMasterPageRecord {
+            id: page.id,
+            project_id: page.project_id,
+            is_archived: page.is_archived,
+            name: page.name,
+            page_description: if page.description.is_empty() {
+                None
+            } else {
+                Some(page.description)
+            },
+            is_public_status_page: page.is_public,
+            enable_master_password: has_pw,
+            has_master_password: has_pw,
+            show_announcements_on_status_page: page.show_announcements,
+            show_scheduled_maintenance_events_on_status_page: page
+                .show_scheduled_maintenance_events,
+            has_enabled_sso: u64::from(page.sso_enabled),
+            forms,
+            ..StatusPageMasterPageRecord::default()
+        }))
     }
 
     async fn find_acme_challenge(&self, token: &str) -> StoreResult<Option<String>> {
@@ -3339,6 +3837,138 @@ impl PlatformStore for InMemoryPlatformStore {
             .write()
             .insert((record.project_id.clone(), record.id.clone()), record);
         Ok(())
+    }
+
+    async fn topology_service_map(
+        &self,
+        project_id: &str,
+        range_start: DateTime<Utc>,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        let items = self.inventory_items.read();
+        let rels = self.inventory_relationships.read();
+        Ok(evaluate_service_map(
+            &items,
+            &rels,
+            project_id,
+            range_start,
+            generated_at,
+        ))
+    }
+
+    async fn topology_infrastructure(
+        &self,
+        project_id: &str,
+        range_start: DateTime<Utc>,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        let items = self.inventory_items.read();
+        let rels = self.inventory_relationships.read();
+        Ok(evaluate_infrastructure(
+            &items,
+            &rels,
+            project_id,
+            range_start,
+            generated_at,
+        ))
+    }
+
+    async fn topology_collection_page(
+        &self,
+        project_id: &str,
+        req: &TopologyCollectionRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        let items = self.inventory_items.read();
+        Ok(evaluate_collection_page(
+            &items,
+            project_id,
+            req,
+            generated_at,
+        ))
+    }
+
+    async fn topology_collection_search(
+        &self,
+        project_id: &str,
+        req: &TopologyCollectionSearchRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        let items = self.inventory_items.read();
+        Ok(evaluate_collection_search(
+            &items,
+            project_id,
+            req,
+            generated_at,
+        ))
+    }
+
+    async fn topology_entity(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        let items = self.inventory_items.read();
+        let rels = self.inventory_relationships.read();
+        Ok(evaluate_entity(
+            &items,
+            &rels,
+            project_id,
+            req,
+            generated_at,
+        ))
+    }
+
+    async fn topology_entity_connections(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityConnectionsRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        let items = self.inventory_items.read();
+        let rels = self.inventory_relationships.read();
+        Ok(evaluate_entity_connections(
+            &items,
+            &rels,
+            project_id,
+            req,
+            generated_at,
+        ))
+    }
+
+    async fn topology_entity_all_time(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityAllTimeRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        let items = self.inventory_items.read();
+        let rels = self.inventory_relationships.read();
+        Ok(evaluate_entity_all_time(
+            &items,
+            &rels,
+            project_id,
+            req,
+            generated_at,
+        ))
+    }
+
+    async fn topology_entity_all_time_connections(
+        &self,
+        project_id: &str,
+        req: &TopologyEntityAllTimeConnectionsRequest,
+        generated_at: DateTime<Utc>,
+    ) -> StoreResult<Value> {
+        let items = self.inventory_items.read();
+        let rels = self.inventory_relationships.read();
+        Ok(evaluate_entity_all_time_connections(
+            &items,
+            &rels,
+            project_id,
+            req,
+            generated_at,
+        ))
     }
 }
 

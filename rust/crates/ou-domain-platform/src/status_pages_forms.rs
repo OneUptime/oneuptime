@@ -5,12 +5,14 @@
 //! and `FormFollowUpRecordAPI`.
 
 use crate::file_response::attachment_response;
+use crate::node_rows::object_id;
 use crate::request_transport::is_https_request;
 use crate::state::{
     verify_and_upgrade_master_password, ActiveFormPrivateUserSession, AttachmentHolder,
     AttachmentOwner, FormFollowUpDetail, FormFollowUpRecord, FormFollowerRecord, FormRecord,
     FormSecuritySettings, PlatformConfig, PlatformDomainState, StatusPageContent,
-    StatusPageDomainRecord, StatusPageRecord, StoredFile,
+    StatusPageDomainRecord, StatusPageMasterPageImage, StatusPageMasterPageLink,
+    StatusPageMasterPageRecord, StatusPageRecord, StoredFile,
 };
 use crate::status_page_content;
 use crate::status_page_subscribers;
@@ -30,12 +32,13 @@ use ou_base_api::extract_cookie_value;
 use ou_crypto::{sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, PlanType};
+use ou_http_kit::request_host::{normalize_request_host, request_host};
 use ou_security::{
     FormRateLimit, FormRateLimitBucket, PublicDashboardRateLimit, PublicDashboardRateLimitBucket,
     RateLimitDecision, SameOriginRequest,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -1286,19 +1289,348 @@ async fn status_page_domain_lookup(
     Ok(Json(json!({ "statusPageId": page.id, "domain": domain })))
 }
 
+/// Whether `hostname` (already normalized) is a primary application host where
+/// tenant-controlled status page customizations must never cross the API
+/// boundary (`StatusPageCustomizationAccess.isPrimaryStatusPageHost`).
+pub fn is_primary_status_page_host(hostname: &str, configured_host: &str) -> bool {
+    if matches!(hostname, "localhost" | "ingress") {
+        return true;
+    }
+    let raw_configured = if configured_host.trim().is_empty() {
+        "localhost"
+    } else {
+        configured_host
+    };
+    let Some(normalized_configured) = normalize_request_host(raw_configured) else {
+        return true;
+    };
+    hostname == normalized_configured
+}
+
+async fn can_serve_status_page_customizations(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    status_page_id: &str,
+) -> bool {
+    if headers.get_all(header::HOST).iter().count() != 1 {
+        return false;
+    }
+    let Some(host) = request_host(headers) else {
+        return false;
+    };
+    if is_primary_status_page_host(&host, &state.config.host) {
+        return false;
+    }
+    state
+        .store
+        .has_verified_status_page_custom_domain(status_page_id, &host)
+        .await
+        .unwrap_or(false)
+}
+
+fn is_status_page_open_to_everyone(page: &StatusPageMasterPageRecord) -> bool {
+    !page.is_archived
+        && !page.is_project_blocked
+        && page.is_public_status_page
+        && page
+            .ip_whitelist
+            .as_deref()
+            .is_none_or(|list| list.trim().is_empty())
+        && !page.require_sso_for_login
+        && !(page.enable_master_password && page.has_master_password)
+}
+
+fn keep_owned_status_page_image<'a>(
+    file_id: Option<&'a str>,
+    file: Option<&'a StatusPageMasterPageImage>,
+    project_id: &str,
+) -> Option<(&'a str, &'a StatusPageMasterPageImage)> {
+    let id = file_id.filter(|s| !s.is_empty())?;
+    let img = file?;
+    let owned = img
+        .project_id
+        .as_deref()
+        .is_some_and(|owner| owner.eq_ignore_ascii_case(project_id));
+    owned.then_some((id, img))
+}
+
+fn serialize_master_page_link(link: &StatusPageMasterPageLink) -> Value {
+    json!({
+        "_id": link.id,
+        "title": link.title,
+        "link": { "_type": "URL", "value": link.link },
+        "order": link.order,
+    })
+}
+
+fn opt_str_value(value: &Option<String>) -> Value {
+    match value {
+        Some(s) => Value::String(s.clone()),
+        None => Value::Null,
+    }
+}
+
+fn build_master_page_payload(
+    page: &StatusPageMasterPageRecord,
+    allow_customizations: bool,
+    include_image_files: bool,
+) -> Value {
+    let public_title = page
+        .page_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = page.name.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .map(str::to_string)
+        .or_else(|| page.page_title.clone());
+
+    let master_password_required =
+        !page.is_public_status_page && page.enable_master_password && page.has_master_password;
+    let magic_link_available = !page.is_public_status_page
+        && !master_password_required
+        && !page.require_sso_for_login
+        && page.enable_magic_link_login;
+
+    let requires_anonymous_compatible = page.is_public_status_page || master_password_required;
+    let has_candidate_form = page.forms.iter().any(|form| {
+        form.is_enabled
+            && form.project_id.eq_ignore_ascii_case(&page.project_id)
+            && !(requires_anonymous_compatible && form.require_sign_in)
+    });
+    let has_forms = has_candidate_form && page.project_on_forms_plan;
+
+    let mut sp = Map::new();
+    sp.insert("_id".to_string(), Value::String(page.id.clone()));
+    sp.insert("slug".to_string(), opt_str_value(&page.slug));
+    sp.insert(
+        "logoAltText".to_string(),
+        opt_str_value(&page.logo_alt_text),
+    );
+    sp.insert(
+        "coverImageAltText".to_string(),
+        opt_str_value(&page.cover_image_alt_text),
+    );
+    sp.insert("pageTitle".to_string(), opt_str_value(&public_title));
+    sp.insert(
+        "pageDescription".to_string(),
+        opt_str_value(&page.page_description),
+    );
+    sp.insert(
+        "copyrightText".to_string(),
+        opt_str_value(&page.copyright_text),
+    );
+    sp.insert(
+        "hidePoweredByOneUptimeBranding".to_string(),
+        Value::Bool(page.hide_powered_by_oneuptime_branding),
+    );
+    sp.insert(
+        "enableEmailSubscribers".to_string(),
+        Value::Bool(page.enable_email_subscribers),
+    );
+    sp.insert(
+        "enableSlackSubscribers".to_string(),
+        Value::Bool(page.enable_slack_subscribers),
+    );
+    sp.insert(
+        "enableMicrosoftTeamsSubscribers".to_string(),
+        Value::Bool(page.enable_microsoft_teams_subscribers),
+    );
+    sp.insert(
+        "enableWebhookSubscribers".to_string(),
+        Value::Bool(page.enable_webhook_subscribers),
+    );
+    sp.insert(
+        "enableSmsSubscribers".to_string(),
+        Value::Bool(page.enable_sms_subscribers),
+    );
+    sp.insert(
+        "isPublicStatusPage".to_string(),
+        Value::Bool(page.is_public_status_page),
+    );
+    sp.insert(
+        "enableMasterPassword".to_string(),
+        Value::Bool(master_password_required),
+    );
+    sp.insert(
+        "allowSubscribersToChooseResources".to_string(),
+        Value::Bool(page.allow_subscribers_to_choose_resources),
+    );
+    sp.insert(
+        "allowSubscribersToChooseEventTypes".to_string(),
+        Value::Bool(page.allow_subscribers_to_choose_event_types),
+    );
+    sp.insert(
+        "limitSubscribersToPrivateUsers".to_string(),
+        Value::Bool(page.limit_subscribers_to_private_users),
+    );
+    sp.insert(
+        "requireSsoForLogin".to_string(),
+        Value::Bool(page.require_sso_for_login),
+    );
+    sp.insert(
+        "enableMagicLinkLogin".to_string(),
+        Value::Bool(magic_link_available),
+    );
+    sp.insert(
+        "showIncidentsOnStatusPage".to_string(),
+        Value::Bool(page.show_incidents_on_status_page),
+    );
+    sp.insert(
+        "showAnnouncementsOnStatusPage".to_string(),
+        Value::Bool(page.show_announcements_on_status_page),
+    );
+    sp.insert(
+        "showScheduledMaintenanceEventsOnStatusPage".to_string(),
+        Value::Bool(page.show_scheduled_maintenance_events_on_status_page),
+    );
+    sp.insert(
+        "showSubscriberPageOnStatusPage".to_string(),
+        Value::Bool(page.show_subscriber_page_on_status_page),
+    );
+    sp.insert(
+        "defaultLanguage".to_string(),
+        opt_str_value(&page.default_language),
+    );
+    sp.insert(
+        "enabledLanguages".to_string(),
+        page.enabled_languages.clone().unwrap_or(Value::Null),
+    );
+    sp.insert("theme".to_string(), opt_str_value(&page.theme));
+    sp.insert("visualTheme".to_string(), opt_str_value(&page.visual_theme));
+
+    if allow_customizations {
+        sp.insert("customCSS".to_string(), opt_str_value(&page.custom_css));
+        sp.insert(
+            "customJavaScript".to_string(),
+            opt_str_value(&page.custom_javascript),
+        );
+        sp.insert("headerHTML".to_string(), opt_str_value(&page.header_html));
+        sp.insert("footerHTML".to_string(), opt_str_value(&page.footer_html));
+    }
+
+    let mut response = Map::new();
+    for (id_key, rel_key, url_key, route_segment, file_id, file) in [
+        (
+            "logoFileId",
+            "logoFile",
+            "logoUrl",
+            "logo",
+            page.logo_file_id.as_deref(),
+            page.logo_file.as_ref(),
+        ),
+        (
+            "darkThemeLogoFileId",
+            "darkThemeLogoFile",
+            "darkThemeLogoUrl",
+            "dark-theme-logo",
+            page.dark_theme_logo_file_id.as_deref(),
+            page.dark_theme_logo_file.as_ref(),
+        ),
+        (
+            "coverImageFileId",
+            "coverImageFile",
+            "coverImageUrl",
+            "cover-image",
+            page.cover_image_file_id.as_deref(),
+            page.cover_image_file.as_ref(),
+        ),
+        (
+            "faviconFileId",
+            "faviconFile",
+            "faviconUrl",
+            "favicon",
+            page.favicon_file_id.as_deref(),
+            page.favicon_file.as_ref(),
+        ),
+    ] {
+        if let Some((owned_id, img)) = keep_owned_status_page_image(file_id, file, &page.project_id)
+        {
+            sp.insert(id_key.to_string(), object_id(owned_id));
+            if include_image_files {
+                let mut file_obj = Map::new();
+                file_obj.insert("_id".to_string(), Value::String(img.id.clone()));
+                file_obj.insert("name".to_string(), Value::String(img.name.clone()));
+                file_obj.insert("fileType".to_string(), Value::String(img.file_type.clone()));
+                if let Some(bytes) = &img.bytes {
+                    file_obj.insert(
+                        "file".to_string(),
+                        json!({
+                            "_type": "Buffer",
+                            "value": {
+                                "type": "Buffer",
+                                "data": bytes,
+                            }
+                        }),
+                    );
+                }
+                sp.insert(rel_key.to_string(), Value::Object(file_obj));
+            } else {
+                response.insert(
+                    url_key.to_string(),
+                    Value::String(format!("/status-page-api/{route_segment}/{}", page.id)),
+                );
+            }
+        }
+    }
+
+    let footer_links: Vec<Value> = page
+        .footer_links
+        .iter()
+        .map(serialize_master_page_link)
+        .collect();
+    let header_links: Vec<Value> = page
+        .header_links
+        .iter()
+        .map(serialize_master_page_link)
+        .collect();
+
+    response.insert("statusPage".to_string(), Value::Object(sp));
+    response.insert("footerLinks".to_string(), Value::Array(footer_links));
+    response.insert("headerLinks".to_string(), Value::Array(header_links));
+    response.insert("hasEnabledSSO".to_string(), json!(page.has_enabled_sso));
+    response.insert("hasForms".to_string(), Value::Bool(has_forms));
+    response.insert(
+        "allowStatusPageCustomizations".to_string(),
+        Value::Bool(allow_customizations),
+    );
+    Value::Object(response)
+}
+
 async fn status_page_master_page(
     State(state): State<Arc<PlatformDomainState>>,
+    method: Method,
+    headers: HeaderMap,
     Path(status_page_id): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
-    let page = resolve_status_page(&state, &status_page_id).await?;
-    Ok(Json(json!({
-        "statusPageId": page.id,
-        "name": page.name,
-        "isPublic": page.is_public,
-        "hasMasterPassword": page.master_password.is_some(),
-        "ssoEnabled": page.sso_enabled,
-        "oidcEnabled": page.oidc_enabled,
-    })))
+) -> Result<Response, PlatformError> {
+    if !is_uuid(&status_page_id) {
+        return Err(PlatformError::BadData(format!(
+            "Invalid ID format: \"{status_page_id}\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\")."
+        )));
+    }
+    let include_image_files = method != Method::GET;
+    let allow_customizations =
+        can_serve_status_page_customizations(&state, &headers, &status_page_id).await;
+    let Some(page) = state
+        .store
+        .get_status_page_master_page(&status_page_id, allow_customizations, include_image_files)
+        .await?
+    else {
+        return Err(PlatformError::BadData(STATUS_PAGE_NOT_FOUND.to_string()));
+    };
+    if page.is_archived || page.is_project_blocked {
+        return Err(PlatformError::BadData(STATUS_PAGE_NOT_FOUND.to_string()));
+    }
+    let is_open_to_everyone = is_status_page_open_to_everyone(&page);
+    let payload = build_master_page_payload(&page, allow_customizations, include_image_files);
+    Ok(status_page_content::status_page_json(
+        &method,
+        &headers,
+        is_open_to_everyone,
+        &payload,
+    ))
 }
 
 async fn status_page_master_password(

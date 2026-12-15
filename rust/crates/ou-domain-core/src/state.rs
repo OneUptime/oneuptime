@@ -13,6 +13,7 @@ use crate::not_served::NotServed;
 use crate::reauthentication::{
     CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationStore,
 };
+use crate::welcome_checklist::apply_welcome_checklist_mutation;
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -452,6 +453,87 @@ pub struct ProjectRecord {
     /// Whether AI disabled notification was sent to owners.
     #[serde(default)]
     pub not_enabled_ai_notification_sent: bool,
+}
+
+/// Snapshot of a project's Welcome checklist columns (`Project.goals`,
+/// `Project.welcomeChecklistState`, `Project.planName`, `Project.paymentProviderPlanId`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectWelcomeChecklistRow {
+    /// Raw `Project.goals` JSONB (`None` when never answered; `Some(array)` otherwise).
+    #[serde(default)]
+    pub goals: Option<Value>,
+    /// Raw `Project.welcomeChecklistState` JSONB.
+    #[serde(default)]
+    pub welcome_checklist_state: Option<Value>,
+    /// Project plan name (`Project.planName`).
+    #[serde(default)]
+    pub plan_name: Option<String>,
+    /// Payment provider plan ID (`Project.paymentProviderPlanId`).
+    #[serde(default)]
+    pub payment_provider_plan_id: Option<String>,
+}
+
+/// Legacy checklist counts for projects created before outcome-based steps
+/// (`WelcomeChecklistService.readLegacyCounts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyChecklistCounts {
+    /// Non-deleted monitors in the project.
+    pub monitors: u64,
+    /// Non-deleted status pages in the project.
+    pub status_pages: u64,
+    /// Non-deleted team members in the project.
+    pub team_members: u64,
+    /// Non-deleted on-call duty policies in the project.
+    pub on_call_policies: u64,
+}
+
+/// Atomic mutation applied to `Project.welcomeChecklistState` (and optionally
+/// `Project.goals`) inside a `SELECT ... FOR UPDATE` transaction (`#7043`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WelcomeChecklistMutation {
+    /// Sets `goals` and records `goalsChosenAt` / `goalsChosenByUserId`.
+    ChooseGoals {
+        /// Validated canonical goal strings.
+        goals: Vec<String>,
+        /// Caller user UUID.
+        user_id: String,
+        /// ISO-8601 timestamp.
+        at_iso: String,
+    },
+    /// Hides or shows the card for `user_id`.
+    SetHiddenFor {
+        /// Caller user UUID.
+        user_id: String,
+        /// `true` to hide, `false` to show again.
+        is_hidden: bool,
+    },
+    /// Marks the checklist finished (idempotent: leaves an existing `finishedAt` intact).
+    MarkFinished {
+        /// `"outcomes"`, `"legacy"`, or `"browser"`.
+        finished_by: String,
+        /// ISO-8601 timestamp.
+        at_iso: String,
+    },
+    /// Applies the one-time legacy checklist check if still needed (`needsLegacyCheck`).
+    ApplyLegacyCheck {
+        /// Whether the legacy counts satisfy `isLegacyChecklistComplete`.
+        is_complete: bool,
+        /// ISO-8601 timestamp.
+        at_iso: String,
+    },
+    /// Imports what a browser remembered of the previous checklist.
+    TakeBrowserState {
+        /// Caller user UUID.
+        user_id: String,
+        /// Whether the browser had dismissed the card.
+        was_dismissed: bool,
+        /// Whether the browser remembered it finished and the caller may finish it.
+        finishes_project: bool,
+        /// ISO-8601 timestamp.
+        at_iso: String,
+    },
 }
 
 impl ProjectRecord {
@@ -1772,6 +1854,41 @@ pub struct ProbeRecord {
     pub recent_problems: Vec<Value>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Global Runner row read for `POST /api/runner/global-runners`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalRunnerRecord {
+    /// Runner UUID (`_id`).
+    pub id: String,
+    /// Runner display name (`name`).
+    pub name: String,
+    /// Optional runner description (`description`).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Last heartbeat timestamp in epoch milliseconds (`lastAlive`).
+    #[serde(default)]
+    pub last_alive_ms: Option<i64>,
+    /// Whether this Runner runs runbook steps (`canRunRunbooks`, default `true`).
+    #[serde(default = "default_true")]
+    pub can_run_runbooks: bool,
+    /// Whether this Runner is a global Runner (`isGlobalRunner`).
+    #[serde(default)]
+    pub is_global_runner: bool,
+    /// Server-side code-fix switch (`canRunCodeFixes`, never sent to callers).
+    #[serde(default)]
+    pub can_run_code_fixes: Option<bool>,
+    /// What the Runner reported on its last heartbeat (`takesCodeFixes`).
+    #[serde(default)]
+    pub takes_code_fixes: Option<bool>,
+    /// Release reported by the Runner (`agentVersion`, never sent to callers).
+    #[serde(default)]
+    pub agent_version: Option<String>,
+}
+
 /// Packet capture record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2803,6 +2920,48 @@ pub trait ProjectStore: Send + Sync {
         }
         Ok(rows)
     }
+
+    /// Reads `Project.goals`, `Project.welcomeChecklistState`, `planName`, and
+    /// `paymentProviderPlanId` for `GET/POST /api/welcome-checklist`.
+    async fn get_project_welcome_checklist(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectWelcomeChecklistRow>, DomainError>;
+
+    /// Atomically mutates `Project.welcomeChecklistState` (and optionally `Project.goals`)
+    /// inside a `SELECT ... FOR UPDATE` transaction (`WelcomeChecklistService.changeState`).
+    async fn mutate_project_welcome_checklist(
+        &self,
+        project_id: &str,
+        mutation: WelcomeChecklistMutation,
+    ) -> Result<Value, DomainError>;
+
+    /// Lists reached `ProjectMilestone.milestone` names for `project_id`.
+    async fn list_project_milestones(&self, project_id: &str) -> Result<Vec<String>, DomainError>;
+
+    /// Reads the four record counts used by the one-time legacy checklist check.
+    async fn read_legacy_checklist_counts(
+        &self,
+        project_id: &str,
+    ) -> Result<LegacyChecklistCounts, DomainError>;
+
+    /// Whether `project_id` has a completed `ToolImportRun`.
+    async fn has_finished_tool_import(&self, project_id: &str) -> Result<bool, DomainError>;
+
+    /// Whether an in-service on-call policy run by an enabled rule or active monitor
+    /// can page at least one reachable responder (`WelcomeChecklistService.hasPolicyThatPagesSomeone`).
+    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError>;
+
+    /// Whether `project_id` has any `TeamMember` invitation not yet accepted.
+    async fn has_pending_project_invitation(&self, project_id: &str) -> Result<bool, DomainError>;
+
+    /// Whether `user_id` is an accepted member of `project_id` with a verified phone
+    /// (`SMS`/`Call`/`WhatsApp`) or push device; `None` when not an accepted member.
+    async fn can_user_be_paged_by_phone_or_app(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Option<bool>, DomainError>;
 }
 
 /// A password hashed again: the hash and salt it was read with, and its new
@@ -3378,6 +3537,8 @@ pub trait MonitorStore: Send + Sync {
     async fn get_probe(&self, id: &str) -> Result<Option<ProbeRecord>, DomainError>;
     /// Lists all probes.
     async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError>;
+    /// Lists all non-deleted global runners ordered by `name ASC` (`RunnerService.findGlobalRunners`).
+    async fn list_global_runners(&self) -> Result<Vec<GlobalRunnerRecord>, DomainError>;
     /// Computes `(device_count, polls_due_per_minute)` for pollable network devices assigned to `probe_id`.
     async fn get_probe_device_poll_demand(
         &self,
@@ -3922,6 +4083,14 @@ struct InMemoryData {
     monitor_probe_telemetry: HashMap<String, MonitorProbeTelemetry>,
     cloud_endpoint_suggestions: HashMap<String, Vec<CloudEndpointSuggestion>>,
     probes: HashMap<String, ProbeRecord>,
+    global_runners: HashMap<String, GlobalRunnerRecord>,
+    welcome_checklist_goals: HashMap<String, Value>,
+    welcome_checklist_states: HashMap<String, Value>,
+    project_milestones: HashMap<String, Vec<String>>,
+    legacy_checklist_counts: HashMap<String, LegacyChecklistCounts>,
+    finished_tool_imports: HashSet<String>,
+    policies_paging_someone: HashSet<String>,
+    user_phone_or_app_reachable: HashMap<(String, String), bool>,
     packet_captures: HashMap<String, PacketCaptureRecord>,
     audit_logs: Vec<AuditLogEntry>,
     audit_seq: u64,
@@ -4197,6 +4366,89 @@ impl InMemoryCoreStore {
             .write()
             .monitor_probe_telemetry
             .insert(telemetry.monitor_id.to_ascii_lowercase(), telemetry);
+    }
+
+    /// Seeds a global runner synchronously (for unit/integration tests).
+    pub fn insert_global_runner(&self, runner: GlobalRunnerRecord) {
+        self.inner
+            .write()
+            .global_runners
+            .insert(runner.id.to_ascii_lowercase(), runner);
+    }
+
+    /// Seeds a project's raw `goals` and `welcomeChecklistState` JSONB values synchronously.
+    pub fn set_project_welcome_checklist(
+        &self,
+        project_id: &str,
+        goals: Option<Value>,
+        state: Option<Value>,
+    ) {
+        let key = project_id.to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        if let Some(g) = goals {
+            inner.welcome_checklist_goals.insert(key.clone(), g);
+        } else {
+            inner.welcome_checklist_goals.remove(&key);
+        }
+        if let Some(s) = state {
+            inner.welcome_checklist_states.insert(key, s);
+        } else {
+            inner.welcome_checklist_states.remove(&key);
+        }
+    }
+
+    /// Seeds reached activation milestones for `project_id` synchronously.
+    pub fn set_project_milestones(&self, project_id: &str, milestones: Vec<String>) {
+        self.inner
+            .write()
+            .project_milestones
+            .insert(project_id.to_ascii_lowercase(), milestones);
+    }
+
+    /// Seeds legacy checklist counts for `project_id` synchronously.
+    pub fn set_legacy_checklist_counts(&self, project_id: &str, counts: LegacyChecklistCounts) {
+        self.inner
+            .write()
+            .legacy_checklist_counts
+            .insert(project_id.to_ascii_lowercase(), counts);
+    }
+
+    /// Marks whether `project_id` has a completed tool import run synchronously.
+    pub fn set_finished_tool_import(&self, project_id: &str, finished: bool) {
+        let key = project_id.to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        if finished {
+            inner.finished_tool_imports.insert(key);
+        } else {
+            inner.finished_tool_imports.remove(&key);
+        }
+    }
+
+    /// Marks whether `project_id` has an in-service policy paging someone synchronously.
+    pub fn set_policy_pages_someone(&self, project_id: &str, pages_someone: bool) {
+        let key = project_id.to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        if pages_someone {
+            inner.policies_paging_someone.insert(key);
+        } else {
+            inner.policies_paging_someone.remove(&key);
+        }
+    }
+
+    /// Seeds whether `user_id` can be paged by phone or app in `project_id` synchronously.
+    pub fn set_user_phone_or_app_reachable(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        reachable: bool,
+    ) {
+        self.inner.write().user_phone_or_app_reachable.insert(
+            (
+                project_id.to_ascii_lowercase(),
+                user_id.to_ascii_lowercase(),
+            ),
+            reachable,
+        );
     }
 
     /// Seeds cloud endpoint suggestions for a monitor synchronously.
@@ -4498,6 +4750,150 @@ impl ProjectStore for InMemoryCoreStore {
             }
         }
         Ok(())
+    }
+
+    async fn get_project_welcome_checklist(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<ProjectWelcomeChecklistRow>, DomainError> {
+        let key = project_id.to_ascii_lowercase();
+        let inner = self.inner.read();
+        let Some(project) = inner.projects.get(&key).filter(|p| !p.is_deleted) else {
+            return Ok(None);
+        };
+        Ok(Some(ProjectWelcomeChecklistRow {
+            goals: inner.welcome_checklist_goals.get(&key).cloned(),
+            welcome_checklist_state: inner.welcome_checklist_states.get(&key).cloned(),
+            plan_name: Some(project.plan.as_str().to_string()),
+            payment_provider_plan_id: project.payment_provider_plan_id.clone(),
+        }))
+    }
+
+    async fn mutate_project_welcome_checklist(
+        &self,
+        project_id: &str,
+        mutation: WelcomeChecklistMutation,
+    ) -> Result<Value, DomainError> {
+        let key = project_id.to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        if !inner.projects.get(&key).is_some_and(|p| !p.is_deleted) {
+            return Err(DomainError::NotFound("Project not found.".to_string()));
+        }
+        let current = inner.welcome_checklist_states.get(&key);
+        let (next_state, next_goals, changed) =
+            apply_welcome_checklist_mutation(current, &mutation);
+        if let Some(goals) = next_goals {
+            inner.welcome_checklist_goals.insert(key.clone(), goals);
+            inner
+                .welcome_checklist_states
+                .insert(key, next_state.clone());
+        } else if changed {
+            inner
+                .welcome_checklist_states
+                .insert(key, next_state.clone());
+        }
+        Ok(next_state)
+    }
+
+    async fn list_project_milestones(&self, project_id: &str) -> Result<Vec<String>, DomainError> {
+        let key = project_id.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .project_milestones
+            .get(&key)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn read_legacy_checklist_counts(
+        &self,
+        project_id: &str,
+    ) -> Result<LegacyChecklistCounts, DomainError> {
+        let key = project_id.to_ascii_lowercase();
+        let inner = self.inner.read();
+        if let Some(counts) = inner.legacy_checklist_counts.get(&key) {
+            return Ok(*counts);
+        }
+        let monitors = inner
+            .monitors
+            .values()
+            .filter(|m| m.project_id.eq_ignore_ascii_case(&key))
+            .count() as u64;
+        let team_members = inner
+            .team_members
+            .values()
+            .filter(|m| m.project_id.eq_ignore_ascii_case(&key))
+            .count() as u64;
+        Ok(LegacyChecklistCounts {
+            monitors,
+            status_pages: 0,
+            team_members,
+            on_call_policies: 0,
+        })
+    }
+
+    async fn has_finished_tool_import(&self, project_id: &str) -> Result<bool, DomainError> {
+        let key = project_id.to_ascii_lowercase();
+        Ok(self.inner.read().finished_tool_imports.contains(&key))
+    }
+
+    async fn has_policy_that_pages_someone(&self, project_id: &str) -> Result<bool, DomainError> {
+        let key = project_id.to_ascii_lowercase();
+        Ok(self.inner.read().policies_paging_someone.contains(&key))
+    }
+
+    async fn has_pending_project_invitation(&self, project_id: &str) -> Result<bool, DomainError> {
+        let key = project_id.to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .team_members
+            .values()
+            .any(|m| m.project_id.eq_ignore_ascii_case(&key) && !m.has_accepted_invitation))
+    }
+
+    async fn can_user_be_paged_by_phone_or_app(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<Option<bool>, DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        let uid = user_id.to_ascii_lowercase();
+        let inner = self.inner.read();
+        let is_member = inner.team_members.values().any(|m| {
+            m.project_id.eq_ignore_ascii_case(&pid)
+                && m.has_accepted_invitation
+                && m.user_id
+                    .as_deref()
+                    .is_some_and(|u| u.eq_ignore_ascii_case(&uid))
+        });
+        if !is_member {
+            return Ok(None);
+        }
+        if let Some(&explicit) = inner
+            .user_phone_or_app_reachable
+            .get(&(pid.clone(), uid.clone()))
+        {
+            return Ok(Some(explicit));
+        }
+        let has_phone = inner.notification_channels.values().any(|ch| {
+            ch.project_id.eq_ignore_ascii_case(&pid)
+                && ch.user_id.eq_ignore_ascii_case(&uid)
+                && ch.is_verified
+                && matches!(
+                    ch.kind,
+                    VerificationChannelKind::Sms
+                        | VerificationChannelKind::Call
+                        | VerificationChannelKind::WhatsApp
+                )
+        });
+        let has_push = inner.push_devices.values().any(|dev| {
+            dev.project_id.eq_ignore_ascii_case(&pid)
+                && dev.user_id.eq_ignore_ascii_case(&uid)
+                && dev.is_verified
+        });
+        Ok(Some(has_phone || has_push))
     }
 }
 
@@ -5869,6 +6265,19 @@ impl MonitorStore for InMemoryCoreStore {
 
     async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError> {
         Ok(self.inner.read().probes.values().cloned().collect())
+    }
+
+    async fn list_global_runners(&self) -> Result<Vec<GlobalRunnerRecord>, DomainError> {
+        let mut runners: Vec<GlobalRunnerRecord> = self
+            .inner
+            .read()
+            .global_runners
+            .values()
+            .filter(|r| r.is_global_runner)
+            .cloned()
+            .collect();
+        runners.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(runners)
     }
 
     async fn get_packet_capture(
