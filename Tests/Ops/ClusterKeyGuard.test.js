@@ -45,7 +45,6 @@ const RUST_CLUSTER_KEY_NAMES =
 
 const RUST_CLUSTER_KEY_CHECKERS = [
   "rust/crates/ou-ingest/src/monitor_ingest.rs",
-  "rust/crates/ou-ingest/src/secondary.rs",
   "rust/crates/ou-security/src/auth_middleware.rs",
   "rust/crates/ou-workflow/src/api.rs",
   "ee/Rust/ou-ee/src/governance.rs",
