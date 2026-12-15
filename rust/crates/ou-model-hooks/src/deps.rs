@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use ou_cache::{CacheBackend, DistributedLock, PubSubBackend};
 use ou_config::EnvSource;
-use ou_db_pg::AccessChangeRelay;
+use ou_db_pg::{AccessChangeRelay, PermissionRefreshRelay};
 use sqlx::PgPool;
 
 use crate::js;
@@ -38,6 +38,9 @@ pub struct ModelHookDeps {
     /// Where a hook announces the changes to who may do what it makes (Node's
     /// `RealtimeAccessChanges.announce`): the app fills it with its session checks' resolver.
     pub access_changes: AccessChangeRelay,
+    /// Where a hook refreshes or invalidates cached user/project permission snapshots
+    /// (`AccessTokenService.refreshUserAllPermissions` / `TeamMemberService.refreshTokens`).
+    pub permissions: PermissionRefreshRelay,
 }
 
 impl fmt::Debug for ModelHookDeps {
@@ -86,6 +89,12 @@ impl ModelHookDeps {
     /// The same, announcing through `access_changes`.
     pub fn with_access_changes(mut self, access_changes: AccessChangeRelay) -> Self {
         self.access_changes = access_changes;
+        self
+    }
+
+    /// The same, refreshing permissions through `permissions`.
+    pub fn with_permissions(mut self, permissions: PermissionRefreshRelay) -> Self {
+        self.permissions = permissions;
         self
     }
 }

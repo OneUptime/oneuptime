@@ -18,6 +18,7 @@ pub mod network_parity;
 pub mod not_served;
 pub mod pg_store;
 pub mod probe_valkey;
+pub mod project_defaults;
 pub mod projects;
 pub mod reauthentication;
 pub mod server_config;

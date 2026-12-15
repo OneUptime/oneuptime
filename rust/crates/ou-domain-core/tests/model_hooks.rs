@@ -284,6 +284,7 @@ fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegis
             "Project",
             "TableView",
             "TeamMember",
+            "TeamPermission",
         ]
     );
     assert_eq!(
@@ -1189,5 +1190,144 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .fetch_one(&pool)
     .await?;
     assert_eq!(after_accept, 55);
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_create_seeds_defaults_and_team_member_resolves_email() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    let creator_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "User" ("_id", "version", "email", "slug", "isEmailVerified", "isMasterAdmin")
+           VALUES ($1, 1, 'creator@example.com', 'creator-test', true, false)"#,
+    )
+    .bind(creator_id)
+    .execute(&pool)
+    .await?;
+
+    let mut hooks = PgHookRegistry::new();
+    register_model_hooks(&mut hooks)?;
+    let cfg = PgServiceConfig {
+        hooks,
+        ..Default::default()
+    };
+    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+
+    // 1. Creating a project with createdByUserId seeds default lookup rows + Owners/Admin/Members teams + creator TeamMember.
+    let project_table = ou_db_pg::metadata::find_table("Project").ok_or("Project table")?;
+    let mut proj_data = Map::new();
+    proj_data.insert("name".to_string(), Value::String("Seeded Co".to_string()));
+    proj_data.insert(
+        "createdByUserId".to_string(),
+        Value::String(creator_id.to_string()),
+    );
+    let created_project = svc
+        .create(
+            project_table,
+            proj_data,
+            &InteractionProps::root(),
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_id = Uuid::parse_str(
+        created_project
+            .get("_id")
+            .and_then(Value::as_str)
+            .ok_or("project _id")?,
+    )?;
+
+    for (table, expected_min) in [
+        ("MonitorStatus", 3_i64),
+        ("IncidentState", 3),
+        ("IncidentSeverity", 3),
+        ("AlertState", 3),
+        ("AlertSeverity", 2),
+        ("ScheduledMaintenanceState", 4),
+        ("IncidentPostmortemStatus", 4),
+        ("IncidentRole", 1),
+        ("SecurityCasePriority", 5),
+        ("SecurityCaseStatus", 4),
+        ("Team", 3),
+        ("TeamPermission", 3),
+    ] {
+        let count: i64 = sqlx::query_scalar(&format!(
+            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
+        ))
+        .bind(project_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            count >= expected_min,
+            "expected at least {expected_min} seeded rows in {table}, got {count}"
+        );
+    }
+
+    let creator_memberships: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "TeamMember"
+           WHERE "projectId" = $1 AND "userId" = $2 AND "hasAcceptedInvitation" = true AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(creator_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(creator_memberships, 1);
+
+    // 2. TeamMember creation with miscDataProps.email resolves existing user (auto-accepting
+    //    because creator is already in the project) AND creates a placeholder User for a newcomer!
+    let members_team_id: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "Team" WHERE "projectId" = $1 AND "name" = 'Members' AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let tm_table = ou_db_pg::metadata::find_table("TeamMember").ok_or("TeamMember table")?;
+    let mut existing_invite = ou_db_pg::CreateBy::new(
+        serde_json::json!({
+            "projectId": project_id.to_string(),
+            "teamId": members_team_id.to_string(),
+        })
+        .as_object()
+        .cloned()
+        .ok_or("obj")?,
+        InteractionProps::root(),
+    );
+    existing_invite.misc_data_props.insert(
+        "email".to_string(),
+        Value::String("CREATOR@example.com".to_string()),
+    );
+    let added_existing = svc.create_with(tm_table, existing_invite).await?.record;
+    assert_eq!(
+        added_existing.get("userId").and_then(Value::as_str),
+        Some(creator_id.to_string().as_str())
+    );
+    assert_eq!(
+        added_existing.get("hasAcceptedInvitation"),
+        Some(&Value::Bool(true))
+    );
+
+    let mut newcomer_invite = ou_db_pg::CreateBy::new(
+        serde_json::json!({
+            "projectId": project_id.to_string(),
+            "teamId": members_team_id.to_string(),
+        })
+        .as_object()
+        .cloned()
+        .ok_or("obj")?,
+        InteractionProps::root(),
+    );
+    newcomer_invite.misc_data_props.insert(
+        "email".to_string(),
+        Value::String("newcomer@example.com".to_string()),
+    );
+    let added_newcomer = svc.create_with(tm_table, newcomer_invite).await?.record;
+    let newcomer_uid = added_newcomer
+        .get("userId")
+        .and_then(Value::as_str)
+        .ok_or("newcomer userId")?;
+    assert!(Uuid::parse_str(newcomer_uid).is_ok());
+    assert_ne!(newcomer_uid, creator_id.to_string());
+
     Ok(())
 }
