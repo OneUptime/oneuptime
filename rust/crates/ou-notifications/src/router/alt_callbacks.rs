@@ -107,9 +107,9 @@ pub fn parse_telephony_provider_kind(raw: &str) -> Option<TelephonyProviderKind>
         "telnyx" => Some(TelephonyProviderKind::Telnyx),
         "vonage" | "nexmo" => Some(TelephonyProviderKind::Vonage),
         "plivo" => Some(TelephonyProviderKind::Plivo),
-        "awsendusermessaging"
-        | "aws_end_user_messaging"
-        | "aws-end-user-messaging" => Some(TelephonyProviderKind::AwsEndUserMessaging),
+        "awsendusermessaging" | "aws_end_user_messaging" | "aws-end-user-messaging" => {
+            Some(TelephonyProviderKind::AwsEndUserMessaging)
+        }
         "amazonsns" | "amazon_sns" | "awssns" | "aws_sns" | "aws-sns" => {
             Some(TelephonyProviderKind::AmazonSns)
         }
@@ -219,7 +219,13 @@ pub fn project_call_sms_config_to_alternative_config(
         .cloned()
         .unwrap_or_default();
     let sec = parse_secrets_object(record.provider_secrets.as_deref());
-    build_alt_config_from_maps(kind, &cfg, &sec, record.twilio_call_voice.as_deref(), is_call)
+    build_alt_config_from_maps(
+        kind,
+        &cfg,
+        &sec,
+        record.twilio_call_voice.as_deref(),
+        is_call,
+    )
 }
 
 /// Parses an inline `customProviderConfig` JSON object from `/sms/send` or `/call/make-call`.
@@ -302,14 +308,13 @@ fn build_alt_config_from_maps(
             } else {
                 "snpp"
             };
-            let port = cfg
-                .get("port")
-                .and_then(Value::as_u64)
-                .unwrap_or(if kind == TelephonyProviderKind::Smpp {
+            let port = cfg.get("port").and_then(Value::as_u64).unwrap_or(
+                if kind == TelephonyProviderKind::Smpp {
                     2775
                 } else {
                     444
-                });
+                },
+            );
             format!("{scheme}://{raw}:{port}")
         } else {
             raw
@@ -358,11 +363,8 @@ fn build_alt_config_from_maps(
             read_json_str(sec, &["api_secret"]),
         ),
         TelephonyProviderKind::SipVoiceGateway => (
-            read_json_str(
-                sec,
-                &["gatewaySecret", "sharedSecret", "secret", "api_key"],
-            )
-            .unwrap_or_default(),
+            read_json_str(sec, &["gatewaySecret", "sharedSecret", "secret", "api_key"])
+                .unwrap_or_default(),
             None,
         ),
         TelephonyProviderKind::Smpp => (
@@ -449,7 +451,9 @@ pub fn alt_provider_status_callback_url(
         (TelephonyProviderKind::Sinch, false) => {
             format!("/notification/sms/sinch-status-callback/{log_id}/{token}")
         }
-        (TelephonyProviderKind::Sinch, true) => "/notification/call/sinch-voice-callback".to_owned(),
+        (TelephonyProviderKind::Sinch, true) => {
+            "/notification/call/sinch-voice-callback".to_owned()
+        }
         (TelephonyProviderKind::SipVoiceGateway, true) => {
             format!("/notification/call/sip-status-callback/{log_id}/{token}")
         }
@@ -578,10 +582,9 @@ pub fn verify_vonage_webhook_jwt(
             return false;
         }
     }
-    if let (Some(claimed_hash), Some(body_bytes)) = (
-        claims.get("payload_hash").and_then(Value::as_str),
-        raw_body,
-    ) {
+    if let (Some(claimed_hash), Some(body_bytes)) =
+        (claims.get("payload_hash").and_then(Value::as_str), raw_body)
+    {
         let actual_hash = hex::encode(Sha256::digest(body_bytes));
         let normalized_claimed = claimed_hash.trim().to_ascii_lowercase();
         if !constant_time_str_eq(&actual_hash, &normalized_claimed) {
@@ -774,10 +777,12 @@ pub fn map_azure_sms_status(raw: &str) -> Option<&'static str> {
 
 pub fn map_azure_call_event_status(event_type: &str) -> Option<&'static str> {
     match event_type.trim() {
-        "Microsoft.Communication.CallDisconnected"
-        | "Microsoft.Communication.PlayCompleted" => Some("Success"),
-        "Microsoft.Communication.CreateCallFailed"
-        | "Microsoft.Communication.PlayFailed" => Some("Error"),
+        "Microsoft.Communication.CallDisconnected" | "Microsoft.Communication.PlayCompleted" => {
+            Some("Success")
+        }
+        "Microsoft.Communication.CreateCallFailed" | "Microsoft.Communication.PlayFailed" => {
+            Some("Error")
+        }
         "Microsoft.Communication.CallConnected" => Some("Calling"),
         _ => None,
     }
@@ -912,7 +917,10 @@ pub async fn handle_aws_sms_status_callback(
         &["webhookVerifyToken", "webhook_verify_token"],
     )
     .await;
-    let candidates = merge_unique(&state.alt_callback_secrets.aws_webhook_verify_tokens, project_tokens);
+    let candidates = merge_unique(
+        &state.alt_callback_secrets.aws_webhook_verify_tokens,
+        project_tokens,
+    );
     let authorized = !token.trim().is_empty()
         && candidates
             .iter()
@@ -924,10 +932,7 @@ pub async fn handle_aws_sms_status_callback(
     let Ok(envelope) = serde_json::from_slice::<Value>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid json");
     };
-    let sns_type = envelope
-        .get("Type")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let sns_type = envelope.get("Type").and_then(Value::as_str).unwrap_or("");
     if sns_type == "SubscriptionConfirmation" {
         let subscribe_url = envelope
             .get("SubscribeURL")
@@ -1055,7 +1060,10 @@ pub async fn handle_vonage_sms_status_callback(
         &["signatureSecret"],
     )
     .await;
-    let secrets = merge_unique(&state.alt_callback_secrets.vonage_signature_secrets, proj_secrets);
+    let secrets = merge_unique(
+        &state.alt_callback_secrets.vonage_signature_secrets,
+        proj_secrets,
+    );
     if !secrets.is_empty() {
         let auth = header_str(&headers, "authorization");
         let now = Utc::now().timestamp();
@@ -1069,7 +1077,8 @@ pub async fn handle_vonage_sms_status_callback(
 
     let json_body = serde_json::from_slice::<Value>(&body).ok();
     let form_body = parse_form_params(&body);
-    let raw_status = form_or_json_str(json_body.as_ref(), &form_body, &["status"]).unwrap_or_default();
+    let raw_status =
+        form_or_json_str(json_body.as_ref(), &form_body, &["status"]).unwrap_or_default();
     if let Some(next_status) = map_vonage_sms_status(&raw_status) {
         if !is_stale_sms_status(log.status.as_deref(), next_status) {
             let _ = store
@@ -1147,7 +1156,10 @@ pub async fn handle_azure_acs_sms_events(
         &["webhookSecret", "webhook_secret"],
     )
     .await;
-    let secrets = merge_unique(&state.alt_callback_secrets.azure_webhook_secrets, proj_secrets);
+    let secrets = merge_unique(
+        &state.alt_callback_secrets.azure_webhook_secrets,
+        proj_secrets,
+    );
     let authorized = !token.trim().is_empty()
         && secrets
             .iter()
@@ -1167,7 +1179,8 @@ pub async fn handle_azure_acs_sms_events(
         let ev_type = ev.get("eventType").and_then(Value::as_str).unwrap_or("");
         if ev_type == "Microsoft.EventGrid.SubscriptionValidationEvent" {
             if let Some(code) = ev.pointer("/data/validationCode").and_then(Value::as_str) {
-                return (StatusCode::OK, Json(json!({ "validationResponse": code }))).into_response();
+                return (StatusCode::OK, Json(json!({ "validationResponse": code })))
+                    .into_response();
             }
         }
     }
@@ -1290,9 +1303,12 @@ pub async fn handle_telnyx_call_status_callback(
             .map(str::to_owned)
     })
     .unwrap_or_default();
-    let answered_by =
-        form_or_json_str(json_body.as_ref(), &form_body, &["AnsweredBy", "answeredBy"])
-            .unwrap_or_default();
+    let answered_by = form_or_json_str(
+        json_body.as_ref(),
+        &form_body,
+        &["AnsweredBy", "answeredBy"],
+    )
+    .unwrap_or_default();
 
     if let Some(next_status) = map_telnyx_call_status(&call_status, &answered_by) {
         let _ = store
@@ -1329,7 +1345,10 @@ pub async fn handle_vonage_call_status_callback(
         &["signatureSecret"],
     )
     .await;
-    let secrets = merge_unique(&state.alt_callback_secrets.vonage_signature_secrets, proj_secrets);
+    let secrets = merge_unique(
+        &state.alt_callback_secrets.vonage_signature_secrets,
+        proj_secrets,
+    );
     if !secrets.is_empty() {
         let auth = header_str(&headers, "authorization");
         let now = Utc::now().timestamp();
@@ -1451,11 +1470,10 @@ pub async fn handle_plivo_call_status_callback(
     }
 
     let json_body = serde_json::from_slice::<Value>(&body).ok();
-    let call_status =
-        form_or_json_str(json_body.as_ref(), &form_body, &["CallStatus", "status"])
-            .unwrap_or_default();
-    let machine =
-        form_or_json_str(json_body.as_ref(), &form_body, &["Machine", "machine"]).unwrap_or_default();
+    let call_status = form_or_json_str(json_body.as_ref(), &form_body, &["CallStatus", "status"])
+        .unwrap_or_default();
+    let machine = form_or_json_str(json_body.as_ref(), &form_body, &["Machine", "machine"])
+        .unwrap_or_default();
     if let Some(next_status) = map_plivo_call_status(&call_status, &machine) {
         let _ = store
             .update_call_log_status(&log.id, next_status, None, None)
@@ -1498,7 +1516,8 @@ pub async fn handle_azure_acs_call_events(
             .unwrap_or("");
         if ev_type == "Microsoft.EventGrid.SubscriptionValidationEvent" {
             if let Some(code) = ev.pointer("/data/validationCode").and_then(Value::as_str) {
-                return (StatusCode::OK, Json(json!({ "validationResponse": code }))).into_response();
+                return (StatusCode::OK, Json(json!({ "validationResponse": code })))
+                    .into_response();
             }
         }
         if let Some(next_status) = map_azure_call_event_status(ev_type) {
@@ -1652,7 +1671,10 @@ pub async fn handle_sip_voice_gateway_status_callback(
         &["gatewaySecret", "sharedSecret"],
     )
     .await;
-    let secrets = merge_unique(&state.alt_callback_secrets.sip_gateway_secrets, proj_secrets);
+    let secrets = merge_unique(
+        &state.alt_callback_secrets.sip_gateway_secrets,
+        proj_secrets,
+    );
     let sig = header_str(&headers, "x-oneuptime-signature").unwrap_or("");
     let raw_body = String::from_utf8_lossy(&body);
     if secrets.is_empty()

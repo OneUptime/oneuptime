@@ -57,7 +57,7 @@ fn sign_plivo_v3(
     let mut base = url.to_owned();
     if !params.is_empty() {
         let mut sorted: Vec<(&String, &String)> = params.iter().collect();
-        sorted.sort_by(|(a, _), (b, _)| a.cmp(b));
+        sorted.sort_by_key(|(a, _)| *a);
         let query_joined: String = sorted.iter().map(|(k, v)| format!("{k}{v}")).collect();
         if !base.ends_with('.') {
             base.push('.');
@@ -171,7 +171,10 @@ fn alt_provider_status_mappers_and_validators_match_node_parity() {
     assert_eq!(map_aws_sms_status("TEXT_QUEUED"), Some("Sent"));
 
     assert_eq!(map_telnyx_sms_status("delivered"), Some("Delivered"));
-    assert_eq!(map_telnyx_sms_status("delivery_failed"), Some("Undelivered"));
+    assert_eq!(
+        map_telnyx_sms_status("delivery_failed"),
+        Some("Undelivered")
+    );
     assert_eq!(map_telnyx_call_status("completed", ""), Some("Success"));
     assert_eq!(
         map_telnyx_call_status("completed", "machine_end_beep"),
@@ -188,7 +191,10 @@ fn alt_provider_status_mappers_and_validators_match_node_parity() {
     assert_eq!(map_vonage_call_status("unanswered"), Some("Missed Call"));
 
     assert_eq!(map_plivo_sms_status("delivered"), Some("Delivered"));
-    assert_eq!(map_plivo_call_status("completed", "true"), Some("Voicemail"));
+    assert_eq!(
+        map_plivo_call_status("completed", "true"),
+        Some("Voicemail")
+    );
     assert_eq!(map_plivo_call_status("no-answer", ""), Some("Missed Call"));
 
     assert_eq!(map_azure_sms_status("delivered"), Some("Delivered"));
@@ -208,7 +214,10 @@ fn alt_provider_status_mappers_and_validators_match_node_parity() {
     assert_eq!(map_sinch_dice_outcome("NOANSWER", ""), Some("Missed Call"));
 
     assert_eq!(map_sip_voice_gateway_outcome("answered"), Some("Success"));
-    assert_eq!(map_sip_voice_gateway_outcome("no_answer"), Some("Missed Call"));
+    assert_eq!(
+        map_sip_voice_gateway_outcome("no_answer"),
+        Some("Missed Call")
+    );
     assert_eq!(map_sip_voice_gateway_outcome("rejected"), Some("Error"));
 }
 
@@ -454,7 +463,13 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     // 4. Plivo Call Answer XML + Plivo Call Status Callback (verified against project PG authToken!).
     let answer_path = format!("/call/plivo-answer/{}/{plivo_cb_tok}", plivo_call_log.id);
     let answer_url = format!("https://oneuptime.local{answer_path}");
-    let answer_sig = sign_plivo_v3("POST", &answer_url, &BTreeMap::new(), "n-ans", "plivo-proj-secret");
+    let answer_sig = sign_plivo_v3(
+        "POST",
+        &answer_url,
+        &BTreeMap::new(),
+        "n-ans",
+        "plivo-proj-secret",
+    );
     let answer_resp = send(
         &app,
         Request::builder()
@@ -481,7 +496,13 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
         ("CallStatus".to_owned(), "completed".to_owned()),
         ("Machine".to_owned(), "true".to_owned()),
     ]);
-    let status_sig = sign_plivo_v3("POST", &status_url, &status_params, "n-st", "plivo-proj-secret");
+    let status_sig = sign_plivo_v3(
+        "POST",
+        &status_url,
+        &status_params,
+        "n-st",
+        "plivo-proj-secret",
+    );
     let plivo_st_resp = send(
         &app,
         Request::builder()
@@ -573,7 +594,10 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
     )
     .await?;
     assert_eq!(handshake.status, StatusCode::OK);
-    assert_eq!(handshake.json()?, json!({ "validationResponse": "VAL-999" }));
+    assert_eq!(
+        handshake.json()?,
+        json!({ "validationResponse": "VAL-999" })
+    );
 
     let az_rep = post_json(
         &app,
@@ -623,7 +647,9 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
         &app,
         Request::builder()
             .method("POST")
-            .uri(format!("/sms/vonage-status-callback/{von_sms_id}/von-sms-tok"))
+            .uri(format!(
+                "/sms/vonage-status-callback/{von_sms_id}/von-sms-tok"
+            ))
             .header("content-type", "application/json")
             .header("authorization", &von_sms_jwt)
             .body(Body::from(&von_sms_body[..]))?,
@@ -760,7 +786,9 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
         &app,
         Request::builder()
             .method("POST")
-            .uri(format!("/call/sip-status-callback/{sip_call_id}/sip-call-tok"))
+            .uri(format!(
+                "/call/sip-status-callback/{sip_call_id}/sip-call-tok"
+            ))
             .header("content-type", "application/json")
             .header("x-oneuptime-signature", &sip_sig)
             .body(Body::from(sip_body))?,
@@ -774,7 +802,9 @@ async fn live_pg_alternative_provider_dispatch_and_all_13_authenticated_callback
         &app,
         Request::builder()
             .method("POST")
-            .uri(format!("/call/sip-status-callback/{sip_call_id}/sip-call-tok"))
+            .uri(format!(
+                "/call/sip-status-callback/{sip_call_id}/sip-call-tok"
+            ))
             .header("content-type", "application/json")
             .header("x-oneuptime-signature", "sha256=deadbeef")
             .body(Body::from(sip_body))?,
@@ -810,8 +840,7 @@ async fn live_pg_global_config_and_workspace_tokens_supply_bot_credentials_witho
         r#"{"ok":true,"ts":"1700000099.000100","channel":"C99"}"#,
     )
     .await?;
-    let teams_provider =
-        FakeProvider::start(StatusCode::CREATED, r#"{"id":"act-db-1"}"#).await?;
+    let teams_provider = FakeProvider::start(StatusCode::CREATED, r#"{"id":"act-db-1"}"#).await?;
 
     // Update the pre-seeded nil-UUID GlobalConfig row with encrypted Telegram/WhatsApp secrets.
     let gc_table = find_table("GlobalConfig").ok_or("GlobalConfig table missing")?;
@@ -820,7 +849,13 @@ async fn live_pg_global_config_and_workspace_tokens_supply_bot_credentials_witho
     gc_row.insert("metaWhatsAppAccessToken".to_owned(), json!("EAAG-DB-TOKEN"));
     gc_row.insert("metaWhatsAppPhoneNumberId".to_owned(), json!("777000111"));
     service
-        .update_one_by_id(gc_table, Uuid::nil(), gc_row, None, &InteractionProps::root())
+        .update_one_by_id(
+            gc_table,
+            Uuid::nil(),
+            gc_row,
+            None,
+            &InteractionProps::root(),
+        )
         .await?;
 
     // Seed encrypted WorkspaceProjectAuthToken rows for Slack and MicrosoftTeams.

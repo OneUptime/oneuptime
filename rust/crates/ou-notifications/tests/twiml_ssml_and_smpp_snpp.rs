@@ -294,7 +294,8 @@ fn twiml_ssml_goldens_match_node_call_twiml_speech_exact_xml() {
     // 1. Neural voice with SSML enabled: exact XML golden matching CallTwimlSpeech.ts.
     let steps = [
         TwimlStep::SaySpoken {
-            message: "OneUptime paging for INC-42 & API <prod>: \u{1b}[31mDown\u{1b}[0m.".to_owned(),
+            message: "OneUptime paging for INC-42 & API <prod>: \u{1b}[31mDown\u{1b}[0m."
+                .to_owned(),
             record_number: Some("INC-42".to_owned()),
             code: None,
         },
@@ -517,10 +518,7 @@ async fn twilio_make_call_with_speech_fallback_degrades_ssml_to_plain_to_default
         .await?;
     assert_eq!(sid, "CA_FALLBACK_OK");
 
-    let attempts = seen_twiml
-        .lock()
-        .map_err(|_| "lock poisoned")?
-        .clone();
+    let attempts = seen_twiml.lock().map_err(|_| "lock poisoned")?.clone();
     assert_eq!(attempts.len(), 3);
     // Attempt 1: Polly.Joanna-Neural + SSML <say-as>
     assert!(attempts[0].contains(r#"voice="Polly.Joanna-Neural""#));

@@ -176,12 +176,11 @@ impl IanaZone {
                 return posix.offset_at(epoch_secs);
             }
         }
-        let idx = self.transitions.partition_point(|&(ts, _)| ts <= epoch_secs);
-        let trans_idx = idx.saturating_sub(1);
-        let type_idx = self
+        let idx = self
             .transitions
-            .get(trans_idx)
-            .map_or(0, |&(_, ti)| ti);
+            .partition_point(|&(ts, _)| ts <= epoch_secs);
+        let trans_idx = idx.saturating_sub(1);
+        let type_idx = self.transitions.get(trans_idx).map_or(0, |&(_, ti)| ti);
         self.types
             .get(type_idx)
             .or_else(|| self.types.first())
@@ -258,12 +257,18 @@ fn block_size(hdr: &TzifHeader, is_64bit: bool) -> Option<usize> {
         .checked_add(hdr.isutcnt)
 }
 
+struct ParsedTzifBlock {
+    transitions: Vec<(i64, usize)>,
+    types: Vec<LocalTimeType>,
+    block_end: usize,
+}
+
 fn parse_data_block(
     bytes: &[u8],
     data_start: usize,
     hdr: &TzifHeader,
     is_64bit: bool,
-) -> Option<(Vec<(i64, usize)>, Vec<LocalTimeType>, usize)> {
+) -> Option<ParsedTzifBlock> {
     let time_sz = if is_64bit { 8usize } else { 4usize };
     let times_len = hdr.timecnt.checked_mul(time_sz)?;
     let idx_start = data_start.checked_add(times_len)?;
@@ -297,7 +302,11 @@ fn parse_data_block(
         types.push(LocalTimeType { utoff, is_dst });
     }
 
-    Some((transitions, types, block_end))
+    Some(ParsedTzifBlock {
+        transitions,
+        types,
+        block_end,
+    })
 }
 
 fn parse_tzif(bytes: &[u8]) -> Option<IanaZone> {
@@ -306,24 +315,23 @@ fn parse_tzif(bytes: &[u8]) -> Option<IanaZone> {
         let v1_size = block_size(&v1_hdr, false)?;
         let v2_offset = 44usize.checked_add(v1_size)?;
         let v2_hdr = parse_header(bytes, v2_offset)?;
-        let (transitions, types, block_end) =
-            parse_data_block(bytes, v2_offset + 44, &v2_hdr, true)?;
+        let block = parse_data_block(bytes, v2_offset + 44, &v2_hdr, true)?;
         let posix_footer = bytes
-            .get(block_end..)
+            .get(block.block_end..)
             .and_then(|tail| std::str::from_utf8(tail).ok())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(parse_posix_tz);
         Some(IanaZone {
-            transitions,
-            types,
+            transitions: block.transitions,
+            types: block.types,
             posix_footer,
         })
     } else {
-        let (transitions, types, _) = parse_data_block(bytes, 44, &v1_hdr, false)?;
+        let block = parse_data_block(bytes, 44, &v1_hdr, false)?;
         Some(IanaZone {
-            transitions,
-            types,
+            transitions: block.transitions,
+            types: block.types,
             posix_footer: None,
         })
     }
@@ -338,10 +346,7 @@ fn consume_tz_name(s: &str) -> Option<&str> {
         let end = rest.find('>')?;
         Some(&rest[end + 1..])
     } else {
-        let len = s
-            .bytes()
-            .take_while(|b| b.is_ascii_alphabetic())
-            .count();
+        let len = s.bytes().take_while(|b| b.is_ascii_alphabetic()).count();
         (len >= 1).then(|| &s[len..])
     }
 }
@@ -394,7 +399,10 @@ fn parse_posix_transition(spec: &str) -> Option<PosixTransition> {
         let month: u32 = parts.next()?.parse().ok()?;
         let week: u8 = parts.next()?.parse().ok()?;
         let day: u8 = parts.next()?.parse().ok()?;
-        if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=5).contains(&week) || day > 6
+        if parts.next().is_some()
+            || !(1..=12).contains(&month)
+            || !(1..=5).contains(&week)
+            || day > 6
         {
             return None;
         }

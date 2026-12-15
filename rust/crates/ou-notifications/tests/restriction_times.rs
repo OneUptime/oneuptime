@@ -45,8 +45,9 @@ fn restriction_times_must_be_wrapped_object() {
     ] {
         let msg = refusal(&written);
         assert!(
-            msg.as_deref()
-                .is_some_and(|m| m.contains(r#"restrictionTimes must be {"_type": "RestrictionTimes""#)),
+            msg.as_deref().is_some_and(
+                |m| m.contains(r#"restrictionTimes must be {"_type": "RestrictionTimes""#)
+            ),
             "written={written} msg={msg:?}"
         );
     }
@@ -70,8 +71,9 @@ fn a_restriction_must_name_its_type_and_diagnoses_unread_typo_keys() {
     ] {
         let msg = refusal(&written);
         assert!(
-            msg.as_deref()
-                .is_some_and(|m| m.starts_with("restrictionTimes.value.restrictionType is missing.")),
+            msg.as_deref().is_some_and(
+                |m| m.starts_with("restrictionTimes.value.restrictionType is missing.")
+            ),
             "written={written} msg={msg:?}"
         );
     }
@@ -478,9 +480,13 @@ fn iana_timezone_and_dst_evaluation_matches_working_hours_on_zone_clock() -> Tes
         None,
     )?;
     // Friday 2026-07-03 18:00 EDT = 22:00Z (in summer EDT): inside!
-    assert!(ny_weekend.is_within_in_timezone(at("2026-07-03T22:00:00Z")?, Some("America/New_York"))?);
+    assert!(
+        ny_weekend.is_within_in_timezone(at("2026-07-03T22:00:00Z")?, Some("America/New_York"))?
+    );
     // Monday 2026-07-06 08:00 EDT = 12:00Z: outside!
-    assert!(!ny_weekend.is_within_in_timezone(at("2026-07-06T12:00:00Z")?, Some("America/New_York"))?);
+    assert!(
+        !ny_weekend.is_within_in_timezone(at("2026-07-06T12:00:00Z")?, Some("America/New_York"))?
+    );
 
     // Unknown or path-traversal timezones are rejected cleanly.
     for bad_tz in ["", "Mars/Olympus", "../../etc/passwd", "/UTC"] {

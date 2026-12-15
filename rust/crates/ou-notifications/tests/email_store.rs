@@ -8,9 +8,7 @@ use ou_db_pg::{find_table, DbError, InteractionProps, PgService, PgServiceConfig
 use ou_notifications::email_log::{
     server_email_log_row, EmailAbout, EmailLogRow, MailStatus, ServerEmailLogFacts,
 };
-use ou_notifications::email_settings::{
-    project_smtp_config_to_email_server, MailTransportType,
-};
+use ou_notifications::email_settings::{project_smtp_config_to_email_server, MailTransportType};
 use ou_notifications::email_store::{
     EmailStore, PgEmailStore, GLOBAL_CONFIG_ID, STUCK_NOTIFICATION_STATUS_MESSAGE,
 };

@@ -71,8 +71,7 @@ pub use alt_callbacks::{
     parse_custom_provider_config, parse_telephony_provider_kind,
     project_call_sms_config_to_alternative_config, provider_kind_db_name,
     verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
-    verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret,
-    FALLBACK_PLIVO_XML,
+    verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret, FALLBACK_PLIVO_XML,
 };
 pub use call_keypad::{
     ask_again_twiml, keypad_answer_text, read_wrong_key_count, say_twiml,
@@ -988,7 +987,10 @@ async fn handle_sms_send(
     if alt_cfg.is_none() {
         if let (Some(store), Some(cfg_id)) = (
             &state.data_store,
-            body_wire_str(&body, &["projectCallSmsConfigId", "project_call_sms_config_id"]),
+            body_wire_str(
+                &body,
+                &["projectCallSmsConfigId", "project_call_sms_config_id"],
+            ),
         ) {
             if let Ok(Some(row)) = store.find_call_sms_config(&cfg_id).await {
                 alt_cfg = alt_callbacks::project_call_sms_config_to_alternative_config(&row, false);
@@ -1080,7 +1082,9 @@ async fn handle_sms_send(
                     if let Some(ext_id) = res.external_id.as_deref() {
                         let _ = store.set_sms_log_provider_message_id(log_id, ext_id).await;
                     }
-                    let _ = store.update_sms_log_status(log_id, "Sent", None, None).await;
+                    let _ = store
+                        .update_sms_log_status(log_id, "Sent", None, None)
+                        .await;
                 }
                 (StatusCode::OK, Json(json!({}))).into_response()
             }
@@ -1356,7 +1360,10 @@ async fn handle_call_make(
     if alt_cfg.is_none() {
         if let (Some(store), Some(cfg_id)) = (
             &state.data_store,
-            body_wire_str(&body, &["projectCallSmsConfigId", "project_call_sms_config_id"]),
+            body_wire_str(
+                &body,
+                &["projectCallSmsConfigId", "project_call_sms_config_id"],
+            ),
         ) {
             if let Ok(Some(row)) = store.find_call_sms_config(&cfg_id).await {
                 alt_cfg = alt_callbacks::project_call_sms_config_to_alternative_config(&row, true);
@@ -2494,8 +2501,8 @@ impl std::fmt::Debug for OutgoingWebhookRequest {
 /// Resolves the outbound webhook target's IP addresses on the server so caller-supplied
 /// `resolved_ips` can never bypass [`SsrfPolicy`] (`#13926`).
 async fn resolve_webhook_target_ips(raw_url: &str) -> Result<Vec<IpAddr>, String> {
-    let parsed = reqwest::Url::parse(raw_url.trim())
-        .map_err(|e| format!("Invalid webhook URL: {e}"))?;
+    let parsed =
+        reqwest::Url::parse(raw_url.trim()).map_err(|e| format!("Invalid webhook URL: {e}"))?;
     match parsed.host() {
         Some(url::Host::Ipv4(ip)) => Ok(vec![IpAddr::V4(ip)]),
         Some(url::Host::Ipv6(ip)) => Ok(vec![IpAddr::V6(ip)]),
@@ -2512,7 +2519,9 @@ async fn resolve_webhook_target_ips(raw_url: &str) -> Result<Vec<IpAddr>, String
                 }
             }
             if ips.is_empty() {
-                return Err(format!("Webhook host `{domain}` resolved to no IP addresses"));
+                return Err(format!(
+                    "Webhook host `{domain}` resolved to no IP addresses"
+                ));
             }
             Ok(ips)
         }
