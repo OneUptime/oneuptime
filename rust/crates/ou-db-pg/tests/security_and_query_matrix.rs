@@ -3130,8 +3130,20 @@ fn rbac_table_wide_block_overrides_allow_and_names_team() -> Result<(), Box<dyn 
         DatabaseRequestType::Read,
         None,
     );
-    assert!(
-        matches!(err, Err(DbError::NotAuthorized(ref m)) if m.contains("ReadProjectIncident") && m.contains("Compliance"))
+    assert_eq!(
+        err.err(),
+        Some(DbError::NotAuthorized(
+            "You do not have permissions to query on - projectId. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident.".to_string()
+        ))
+    );
+    let held = RbacEngine::held_permissions_for(&blocked, Some(P1));
+    let tbl_err = rbac
+        .check_table_permission(inc, &blocked, DatabaseRequestType::Read, &held)
+        .err()
+        .ok_or("expected table block")?;
+    assert_eq!(
+        tbl_err.to_string(),
+        "You are not authorized to read Incident because Read Incident is in the \"Compliance\" team's permission block list."
     );
     Ok(())
 }
@@ -3838,7 +3850,7 @@ fn rbac_select_permission_edges() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("refused")?;
     assert_eq!(
         refused.to_string(),
-        "Column 'aiInvestigationDecision' on Incident cannot be read."
+        "You do not have permissions to select on - aiInvestigationDecision. No permission allows it: the column is not readable through the API."
     );
     let owned = |team: Option<&str>| {
         let row = UserPermission::allow("ReadProjectIncident").with_scope(PermissionScope::Owned);
@@ -3875,7 +3887,10 @@ fn rbac_sort_permission_blocked_column_and_unknown_key() -> Result<(), Box<dyn s
         .check_sort_permission(incident, &sort, &props, &held)
         .err()
         .ok_or("refused")?;
-    assert_eq!(refused.to_string(), "Permission 'ReadProjectIncident' to sort by column 'title' on Incident is blocked by team Ops.");
+    assert_eq!(
+        refused.to_string(),
+        "You do not have permissions to sort on - title. You need one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Incident Admin, Incident Member, Incident Viewer, Read Incident."
+    );
     let reader = HeldPermissions::from_rows(&rows[..1], &[]);
     assert_eq!(
         rbac.check_sort_permission(

@@ -18,17 +18,19 @@
 //! outright, and an operation on an operational resource accepts its
 //! `*AllOperationalResources` wildcard unless the wildcard is blocked itself.
 //!
-//! The schema IR lists a model's permissions sorted, while Node's refusals
-//! name them in the order the model declares them, by titles the IR does not
-//! carry. So each model a route checks is declared here as Node's own code
-//! gives it ([`ModelPermissions`]), and a test holds every declaration to the
-//! IR's lists.
+//! The schema IR carries every model's declared `@TableAccessControl` order,
+//! `PermissionHelper` display titles, and `records_in_sentence`, so every
+//! [`ModelPermissions`] constant and runtime lookup is generated from the IR
+//! rather than hand-written.
 
 use crate::metadata::{find_table, OPERATIONAL_RESOURCE_WILDCARDS};
 use crate::owned_scope::narrows_records;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserPermission, UserType};
 use crate::rbac::{HeldPermissions, RbacEngine};
-use ou_schema_ir::PgTableDescriptor;
+use ou_schema_ir::{
+    permission_display_title, permission_title, table_permissions as ir_table_permissions,
+    PgTableDescriptor, TablePermissionsDescriptor,
+};
 
 /// A permission, and the title `PermissionHelper` gives it.
 pub type TitledPermission = (&'static str, &'static str);
@@ -62,6 +64,26 @@ pub struct ModelPermissions {
 }
 
 impl ModelPermissions {
+    /// Builds a compile-time `ModelPermissions` from an `ou-schema-ir` generated descriptor.
+    pub const fn from_ir(ir: TablePermissionsDescriptor) -> Self {
+        Self {
+            table_name: ir.table_name,
+            singular_name: ir.singular_name,
+            records: ir.records_in_sentence,
+            is_operational_resource: ir.is_operational_resource,
+            has_labels: ir.has_labels,
+            create: ir.create,
+            read: ir.read,
+            update: ir.update,
+            delete: ir.delete,
+        }
+    }
+
+    /// Builds `ModelPermissions` for any PostgreSQL table descriptor in `ou-schema-ir`.
+    pub fn for_table(table: &PgTableDescriptor) -> Self {
+        Self::from_ir(table.table_permissions())
+    }
+
     /// The permissions any one of which allows `op`, in the model's order.
     pub const fn permissions(&self, op: DatabaseRequestType) -> &'static [TitledPermission] {
         match op {
@@ -167,6 +189,173 @@ pub fn block_refusal_clause(title: &str, team_names: &[&str]) -> String {
             )
         }
     }
+}
+
+/// Grants OneUptime gives automatically that no admin can grant (`ColumnRefusalMessage.UNNAMED_GRANTS`).
+const UNNAMED_GRANTS: &[&str] = &[
+    "AuthenticatedRequest",
+    "UnAuthorizedSsoUser",
+    "ProjectApiKey",
+];
+
+/// Past participle of an operation (`PermissionRefusalUtil.getOperationPastParticiple`).
+pub fn operation_past_participle(op: DatabaseRequestType) -> &'static str {
+    match op {
+        DatabaseRequestType::Create => "created",
+        DatabaseRequestType::Read => "read",
+        DatabaseRequestType::Update => "updated",
+        DatabaseRequestType::Delete => "deleted",
+    }
+}
+
+/// Refusal for an operation no permission allows on a table
+/// (`PermissionRefusalUtil.getNobodyMayRefusal`).
+pub fn nobody_may_refusal(singular_name: &str, op: DatabaseRequestType) -> String {
+    let record_name = if singular_name.is_empty() {
+        "These"
+    } else {
+        singular_name
+    };
+    format!(
+        "{record_name} records cannot be {} through the Dashboard or the API: OneUptime keeps them itself.",
+        operation_past_participle(op)
+    )
+}
+
+/// Refusal when an update or delete needs read permission on a table nobody may read
+/// (`PermissionRefusalUtil.getReadForWriteRefusal`).
+pub fn read_for_write_nobody_may_refusal(singular_name: &str, op: DatabaseRequestType) -> String {
+    let record_name = if singular_name.is_empty() {
+        "These"
+    } else {
+        singular_name
+    };
+    format!(
+        "{record_name} records cannot be {} by anyone, because nobody may read them.",
+        operation_past_participle(op)
+    )
+}
+
+/// Refusal for a table-level missing permission using `PermissionHelper` titles
+/// (`TablePermission.checkTableLevelPermissions` + `PermissionRefusalUtil`).
+pub fn missing_table_permission_refusal(
+    table: &PgTableDescriptor,
+    op: DatabaseRequestType,
+    permissions: &[&'static str],
+    because: Option<&str>,
+) -> String {
+    let titled: Vec<TitledPermission> = permissions
+        .iter()
+        .filter_map(|&perm| permission_title(perm).map(|title| (perm, title)))
+        .collect();
+    if titled.is_empty() {
+        return if because.is_some() {
+            read_for_write_nobody_may_refusal(table.singular_name, op)
+        } else {
+            nobody_may_refusal(table.singular_name, op)
+        };
+    }
+    missing_permission_refusal(op.verb(), table.records_in_sentence, &titled, because)
+}
+
+/// Second sentence of a column refusal (`ColumnRefusalMessage.getWhoMay`).
+pub fn column_who_may(operation: &str, permissions: &[&str]) -> String {
+    if permissions.is_empty() {
+        return match operation {
+            "create" => {
+                "No permission allows it: the column is set by the server, not by a request."
+            }
+            "update" => {
+                "No permission allows it: the column is changed by the server, not by a request."
+            }
+            "select" => "No permission allows it: the column is not readable through the API.",
+            "query" => "No permission allows it: the column cannot be filtered on through the API.",
+            "sort" => {
+                "No permission allows it: a list cannot be sorted by the column through the API."
+            }
+            _ => "No permission allows it.",
+        }
+        .to_string();
+    }
+    let named: Vec<&str> = permissions
+        .iter()
+        .copied()
+        .filter(|perm| !UNNAMED_GRANTS.contains(perm))
+        .collect();
+    let chosen = if named.is_empty() {
+        permissions
+    } else {
+        named.as_slice()
+    };
+    let titles: Vec<&str> = chosen
+        .iter()
+        .map(|perm| permission_display_title(perm))
+        .collect();
+    format!("You need one of these permissions: {}.", titles.join(", "))
+}
+
+/// Refusal when a select clause asks for a column the caller may not read
+/// (`ColumnRefusalMessage.getSelectRefusal`).
+pub fn column_select_refusal(column: &str, permissions: &[&str]) -> String {
+    format!(
+        "You do not have permissions to select on - {column}. {}",
+        column_who_may("select", permissions)
+    )
+}
+
+/// Refusal when a query filters on a column the caller may not read
+/// (`ColumnRefusalMessage.getQueryRefusal`).
+pub fn column_query_refusal(column: &str, permissions: &[&str]) -> String {
+    format!(
+        "You do not have permissions to query on - {column}. {}",
+        column_who_may("query", permissions)
+    )
+}
+
+/// Refusal when a sort orders by a column the caller may not read
+/// (`ColumnRefusalMessage.getSortRefusal`).
+pub fn column_sort_refusal(column: &str, permissions: &[&str]) -> String {
+    format!(
+        "You do not have permissions to sort on - {column}. {}",
+        column_who_may("sort", permissions)
+    )
+}
+
+/// Refusal when a select reads a related column held to its own read (`RelationReaders.ColumnReaders`)
+/// that the caller may not read (`ColumnRefusalMessage.getRelationSelectRefusal`).
+pub fn relation_select_refusal(
+    column: &str,
+    related_model_name: &str,
+    relation_column: &str,
+    model_name: &str,
+    permissions: &[&str],
+    why: Option<&str>,
+) -> String {
+    let reason = match why {
+        Some(why) => why.to_string(),
+        None => column_who_may("select", permissions),
+    };
+    format!(
+        "You do not have permissions to read {column} of {related_model_name} through {relation_column} on {model_name}. {reason}"
+    )
+}
+
+/// Refusal when a query filters on a related column through a relation that the caller may not read
+/// (`ColumnRefusalMessage.getRelationQueryRefusal`).
+pub fn relation_query_refusal(
+    column: &str,
+    related_model_name: &str,
+    relation_column: &str,
+    permissions: &[&str],
+    why: Option<&str>,
+) -> String {
+    let reason = match why {
+        Some(why) => why.to_string(),
+        None => column_who_may("query", permissions),
+    };
+    format!(
+        "You do not have permissions to query on - {column} of {related_model_name} through {relation_column}. {reason}"
+    )
 }
 
 /// Refuses a caller with neither a session nor an API key when the
@@ -527,639 +716,60 @@ pub fn assert_may_change_every_record(
 }
 
 // ----------------------------------------------------------------------------
-// The models the core routes check, as Node declares them. Generated by running
-// the Node models (their `@TableAccessControl` lists in declared order, each
-// permission's `PermissionHelper` title, `singularName`, `isOperationalResource`,
-// the access control column, and `PermissionRefusalUtil.getRecordsInSentence`).
+// Generated from the canonical Schema IR (`ou_schema_ir::table_permissions`):
+// `@TableAccessControl` lists in Node's declared order, `PermissionHelper`
+// titles, `singularName`, `isOperationalResource`, `@AccessControlColumn`, and
+// `PermissionRefusalUtil.getRecordsInSentence`.
 // ----------------------------------------------------------------------------
 
 /// `Monitor` (`Models/DatabaseModels/Monitor.ts`).
-pub const MONITOR: ModelPermissions = ModelPermissions {
-    table_name: "Monitor",
-    singular_name: "Monitor",
-    records: "monitors",
-    is_operational_resource: true,
-    has_labels: true,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("CreateProjectMonitor", "Create Monitor"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadProjectMonitor", "Read Monitor"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("EditProjectMonitor", "Edit Monitor"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("DeleteProjectMonitor", "Delete Monitor"),
-    ],
-};
+pub const MONITOR: ModelPermissions = ModelPermissions::from_ir(ir_table_permissions::MONITOR);
 
 /// `MonitorStatusTimeline` (`Models/DatabaseModels/MonitorStatusTimeline.ts`).
-pub const MONITOR_STATUS_TIMELINE: ModelPermissions = ModelPermissions {
-    table_name: "MonitorStatusTimeline",
-    singular_name: "Monitor Status Event",
-    records: "monitor status events",
-    is_operational_resource: false,
-    has_labels: false,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        (
-            "CreateMonitorStatusTimeline",
-            "Create Monitor Status Timeline",
-        ),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadMonitorStatusTimeline", "Read Monitor Status Timeline"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("EditMonitorStatusTimeline", "Edit Monitor Status Timeline"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        (
-            "DeleteMonitorStatusTimeline",
-            "Delete Monitor Status Timeline",
-        ),
-    ],
-};
+pub const MONITOR_STATUS_TIMELINE: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::MONITOR_STATUS_TIMELINE);
 
 /// `MonitorProbe` (`Models/DatabaseModels/MonitorProbe.ts`).
-pub const MONITOR_PROBE: ModelPermissions = ModelPermissions {
-    table_name: "MonitorProbe",
-    singular_name: "Monitor Probe",
-    records: "monitor probes",
-    is_operational_resource: false,
-    has_labels: false,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("CreateMonitorProbe", "Create Monitor Probe"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadMonitorProbe", "Read Monitor Probe"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("EditMonitorProbe", "Edit Monitor Probe"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("DeleteMonitorProbe", "Delete Monitor Probe"),
-    ],
-};
+pub const MONITOR_PROBE: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::MONITOR_PROBE);
 
 /// `MonitorGroup` (`Models/DatabaseModels/MonitorGroup.ts`).
-pub const MONITOR_GROUP: ModelPermissions = ModelPermissions {
-    table_name: "MonitorGroup",
-    singular_name: "Monitor Group",
-    records: "monitor groups",
-    is_operational_resource: false,
-    has_labels: true,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("CreateMonitorGroup", "Create Monitor Group"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadMonitorGroup", "Read Monitor Group"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("EditMonitorGroup", "Edit Monitor Group"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("DeleteMonitorGroup", "Delete Monitor Group"),
-    ],
-};
+pub const MONITOR_GROUP: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::MONITOR_GROUP);
 
 /// `MonitorTemplate` (`Models/DatabaseModels/MonitorTemplate.ts`).
-pub const MONITOR_TEMPLATE: ModelPermissions = ModelPermissions {
-    table_name: "MonitorTemplate",
-    singular_name: "Monitor Template",
-    records: "monitor templates",
-    is_operational_resource: false,
-    has_labels: true,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("CreateMonitorTemplate", "Create Monitor Template"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadMonitorTemplate", "Read Monitor Template"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("EditMonitorTemplate", "Edit Monitor Template"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("DeleteMonitorTemplate", "Delete Monitor Template"),
-    ],
-};
+pub const MONITOR_TEMPLATE: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::MONITOR_TEMPLATE);
 
 /// `Incident` (`Models/DatabaseModels/Incident.ts`).
-pub const INCIDENT: ModelPermissions = ModelPermissions {
-    table_name: "Incident",
-    singular_name: "Incident",
-    records: "incidents",
-    is_operational_resource: true,
-    has_labels: true,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("CreateProjectIncident", "Create Incident"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadProjectIncident", "Read Incident"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("EditProjectIncident", "Edit Incident"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("DeleteProjectIncident", "Delete Incident"),
-    ],
-};
+pub const INCIDENT: ModelPermissions = ModelPermissions::from_ir(ir_table_permissions::INCIDENT);
 
 /// `Alert` (`Models/DatabaseModels/Alert.ts`).
-pub const ALERT: ModelPermissions = ModelPermissions {
-    table_name: "Alert",
-    singular_name: "Alert",
-    records: "alerts",
-    is_operational_resource: true,
-    has_labels: true,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("AlertAdmin", "Alert Admin"),
-        ("AlertMember", "Alert Member"),
-        ("CreateAlert", "Create Alert"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("AlertAdmin", "Alert Admin"),
-        ("AlertMember", "Alert Member"),
-        ("AlertViewer", "Alert Viewer"),
-        ("ReadAlert", "Read Alert"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("AlertAdmin", "Alert Admin"),
-        ("AlertMember", "Alert Member"),
-        ("EditAlert", "Edit Alert"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("AlertAdmin", "Alert Admin"),
-        ("AlertMember", "Alert Member"),
-        ("DeleteAlert", "Delete Alert"),
-    ],
-};
+pub const ALERT: ModelPermissions = ModelPermissions::from_ir(ir_table_permissions::ALERT);
 
 /// `CloudConnection` (`Models/DatabaseModels/CloudConnection.ts`).
-pub const CLOUD_CONNECTION: ModelPermissions = ModelPermissions {
-    table_name: "CloudConnection",
-    singular_name: "Cloud Connection",
-    records: "cloud connections",
-    is_operational_resource: false,
-    has_labels: false,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("CloudAdmin", "Cloud Admin"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        ("ReadCloudResource", "Read Cloud Resource"),
-        ("CloudAdmin", "Cloud Admin"),
-        ("CloudMember", "Cloud Member"),
-        ("CloudViewer", "Cloud Viewer"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("CloudAdmin", "Cloud Admin"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("CloudAdmin", "Cloud Admin"),
-    ],
-};
+pub const CLOUD_CONNECTION: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::CLOUD_CONNECTION);
 
 /// `CloudResource` (`Models/DatabaseModels/CloudResource.ts`).
-pub const CLOUD_RESOURCE: ModelPermissions = ModelPermissions {
-    table_name: "CloudResource",
-    singular_name: "Cloud Resource",
-    records: "cloud resources",
-    is_operational_resource: false,
-    has_labels: true,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("CreateCloudResource", "Create Cloud Resource"),
-        ("CloudAdmin", "Cloud Admin"),
-        ("CloudMember", "Cloud Member"),
-        ("AppPlatformAdmin", "App Platform Admin"),
-        ("AppPlatformMember", "App Platform Member"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        ("ReadCloudResource", "Read Cloud Resource"),
-        ("CloudAdmin", "Cloud Admin"),
-        ("CloudMember", "Cloud Member"),
-        ("CloudViewer", "Cloud Viewer"),
-        ("AppPlatformAdmin", "App Platform Admin"),
-        ("AppPlatformMember", "App Platform Member"),
-        ("AppPlatformViewer", "App Platform Viewer"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("EditCloudResource", "Edit Cloud Resource"),
-        ("CloudAdmin", "Cloud Admin"),
-        ("CloudMember", "Cloud Member"),
-        ("AppPlatformAdmin", "App Platform Admin"),
-        ("AppPlatformMember", "App Platform Member"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("DeleteCloudResource", "Delete Cloud Resource"),
-        ("CloudAdmin", "Cloud Admin"),
-        ("CloudMember", "Cloud Member"),
-        ("AppPlatformAdmin", "App Platform Admin"),
-        ("AppPlatformMember", "App Platform Member"),
-    ],
-};
+pub const CLOUD_RESOURCE: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::CLOUD_RESOURCE);
 
 /// `NetworkDevice` (`Models/DatabaseModels/NetworkDevice.ts`).
-pub const NETWORK_DEVICE: ModelPermissions = ModelPermissions {
-    table_name: "NetworkDevice",
-    singular_name: "Network Device",
-    records: "network devices",
-    is_operational_resource: false,
-    has_labels: true,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("CreateNetworkDevice", "Create Network Device"),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        ("ReadNetworkDevice", "Read Network Device"),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-        ("NetworkViewer", "Network Viewer"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("EditNetworkDevice", "Edit Network Device"),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("DeleteNetworkDevice", "Delete Network Device"),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-};
+pub const NETWORK_DEVICE: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::NETWORK_DEVICE);
 
 /// `NetworkDeviceDiscoveryScan` (`Models/DatabaseModels/NetworkDeviceDiscoveryScan.ts`).
-pub const NETWORK_DEVICE_DISCOVERY_SCAN: ModelPermissions = ModelPermissions {
-    table_name: "NetworkDeviceDiscoveryScan",
-    singular_name: "Network Device Discovery Scan",
-    records: "network device discovery scans",
-    is_operational_resource: false,
-    has_labels: false,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        (
-            "CreateNetworkDeviceDiscoveryScan",
-            "Create Network Device Discovery Scan",
-        ),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        (
-            "ReadNetworkDeviceDiscoveryScan",
-            "Read Network Device Discovery Scan",
-        ),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-        ("NetworkViewer", "Network Viewer"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        (
-            "EditNetworkDeviceDiscoveryScan",
-            "Edit Network Device Discovery Scan",
-        ),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        (
-            "DeleteNetworkDeviceDiscoveryScan",
-            "Delete Network Device Discovery Scan",
-        ),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-};
+pub const NETWORK_DEVICE_DISCOVERY_SCAN: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::NETWORK_DEVICE_DISCOVERY_SCAN);
 
 /// `NetworkEndpoint` (`Models/DatabaseModels/NetworkEndpoint.ts`).
-pub const NETWORK_ENDPOINT: ModelPermissions = ModelPermissions {
-    table_name: "NetworkEndpoint",
-    singular_name: "Network Endpoint",
-    records: "network endpoints",
-    is_operational_resource: false,
-    has_labels: false,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("CreateNetworkEndpoint", "Create Network Endpoint"),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        ("ReadNetworkEndpoint", "Read Network Endpoint"),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-        ("NetworkViewer", "Network Viewer"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("EditNetworkEndpoint", "Edit Network Endpoint"),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("DeleteNetworkEndpoint", "Delete Network Endpoint"),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-};
+pub const NETWORK_ENDPOINT: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::NETWORK_ENDPOINT);
 
 /// `NetworkDeviceNamingRule` (`Models/DatabaseModels/NetworkDeviceNamingRule.ts`).
-pub const NETWORK_DEVICE_NAMING_RULE: ModelPermissions = ModelPermissions {
-    table_name: "NetworkDeviceNamingRule",
-    singular_name: "Network Device Naming Rule",
-    records: "network device naming rules",
-    is_operational_resource: false,
-    has_labels: false,
-    create: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        (
-            "CreateNetworkDeviceNamingRule",
-            "Create Network Device Naming Rule",
-        ),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-    read: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        ("SettingsViewer", "Settings Viewer"),
-        (
-            "ReadNetworkDeviceNamingRule",
-            "Read Network Device Naming Rule",
-        ),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-        ("NetworkViewer", "Network Viewer"),
-    ],
-    update: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        (
-            "EditNetworkDeviceNamingRule",
-            "Edit Network Device Naming Rule",
-        ),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-    delete: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("SettingsAdmin", "Settings Admin"),
-        ("SettingsMember", "Settings Member"),
-        (
-            "DeleteNetworkDeviceNamingRule",
-            "Delete Network Device Naming Rule",
-        ),
-        ("NetworkAdmin", "Network Admin"),
-        ("NetworkMember", "Network Member"),
-    ],
-};
+pub const NETWORK_DEVICE_NAMING_RULE: ModelPermissions =
+    ModelPermissions::from_ir(ir_table_permissions::NETWORK_DEVICE_NAMING_RULE);
 
 /// Every model declared here.
 pub const DECLARED_MODELS: &[ModelPermissions] = &[
@@ -1253,11 +863,13 @@ mod tests {
             assert_eq!(model.is_operational_resource, table.is_operational_resource);
             assert_eq!(model.has_labels, table.access_control_column.is_some());
             for op in [CREATE, READ, UPDATE, DELETE] {
-                let mut declared = model.names(op);
-                declared.sort_unstable();
-                let mut listed = RbacEngine::table_permissions(table, op).to_vec();
-                listed.sort_unstable();
-                assert_eq!(declared, listed, "{} {}", model.table_name, op.verb());
+                assert_eq!(
+                    model.names(op),
+                    RbacEngine::table_permissions(table, op),
+                    "{} {}",
+                    model.table_name,
+                    op.verb()
+                );
             }
         }
         Ok(())

@@ -92,8 +92,9 @@ pub use query::{
     MAX_SELECT_DEPTH, MAX_WILDCARD_PATTERNS, MONOTONIC_UPDATED_AT_SQL, NUMERIC_TEXT_SQL_REGEX,
 };
 pub use rbac::{
-    plan_required_message, ColumnWithholdingPlan, HeldPermissions, RbacCreateResult, RbacEngine,
-    RbacQueryResult, RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH,
+    effective_column_permissions, effective_relation_permissions, plan_required_message,
+    ColumnWithholdingPlan, HeldPermissions, RbacCreateResult, RbacEngine, RbacQueryResult,
+    RbacUpdateResult, MIN_ROTATED_SCIM_BEARER_TOKEN_LENGTH, PLAN_UNKNOWN_MESSAGE,
     SUBSCRIPTION_UNPAID_MESSAGE,
 };
 pub use rehash_on_use::RehashOnUse;
