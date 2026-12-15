@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
 use ou_db_pg::{validate_uuid, DbError, InteractionProps, UserType};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
@@ -1635,7 +1636,7 @@ pub struct ReadinessCoverageCellRecord {
 }
 
 /// Stored user profile & readiness metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserReadinessProfile {
     /// User UUID.
@@ -1646,6 +1647,9 @@ pub struct UserReadinessProfile {
     pub user_name: String,
     /// User login email.
     pub user_email: String,
+    /// User profile picture file UUID (`User.profilePictureId`).
+    #[serde(default)]
+    pub user_profile_picture_id: Option<String>,
     /// User preferred IANA timezone.
     pub timezone: Option<String>,
     /// Notification methods (already masked).
@@ -1656,6 +1660,27 @@ pub struct UserReadinessProfile {
     pub team_ids: Vec<String>,
     /// Last time a setup reminder was sent to this user (for throttling).
     pub last_setup_reminder_sent_at: Option<DateTime<Utc>>,
+}
+
+/// Project-level flags that shape On-Call Readiness answers (`Project`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectReadinessSettings {
+    /// Whether pages with no matching rule fall back to verified methods
+    /// (`NOT Project.disableOnCallNotificationFallback`).
+    pub is_fallback_enabled: bool,
+    /// Whether the project asks on-call responders for a verified phone method
+    /// (`Project.requirePhoneMethodForOnCall`).
+    pub require_phone_method_for_on_call: bool,
+}
+
+impl Default for ProjectReadinessSettings {
+    fn default() -> Self {
+        Self {
+            is_fallback_enabled: true,
+            require_phone_method_for_on_call: false,
+        }
+    }
 }
 
 /// Stored team metadata.
@@ -3236,6 +3261,13 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     /// Upserts a user readiness profile.
     async fn upsert_user_readiness(&self, profile: UserReadinessProfile)
         -> Result<(), DomainError>;
+    /// Reads project-level readiness flags (`isFallbackEnabled`, `requirePhoneMethodForOnCall`).
+    async fn get_project_readiness_settings(
+        &self,
+        _project_id: &str,
+    ) -> Result<ProjectReadinessSettings, DomainError> {
+        Ok(ProjectReadinessSettings::default())
+    }
 
     /// Gets a project's default paging ladder.
     async fn get_default_paging_ladder(
@@ -4141,6 +4173,15 @@ pub struct IncidentsDomainState {
     /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
     /// (`set_server_products`).
     server_products: RwLock<Option<ServerProducts>>,
+    /// Shared Valkey/in-process cache backend (`set_cache`), used for setup-reminder
+    /// throttling and Twilio callback health.
+    cache_backend: RwLock<Option<Arc<dyn CacheBackend>>>,
+    /// Atomic cache operations (`SET NX PX`, `delete_if_value`, `INCRBY`).
+    atomic_cache_backend: RwLock<Option<Arc<dyn AtomicCacheBackend>>>,
+    /// Short-TTL on-call readiness cache keyed by `"{project_id}:{scope}"`.
+    pub readiness_cache: RwLock<HashMap<String, (DateTime<Utc>, Value)>>,
+    /// In-process setup-reminder throttle fallback keyed by `"{project_id}:{user_id}"`.
+    pub setup_reminder_throttle: RwLock<HashMap<String, (DateTime<Utc>, String)>>,
     /// Per-user test page rate tracking for basic abuse protection.
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
 }
@@ -4222,6 +4263,10 @@ impl IncidentsDomainState {
             escalation_engine,
             server_disabled_products: RwLock::new(HashSet::new()),
             server_products: RwLock::new(None),
+            cache_backend: RwLock::new(None),
+            atomic_cache_backend: RwLock::new(None),
+            readiness_cache: RwLock::new(HashMap::new()),
+            setup_reminder_throttle: RwLock::new(HashMap::new()),
             extra_metadata: RwLock::new(BTreeMap::new()),
         })
     }
@@ -4270,6 +4315,37 @@ impl IncidentsDomainState {
                 "This server's token signing key is set once, as it starts.".to_string(),
             )
         })
+    }
+
+    /// Attaches a shared cache / Valkey backend for cross-replica throttling and health tracking.
+    pub fn set_cache(
+        &self,
+        cache: Arc<dyn CacheBackend>,
+        atomic: Arc<dyn AtomicCacheBackend>,
+    ) {
+        *self.cache_backend.write() = Some(cache);
+        *self.atomic_cache_backend.write() = Some(atomic);
+    }
+
+    /// Returns the attached `CacheBackend`, if configured.
+    pub fn cache_backend(&self) -> Option<Arc<dyn CacheBackend>> {
+        self.cache_backend.read().clone()
+    }
+
+    /// Returns the attached `AtomicCacheBackend`, if configured.
+    pub fn atomic_cache_backend(&self) -> Option<Arc<dyn AtomicCacheBackend>> {
+        self.atomic_cache_backend.read().clone()
+    }
+
+    /// Clears cached readiness summaries (for one project or all projects).
+    pub fn clear_readiness_cache(&self, project_id: Option<&str>) {
+        let mut cache = self.readiness_cache.write();
+        if let Some(pid) = project_id {
+            let prefix = format!("{}:", pid.to_lowercase());
+            cache.retain(|k, _| !k.starts_with(&prefix));
+        } else {
+            cache.clear();
+        }
     }
 
     /// The key this server signs and checks its own tokens with (Node `TokenSigningKey.get`):

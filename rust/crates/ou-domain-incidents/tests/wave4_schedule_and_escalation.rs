@@ -744,8 +744,6 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
     Ok(())
 }
 
-// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
-#[tokio::test]
 async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     let (auth, admin_jwt, member_jwt) = build_auth_resolver()?;
     let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
@@ -866,9 +864,10 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
             project_id: PROJ_ID.to_string(),
             user_name: "Alice".to_string(),
             user_email: "alice@example.com".to_string(),
+            user_profile_picture_id: None,
             timezone: Some("UTC".to_string()),
             methods: vec![ReadinessMethodRecord {
-                method_id: "m1".to_string(),
+                method_id: "12345678-1234-4123-8123-1234567890ab".to_string(),
                 method_type: "Push".to_string(),
                 masked_identifier: "iPhone ••••".to_string(),
                 is_verified: true,
@@ -887,6 +886,15 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
             last_setup_reminder_sent_at: None,
         })
         .await?;
+    // Cover any project severities seeded on PostgreSQL so USER_A is fully Ready.
+    if let Some(mut prof) = oncall_store.get_user_readiness(PROJ_ID, USER_A).await? {
+        if prof.coverage.iter().any(|c| !c.has_rule && !c.is_opt_out) {
+            for cell in &mut prof.coverage {
+                cell.has_rule = true;
+            }
+            oncall_store.upsert_user_readiness(prof).await?;
+        }
+    }
     oncall_store
         .upsert_time_log(OnCallTimeLogRecord {
             id: "12121212-1212-4121-8121-121212121212".to_string(),
@@ -1114,7 +1122,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ack_resp, json!({ "acknowledged": 0 }));
 
-    // 6. Readiness + setup reminder (second call within 1h -> 429).
+    // 6. Readiness + setup reminder (second call within 24h -> 429).
     let (st, rp) = send_json(
         &app,
         Method::GET,
@@ -1123,11 +1131,16 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(rp["readyUsers"], 1);
-    let (st, _) = send_json(&app, Method::GET, "/on-call-readiness/project", admin, None).await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_json(
+    assert_eq!(st, StatusCode::OK, "{rp}");
+    assert_eq!(rp["readyCount"], 1);
+    assert_eq!(rp["totalCount"], 1);
+    assert_eq!(rp["isFallbackEnabled"], true);
+    assert_eq!(rp["hasMore"], false);
+    assert_eq!(rp["users"][0]["status"], "Ready");
+    let (st, proj_rp) = send_json(&app, Method::GET, "/on-call-readiness/project", admin, None).await?;
+    assert_eq!(st, StatusCode::OK, "{proj_rp}");
+    assert_eq!(proj_rp["readyCount"], 1);
+    let (st, user_rp) = send_json(
         &app,
         Method::GET,
         &format!("/on-call-readiness/user/{USER_A}"),
@@ -1135,7 +1148,9 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{user_rp}");
+    assert_eq!(user_rp["status"], "Ready");
+    assert_eq!(user_rp["userEmail"], "alice@example.com");
     let (st, _) = send_json(
         &app,
         Method::POST,
@@ -1353,4 +1368,5 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
 
 ou_domain_incidents::twin_tests!(
     escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen,
+    wave4_http_routes_and_mobile_contract_end_to_end,
 );

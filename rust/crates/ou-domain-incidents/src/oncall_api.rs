@@ -55,8 +55,9 @@ use crate::state::{
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
     authenticate_http, holds_any_of, holds_any_permission, json_no_cache, parse_uuid,
     schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
-    OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, StoredScheduleLayer,
-    StoredScheduleLayerUser, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, ProjectReadinessSettings,
+    ReadinessCoverageCellRecord, ReadinessMethodRecord, StoredScheduleLayer,
+    StoredScheduleLayerUser, TeamRecord, UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
@@ -69,8 +70,9 @@ use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use ou_schema_ir::table_permissions as ir_table_permissions;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration as StdDuration;
 use uuid::Uuid;
 
 /// Who may read the project's on-call time logs: the read permissions of
@@ -199,7 +201,18 @@ const HOLIDAY_READ_TOO_SOON: &str =
 /// `HOLIDAY_CALENDAR_NO_LINK_MESSAGE`.
 const HOLIDAY_CALENDAR_NO_LINK: &str =
     "This calendar has no link to read. Add one, or type its holidays in.";
-const SETUP_REMINDER_COOLDOWN_SECS: i64 = 3600;
+/// Setup reminder quiet window: 24 hours (`OnCallSetupReminderService.REMINDER_WINDOW_IN_SECONDS`).
+const SETUP_REMINDER_COOLDOWN_SECS: i64 = 24 * 60 * 60;
+/// Valkey namespace for setup-reminder throttling (`REMINDER_THROTTLE_NAMESPACE`).
+const SETUP_REMINDER_THROTTLE_NAMESPACE: &str = "oncall-setup-reminder";
+/// Max recipients in one batch setup-reminder request (`SETUP_REMINDER_MAX_RECIPIENTS`).
+const SETUP_REMINDER_MAX_RECIPIENTS: usize = 250;
+/// Short TTL for cached on-call readiness answers (seconds).
+const READINESS_CACHE_TTL_SECS: i64 = 10;
+/// Default page size for paged readiness summaries (`READINESS_PAGE_SIZE_DEFAULT`).
+const READINESS_PAGE_SIZE_DEFAULT: usize = 100;
+/// Maximum page size for paged readiness summaries (`READINESS_PAGE_SIZE_MAX`).
+const READINESS_PAGE_SIZE_MAX: usize = 500;
 
 /// Mounts all Wave 4 On-Call custom routes.
 pub fn router() -> Router<Arc<IncidentsDomainState>> {
@@ -1217,50 +1230,383 @@ async fn post_mark_seen(
 // refused. These routes answer one person, or every person in one page sorted by id, and
 // remind one person at most once an hour: a port left to do.
 
-#[derive(Debug, Serialize)]
+// ============================================================================
+// 6. OnCallReadinessAPI (`OnCallReadinessService` + `OnCallSetupReminderService`)
+// ============================================================================
+
+/// Wire team entry on a `UserReadinessWire` (`ReadinessTeam`).
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ReadinessUserSummary {
-    user_id: String,
-    user_name: String,
-    is_ready: bool,
-    verified_method_count: usize,
-    missing_coverage_count: usize,
-    undelivered_method_count: usize,
-    methods: Vec<crate::state::ReadinessMethodRecord>,
+struct ReadinessTeamWire {
+    #[serde(rename = "_id")]
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    created_at: Option<DateTime<Utc>>,
 }
 
-fn summarize_readiness(profile: &crate::state::UserReadinessProfile) -> ReadinessUserSummary {
-    let verified_count = profile
+/// Full Dashboard `UserReadinessWire` shape (`ReadinessTypes.ts:412-455`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UserReadinessWire {
+    user_id: String,
+    user_name: String,
+    user_email: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    user_profile_picture_id: Option<String>,
+    status: &'static str,
+    methods: Vec<ReadinessMethodRecord>,
+    coverage: Vec<ReadinessCoverageCellRecord>,
+    reasons: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_missing_phone_method: Option<bool>,
+    reached_via: Vec<&'static str>,
+    teams: Vec<ReadinessTeamWire>,
+}
+
+/// Whole-scope readiness summary before paging (`ReadinessSummary`).
+#[derive(Debug, Clone)]
+struct ReadinessSummaryData {
+    project_id: String,
+    on_call_duty_policy_id: Option<String>,
+    ready_count: usize,
+    partially_ready_count: usize,
+    not_reachable_count: usize,
+    is_fallback_enabled: bool,
+    is_truncated: bool,
+    users: Vec<UserReadinessWire>,
+}
+
+fn readiness_status_rank(status: &str) -> u8 {
+    match status {
+        "NotReachable" => 0,
+        "PartiallyReady" => 1,
+        _ => 2,
+    }
+}
+
+fn is_phone_method_type(method_type: &str) -> bool {
+    matches!(method_type, "SMS" | "Call" | "WhatsApp")
+}
+
+fn build_user_readiness_wire(
+    profile: &UserReadinessProfile,
+    settings: ProjectReadinessSettings,
+    reached_via: Vec<&'static str>,
+    teams: Vec<ReadinessTeamWire>,
+) -> UserReadinessWire {
+    let usable_count = profile
         .methods
         .iter()
-        .filter(|m| m.is_verified || m.is_usable_unverified)
+        .filter(|m| (m.is_verified || m.is_usable_unverified) && !m.is_undelivered)
         .count();
-    let undelivered_count = profile.methods.iter().filter(|m| m.is_undelivered).count();
-    let missing_coverage = profile
+    let undelivered: Vec<&ReadinessMethodRecord> = profile
+        .methods
+        .iter()
+        .filter(|m| m.is_undelivered)
+        .collect();
+    let missing_coverage_count = profile
         .coverage
         .iter()
         .filter(|c| !c.has_rule && !c.is_opt_out)
         .count();
-    let is_ready = verified_count > 0 && undelivered_count == 0 && missing_coverage == 0;
-    ReadinessUserSummary {
+
+    let status: &'static str = if usable_count == 0 {
+        "NotReachable"
+    } else if !undelivered.is_empty() || missing_coverage_count > 0 {
+        "PartiallyReady"
+    } else {
+        "Ready"
+    };
+
+    let mut reasons: Vec<String> = Vec::new();
+    if usable_count == 0 {
+        if profile.methods.is_empty() {
+            reasons.push("No notification methods configured.".to_string());
+        } else if !undelivered.is_empty() {
+            reasons.push(
+                "No working notification methods: recent pages to configured methods were not delivered."
+                    .to_string(),
+            );
+        } else {
+            reasons.push("No verified notification methods.".to_string());
+        }
+    }
+    for m in &undelivered {
+        reasons.push(format!(
+            "Recent pages to {} ({}) were not delivered.",
+            m.method_type, m.masked_identifier
+        ));
+    }
+    if usable_count > 0 && missing_coverage_count > 0 {
+        if settings.is_fallback_enabled {
+            reasons.push(format!(
+                "Missing notification rules for {missing_coverage_count} severity combination(s); pages will use fallback."
+            ));
+        } else {
+            reasons.push(format!(
+                "Missing notification rules for {missing_coverage_count} severity combination(s), and fallback is disabled."
+            ));
+        }
+    }
+
+    let has_verified_phone = profile
+        .methods
+        .iter()
+        .any(|m| is_phone_method_type(&m.method_type) && (m.is_verified || m.is_usable_unverified));
+    let is_missing_phone_method =
+        (settings.require_phone_method_for_on_call && !has_verified_phone).then_some(true);
+    if is_missing_phone_method == Some(true) {
+        reasons.push(
+            "No verified phone notification method (SMS, Call, or WhatsApp) configured.".to_string(),
+        );
+    }
+
+    UserReadinessWire {
         user_id: profile.user_id.clone(),
         user_name: profile.user_name.clone(),
-        is_ready,
-        verified_method_count: verified_count,
-        missing_coverage_count: missing_coverage,
-        undelivered_method_count: undelivered_count,
+        user_email: profile.user_email.clone(),
+        user_profile_picture_id: profile.user_profile_picture_id.clone(),
+        status,
         methods: profile.methods.clone(),
+        coverage: profile.coverage.clone(),
+        reasons,
+        is_missing_phone_method,
+        reached_via,
+        teams,
     }
+}
+
+fn parse_readiness_refresh(q: &HashMap<String, String>) -> bool {
+    q.get("refresh")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+}
+
+fn parse_whole_number_param(
+    q: &HashMap<String, String>,
+    name: &str,
+    default: usize,
+) -> Result<usize, DomainError> {
+    let Some(raw) = q.get(name).filter(|s| !s.is_empty()) else {
+        return Ok(default);
+    };
+    if !raw.chars().all(|c| c.is_ascii_digit()) {
+        return Err(DomainError::BadData(format!(
+            "{name} must be a whole number. Received: \"{raw}\"."
+        )));
+    }
+    raw.parse::<usize>().map_err(|_| {
+        DomainError::BadData(format!(
+            "{name} must be a whole number. Received: \"{raw}\"."
+        ))
+    })
+}
+
+fn parse_readiness_page_params(q: &HashMap<String, String>) -> Result<(usize, usize), DomainError> {
+    let limit = parse_whole_number_param(q, "limit", READINESS_PAGE_SIZE_DEFAULT)?;
+    if limit == 0 || limit > READINESS_PAGE_SIZE_MAX {
+        return Err(DomainError::BadData(format!(
+            "limit must be between 1 and {READINESS_PAGE_SIZE_MAX}. Received: {limit}."
+        )));
+    }
+    let skip = parse_whole_number_param(q, "skip", 0)?;
+    Ok((limit, skip))
+}
+
+fn serialize_readiness_page(
+    summary: &ReadinessSummaryData,
+    limit: usize,
+    skip: usize,
+) -> Value {
+    let total_count = summary.users.len();
+    let page_users: Vec<&UserReadinessWire> =
+        summary.users.iter().skip(skip).take(limit).collect();
+    let has_more = skip + page_users.len() < total_count;
+    let mut obj = serde_json::Map::new();
+    obj.insert("projectId".to_string(), json!(summary.project_id));
+    if let Some(ref pid) = summary.on_call_duty_policy_id {
+        obj.insert("onCallDutyPolicyId".to_string(), json!(pid));
+    }
+    obj.insert("readyCount".to_string(), json!(summary.ready_count));
+    obj.insert(
+        "partiallyReadyCount".to_string(),
+        json!(summary.partially_ready_count),
+    );
+    obj.insert(
+        "notReachableCount".to_string(),
+        json!(summary.not_reachable_count),
+    );
+    obj.insert(
+        "isFallbackEnabled".to_string(),
+        json!(summary.is_fallback_enabled),
+    );
+    obj.insert("isTruncated".to_string(), json!(summary.is_truncated));
+    obj.insert("totalCount".to_string(), json!(total_count));
+    obj.insert("limit".to_string(), json!(limit));
+    obj.insert("skip".to_string(), json!(skip));
+    obj.insert("hasMore".to_string(), json!(has_more));
+    obj.insert("users".to_string(), json!(page_users));
+    Value::Object(obj)
+}
+
+/// Resolves responder reach sources (`Direct`, `Team`, `Schedule`, `Override`) and routing teams
+/// across a set of policies (one policy or all policies in a project).
+async fn collect_responder_sources(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    policy_ids: &[String],
+) -> Result<(BTreeMap<String, BTreeSet<&'static str>>, HashMap<String, Vec<ReadinessTeamWire>>), DomainError>
+{
+    let mut sources: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    let mut teams_by_user: HashMap<String, BTreeMap<String, ReadinessTeamWire>> = HashMap::new();
+    let mut teams_cache: HashMap<String, Option<TeamRecord>> = HashMap::new();
+    let mut schedules_cache: HashMap<String, Option<OnCallScheduleRecord>> = HashMap::new();
+
+    for policy_id in policy_ids {
+        let rules = state
+            .oncall_store
+            .list_escalation_rules(policy_id)
+            .await?;
+        for rule in rules {
+            for uid in rule.user_ids {
+                sources
+                    .entry(uid.to_lowercase())
+                    .or_default()
+                    .insert("Direct");
+            }
+            for tid in rule.team_ids {
+                let tid_l = tid.to_lowercase();
+                if !teams_cache.contains_key(&tid_l) {
+                    let loaded = state.oncall_store.get_team(&tid_l).await?;
+                    teams_cache.insert(tid_l.clone(), loaded);
+                }
+                if let Some(Some(team)) = teams_cache.get(&tid_l) {
+                    let wire = ReadinessTeamWire {
+                        id: team.id.clone(),
+                        name: team.name.clone(),
+                        created_at: Some(team.created_at),
+                    };
+                    for uid in &team.member_user_ids {
+                        let ul = uid.to_lowercase();
+                        sources.entry(ul.clone()).or_default().insert("Team");
+                        teams_by_user
+                            .entry(ul)
+                            .or_default()
+                            .insert(team.id.to_lowercase(), wire.clone());
+                    }
+                }
+            }
+            for sid in rule
+                .schedule_ids
+                .into_iter()
+                .chain(rule.next_in_rotation_schedule_ids)
+            {
+                let sid_l = sid.to_lowercase();
+                if !schedules_cache.contains_key(&sid_l) {
+                    let loaded = state.oncall_store.get_schedule(&sid_l).await?;
+                    schedules_cache.insert(sid_l.clone(), loaded);
+                }
+                if let Some(Some(sched)) = schedules_cache.get(&sid_l) {
+                    for layer in &sched.layers {
+                        for lu in &layer.layer_users {
+                            sources
+                                .entry(lu.user_id.to_lowercase())
+                                .or_default()
+                                .insert("Schedule");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Active / upcoming overrides that route pages to a responder for these policies.
+    let now = state.clock.now();
+    let policy_set: HashSet<String> = policy_ids.iter().map(|p| p.to_lowercase()).collect();
+    for ov in state.oncall_store.list_overrides(project_id).await? {
+        if ov.record.ends_at <= now {
+            continue;
+        }
+        let matches_scope = ov.record.on_call_duty_policy_id.as_deref().is_none_or(|p| {
+            policy_set.is_empty() || policy_set.contains(&p.to_lowercase())
+        });
+        if matches_scope {
+            if let Some(ref to_uid) = ov.record.route_alerts_to_user_id {
+                sources
+                    .entry(to_uid.to_lowercase())
+                    .or_default()
+                    .insert("Override");
+            }
+        }
+    }
+
+    let ordered_teams: HashMap<String, Vec<ReadinessTeamWire>> = teams_by_user
+        .into_iter()
+        .map(|(uid, map)| {
+            let mut list: Vec<ReadinessTeamWire> = map.into_values().collect();
+            list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+            (uid, list)
+        })
+        .collect();
+
+    Ok((sources, ordered_teams))
+}
+
+fn ordered_reached_via(set: Option<&BTreeSet<&'static str>>) -> Vec<&'static str> {
+    const ORDER: [&str; 4] = ["Direct", "Team", "Schedule", "Override"];
+    let Some(s) = set else {
+        return Vec::new();
+    };
+    ORDER.iter().copied().filter(|k| s.contains(k)).collect()
+}
+
+fn sort_readiness_users(users: &mut [UserReadinessWire]) {
+    users.sort_by(|a, b| {
+        readiness_status_rank(a.status)
+            .cmp(&readiness_status_rank(b.status))
+            .then_with(|| a.user_name.to_lowercase().cmp(&b.user_name.to_lowercase()))
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+}
+
+fn get_cached_readiness(
+    state: &IncidentsDomainState,
+    cache_key: &str,
+    now: DateTime<Utc>,
+) -> Option<Value> {
+    let guard = state.readiness_cache.read();
+    guard.get(cache_key).and_then(|(cached_at, val)| {
+        ((now - *cached_at).num_seconds() < READINESS_CACHE_TTL_SECS).then(|| val.clone())
+    })
+}
+
+fn put_cached_readiness(
+    state: &IncidentsDomainState,
+    cache_key: String,
+    now: DateTime<Utc>,
+    val: Value,
+) {
+    let mut guard = state.readiness_cache.write();
+    if guard.len() > 2048 {
+        guard.retain(|_, (ts, _)| (now - *ts).num_seconds() < READINESS_CACHE_TTL_SECS);
+    }
+    guard.insert(cache_key, (now, val));
 }
 
 async fn readiness_policy(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(policy_id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let pid = parse_uuid(&policy_id, "Invalid policy ID.")?;
+    let (limit, skip) = parse_readiness_page_params(&q)?;
+    let refresh = parse_readiness_refresh(&q);
+    if refresh {
+        state.clear_readiness_cache(Some(&project_id));
+    }
     let pol = state
         .oncall_store
         .get_policy(&pid)
@@ -1268,98 +1614,247 @@ async fn readiness_policy(
         .filter(|p| p.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
 
-    let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-    let mut user_ids: HashSet<String> = HashSet::new();
-    for rule in rules {
-        for u in rule.user_ids {
-            user_ids.insert(u.to_lowercase());
-        }
-        for tid in rule.team_ids {
-            if let Some(team) = state.oncall_store.get_team(&tid).await? {
-                for u in team.member_user_ids {
-                    user_ids.insert(u.to_lowercase());
-                }
-            }
-        }
-        for sid in rule
-            .schedule_ids
-            .into_iter()
-            .chain(rule.next_in_rotation_schedule_ids)
-        {
-            if let Some(sched) = state.oncall_store.get_schedule(&sid).await? {
-                for layer in sched.layers {
-                    for lu in layer.layer_users {
-                        user_ids.insert(lu.user_id.to_lowercase());
-                    }
-                }
-            }
+    let now = state.clock.now();
+    let cache_key = format!("{}:policy:{}:{}:{}", project_id.to_lowercase(), pol.id.to_lowercase(), limit, skip);
+    if !refresh {
+        if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
+            return Ok(json_no_cache(&cached));
         }
     }
+
+    let settings = state
+        .oncall_store
+        .get_project_readiness_settings(&project_id)
+        .await?;
+    let (sources, teams_by_user) =
+        collect_responder_sources(&state, &project_id, std::slice::from_ref(&pol.id)).await?;
 
     let mut users = Vec::new();
-    for uid in user_ids {
+    for (uid, src_set) in &sources {
         if let Some(prof) = state
             .oncall_store
-            .get_user_readiness(&project_id, &uid)
+            .get_user_readiness(&project_id, uid)
             .await?
         {
-            users.push(summarize_readiness(&prof));
+            let teams = teams_by_user.get(uid).cloned().unwrap_or_default();
+            users.push(build_user_readiness_wire(
+                &prof,
+                settings,
+                ordered_reached_via(Some(src_set)),
+                teams,
+            ));
         }
     }
-    users.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+    sort_readiness_users(&mut users);
 
-    let ready_count = users.iter().filter(|u| u.is_ready).count();
-    Ok(json_no_cache(&json!({
-        "policyId": pol.id,
-        "totalUsers": users.len(),
-        "readyUsers": ready_count,
-        "users": users,
-    })))
+    let summary = ReadinessSummaryData {
+        project_id: project_id.clone(),
+        on_call_duty_policy_id: Some(pol.id),
+        ready_count: users.iter().filter(|u| u.status == "Ready").count(),
+        partially_ready_count: users
+            .iter()
+            .filter(|u| u.status == "PartiallyReady")
+            .count(),
+        not_reachable_count: users.iter().filter(|u| u.status == "NotReachable").count(),
+        is_fallback_enabled: settings.is_fallback_enabled,
+        is_truncated: false,
+        users,
+    };
+    let page = serialize_readiness_page(&summary, limit, skip);
+    put_cached_readiness(&state, cache_key, now, page.clone());
+    Ok(json_no_cache(&page))
 }
 
 async fn readiness_project(
     State(state): State<Arc<IncidentsDomainState>>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
-    let mut users: Vec<ReadinessUserSummary> = state
+    let (limit, skip) = parse_readiness_page_params(&q)?;
+    let refresh = parse_readiness_refresh(&q);
+    if refresh {
+        state.clear_readiness_cache(Some(&project_id));
+    }
+
+    let now = state.clock.now();
+    let cache_key = format!("{}:project:{}:{}", project_id.to_lowercase(), limit, skip);
+    if !refresh {
+        if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
+            return Ok(json_no_cache(&cached));
+        }
+    }
+
+    let settings = state
         .oncall_store
-        .list_user_readiness(&project_id)
-        .await?
+        .get_project_readiness_settings(&project_id)
+        .await?;
+    let policies = state.oncall_store.list_policies(&project_id).await?;
+    let policy_ids: Vec<String> = policies.into_iter().map(|p| p.id).collect();
+    let (sources, teams_by_user) =
+        collect_responder_sources(&state, &project_id, &policy_ids).await?;
+
+    let profiles = state.oncall_store.list_user_readiness(&project_id).await?;
+    let mut users: Vec<UserReadinessWire> = profiles
         .iter()
-        .map(summarize_readiness)
+        .map(|prof| {
+            let uid_l = prof.user_id.to_lowercase();
+            let teams = teams_by_user.get(&uid_l).cloned().unwrap_or_default();
+            build_user_readiness_wire(
+                prof,
+                settings,
+                ordered_reached_via(sources.get(&uid_l)),
+                teams,
+            )
+        })
         .collect();
-    users.sort_by(|a, b| a.user_id.cmp(&b.user_id));
-    let ready_count = users.iter().filter(|u| u.is_ready).count();
-    Ok(json_no_cache(&json!({
-        "projectId": project_id,
-        "totalUsers": users.len(),
-        "readyUsers": ready_count,
-        "users": users,
-    })))
+    sort_readiness_users(&mut users);
+
+    let summary = ReadinessSummaryData {
+        project_id: project_id.clone(),
+        on_call_duty_policy_id: None,
+        ready_count: users.iter().filter(|u| u.status == "Ready").count(),
+        partially_ready_count: users
+            .iter()
+            .filter(|u| u.status == "PartiallyReady")
+            .count(),
+        not_reachable_count: users.iter().filter(|u| u.status == "NotReachable").count(),
+        is_fallback_enabled: settings.is_fallback_enabled,
+        is_truncated: false,
+        users,
+    };
+    let page = serialize_readiness_page(&summary, limit, skip);
+    put_cached_readiness(&state, cache_key, now, page.clone());
+    Ok(json_no_cache(&page))
 }
 
 async fn readiness_user(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(user_id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let uid = parse_uuid(&user_id, "Invalid user ID.")?;
+    let refresh = parse_readiness_refresh(&q);
+    if refresh {
+        state.clear_readiness_cache(Some(&project_id));
+    }
+
+    let now = state.clock.now();
+    let cache_key = format!("{}:user:{}", project_id.to_lowercase(), uid.to_lowercase());
+    if !refresh {
+        if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
+            return Ok(json_no_cache(&cached));
+        }
+    }
+
     let prof = state
         .oncall_store
         .get_user_readiness(&project_id, &uid)
         .await?
         .ok_or_else(|| DomainError::NotFound("User readiness profile not found.".to_string()))?;
-    Ok(json_no_cache(&summarize_readiness(&prof)))
+    let settings = state
+        .oncall_store
+        .get_project_readiness_settings(&project_id)
+        .await?;
+    let policies = state.oncall_store.list_policies(&project_id).await?;
+    let policy_ids: Vec<String> = policies.into_iter().map(|p| p.id).collect();
+    let (sources, teams_by_user) =
+        collect_responder_sources(&state, &project_id, &policy_ids).await?;
+    let uid_l = prof.user_id.to_lowercase();
+    let teams = teams_by_user.get(&uid_l).cloned().unwrap_or_default();
+    let wire = build_user_readiness_wire(
+        &prof,
+        settings,
+        ordered_reached_via(sources.get(&uid_l)),
+        teams,
+    );
+    let val = json!(wire);
+    put_cached_readiness(&state, cache_key, now, val.clone());
+    Ok(json_no_cache(&val))
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SendSetupReminderRequest {
-    user_id: String,
+    #[serde(default)]
+    user_id: Option<String>,
+    #[serde(default)]
+    user_ids: Option<Vec<String>>,
+}
+
+fn setup_reminder_throttle_key(project_id: &str, user_id: &str) -> String {
+    format!(
+        "{SETUP_REMINDER_THROTTLE_NAMESPACE}-{}:{}",
+        project_id.to_lowercase(),
+        user_id.to_lowercase()
+    )
+}
+
+/// Atomically claims the 24-hour setup-reminder window for `(project_id, user_id)` in Valkey
+/// (falling back to the in-process throttle map). Returns `Some(token)` if claimed, `None` if
+/// already reminded within the window.
+async fn claim_setup_reminder_window(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    user_id: &str,
+    now: DateTime<Utc>,
+    last_sent_hint: Option<DateTime<Utc>>,
+) -> Option<String> {
+    let key = setup_reminder_throttle_key(project_id, user_id);
+    if last_sent_hint
+        .is_some_and(|last| (now - last).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS)
+    {
+        return None;
+    }
+    let token = Uuid::new_v4().to_string();
+    {
+        let mut local = state.setup_reminder_throttle.write();
+        if let Some((claimed_at, _)) = local.get(&key) {
+            if (now - *claimed_at).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS {
+                return None;
+            }
+        }
+        local.insert(key.clone(), (now, token.clone()));
+    }
+    if let Some(atomic) = state.atomic_cache_backend() {
+        let ttl = StdDuration::from_secs(SETUP_REMINDER_COOLDOWN_SECS as u64);
+        match atomic.set_if_absent(&key, token.clone(), ttl).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return None;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, key = %key, "setup reminder Valkey claim failed; using local throttle");
+            }
+        }
+    }
+    Some(token)
+}
+
+/// Releases a previously claimed setup-reminder window after a failed delivery so the responder
+/// is not silenced for 24 hours over an SMTP error (`OnCallSetupReminderService.releaseReminderWindow`).
+async fn release_setup_reminder_window(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    user_id: &str,
+    token: &str,
+) {
+    let key = setup_reminder_throttle_key(project_id, user_id);
+    {
+        let mut local = state.setup_reminder_throttle.write();
+        if local.get(&key).is_some_and(|(_, t)| t == token) {
+            local.remove(&key);
+        }
+    }
+    if let Some(atomic) = state.atomic_cache_backend() {
+        if let Err(err) = atomic.delete_if_value(&key, token).await {
+            tracing::warn!(error = %err, key = %key, "could not release setup reminder Valkey claim");
+        }
+    }
 }
 
 async fn readiness_send_setup_reminder(
@@ -1374,30 +1869,132 @@ async fn readiness_send_setup_reminder(
     if !holds_any_permission(&props, &project_id, ACT_ON_MEMBER_PERMS) {
         return Err(DomainError::NotAuthorized(NOT_AUTHORIZED.to_string()));
     }
-    let target_uid = parse_uuid(&body.user_id, "Invalid user ID.")?;
-    let mut prof = state
+    let now = state.clock.now();
+
+    // Node's batch contract: `{ userIds: [...] }` -> per-user outcomes without mutating readiness profiles.
+    if let Some(raw_ids) = body.user_ids {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut target_ids: Vec<String> = Vec::new();
+        for raw in raw_ids {
+            let parsed = parse_uuid(&raw, "Invalid user ID.")?;
+            if seen.insert(parsed.clone()) {
+                target_ids.push(parsed);
+            }
+        }
+        if target_ids.is_empty() {
+            return Err(DomainError::BadData(
+                "Select at least one responder to send a setup reminder to.".to_string(),
+            ));
+        }
+        if target_ids.len() > SETUP_REMINDER_MAX_RECIPIENTS {
+            return Err(DomainError::BadData(format!(
+                "A setup reminder can be sent to at most {SETUP_REMINDER_MAX_RECIPIENTS} responders at a time. Received {}. Send the rest in a second batch.",
+                target_ids.len()
+            )));
+        }
+
+        let mut results = Vec::with_capacity(target_ids.len());
+        let mut sent_count = 0usize;
+        let mut skipped_count = 0usize;
+        let mut failed_count = 0usize;
+
+        for target_uid in target_ids {
+            let Some(prof) = state
+                .oncall_store
+                .get_user_readiness(&project_id, &target_uid)
+                .await?
+            else {
+                skipped_count += 1;
+                results.push(json!({
+                    "userId": target_uid,
+                    "outcome": "SkippedNotAMember",
+                    "message": "Has not joined this project yet - no reminder was sent.",
+                }));
+                continue;
+            };
+            let Some(token) = claim_setup_reminder_window(
+                &state,
+                &project_id,
+                &target_uid,
+                now,
+                prof.last_setup_reminder_sent_at,
+            )
+            .await
+            else {
+                skipped_count += 1;
+                results.push(json!({
+                    "userId": target_uid,
+                    "outcome": "SkippedAlreadyReminded",
+                    "message": "A setup reminder was already sent to this user within the last 24 hours.",
+                }));
+                continue;
+            };
+            match state
+                .notification_dispatcher
+                .dispatch_setup_reminder(&project_id, &target_uid)
+                .await
+            {
+                Ok(()) => {
+                    sent_count += 1;
+                    results.push(json!({
+                        "userId": target_uid,
+                        "outcome": "Sent",
+                        "message": "Setup reminder sent.",
+                    }));
+                }
+                Err(err) => {
+                    release_setup_reminder_window(&state, &project_id, &target_uid, &token).await;
+                    failed_count += 1;
+                    results.push(json!({
+                        "userId": target_uid,
+                        "outcome": "Failed",
+                        "message": err.to_string(),
+                    }));
+                }
+            }
+        }
+
+        return Ok(json_no_cache(&json!({
+            "results": results,
+            "sentCount": sent_count,
+            "skippedCount": skipped_count,
+            "failedCount": failed_count,
+        })));
+    }
+
+    // Single-user contract: `{ userId: "..." }` -> Valkey/in-process 24h throttle without mutating readiness profile.
+    let raw_uid = body
+        .user_id
+        .ok_or_else(|| DomainError::BadData("userId or userIds is required.".to_string()))?;
+    let target_uid = parse_uuid(&raw_uid, "Invalid user ID.")?;
+    let prof = state
         .oncall_store
         .get_user_readiness(&project_id, &target_uid)
         .await?
         .ok_or_else(|| DomainError::NotFound("User readiness profile not found.".to_string()))?;
 
-    let now = state.clock.now();
-    if prof
-        .last_setup_reminder_sent_at
-        .is_some_and(|last_sent| (now - last_sent).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS)
-    {
+    let Some(token) = claim_setup_reminder_window(
+        &state,
+        &project_id,
+        &target_uid,
+        now,
+        prof.last_setup_reminder_sent_at,
+    )
+    .await
+    else {
         return Err(DomainError::TooManyRequests(
             "A setup reminder was already sent to this user recently.".to_string(),
         ));
-    }
+    };
 
-    state
+    if let Err(err) = state
         .notification_dispatcher
         .dispatch_setup_reminder(&project_id, &target_uid)
-        .await?;
-
-    prof.last_setup_reminder_sent_at = Some(now);
-    state.oncall_store.upsert_user_readiness(prof).await?;
+        .await
+    {
+        release_setup_reminder_window(&state, &project_id, &target_uid, &token).await;
+        return Err(err);
+    }
 
     Ok(json_no_cache(&json!({
         "sent": true,

@@ -136,6 +136,7 @@ async fn a_store_whose_database_is_gone_says_to_try_again_later() -> TestResult 
                     project_id: PROJECT.to_string(),
                     user_name: "Ada".to_string(),
                     user_email: "ada@example.com".to_string(),
+                    user_profile_picture_id: None,
                     timezone: None,
                     methods: Vec::new(),
                     coverage: Vec::new(),

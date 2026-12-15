@@ -1731,6 +1731,7 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
             project_id: PROJ.to_string(),
             user_name: "Ada Lovelace".to_string(),
             user_email: "ada@example.com".to_string(),
+            user_profile_picture_id: None,
             timezone: Some("UTC".to_string()),
             methods: vec![ReadinessMethodRecord {
                 method_id: Uuid::new_v4().to_string(),

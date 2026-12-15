@@ -20,9 +20,9 @@ use crate::state::{
     schedule_layers_state_of, DomainError, EscalationRuleRecord, FireDrillRecord,
     HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
     OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
-    PagingLadderStep, ReadinessCoverageCellRecord, ReadinessMethodRecord, StoredScheduleLayer,
-    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, UserReadinessProfile,
-    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    PagingLadderStep, ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
+    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
+    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
@@ -1741,6 +1741,32 @@ impl OnCallStore for PgOnCallStore {
         self.read_user_readiness(project_id, None).await
     }
 
+    async fn get_project_readiness_settings(
+        &self,
+        project_id: &str,
+    ) -> Result<ProjectReadinessSettings, DomainError> {
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(ProjectReadinessSettings::default());
+        };
+        let row: Option<(bool, bool)> = sqlx::query_as(
+            r#"SELECT COALESCE(NOT "disableOnCallNotificationFallback", true),
+                      COALESCE("requirePhoneMethodForOnCall", false)
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(row.map_or_else(
+            ProjectReadinessSettings::default,
+            |(is_fallback_enabled, require_phone_method_for_on_call)| ProjectReadinessSettings {
+                is_fallback_enabled,
+                require_phone_method_for_on_call,
+            },
+        ))
+    }
+
     async fn upsert_user_readiness(
         &self,
         profile: UserReadinessProfile,
@@ -3224,8 +3250,8 @@ impl PgOnCallStore {
         let user_ids: Vec<Uuid> = teams_by_user.keys().copied().collect();
 
         // 2. Load User rows.
-        let user_rows: Vec<(Uuid, String, String, Option<String>)> = sqlx::query_as(
-            r#"SELECT u."_id", COALESCE(u."name", ''), u."email", u."timezone"
+        let user_rows: Vec<(Uuid, String, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+            r#"SELECT u."_id", COALESCE(u."name", ''), u."email", u."timezone", u."profilePictureId"
                FROM "User" u
                WHERE u."_id" = ANY($1) AND u."deletedAt" IS NULL
                ORDER BY u."_id""#,
@@ -3532,7 +3558,7 @@ impl PgOnCallStore {
         }
 
         // Attach enabled custom notification channels.
-        for (uid, _, _, _) in &user_rows {
+        for (uid, _, _, _, _) in &user_rows {
             let user_custom = custom_channels_by_user.get(uid);
             for (cid, cname, pages_everyone) in &custom_channels {
                 if *pages_everyone || user_custom.is_some_and(|set| set.contains(cid)) {
@@ -3558,7 +3584,7 @@ impl PgOnCallStore {
         // 11. Build UserReadinessProfile per user.
         let project_id_str = project_id.to_string();
         let mut profiles = Vec::with_capacity(user_rows.len());
-        for (uid, user_name, user_email, timezone) in user_rows {
+        for (uid, user_name, user_email, timezone, profile_pic_id) in user_rows {
             let mut user_methods = methods_by_user.remove(&uid).unwrap_or_default();
             user_methods.sort_by(|a, b| {
                 a.0.cmp(&b.0)
@@ -3599,6 +3625,7 @@ impl PgOnCallStore {
                 project_id: project_id_str.clone(),
                 user_name,
                 user_email,
+                user_profile_picture_id: profile_pic_id.map(|id| id.to_string()),
                 timezone,
                 methods,
                 coverage,

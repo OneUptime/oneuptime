@@ -10,6 +10,7 @@ use ou_base_api::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
 use ou_domain_incidents::call_keypad::{sign_keypad_token, CallKeypadPrompt};
 use ou_domain_incidents::escalation::{EscalationEngine, ExecutionLogTimelineRecord};
@@ -415,6 +416,7 @@ impl World {
                 project_id: PROJ.to_string(),
                 user_name: format!("Person {user_id}"),
                 user_email: format!("{user_id}@example.com"),
+                user_profile_picture_id: None,
                 timezone: Some("UTC".to_string()),
                 methods: vec![ReadinessMethodRecord {
                     method_id: user_id.to_string(),
@@ -4004,10 +4006,30 @@ async fn readiness_reads_list_whom_they_find_in_order() -> TestResult {
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(ids(&body), [ADMIN, MEMBER, THIRD]);
-    assert_eq!(body["totalUsers"], 3);
+    assert_eq!(body["totalCount"], 3);
+    assert_eq!(body["notReachableCount"], 0);
+    assert_eq!(
+        body["readyCount"].as_u64().unwrap_or(0)
+            + body["partiallyReadyCount"].as_u64().unwrap_or(0),
+        3
+    );
+    assert_eq!(body["isFallbackEnabled"], true);
+    assert_eq!(body["isTruncated"], false);
+    assert_eq!(body["hasMore"], false);
+    assert_eq!(body["limit"], 100);
+    assert_eq!(body["skip"], 0);
+    assert!(matches!(
+        body["users"][0]["status"].as_str(),
+        Some("Ready" | "PartiallyReady")
+    ));
+    assert_eq!(body["users"][0]["reachedVia"], json!(["Schedule"]));
+    assert_eq!(body["users"][1]["reachedVia"], json!(["Direct"]));
+    assert_eq!(body["users"][2]["reachedVia"], json!(["Team"]));
+    assert_eq!(body["users"][2]["teams"][0]["name"], "Payments");
     let (status, body) = w.get("/on-call-readiness/project", Who::Admin).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(ids(&body), [ADMIN, MEMBER, THIRD]);
+    assert_eq!(body["totalCount"], 3);
 
     let (status, body) = w
         .get(&format!("/on-call-readiness/policy/{MISSING}"), Who::Admin)
@@ -4034,12 +4056,17 @@ async fn a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over(
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, _) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // Still throttled after 1h (Node uses a 24-hour quiet window).
     w.clock.advance(Duration::hours(1));
+    let (status, _) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // Allowed again once 24 hours have passed.
+    w.clock.advance(Duration::hours(23));
     let (status, body) = w.post(uri, Who::Admin, json!({ "userId": MEMBER })).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        json!({ "sent": true, "userId": MEMBER, "sentAt": t0() + Duration::hours(1) })
+        json!({ "sent": true, "userId": MEMBER, "sentAt": t0() + Duration::hours(24) })
     );
     Ok(())
 }
@@ -5148,6 +5175,153 @@ async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResul
     Ok(())
 }
 
+/// Readiness returns full `ReadinessSummaryPageWire` / `UserReadinessWire` shape, sorts
+/// most-broken-first, enforces pagination (`?limit=&skip=`), caches for 10s with `?refresh=true`
+/// bypass, and throttles batch setup reminders atomically via the cache backend without mutating
+/// readiness profiles (#14081).
+async fn readiness_wire_shape_caching_refresh_pagination_and_batch_throttle() -> TestResult {
+    let w = world().await?;
+    let cache = Arc::new(LocalCacheBackend::new(1024));
+    w.state.set_cache(cache.clone(), cache.clone());
+
+    w.policy(0).await?;
+    w.store
+        .upsert_escalation_rule(EscalationRuleRecord {
+            id: RULE_1.to_string(),
+            project_id: PROJ.to_string(),
+            on_call_duty_policy_id: POLICY.to_string(),
+            name: "Level 1".to_string(),
+            order: 1,
+            escalate_after_in_minutes: 5,
+            user_ids: vec![ADMIN.to_string(), MEMBER.to_string(), THIRD.to_string()],
+            team_ids: Vec::new(),
+            schedule_ids: Vec::new(),
+            next_in_rotation_schedule_ids: Vec::new(),
+        })
+        .await?;
+
+    // ADMIN & THIRD: fully Ready (including rules for every severity on PostgreSQL).
+    for uid in [ADMIN, THIRD] {
+        w.readiness(uid).await?;
+        if let Some(mut prof) = w.store.get_user_readiness(PROJ, uid).await? {
+            for cell in &mut prof.coverage {
+                cell.has_rule = true;
+            }
+            w.store.upsert_user_readiness(prof).await?;
+        }
+    }
+    // MEMBER: NotReachable (zero notification methods)
+    w.store
+        .upsert_user_readiness(UserReadinessProfile {
+            user_id: MEMBER.to_string(),
+            project_id: PROJ.to_string(),
+            user_name: "Bob Unreachable".to_string(),
+            user_email: "bob@example.com".to_string(),
+            user_profile_picture_id: None,
+            timezone: Some("UTC".to_string()),
+            methods: Vec::new(),
+            coverage: Vec::new(),
+            team_ids: Vec::new(),
+            last_setup_reminder_sent_at: None,
+        })
+        .await?;
+
+    // Most-broken-first sorting + pagination (?limit=1&skip=0).
+    let (status, page1) = w
+        .get(
+            &format!("/on-call-readiness/policy/{POLICY}?limit=1&skip=0"),
+            Who::Admin,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{page1}");
+    assert_eq!(page1["totalCount"], 3);
+    assert_eq!(page1["notReachableCount"], 1);
+    assert_eq!(page1["readyCount"], 2);
+    assert_eq!(page1["hasMore"], true);
+    assert_eq!(page1["limit"], 1);
+    assert_eq!(page1["skip"], 0);
+    assert_eq!(page1["users"].as_array().map(Vec::len), Some(1));
+    assert_eq!(page1["users"][0]["userId"], MEMBER);
+    assert_eq!(page1["users"][0]["status"], "NotReachable");
+    assert_eq!(page1["users"][0]["userEmail"], "bob@example.com");
+    assert!(page1["users"][0]["reasons"]
+        .as_array()
+        .is_some_and(|r| !r.is_empty()));
+
+    // Invalid limit (> 500 or non-digits) -> 400 BadData.
+    let (status, _) = w
+        .get("/on-call-readiness/project?limit=501", Who::Admin)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = w
+        .get("/on-call-readiness/project?limit=12abc", Who::Admin)
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 10-second cache hit vs ?refresh=true bypass.
+    let (status, before_change) = w
+        .get(&format!("/on-call-readiness/user/{MEMBER}"), Who::Admin)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{before_change}");
+    assert_eq!(before_change["status"], "NotReachable");
+
+    // Verify a method + cover all severities for MEMBER, then immediately query without refresh (cached 10s).
+    w.readiness(MEMBER).await?;
+    if let Some(mut prof) = w.store.get_user_readiness(PROJ, MEMBER).await? {
+        for cell in &mut prof.coverage {
+            cell.has_rule = true;
+        }
+        w.store.upsert_user_readiness(prof).await?;
+    }
+    let (status, cached) = w
+        .get(&format!("/on-call-readiness/user/{MEMBER}"), Who::Admin)
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{cached}");
+    assert_eq!(cached["status"], "NotReachable");
+
+    // `?refresh=true` bypasses and clears the cache immediately.
+    let (status, refreshed) = w
+        .get(
+            &format!("/on-call-readiness/user/{MEMBER}?refresh=true"),
+            Who::Admin,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{refreshed}");
+    assert_eq!(refreshed["status"], "Ready");
+
+    // Batch setup reminders (`{ userIds: [...] }`) throttle in cache without mutating readiness profiles.
+    let (status, batch1) = w
+        .post(
+            "/on-call-readiness/send-setup-reminder",
+            Who::Admin,
+            json!({ "userIds": [MEMBER, VIEWER] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{batch1}");
+    assert_eq!(batch1["sentCount"], 1);
+    assert_eq!(batch1["skippedCount"], 1);
+    assert_eq!(batch1["failedCount"], 0);
+    assert_eq!(batch1["results"][0]["outcome"], "Sent");
+    assert_eq!(batch1["results"][1]["outcome"], "SkippedNotAMember");
+    // Verify cache key was written.
+    let throttle_key = format!("oncall-setup-reminder-{PROJ}:{MEMBER}");
+    assert!(cache.get(&throttle_key).await?.is_some());
+
+    // Second batch immediately skips MEMBER as already reminded.
+    let (status, batch2) = w
+        .post(
+            "/on-call-readiness/send-setup-reminder",
+            Who::Admin,
+            json!({ "userIds": [MEMBER] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{batch2}");
+    assert_eq!(batch2["sentCount"], 0);
+    assert_eq!(batch2["skippedCount"], 1);
+    assert_eq!(batch2["results"][0]["outcome"], "SkippedAlreadyReminded");
+    Ok(())
+}
+
 ou_domain_incidents::twin_tests!(
     a_test_page_is_acknowledged_only_by_its_own_person_signed_in,
     a_test_page_is_written_before_it_is_sent_and_says_whom_it_reached,
@@ -5221,4 +5395,5 @@ ou_domain_incidents::twin_tests!(
     previews_read_who_a_page_or_drill_would_reach,
     working_hours_that_never_begin_hold_nothing,
     a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone,
+    readiness_wire_shape_caching_refresh_pagination_and_batch_throttle,
 );
