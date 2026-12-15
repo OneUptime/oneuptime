@@ -8,8 +8,6 @@ mod channel_verification;
 mod errors_and_guards;
 #[path = "../domain/files_settings.rs"]
 mod files_settings;
-#[path = "../domain/in_memory_areas.rs"]
-mod in_memory_areas;
 #[path = "../domain/monitors_probes.rs"]
 mod monitors_probes;
 #[path = "../domain/network_inventory.rs"]

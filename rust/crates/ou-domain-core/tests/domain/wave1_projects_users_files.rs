@@ -349,7 +349,7 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
         (
             Method::POST,
             format!("/api/project/{PROJ_ID}/resolved-record-retention/count").as_str(),
-            Some(json!({ "incidentDays": 30 })),
+            Some(json!({ "kind": "Incident", "retentionInDays": 30 })),
         ),
         (
             Method::GET,
@@ -382,12 +382,12 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
         (
             Method::POST,
             "/api/project-products/visibility",
-            Some(json!({ "visibleProducts": ["incidents", "alerts"] })),
+            Some(json!({ "hidden": ["logs"] })),
         ),
         (
             Method::POST,
             "/api/project-products/pins",
-            Some(json!({ "pinnedProducts": ["incidents"] })),
+            Some(json!({ "pinned": ["incidents"] })),
         ),
         (
             Method::POST,
@@ -431,37 +431,50 @@ async fn wave1_projects_and_team_members_routes_and_invariants() -> TestResult {
     .await?;
     assert!(st_deny.is_client_error());
 
+    let (st_bal, _) = send_req(
+        &fx.app,
+        Method::PUT,
+        format!("/api/project/{PROJ_ID}/adjust-balance").as_str(),
+        admin,
+        Some(json!({ "amountInUSD": 5, "balanceType": "SmsOrCall", "adjustmentType": "Add", "reason": "Smoke test credit" })),
+    )
+    .await?;
+    assert!(
+        st_bal.is_success(),
+        "expected 2xx for adjust-balance, got {st_bal}"
+    );
+
+    let (st_inv, _) = send_req(
+        &fx.app,
+        Method::GET,
+        format!("/api/project/{PROJ_ID}/admin-invoices").as_str(),
+        admin,
+        None,
+    )
+    .await?;
+    assert!(
+        st_inv.is_success(),
+        "expected 2xx for admin-invoices, got {st_inv}"
+    );
+
+    // Without a wired Stripe billing provider / customer, Stripe-backed billing mutation routes refuse cleanly (400).
     for (method, path, body) in [
         (
             Method::PUT,
-            format!("/api/project/{PROJ_ID}/change-plan").as_str(),
-            Some(json!({ "plan": "Scale", "isYearly": true })),
-        ),
-        (
-            Method::PUT,
             format!("/api/project/{PROJ_ID}/extend-trial").as_str(),
-            Some(json!({ "days": 14 })),
+            Some(json!({ "trialDays": 14 })),
         ),
         (
             Method::PUT,
             format!("/api/project/{PROJ_ID}/admin-change-plan").as_str(),
-            Some(json!({ "plan": "Enterprise" })),
-        ),
-        (
-            Method::PUT,
-            format!("/api/project/{PROJ_ID}/adjust-balance").as_str(),
-            Some(json!({ "amountInCents": 500 })),
-        ),
-        (
-            Method::GET,
-            format!("/api/project/{PROJ_ID}/admin-invoices").as_str(),
-            None,
+            Some(json!({ "planName": "Enterprise" })),
         ),
     ] {
         let (st, _) = send_req(&fx.app, method, path, admin, body).await?;
-        assert!(
-            st.is_success(),
-            "expected 2xx for admin route {path}, got {st}"
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "expected 400 without Stripe provider for admin route {path}, got {st}"
         );
     }
 
@@ -765,11 +778,6 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         ),
         (
             Method::GET,
-            format!("/api/status-page-domain/order-ssl/{CDOM_1}").as_str(),
-            None,
-        ),
-        (
-            Method::GET,
             "/api/status-page-domain/server-readiness",
             None,
         ),
@@ -778,7 +786,8 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             format!("/api/status-page-domain/certificates/{SP_1}").as_str(),
             None,
         ),
-        (Method::GET, "/api/github/installation-choices", None),
+        (Method::GET, "/api/github/install-url", None),
+        (Method::GET, "/api/github/connect-existing-url", None),
     ] {
         let (st, _) = send_req(&fx.app, method, path, admin, body).await?;
         assert!(
@@ -786,21 +795,21 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             "expected 2xx for settings/domain route {path}, got {st}"
         );
     }
-    // Connecting GitHub and checking for updates are not served yet.
-    for (path, message) in [
-        (
-            "/api/github/install-url",
-            "Connecting GitHub is not served by this OneUptime server yet.",
-        ),
-        (
-            "/api/github/connect-existing-url",
-            "Connecting GitHub is not served by this OneUptime server yet.",
-        ),
-        (
-            "/api/global-config/update-status",
-            "Checking for updates is not served by this OneUptime server yet.",
-        ),
-    ] {
+    // Immediate order-ssl on the same domain within the 15-minute window is throttled (429).
+    let (st_throttle, _) = send_req(
+        &fx.app,
+        Method::GET,
+        &format!("/api/status-page-domain/order-ssl/{CDOM_1}"),
+        admin,
+        None,
+    )
+    .await?;
+    assert_eq!(st_throttle, StatusCode::TOO_MANY_REQUESTS);
+    // Checking for updates is not served yet.
+    for (path, message) in [(
+        "/api/global-config/update-status",
+        "Checking for updates is not served by this OneUptime server yet.",
+    )] {
         let (st, reply) = send_req(&fx.app, Method::GET, path, admin, None).await?;
         assert_eq!(
             (st, reply["message"].as_str()),

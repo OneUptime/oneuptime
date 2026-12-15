@@ -4,16 +4,28 @@
 //! the ones Node's services hand them, and what a caller may not write of
 //! files and saved views is refused as Node's services refuse it.
 
+use ou_billing::{
+    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::{
     DbError, HookRegistryError, InteractionProps, PgHookRegistry, PgRow, PgService,
     PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
 };
+use ou_domain_core::billing_projects::DIRECT_PLAN_UPDATE_REFUSED_MESSAGE;
 use ou_domain_core::hooks::{
-    register_model_hooks, FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE,
+    register_model_hooks, ProjectHooks, FILE_DELETE_REFUSED_MESSAGE, FILE_UPDATE_REFUSED_MESSAGE,
     VIEW_DELETE_REFUSED_MESSAGE, VIEW_EDIT_REFUSED_MESSAGE, VIEW_SHARE_REFUSED_MESSAGE,
 };
+use ou_domain_core::monitors_probes::{
+    MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE, MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE,
+};
 use ou_testkit::TestPgDatabase;
+use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -264,7 +276,10 @@ async fn stored_views(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
 fn the_hooks_of_files_projects_and_views_register_once() -> Result<(), HookRegistryError> {
     let mut registry = PgHookRegistry::new();
     register_model_hooks(&mut registry)?;
-    assert_eq!(registry.table_names(), ["File", "Project", "TableView"]);
+    assert_eq!(
+        registry.table_names(),
+        ["File", "MonitorStatusTimeline", "Project", "TableView"]
+    );
     assert_eq!(
         register_model_hooks(&mut registry),
         Err(HookRegistryError::AlreadyRegistered("File"))
@@ -604,5 +619,390 @@ async fn only_oneuptime_itself_changes_or_deletes_a_file() -> TestResult {
         .await?;
     assert_eq!(name, "brand.png");
     assert_eq!(delete(&service, "File", file, &root).await?, Ok(1));
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+struct RecordingRechargeBilling {
+    charges: Mutex<Vec<(String, String, f64)>>,
+}
+
+#[async_trait::async_trait]
+impl BillingProvider for RecordingRechargeBilling {
+    async fn create_customer(&self, _: NewCustomer<'_>) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn subscribe_to_plan(
+        &self,
+        _: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn subscribe_to_metered_plan(
+        &self,
+        _: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn is_promo_code_valid(&self, _: &str) -> Result<bool, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn change_plan(
+        &self,
+        _: &str,
+        _: &[SubscriptionItemSpec],
+        _: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn pay_invoice(&self, _: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn extend_trial(&self, _: &str, _: u32, _: i64) -> Result<i64, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn cancel_subscription(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription(&self, _: &str) -> Result<BillingSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(true)
+    }
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_invoices(&self, _: &str) -> Result<Vec<Invoice>, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn get_invoice(&self, _: &str, _: &str) -> Result<Invoice, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn void_invoice(&self, _: &str) -> Result<(), BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        self.charges.lock().push((
+            charge.customer_id.to_string(),
+            charge.item_text.to_string(),
+            charge.amount_in_usd,
+        ));
+        Ok(())
+    }
+}
+
+/// Enabling SMS/Call or AI Auto Recharge through `PgService` immediately charges
+/// via `BillingProvider` when the project balance is below threshold, and direct
+/// `paymentProviderPlanId` updates are refused when billing is enabled (#14264).
+#[tokio::test]
+async fn project_hooks_block_direct_plan_edits_and_auto_recharge_low_balances() -> TestResult {
+    let (_database, pool) = ou_testkit::or_skip!(database().await?);
+    sqlx::query(
+        r#"UPDATE "Project"
+           SET "paymentProviderCustomerId" = 'cus_hook_1',
+               "smsOrCallCurrentBalanceInUSDCents" = 500,
+               "aiCurrentBalanceInUSDCents" = 200
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let billing = Arc::new(RecordingRechargeBilling::default());
+    let cache = Arc::new(LocalCacheBackend::new(128));
+    let mut registry = PgHookRegistry::new();
+    registry.register(
+        "Project",
+        Arc::new(ProjectHooks::with_billing(
+            true,
+            Some(Arc::clone(&billing) as Arc<dyn BillingProvider>),
+            Some(cache),
+        )),
+    )?;
+    let svc = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks: registry,
+            ..PgServiceConfig::default()
+        },
+    );
+
+    // Direct paymentProviderPlanId update by non-root is refused.
+    let err = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({ "paymentProviderPlanId": "price_ent_m" }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(
+        err,
+        Err(DbError::BadData(
+            DIRECT_PLAN_UPDATE_REFUSED_MESSAGE.to_string()
+        ))
+    );
+
+    // Enabling both SMS/Call and AI auto-recharge triggers immediate charges for low balances.
+    let updated = update(
+        &svc,
+        "Project",
+        PROJECT,
+        json!({
+            "enableAutoRechargeSmsOrCallBalance": true,
+            "autoRechargeSmsOrCallByBalanceInUSD": 25,
+            "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD": 10,
+            "enableAutoRechargeAiBalance": true,
+            "autoAiRechargeByBalanceInUSD": 30,
+            "autoRechargeAiWhenCurrentBalanceFallsInUSD": 10,
+        }),
+        &owner(ADA),
+    )
+    .await?;
+    assert_eq!(updated, Ok(1));
+
+    let charges = billing.charges.lock().clone();
+    assert_eq!(
+        charges,
+        vec![
+            (
+                "cus_hook_1".to_string(),
+                "SMS & Call Balance Auto-Recharge".to_string(),
+                25.0
+            ),
+            (
+                "cus_hook_1".to_string(),
+                "AI Balance Auto-Recharge".to_string(),
+                30.0
+            ),
+        ]
+    );
+    let (sms_bal, ai_bal): (i32, i32) = sqlx::query_as(
+        r#"SELECT "smsOrCallCurrentBalanceInUSDCents", "aiCurrentBalanceInUSDCents"
+           FROM "Project" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(PROJECT)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(sms_bal, 3_000);
+    assert_eq!(ai_bal, 3_200);
+    Ok(())
+}
+
+/// Deleting a `MonitorStatusTimeline` row through `PgService` (BaseAPI CRUD)
+/// enforces Node's `MonitorStatusTimelineService` rules (#14073):
+/// - deleting a middle row re-chains predecessor's `endsAt` to the next event's `startsAt`;
+/// - deleting the newest row reopens its predecessor (`endsAt = NULL`) and updates `Monitor.currentMonitorStatusId`;
+/// - deleting the monitor's only row is refused with 400;
+/// - deleting the oldest row while it covers part of the last 90 days is refused with 400;
+/// - delete-by-query protects each monitor's current row and last 90 days of history.
+#[tokio::test]
+async fn monitor_status_timeline_delete_hook_rechains_neighbours_and_protects_history() -> TestResult
+{
+    let Some((_db, pool)) = database().await? else {
+        return Ok(());
+    };
+    let svc = service(&pool)?;
+    let status_up = Uuid::new_v4();
+    let status_down = Uuid::new_v4();
+    let monitor_id = Uuid::new_v4();
+
+    for (sid, name, is_op, prio) in [
+        (status_up, "Operational", true, 1),
+        (status_down, "Offline", false, 3),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "isOperationalState", "priority", "version")
+               VALUES ($1, $2::uuid, $3, $4, '#00ff00', $5, $6, 1)"#,
+        )
+        .bind(sid)
+        .bind(PROJECT)
+        .bind(name)
+        .bind(format!("ms-{sid}"))
+        .bind(is_op)
+        .bind(prio)
+        .execute(&pool)
+        .await?;
+    }
+
+    sqlx::query(
+        r#"INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version")
+           VALUES ($1, $2::uuid, 'API Monitor', $3, 'API', $4, 1)"#,
+    )
+    .bind(monitor_id)
+    .bind(PROJECT)
+    .bind(format!("mon-{monitor_id}"))
+    .bind(status_up)
+    .execute(&pool)
+    .await?;
+
+    let now = chrono::Utc::now();
+    let t_old = now - chrono::Duration::days(120);
+    let t_1 = now - chrono::Duration::days(10);
+    let t_2 = now - chrono::Duration::days(5);
+    let t_3 = now - chrono::Duration::days(1);
+
+    let ev_old = Uuid::new_v4();
+    let ev_1 = Uuid::new_v4();
+    let ev_2 = Uuid::new_v4();
+    let ev_3 = Uuid::new_v4();
+
+    for (eid, sid, starts, ends) in [
+        (ev_old, status_up, t_old, Some(t_1)),
+        (ev_1, status_down, t_1, Some(t_2)),
+        (ev_2, status_up, t_2, Some(t_3)),
+        (ev_3, status_down, t_3, None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "MonitorStatusTimeline"
+               ("_id", "projectId", "monitorId", "monitorStatusId", "startsAt", "endsAt", "version")
+               VALUES ($1, $2::uuid, $3, $4, $5, $6, 1)"#,
+        )
+        .bind(eid)
+        .bind(PROJECT)
+        .bind(monitor_id)
+        .bind(sid)
+        .bind(starts)
+        .bind(ends)
+        .execute(&pool)
+        .await?;
+    }
+
+    let table = ou_db_pg::metadata::find_table("MonitorStatusTimeline")
+        .ok_or("MonitorStatusTimeline table missing")?;
+
+    // 1. Delete middle event `ev_2` -> `ev_1.endsAt` re-chains to `t_3` (ev_3.startsAt).
+    let del_mid = svc
+        .delete_by(table, ou_db_pg::DeleteBy::by_id(ev_2, owner(ADA)))
+        .await?;
+    assert_eq!(del_mid, 1);
+
+    let ev1_ends: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar(r#"SELECT "endsAt" FROM "MonitorStatusTimeline" WHERE "_id" = $1"#)
+            .bind(ev_1)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        ev1_ends.map(|dt| dt.timestamp()),
+        Some(t_3.timestamp()),
+        "predecessor endsAt must re-chain to next event's startsAt"
+    );
+
+    // 2. Delete newest event `ev_3` -> `ev_1.endsAt` becomes NULL and Monitor.currentMonitorStatusId becomes status_down!
+    let del_newest = svc
+        .delete_by(table, ou_db_pg::DeleteBy::by_id(ev_3, owner(ADA)))
+        .await?;
+    assert_eq!(del_newest, 1);
+
+    let ev1_ends_after: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar(r#"SELECT "endsAt" FROM "MonitorStatusTimeline" WHERE "_id" = $1"#)
+            .bind(ev_1)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(ev1_ends_after, None, "predecessor must reopen as current");
+
+    let cur_status: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentMonitorStatusId" FROM "Monitor" WHERE "_id" = $1"#)
+            .bind(monitor_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(cur_status, status_down);
+
+    // 3. Oldest event `ev_old` ends at `t_1` (10 days ago -> within 90 days): single-row delete MUST be refused!
+    let err_oldest = svc
+        .delete_by(table, ou_db_pg::DeleteBy::by_id(ev_old, owner(ADA)))
+        .await;
+    assert_eq!(
+        err_oldest,
+        Err(DbError::BadData(
+            MONITOR_STATUS_OLDEST_WITHIN_90_DAYS_DELETE_MESSAGE.to_string()
+        ))
+    );
+
+    // 4. Delete-by-query across the monitor protects both ev_old (covers last 90 days) and ev_1 (current).
+    let mut bulk_q = Map::new();
+    bulk_q.insert(
+        "monitorId".to_string(),
+        Value::String(monitor_id.to_string()),
+    );
+    let bulk_deleted = svc
+        .delete_by(table, ou_db_pg::DeleteBy::new(bulk_q, owner(ADA)))
+        .await?;
+    assert_eq!(bulk_deleted, 0);
+
+    // 5. Move `ev_old.endsAt` to 100 days ago -> now `ev_old` can be deleted, leaving ONLY `ev_1`,
+    //    and attempting to delete the sole remaining event `ev_1` is refused!
+    sqlx::query(r#"UPDATE "MonitorStatusTimeline" SET "endsAt" = $2 WHERE "_id" = $1"#)
+        .bind(ev_old)
+        .bind(now - chrono::Duration::days(100))
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        svc.delete_by(table, ou_db_pg::DeleteBy::by_id(ev_old, owner(ADA)))
+            .await?,
+        1
+    );
+    let err_only = svc
+        .delete_by(table, ou_db_pg::DeleteBy::by_id(ev_1, owner(ADA)))
+        .await;
+    assert_eq!(
+        err_only,
+        Err(DbError::BadData(
+            MONITOR_STATUS_ONLY_EVENT_DELETE_MESSAGE.to_string()
+        ))
+    );
     Ok(())
 }

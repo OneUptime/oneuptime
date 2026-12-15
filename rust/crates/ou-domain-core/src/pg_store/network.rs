@@ -31,7 +31,19 @@
 //! are appliances Node reads from the traffic it stores in ClickHouse: here
 //! a device holding a serial number is the appliance it names.
 
-use super::{failed, id_of, required_id, text, uuid_text, PgCoreStore, SYSTEM_ACTOR};
+use super::{
+    failed, id_of, ms_of, optional_id, required_id, text, uuid_text, PgCoreStore, SYSTEM_ACTOR,
+};
+use crate::cloud_parity::{
+    build_azure_stream_state, normalize_cloud_provider, read_cloud_added_metrics,
+    rotate_cloud_stream_key_hashes, to_stored_cloud_added_metrics, CloudAddedMetric,
+    CloudResourceMetricsContext, CloudResourceSibling, StreamKeyRotationOutcome,
+    AZURE_ONLY_STREAMING_MESSAGE,
+};
+use crate::network_parity::{
+    host_matches_cloud_resource, CloudMachineCandidate, HostCloudCandidate,
+};
+use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
 use crate::state::{
     CloudConnectionRecord, HostLogSessionRecord, HostRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
@@ -40,9 +52,12 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use serde_json::{json, Value};
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A device that answered its last poll.
@@ -115,6 +130,7 @@ const RESOURCE_SCOPE: &str = "resource";
 /// A device, with the devices its links run to, oldest link first.
 const DEVICES: &str = r#"
     SELECT d."_id", d."projectId", d."name", d."hostname", d."siteId", d."isReachable",
+      d."serialNumber",
       ARRAY(SELECT l."toDeviceId" FROM "NetworkDeviceLink" l
         JOIN "NetworkDevice" n ON n."_id" = l."toDeviceId" AND n."deletedAt" IS NULL
         WHERE l."fromDeviceId" = d."_id" AND l."deletedAt" IS NULL
@@ -124,15 +140,17 @@ const DEVICES: &str = r#"
 
 const UPSERT_DEVICE: &str = r#"
     INSERT INTO "NetworkDevice" AS d ("_id", "projectId", "name", "hostname", "siteId",
-      "isReachable", "slug", "createdByActorType", "version", "createdAt", "updatedAt")
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, now(), now())
+      "isReachable", "serialNumber", "slug", "createdByActorType", "version", "createdAt", "updatedAt")
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, now(), now())
     ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
       "hostname" = EXCLUDED."hostname", "siteId" = EXCLUDED."siteId",
-      "isReachable" = EXCLUDED."isReachable", "version" = d."version" + 1, "updatedAt" = now()
+      "isReachable" = EXCLUDED."isReachable",
+      "serialNumber" = COALESCE(EXCLUDED."serialNumber", d."serialNumber"),
+      "version" = d."version" + 1, "updatedAt" = now()
     WHERE d."projectId" = EXCLUDED."projectId" AND d."deletedAt" IS NULL
-      AND (d."name", d."hostname", d."siteId", d."isReachable")
+      AND (d."name", d."hostname", d."siteId", d."isReachable", d."serialNumber")
         IS DISTINCT FROM (EXCLUDED."name", EXCLUDED."hostname", EXCLUDED."siteId",
-        EXCLUDED."isReachable")"#;
+        EXCLUDED."isReachable", COALESCE(EXCLUDED."serialNumber", d."serialNumber"))"#;
 
 const IS_THE_PROJECTS_DEVICE: &str = r#"
     SELECT EXISTS (SELECT 1 FROM "NetworkDevice"
@@ -170,12 +188,59 @@ const SITES: &str = r#"
     WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
     ORDER BY s."createdAt" DESC, s."_id""#;
 
-/// A site, unless a site names it as its parent, deleted or not: Node
-/// refuses to delete that one, and so would the foreign key.
+/// Node's full 7-table `NetworkSiteUsage` predicates (`#14160`):
+/// 1. `NetworkDevice` (including archived; `deletedAt IS NULL`)
+/// 2. `NetworkSite` child (`parentSiteId`, NO `deletedAt IS NULL` filter — deleted children still hold FK)
+/// 3. `NetworkEndpoint` (`deletedAt IS NULL`)
+/// 4. `NetworkSiteLink` (`fromSiteId` OR `toSiteId`, `deletedAt IS NULL`)
+/// 5. `NetworkSiteAssignmentRule` (`deletedAt IS NULL`)
+/// 6. `NetworkDeviceNamingRuleSite` JOIN `NetworkDeviceNamingRule` (`deletedAt IS NULL`)
+/// 7. `ScheduledMaintenanceNetworkSite` JOIN `ScheduledMaintenance` (`deletedAt IS NULL`, active/upcoming)
+macro_rules! site_not_in_use_clauses {
+    () => {
+        r#"
+      AND NOT EXISTS (SELECT 1 FROM "NetworkDevice" nd WHERE nd."siteId" = s."_id" AND nd."deletedAt" IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM "NetworkSite" child WHERE child."parentSiteId" = s."_id")
+      AND NOT EXISTS (SELECT 1 FROM "NetworkEndpoint" ep WHERE ep."siteId" = s."_id" AND ep."deletedAt" IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM "NetworkSiteLink" lk WHERE (lk."fromSiteId" = s."_id" OR lk."toSiteId" = s."_id") AND lk."deletedAt" IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM "NetworkSiteAssignmentRule" ar WHERE ar."siteId" = s."_id" AND ar."deletedAt" IS NULL)
+      AND NOT EXISTS (
+        SELECT 1 FROM "NetworkDeviceNamingRuleSite" nrs
+        JOIN "NetworkDeviceNamingRule" nr ON nr."_id" = nrs."networkDeviceNamingRuleId"
+          AND nr."projectId" = s."projectId" AND nr."deletedAt" IS NULL
+        WHERE nrs."networkSiteId" = s."_id"
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM "ScheduledMaintenanceNetworkSite" smns
+        JOIN "ScheduledMaintenance" sm ON sm."_id" = smns."scheduledMaintenanceId"
+          AND sm."projectId" = s."projectId" AND sm."deletedAt" IS NULL
+          AND (sm."endsAt" IS NULL OR sm."endsAt" > now())
+        WHERE smns."networkSiteId" = s."_id"
+      )"#
+    };
+}
+
+/// Lists all empty network sites in `projectId` sorted by `name ASC` (`#14160`).
+const LIST_EMPTY_SITES: &str = concat!(
+    r#"SELECT s."_id", s."name" FROM "NetworkSite" s
+       WHERE s."projectId" = $1 AND s."deletedAt" IS NULL"#,
+    site_not_in_use_clauses!(),
+    r#" ORDER BY s."name" ASC, s."_id" ASC LIMIT 10000"#
+);
+
+/// Soft-deletes empty network sites among `$1` in project `$2` (`#14160`).
+const SOFT_DELETE_EMPTY_SITES: &str = concat!(
+    r#"UPDATE "NetworkSite" s
+       SET "deletedAt" = now(), "version" = s."version" + 1, "updatedAt" = now()
+       WHERE s."_id" = ANY($1) AND s."projectId" = $2 AND s."deletedAt" IS NULL"#,
+    site_not_in_use_clauses!()
+);
+
+/// Deletes one network site that has no child sites (matching `NetworkSiteService`).
 const DELETE_SITE: &str = r#"
     DELETE FROM "NetworkSite" s
     WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL
-      AND NOT EXISTS (SELECT 1 FROM "NetworkSite" c WHERE c."parentSiteId" = s."_id")"#;
+      AND NOT EXISTS (SELECT 1 FROM "NetworkSite" child WHERE child."parentSiteId" = s."_id")"#;
 
 /// A discovered device, by the name Node's list shows short of what it is
 /// classified as, and whether its node is hidden from the map.
@@ -211,7 +276,7 @@ const SHOW_ENDPOINT: &str =
 /// `DiscoveryImportRunner.sourceOf`).
 const IMPORTS: &str = r#"
     SELECT i."_id", i."projectId", i."networkDeviceDiscoveryScanId", i."status",
-      i."progress", i."createdAt",
+      i."progress", i."createdAt", i."retryOfImportId", i."resumeCount",
       (i."networkDeviceDiscoveryScanId" IS NULL AND (
         EXISTS (SELECT 1 FROM jsonb_array_elements(CASE jsonb_typeof(i."results")
             WHEN 'array' THEN i."results" ELSE '[]'::jsonb END) r
@@ -229,22 +294,23 @@ const IMPORTS: &str = r#"
 
 /// An import as Node's runner makes one, with no hosts yet; an import
 /// already there keeps its hosts, results and settings, and changes its
-/// scan, status and count of devices created.
+/// scan, status, resumeCount and count of devices created.
 const UPSERT_IMPORT: &str = r#"
     INSERT INTO "NetworkDeviceDiscoveryImport" AS i ("_id", "projectId",
       "networkDeviceDiscoveryScanId", "status", "hosts", "results", "progress", "settings",
-      "resumeCount", "createdByActorType", "version", "createdAt", "updatedAt")
-    VALUES ($1, $2, $3, $4, '[]'::jsonb, '[]'::jsonb, $5, $6, 0, $7, 1, $8, now())
+      "retryOfImportId", "resumeCount", "createdByActorType", "version", "createdAt", "updatedAt")
+    VALUES ($1, $2, $3, $4, '[]'::jsonb, '[]'::jsonb, $5, $6, $7, $8, $9, 1, $10, now())
     ON CONFLICT ("_id") DO UPDATE SET
       "networkDeviceDiscoveryScanId" = EXCLUDED."networkDeviceDiscoveryScanId",
       "status" = EXCLUDED."status",
+      "resumeCount" = EXCLUDED."resumeCount",
       "progress" = jsonb_set(CASE jsonb_typeof(i."progress") WHEN 'object' THEN i."progress"
         ELSE '{}'::jsonb END, '{devicesCreated}', EXCLUDED."progress" -> 'devicesCreated'),
       "version" = i."version" + 1, "updatedAt" = now()
     WHERE i."projectId" = EXCLUDED."projectId" AND i."deletedAt" IS NULL
-      AND (i."networkDeviceDiscoveryScanId", i."status", i."progress" -> 'devicesCreated')
+      AND (i."networkDeviceDiscoveryScanId", i."status", i."resumeCount", i."progress" -> 'devicesCreated')
         IS DISTINCT FROM (EXCLUDED."networkDeviceDiscoveryScanId", EXCLUDED."status",
-        EXCLUDED."progress" -> 'devicesCreated')"#;
+        EXCLUDED."resumeCount", EXCLUDED."progress" -> 'devicesCreated')"#;
 
 const IS_THE_PROJECTS_IMPORT: &str = r#"
     SELECT EXISTS (SELECT 1 FROM "NetworkDeviceDiscoveryImport"
@@ -276,8 +342,11 @@ const HOSTS: &str = r#"
     WHERE "projectId" = $1 AND "deletedAt" IS NULL"#;
 
 const HOST_LOG_SESSION: &str = r#"
-    SELECT "_id", "projectId", "hostId" FROM "HostLogSession"
-    WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
+    SELECT s."_id", s."projectId", s."hostId", h."hostIdentifier",
+      s."startedAt", COALESCE(s."endedAt", s."endsAt") AS "overAt", s."createdAt"
+    FROM "HostLogSession" s
+    LEFT JOIN "Host" h ON h."_id" = s."hostId" AND h."deletedAt" IS NULL
+    WHERE s."_id" = $1 AND s."projectId" = $2 AND s."deletedAt" IS NULL"#;
 
 const NOTICE: &str = r#"
     SELECT "_id", "projectId", "openStackCloudId", "openStackProjectId", "isEnabled"
@@ -292,7 +361,8 @@ const TURN_NOTICE: &str = r#"
     WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
 
 const CONNECTION: &str = r#"
-    SELECT "_id", "projectId", "provider", "streamKeyHashes", "streamKeyCreatedAt"
+    SELECT "_id", "projectId", "provider", "config", "streamKeyHashes", "streamKeyCreatedAt",
+           "streamState", "addedMetrics"
     FROM "CloudConnection"
     WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
 
@@ -301,6 +371,17 @@ const STREAM: &str = r#"
       "version" = "version" + 1, "updatedAt" = now()
     WHERE "_id" = $1
       AND ("streamKeyHashes", "streamKeyCreatedAt") IS DISTINCT FROM ($2::jsonb, $3)"#;
+
+const STREAM_AZURE: &str = r#"
+    UPDATE "CloudConnection" SET "streamState" = $2, "streamKeyCreatedAt" = $3,
+      "version" = "version" + 1, "updatedAt" = now()
+    WHERE "_id" = $1"#;
+
+const STOP_STREAM: &str = r#"
+    UPDATE "CloudConnection" SET "streamKeyHashes" = NULL, "streamKeyCreatedAt" = NULL,
+      "version" = "version" + 1, "updatedAt" = now()
+    WHERE "_id" = $1
+      AND ("streamKeyHashes" IS NOT NULL OR "streamKeyCreatedAt" IS NOT NULL)"#;
 
 /// A resource of the project, with the connection that reads it.
 const RESOURCE_CONNECTION: &str = r#"
@@ -333,6 +414,10 @@ fn status_of(reachable: Option<bool>) -> &'static str {
 }
 
 fn device_of(row: &PgRow) -> Result<NetworkDeviceRecord, sqlx::Error> {
+    let serial_number: Option<String> = row
+        .try_get::<Option<String>, _>("serialNumber")?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     Ok(NetworkDeviceRecord {
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
@@ -346,6 +431,7 @@ fn device_of(row: &PgRow) -> Result<NetworkDeviceRecord, sqlx::Error> {
             .iter()
             .map(Uuid::to_string)
             .collect(),
+        serial_number,
     })
 }
 
@@ -379,6 +465,10 @@ fn import_of(row: &PgRow) -> Result<NetworkDiscoveryImportRecord, sqlx::Error> {
         .get("devicesCreated")
         .and_then(Value::as_u64)
         .map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX));
+    let resume_count = row
+        .try_get::<Option<i32>, _>("resumeCount")?
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(0);
     Ok(NetworkDiscoveryImportRecord {
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
@@ -386,7 +476,9 @@ fn import_of(row: &PgRow) -> Result<NetworkDiscoveryImportRecord, sqlx::Error> {
         is_of_devices: row.try_get("isOfDevices")?,
         status: text(row, "status")?,
         imported_count: imported,
-        retry_count: 0,
+        retry_count: resume_count,
+        retry_of_import_id: uuid_text(row, "retryOfImportId")?,
+        resume_count,
         created_at_ms: row
             .try_get::<DateTime<Utc>, _>("createdAt")?
             .timestamp_millis(),
@@ -593,6 +685,185 @@ fn unknown_resource_type() -> DomainError {
     ))
 }
 
+/// Extracts `(responseTimeInMs, isOnline, monitoredAt)` from the latest entry in
+/// `MonitorProbe.lastMonitoringLog` JSONB (`#14156`).
+fn extract_matrix_cell(last_log: Option<&Value>) -> (Option<f64>, Option<bool>, Option<String>) {
+    let Some(map) = last_log.and_then(Value::as_object) else {
+        return (None, None, None);
+    };
+    let mut best_ts = i64::MIN;
+    let mut best_rt: Option<f64> = None;
+    let mut best_online: Option<bool> = None;
+    let mut best_at: Option<String> = None;
+    for entry in map.values() {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let at_str = obj.get("monitoredAt").and_then(Value::as_str);
+        let ts = at_str
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(0);
+        if ts >= best_ts {
+            best_ts = ts;
+            best_rt = obj
+                .get("responseTimeInMs")
+                .and_then(Value::as_f64)
+                .or_else(|| {
+                    obj.get("pingResponse")
+                        .and_then(Value::as_object)
+                        .and_then(|p| p.get("responseTimeInMs"))
+                        .and_then(Value::as_f64)
+                })
+                .or_else(|| {
+                    obj.get("websiteResponse")
+                        .and_then(Value::as_object)
+                        .and_then(|w| w.get("responseTimeInMs"))
+                        .and_then(Value::as_f64)
+                });
+            best_online = obj.get("isOnline").and_then(Value::as_bool).or_else(|| {
+                obj.get("pingResponse")
+                    .and_then(Value::as_object)
+                    .and_then(|p| p.get("isOnline"))
+                    .and_then(Value::as_bool)
+            });
+            best_at = at_str.map(str::to_string);
+        }
+    }
+    (best_rt, best_online, best_at)
+}
+
+async fn load_host_cloud_candidates(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+) -> Result<Vec<HostCloudCandidate>, DomainError> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", COALESCE("name", "hostIdentifier", '')::text AS "name",
+                  COALESCE("hostIdentifier", '')::text AS "hostIdentifier",
+                  COALESCE("hostId", '')::text AS "hostId",
+                  COALESCE("cloudProvider", '')::text AS "cloudProvider",
+                  COALESCE("cloudAccountId", '')::text AS "cloudAccountId",
+                  COALESCE("cloudRegion", '')::text AS "cloudRegion",
+                  "kubernetesClusterId", COALESCE("isArchived", false) AS "isArchived"
+           FROM "Host"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    rows.iter()
+        .map(|r| -> Result<HostCloudCandidate, sqlx::Error> {
+            Ok(HostCloudCandidate {
+                id: r.try_get::<Uuid, _>("_id")?.to_string(),
+                name: text(r, "name")?,
+                host_identifier: text(r, "hostIdentifier")?,
+                host_id: text(r, "hostId")?,
+                cloud_provider: text(r, "cloudProvider")?,
+                cloud_account_id: text(r, "cloudAccountId")?,
+                cloud_region: text(r, "cloudRegion")?,
+                kubernetes_cluster_id: uuid_text(r, "kubernetesClusterId")?,
+                is_archived: r.try_get("isArchived")?,
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map_err(failed)
+}
+
+async fn load_cloud_machine_candidates(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+) -> Result<Vec<CloudMachineCandidate>, DomainError> {
+    let rows = sqlx::query(
+        r#"SELECT "_id", COALESCE("name", '')::text AS "name",
+                  COALESCE("cloudProvider", '')::text AS "cloudProvider",
+                  COALESCE("cloudAccountId", '')::text AS "cloudAccountId",
+                  COALESCE("cloudRegion", '')::text AS "cloudRegion",
+                  COALESCE("cloudResourceType", '')::text AS "cloudResourceType",
+                  COALESCE("providerResourceId", '')::text AS "providerResourceId",
+                  "telemetryAttributes", "cloudProperties"
+           FROM "CloudResource"
+           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isArchived", false) = false"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    rows.iter()
+        .map(|r| -> Result<CloudMachineCandidate, sqlx::Error> {
+            Ok(CloudMachineCandidate {
+                id: r.try_get::<Uuid, _>("_id")?.to_string(),
+                name: text(r, "name")?,
+                cloud_provider: text(r, "cloudProvider")?,
+                cloud_account_id: text(r, "cloudAccountId")?,
+                cloud_region: text(r, "cloudRegion")?,
+                cloud_resource_type: text(r, "cloudResourceType")?,
+                provider_resource_id: text(r, "providerResourceId")?,
+                telemetry_attributes: r.try_get("telemetryAttributes")?,
+                cloud_properties: r.try_get("cloudProperties")?,
+            })
+        })
+        .collect::<Result<_, _>>()
+        .map_err(failed)
+}
+
+fn collect_host_attention_reasons(row: &PgRow) -> Result<Vec<String>, sqlx::Error> {
+    let mut reasons = Vec::new();
+    let status: Option<String> = row.try_get("otelCollectorStatus")?;
+    if status.as_deref() == Some("disconnected") {
+        reasons.push("Collector disconnected".to_string());
+    }
+    let last_seen: Option<DateTime<Utc>> = row.try_get("lastSeenAt")?;
+    if last_seen.is_none() {
+        reasons.push("Never seen".to_string());
+    }
+    if row
+        .try_get::<Option<f64>, _>("latestDiskPercent")?
+        .is_some_and(|v| v > 85.0)
+    {
+        reasons.push("High disk usage".to_string());
+    }
+    if row
+        .try_get::<Option<f64>, _>("latestInodesPercent")?
+        .is_some_and(|v| v > 85.0)
+    {
+        reasons.push("High inode usage".to_string());
+    }
+    if row
+        .try_get::<Option<f64>, _>("latestMemoryPercent")?
+        .is_some_and(|v| v > 90.0)
+    {
+        reasons.push("High memory usage".to_string());
+    }
+    if row
+        .try_get::<Option<f64>, _>("latestSwapPercent")?
+        .is_some_and(|v| v > 80.0)
+    {
+        reasons.push("High swap usage".to_string());
+    }
+    let load15: Option<f64> = row.try_get("latestLoadAverage15m")?;
+    let cores: Option<i32> = row.try_get("cpuCores")?;
+    if let (Some(l), Some(c)) = (load15, cores) {
+        if c > 0 && l > f64::from(c) * 2.0 {
+            reasons.push("High load average".to_string());
+        }
+    }
+    if row
+        .try_get::<Option<i32>, _>("failedSystemdUnitCount")?
+        .is_some_and(|n| n > 0)
+    {
+        reasons.push("Failed systemd units".to_string());
+    }
+    let cfg_status: Option<String> = row.try_get("collectorConfigStatus")?;
+    if cfg_status.as_deref() == Some("Failed") {
+        reasons.push("Collector config failed".to_string());
+    }
+    if row.try_get::<Option<bool>, _>("isCollectorHealthy")? == Some(false) {
+        reasons.push("Collector unhealthy".to_string());
+    }
+    Ok(reasons)
+}
+
 #[async_trait]
 impl NetworkInventoryStore for PgCoreStore {
     async fn list_network_devices(
@@ -654,6 +925,7 @@ impl NetworkInventoryStore for PgCoreStore {
             .bind(&device.ip_address)
             .bind(site)
             .bind(reachable_of(&device.status))
+            .bind(device.serial_number.as_deref())
             .bind(slug)
             .bind(SYSTEM_ACTOR)
             .execute(&mut *tx)
@@ -714,6 +986,277 @@ impl NetworkInventoryStore for PgCoreStore {
             .await
             .map_err(failed)?;
         Ok(deleted.rows_affected() > 0)
+    }
+
+    async fn list_empty_network_sites(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<(String, String)>, DomainError> {
+        let rows = sqlx::query(LIST_EMPTY_SITES)
+            .bind(id_of(project_id))
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+        rows.iter()
+            .map(|row| -> Result<(String, String), sqlx::Error> {
+                Ok((
+                    row.try_get::<Uuid, _>("_id")?.to_string(),
+                    text(row, "name")?,
+                ))
+            })
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn delete_empty_network_sites(
+        &self,
+        project_id: &str,
+        site_ids: &[String],
+    ) -> Result<usize, DomainError> {
+        let ids: Vec<Uuid> = site_ids.iter().filter_map(|s| id_of(s)).collect();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let res = sqlx::query(SOFT_DELETE_EMPTY_SITES)
+            .bind(&ids)
+            .bind(id_of(project_id))
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        Ok(usize::try_from(res.rows_affected()).unwrap_or(0))
+    }
+
+    async fn get_network_latency_matrix(&self, project_id: &str) -> Result<Value, DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Ok(json!({ "monitors": [], "probes": [], "cells": [] }));
+        };
+        let rows = sqlx::query(
+            r#"SELECT mp."monitorId", m."name" AS "monitorName", mp."probeId",
+                      p."name" AS "probeName", mp."lastMonitoringLog"
+               FROM "MonitorProbe" mp
+               JOIN "Monitor" m ON m."_id" = mp."monitorId" AND m."deletedAt" IS NULL
+               JOIN "Probe" p ON p."_id" = mp."probeId" AND p."deletedAt" IS NULL
+               WHERE mp."projectId" = $1
+                 AND mp."deletedAt" IS NULL
+                 AND mp."isEnabled" = true
+                 AND m."networkDeviceId" IS NOT NULL
+               ORDER BY m."name" ASC, p."name" ASC"#,
+        )
+        .bind(pid)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let mut monitors_seen: HashSet<String> = HashSet::new();
+        let mut probes_seen: HashSet<String> = HashSet::new();
+        let mut monitors: Vec<Value> = Vec::new();
+        let mut probes: Vec<Value> = Vec::new();
+        let mut cells: Vec<Value> = Vec::new();
+
+        for row in &rows {
+            let mid = row
+                .try_get::<Uuid, _>("monitorId")
+                .map_err(failed)?
+                .to_string();
+            let mname = text(row, "monitorName").map_err(failed)?;
+            let pr_id = row
+                .try_get::<Uuid, _>("probeId")
+                .map_err(failed)?
+                .to_string();
+            let pname = text(row, "probeName").map_err(failed)?;
+            let last_log: Option<Value> = row.try_get("lastMonitoringLog").map_err(failed)?;
+
+            if monitors_seen.insert(mid.clone()) {
+                monitors.push(json!({ "id": mid, "name": mname }));
+            }
+            if probes_seen.insert(pr_id.clone()) {
+                probes.push(json!({ "id": pr_id, "name": pname }));
+            }
+
+            let (rt, is_online, monitored_at) = extract_matrix_cell(last_log.as_ref());
+            cells.push(json!({
+                "monitorId": mid,
+                "probeId": pr_id,
+                "responseTimeInMs": rt,
+                "isOnline": is_online,
+                "monitoredAt": monitored_at,
+            }));
+        }
+
+        Ok(json!({
+            "monitors": monitors,
+            "probes": probes,
+            "cells": cells,
+        }))
+    }
+
+    async fn list_controller_connection_names(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Ok(HashMap::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", COALESCE("name", '')::text AS "name"
+               FROM "NetworkControllerConnection"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let id = row.try_get::<Uuid, _>("_id").map_err(failed)?.to_string();
+            let name = text(row, "name").map_err(failed)?;
+            out.insert(id, name);
+        }
+        Ok(out)
+    }
+
+    async fn get_host_cloud_machine(
+        &self,
+        project_id: &str,
+        host_id: &str,
+    ) -> Result<Option<Value>, DomainError> {
+        let (Some(pid), Some(hid)) = (id_of(project_id), id_of(host_id)) else {
+            return Ok(None);
+        };
+        let hosts = load_host_cloud_candidates(self.pool(), pid).await?;
+        let Some(target) = hosts.iter().find(|h| h.id == hid.to_string()) else {
+            return Ok(None);
+        };
+        let resources = load_cloud_machine_candidates(self.pool(), pid).await?;
+        let matching_crs: Vec<&CloudMachineCandidate> = resources
+            .iter()
+            .filter(|cr| host_matches_cloud_resource(target, cr))
+            .collect();
+        if matching_crs.len() != 1 {
+            return Ok(None);
+        }
+        let cr = matching_crs[0];
+        // Enforce 1-to-1 uniqueness: no other host may match this CloudResource.
+        let host_matches = hosts
+            .iter()
+            .filter(|h| host_matches_cloud_resource(h, cr))
+            .count();
+        if host_matches != 1 {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "_id": cr.id,
+            "cloudResourceId": cr.id,
+            "name": cr.name,
+            "cloudProvider": cr.cloud_provider,
+            "cloudAccountId": cr.cloud_account_id,
+            "cloudRegion": cr.cloud_region,
+            "cloudResourceType": cr.cloud_resource_type,
+        })))
+    }
+
+    async fn get_host_of_cloud_resource(
+        &self,
+        project_id: &str,
+        cloud_resource_id: &str,
+    ) -> Result<Option<Value>, DomainError> {
+        let (Some(pid), Some(crid)) = (id_of(project_id), id_of(cloud_resource_id)) else {
+            return Ok(None);
+        };
+        let resources = load_cloud_machine_candidates(self.pool(), pid).await?;
+        let Some(target_cr) = resources.iter().find(|cr| cr.id == crid.to_string()) else {
+            return Ok(None);
+        };
+        let hosts = load_host_cloud_candidates(self.pool(), pid).await?;
+        let matching_hosts: Vec<&HostCloudCandidate> = hosts
+            .iter()
+            .filter(|h| host_matches_cloud_resource(h, target_cr))
+            .collect();
+        if matching_hosts.len() != 1 {
+            return Ok(None);
+        }
+        let h = matching_hosts[0];
+        let cr_matches = resources
+            .iter()
+            .filter(|cr| host_matches_cloud_resource(h, cr))
+            .count();
+        if cr_matches != 1 {
+            return Ok(None);
+        }
+        Ok(Some(json!({
+            "_id": h.id,
+            "id": h.id,
+            "name": h.name,
+            "hostIdentifier": h.host_identifier,
+            "hostname": h.host_identifier,
+            "cloudResourceId": target_cr.id,
+        })))
+    }
+
+    async fn list_hosts_needing_attention(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<Value>, bool), DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Ok((Vec::new(), false));
+        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", COALESCE("name", "hostIdentifier", '')::text AS "name",
+                      COALESCE("hostIdentifier", '')::text AS "hostIdentifier",
+                      "otelCollectorStatus", "lastSeenAt",
+                      "latestDiskPercent"::float8 AS "latestDiskPercent",
+                      "latestInodesPercent"::float8 AS "latestInodesPercent",
+                      "latestMemoryPercent"::float8 AS "latestMemoryPercent",
+                      "latestSwapPercent"::float8 AS "latestSwapPercent",
+                      "latestLoadAverage15m"::float8 AS "latestLoadAverage15m",
+                      "cpuCores", "failedSystemdUnitCount",
+                      "collectorConfigStatus", "isCollectorHealthy"
+               FROM "Host"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("isArchived", false) = false
+                 AND (
+                   "otelCollectorStatus" = 'disconnected'
+                   OR "lastSeenAt" IS NULL
+                   OR "latestDiskPercent" > 85
+                   OR "latestInodesPercent" > 85
+                   OR "latestMemoryPercent" > 90
+                   OR "latestSwapPercent" > 80
+                   OR ("latestLoadAverage15m" IS NOT NULL AND "cpuCores" IS NOT NULL AND "cpuCores" > 0 AND "latestLoadAverage15m" > ("cpuCores" * 2))
+                   OR COALESCE("failedSystemdUnitCount", 0) > 0
+                   OR "collectorConfigStatus" = 'Failed'
+                   OR "isCollectorHealthy" = false
+                 )
+               ORDER BY "createdAt" DESC, "_id" ASC
+               LIMIT 201"#,
+        )
+        .bind(pid)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let is_truncated = rows.len() > 200;
+        let hosts: Vec<Value> = rows
+            .iter()
+            .take(200)
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id = row.try_get::<Uuid, _>("_id")?.to_string();
+                let name = text(row, "name")?;
+                let host_identifier = text(row, "hostIdentifier")?;
+                let reasons = collect_host_attention_reasons(row)?;
+                Ok(json!({
+                    "_id": id,
+                    "id": id,
+                    "name": name,
+                    "hostname": host_identifier,
+                    "hostIdentifier": host_identifier,
+                    "reasons": reasons,
+                    "reason": reasons.first().cloned(),
+                }))
+            })
+            .collect::<Result<_, _>>()
+            .map_err(failed)?;
+        Ok((hosts, is_truncated))
     }
 
     async fn list_discovered_devices(
@@ -812,6 +1355,8 @@ impl NetworkInventoryStore for PgCoreStore {
         let id = required_id(&job.id)?;
         let project = required_id(&job.project_id)?;
         let scan = job.scan_id.as_deref().map(required_id).transpose()?;
+        let retry_of = optional_id(job.retry_of_import_id.as_deref())?;
+        let resume_count = i32::try_from(job.resume_count).unwrap_or(i32::MAX);
         let created_at = DateTime::from_timestamp_millis(job.created_at_ms)
             .ok_or_else(|| DomainError::BadData("createdAtMs is out of range.".to_string()))?;
         let mut tx = self.pool().begin().await.map_err(failed)?;
@@ -822,6 +1367,8 @@ impl NetworkInventoryStore for PgCoreStore {
             .bind(&job.status)
             .bind(progress_of(job.imported_count))
             .bind(default_import_settings())
+            .bind(retry_of)
+            .bind(resume_count)
             .bind(SYSTEM_ACTOR)
             .bind(created_at)
             .execute(&mut *tx)
@@ -943,6 +1490,10 @@ impl NetworkInventoryStore for PgCoreStore {
                 id: row.try_get::<Uuid, _>("_id")?.to_string(),
                 project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
                 host_id: row.try_get::<Uuid, _>("hostId")?.to_string(),
+                host_identifier: row.try_get("hostIdentifier")?,
+                started_at_ms: ms_of(&row, "startedAt")?,
+                ended_at_ms: ms_of(&row, "overAt")?,
+                created_at_ms: ms_of(&row, "createdAt")?,
                 lines: Vec::new(),
             })
         })
@@ -1006,19 +1557,368 @@ impl NetworkInventoryStore for PgCoreStore {
             .map_err(failed)?;
         row.map(|row| -> Result<CloudConnectionRecord, sqlx::Error> {
             let hashes = row.try_get::<Option<Value>, _>("streamKeyHashes")?;
+            let created_at = row.try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")?;
             Ok(CloudConnectionRecord {
                 id: row.try_get::<Uuid, _>("_id")?.to_string(),
                 project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
                 provider: text(&row, "provider")?,
-                is_streaming: row
-                    .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")?
-                    .is_some(),
+                is_streaming: created_at.is_some(),
                 stream_key_hash: current_stream_key(hashes.as_ref()).map(str::to_string),
                 stream_key_hint: None,
+                config: row.try_get("config")?,
+                stream_key_hashes: hashes,
+                stream_key_created_at: created_at
+                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                stream_state: row.try_get("streamState")?,
+                added_metrics: row.try_get("addedMetrics")?,
             })
         })
         .transpose()
         .map_err(failed)
+    }
+
+    async fn get_cloud_connection_as_caller(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        props: &InteractionProps,
+    ) -> Result<Option<CloudConnectionRecord>, DomainError> {
+        let (Some(pid), Some(cid)) = (id_of(project_id), id_of(connection_id)) else {
+            return Ok(None);
+        };
+        let Some(table) = find_table("CloudConnection") else {
+            return self.get_cloud_connection(project_id, connection_id).await;
+        };
+        let enriched = enrich_props_for_project(self.pool(), props, project_id).await?;
+        let pg_service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool().clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(cid.to_string()));
+        query.insert("projectId".to_string(), Value::String(pid.to_string()));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        match pg_service
+            .find_by(table, query, Some(&select), None, 0, 1, &enriched, false)
+            .await
+        {
+            Ok(res) => {
+                if res
+                    .rows
+                    .first()
+                    .and_then(|r| extract_row_uuid(r.get("_id")))
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+            }
+            Err(err) if is_access_refusal(&err) => {
+                return Err(DomainError::NotAuthorized(err.to_string()));
+            }
+            Err(err) => {
+                return Err(DomainError::Internal(format!(
+                    "CloudConnection caller-scoped read failed: {err}"
+                )));
+            }
+        }
+        self.get_cloud_connection(project_id, connection_id).await
+    }
+
+    async fn rotate_cloud_stream_key(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        new_hash: &str,
+        now_ms: i64,
+        push_service_account: Option<&str>,
+    ) -> Result<StreamKeyRotationOutcome, DomainError> {
+        let cid = required_id(connection_id)?;
+        let pid = required_id(project_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let row = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+            .bind(cid)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        let existing_hashes = row
+            .try_get::<Option<Value>, _>("streamKeyHashes")
+            .map_err(failed)?;
+        let (next_hashes, outcome) = rotate_cloud_stream_key_hashes(
+            existing_hashes.as_ref(),
+            new_hash,
+            now_ms,
+            push_service_account,
+        );
+        let created_dt = DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now);
+        sqlx::query(STREAM)
+            .bind(cid)
+            .bind(next_hashes)
+            .bind(created_dt)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(outcome)
+    }
+
+    async fn start_azure_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        host_subscription_id: &str,
+        now_ms: i64,
+    ) -> Result<String, DomainError> {
+        let cid = required_id(connection_id)?;
+        let pid = required_id(project_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let row = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+            .bind(cid)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        let provider = text(&row, "provider").map_err(failed)?;
+        if normalize_cloud_provider(&provider) != Some("azure") {
+            return Err(DomainError::BadData(
+                AZURE_ONLY_STREAMING_MESSAGE.to_string(),
+            ));
+        }
+        let existing_state = row
+            .try_get::<Option<Value>, _>("streamState")
+            .map_err(failed)?;
+        let existing_since = row
+            .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")
+            .map_err(failed)?;
+        let next_state = build_azure_stream_state(existing_state.as_ref(), host_subscription_id)?;
+        let started_dt = existing_since.unwrap_or_else(|| {
+            DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now)
+        });
+        sqlx::query(STREAM_AZURE)
+            .bind(cid)
+            .bind(next_state)
+            .bind(started_dt)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(started_dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+    }
+
+    async fn stop_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+    ) -> Result<(), DomainError> {
+        let cid = required_id(connection_id)?;
+        let pid = required_id(project_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let exists = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+            .bind(cid)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if exists.is_none() {
+            return Err(DomainError::NotFound(
+                "Cloud connection not found.".to_string(),
+            ));
+        }
+        sqlx::query(STOP_STREAM)
+            .bind(cid)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn get_cloud_resource_metrics_context_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        props: &InteractionProps,
+    ) -> Result<Option<CloudResourceMetricsContext>, DomainError> {
+        let (Some(pid), Some(rid)) = (id_of(project_id), id_of(resource_id)) else {
+            return Ok(None);
+        };
+        // Caller-scoped read through PgService enforces table permissions + @AccessControlColumn("labels").
+        let Some(table) = find_table("CloudResource") else {
+            return Ok(None);
+        };
+        let enriched = enrich_props_for_project(self.pool(), props, project_id).await?;
+        let pg_service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool().clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(rid.to_string()));
+        query.insert("projectId".to_string(), Value::String(pid.to_string()));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        match pg_service
+            .find_by(table, query, Some(&select), None, 0, 1, &enriched, false)
+            .await
+        {
+            Ok(res) => {
+                if res
+                    .rows
+                    .first()
+                    .and_then(|r| extract_row_uuid(r.get("_id")))
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+            }
+            Err(err) if is_access_refusal(&err) => {
+                return Err(DomainError::NotAuthorized(err.to_string()));
+            }
+            Err(err) => {
+                return Err(DomainError::Internal(format!(
+                    "CloudResource caller-scoped read failed: {err}"
+                )));
+            }
+        }
+
+        let res_row = sqlx::query(
+            r#"SELECT r."_id", r."projectId", COALESCE(r."name", '')::text AS "name",
+                      COALESCE(r."cloudProvider", '')::text AS "cloudProvider",
+                      COALESCE(r."cloudResourceType", '')::text AS "cloudResourceType",
+                      r."cloudAccountId", r."cloudRegion", r."providerResourceId",
+                      r."telemetryAttributes", r."cloudConnectionId",
+                      c."provider" AS "connProvider", c."addedMetrics", c."config" AS "connConfig"
+               FROM "CloudResource" r
+               LEFT JOIN "CloudConnection" c
+                 ON c."_id" = r."cloudConnectionId" AND c."deletedAt" IS NULL
+               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(rid)
+        .bind(pid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = res_row else {
+            return Ok(None);
+        };
+
+        let conn_provider: Option<String> = row.try_get("connProvider").map_err(failed)?;
+        let res_provider = text(&row, "cloudProvider").map_err(failed)?;
+        let provider = normalize_cloud_provider(conn_provider.as_deref().unwrap_or(&res_provider))
+            .unwrap_or("aws")
+            .to_string();
+        let resource_type = text(&row, "cloudResourceType").map_err(failed)?;
+        let connection_uuid: Option<Uuid> = row.try_get("cloudConnectionId").map_err(failed)?;
+        let added_json: Option<Value> = row.try_get("addedMetrics").map_err(failed)?;
+        let conn_config: Option<Value> = row.try_get("connConfig").map_err(failed)?;
+        let read_interval = conn_config
+            .as_ref()
+            .and_then(|c| {
+                c.get("pollIntervalInMinutes")
+                    .or_else(|| c.get("readIntervalInMinutes"))
+            })
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(5);
+        let added_metrics = read_cloud_added_metrics(added_json.as_ref());
+
+        let sibling_resources: Vec<CloudResourceSibling> = if let Some(cid) = connection_uuid {
+            let sib_rows = sqlx::query(
+                r#"SELECT "_id", "cloudAccountId", "cloudRegion", "providerResourceId",
+                          "telemetryAttributes"
+                   FROM "CloudResource"
+                   WHERE "projectId" = $1 AND "cloudConnectionId" = $2
+                     AND lower(COALESCE("cloudResourceType", '')) = lower($3)
+                     AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" ASC, "_id" ASC
+                   LIMIT 10000"#,
+            )
+            .bind(pid)
+            .bind(cid)
+            .bind(&resource_type)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+            sib_rows
+                .iter()
+                .map(|sr| -> Result<CloudResourceSibling, sqlx::Error> {
+                    Ok(CloudResourceSibling {
+                        id: sr.try_get::<Uuid, _>("_id")?.to_string(),
+                        account_id: sr.try_get("cloudAccountId")?,
+                        region: sr.try_get("cloudRegion")?,
+                        provider_resource_id: sr.try_get("providerResourceId")?,
+                        telemetry_attributes: sr.try_get("telemetryAttributes")?,
+                    })
+                })
+                .collect::<Result<_, _>>()
+                .map_err(failed)?
+        } else {
+            vec![CloudResourceSibling {
+                id: rid.to_string(),
+                account_id: row.try_get("cloudAccountId").map_err(failed)?,
+                region: row.try_get("cloudRegion").map_err(failed)?,
+                provider_resource_id: row.try_get("providerResourceId").map_err(failed)?,
+                telemetry_attributes: row.try_get("telemetryAttributes").map_err(failed)?,
+            }]
+        };
+
+        Ok(Some(CloudResourceMetricsContext {
+            resource_id: rid.to_string(),
+            project_id: pid.to_string(),
+            name: text(&row, "name").map_err(failed)?,
+            provider,
+            resource_type,
+            account_id: row.try_get("cloudAccountId").map_err(failed)?,
+            region: row.try_get("cloudRegion").map_err(failed)?,
+            provider_resource_id: row.try_get("providerResourceId").map_err(failed)?,
+            telemetry_attributes: row.try_get("telemetryAttributes").map_err(failed)?,
+            connection_id: connection_uuid.map(|u| u.to_string()),
+            read_interval_in_minutes: read_interval,
+            added_metrics,
+            sibling_resources,
+        }))
+    }
+
+    async fn save_cloud_connection_added_metrics(
+        &self,
+        project_id: &str,
+        connection_id: Option<&str>,
+        resource_id: &str,
+        metrics: Vec<CloudAddedMetric>,
+    ) -> Result<(), DomainError> {
+        let pid = required_id(project_id)?;
+        let conn_uuid = if let Some(cid) = connection_id {
+            required_id(cid)?
+        } else {
+            let rid = required_id(resource_id)?;
+            let cid: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT "cloudConnectionId" FROM "CloudResource"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(rid)
+            .bind(pid)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?
+            .flatten();
+            cid.ok_or_else(|| {
+                DomainError::BadData(
+                    "This resource has no cloud connection to save added metrics on.".to_string(),
+                )
+            })?
+        };
+        let stored = to_stored_cloud_added_metrics(&metrics);
+        sqlx::query(ADDED_METRICS)
+            .bind(conn_uuid)
+            .bind(stored)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        Ok(())
     }
 
     async fn upsert_cloud_connection(
@@ -1161,6 +2061,10 @@ impl NetworkInventoryStore for PgCoreStore {
             .await
             .map_err(failed)?;
         tx.commit().await.map_err(failed)
+    }
+
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        Some(self.pool())
     }
 
     async fn get_resource_ai_agent(

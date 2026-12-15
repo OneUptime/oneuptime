@@ -1063,6 +1063,127 @@ async fn the_settings_every_server_keeps_are_announced_when_they_change() -> Tes
     Ok(())
 }
 
+/// GlobalConfig SMTP/Twilio setup status, `serverSetupChoices`, encrypted
+/// `serverAlertDestinations`, `serverProducts`, and `ServerEmailLog` rows
+/// round-trip through Node's canonical PostgreSQL columns (#14037).
+#[tokio::test]
+async fn global_config_sending_choices_encrypted_destinations_products_and_email_log() -> TestResult
+{
+    let (_db, pool) = or_skip!(pool().await?);
+    node_project(&pool).await?;
+    let store = PgCoreStore::new(pool.clone()).with_encryption_secret(SECRET);
+
+    // Unconfigured fresh row: email & twilio are false with setup problems.
+    let initial = store.get_global_config().await?;
+    assert!(!initial.email_configured);
+    assert!(!initial.twilio_configured);
+    assert!(initial.email_set_up_problem.is_some());
+    assert!(initial.sms_set_up_problem.is_some());
+
+    // Configure SMTP + Twilio in Node's columns -> both become configured.
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET
+             "emailServerType" = 'Custom SMTP',
+             "smtpHost" = 'smtp.acme.test',
+             "smtpPort" = 587,
+             "smtpFromEmail" = 'noreply@acme.test',
+             "smtpFromName" = 'Acme',
+             "callAndSmsProvider" = 'Twilio',
+             "twilioAccountSID" = 'AC0001',
+             "twilioAuthToken" = 'tok',
+             "twilioPrimaryPhoneNumber" = '+15550001234'
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let mut cfg = store.get_global_config().await?;
+    assert!(cfg.email_configured);
+    assert!(cfg.twilio_configured);
+    assert_eq!(cfg.email_set_up_problem, None);
+    assert_eq!(cfg.sms_set_up_problem, None);
+
+    // Save setup choices, alert destinations (encrypted at rest!), and serverProducts.
+    cfg.server_setup_choices_raw = Some(json!({
+        "choices": { "backups": { "kind": "confirmed", "at": "2026-01-01T00:00:00.000Z", "byUserId": USER } },
+        "hiddenBy": {}
+    }));
+    cfg.server_alert_destinations = vec![ou_domain_core::ServerAlertDestination {
+        id: "dest-1".to_string(),
+        kind: "slack".to_string(),
+        target: "https://hooks.slack.com/services/T1/B1/SECRET".to_string(),
+        name: "Platform Ops".to_string(),
+        secret: None,
+        key: None,
+        region: None,
+        on_call_policy_id: None,
+        added_at: Some("2026-01-01T00:00:00.000Z".to_string()),
+    }];
+    cfg.server_products_raw = Some(json!({
+        "off": ["logs", "traces"],
+        "changedAt": "2026-01-01T00:00:00.000Z",
+        "changedByUserId": USER
+    }));
+    store.set_global_config(cfg).await?;
+
+    // Verify encrypted ciphertext in PG (never plaintext secret URL!).
+    let raw_dest: String = column(
+        &pool,
+        r#"SELECT "serverAlertDestinations" FROM "GlobalConfig""#,
+    )
+    .await?;
+    assert!(
+        !raw_dest.contains("hooks.slack.com"),
+        "alert destinations must be encrypted at rest: {raw_dest}"
+    );
+
+    let reread = store.get_global_config().await?;
+    assert_eq!(
+        reread
+            .setup_checklist_choices
+            .get("backups")
+            .map(String::as_str),
+        Some("confirmed")
+    );
+    assert_eq!(reread.server_alert_destinations.len(), 1);
+    assert_eq!(
+        reread.server_alert_destinations[0].target,
+        "https://hooks.slack.com/services/T1/B1/SECRET"
+    );
+    assert_eq!(reread.server_alert_destinations[0].name, "Platform Ops");
+    assert_eq!(reread.server_products.get("logs"), Some(&false));
+    assert_eq!(reread.server_products.get("monitors"), Some(&true));
+
+    // Seed ServerEmailLog rows and verify newest-first pagination & failedOnly filter.
+    sqlx::query(
+        r#"INSERT INTO "ServerEmailLog" ("_id", "toEmail", "subject", "templateType", "status", "statusMessage", "projectId", "version", "createdAt", "updatedAt")
+           VALUES
+             ('e2000000-0000-4000-8000-000000000001', 'a@acme.test', 'Reset', 'ForgotPassword.hbs', 'Success', '250 OK', $1, 1, now() - interval '1 minute', now()),
+             ('e2000000-0000-4000-8000-000000000002', 'b@acme.test', 'Invite', 'TeamInvite.hbs', 'Error', '550 Rejected', NULL, 1, now(), now())"#,
+    )
+    .bind(Uuid::parse_str(PROJECT)?)
+    .execute(&pool)
+    .await?;
+    let (all, has_more) = store.list_server_email_logs(false, 0, 1).await?;
+    assert!(has_more);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].to_email, "b@acme.test");
+    assert_eq!(all[0].status, "failed");
+    assert_eq!(all[0].template_name.as_deref(), Some("TeamInvite"));
+
+    let (page2, has_more2) = store.list_server_email_logs(false, 1, 25).await?;
+    assert!(!has_more2);
+    assert_eq!(page2.len(), 1);
+    assert_eq!(page2[0].to_email, "a@acme.test");
+    assert_eq!(page2[0].status, "sent");
+    assert_eq!(page2[0].project_name.as_deref(), Some("Acme Prod"));
+
+    let (failed_only, _) = store.list_server_email_logs(true, 0, 25).await?;
+    assert_eq!(failed_only.len(), 1);
+    assert_eq!(failed_only[0].to_email, "b@acme.test");
+    Ok(())
+}
+
 /// A database that cannot be reached is said so, in ou-auth's words.
 #[tokio::test]
 async fn a_database_that_cannot_be_reached_is_said_so() -> TestResult {

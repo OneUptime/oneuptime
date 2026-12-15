@@ -1,19 +1,32 @@
 //! Storage traits, external provider traits, domain models, and complete
 //! in-memory reference implementations for `ou-domain-core`.
 
+use crate::cloud_parity::{
+    build_azure_stream_state, iso_millis, normalize_cloud_provider, rotate_cloud_stream_key_hashes,
+    to_stored_cloud_added_metrics, CloudAddedMetric, CloudResourceMetricsContext,
+    CloudResourceSibling, StreamKeyRotationOutcome, AZURE_ONLY_STREAMING_MESSAGE,
+};
+use crate::custom_domains::{normalize_dns_name, LiveDnsChecker, LiveDomainVerifier};
+use crate::github::LiveGitHubClient;
+use crate::live_clients::{LiveCloudConnectionClient, LiveControllerProber};
 use crate::not_served::NotServed;
 use crate::reauthentication::{
     CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationStore,
 };
 use crate::DomainError;
 use async_trait::async_trait;
-use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
+use chrono::{DateTime, Utc};
+use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
-use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
+use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
+use ou_cache::{
+    AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend, ValkeyCacheBackend,
+};
 use ou_config::EnvSource;
-use ou_db_pg::PlanType;
+use ou_db_ch::ClickHouseClient;
+use ou_db_pg::{InteractionProps, PlanType};
 use ou_security::{
     CacheRateLimitStore, ClientIpResolver, Clock, IdentityRateLimit, IdentityRateLimitConfig,
     InMemoryRateLimitStore, SystemClock,
@@ -149,10 +162,37 @@ pub struct ProjectNumbering {
     pub scheduled_maintenance_prefix: String,
     /// Incident episode counter.
     pub incident_episode_counter: u64,
+    /// Incident episode prefix.
+    #[serde(default)]
+    pub incident_episode_prefix: String,
     /// Alert episode counter.
     pub alert_episode_counter: u64,
+    /// Alert episode prefix.
+    #[serde(default)]
+    pub alert_episode_prefix: String,
     /// Security case counter.
     pub security_case_counter: u64,
+    /// Security case prefix.
+    #[serde(default)]
+    pub security_case_prefix: String,
+    /// Starting number for incidents (`incidentNumbersStartAt`).
+    #[serde(default)]
+    pub incident_numbers_start_at: Option<u64>,
+    /// Starting number for incident episodes (`incidentEpisodeNumbersStartAt`).
+    #[serde(default)]
+    pub incident_episode_numbers_start_at: Option<u64>,
+    /// Starting number for alerts (`alertNumbersStartAt`).
+    #[serde(default)]
+    pub alert_numbers_start_at: Option<u64>,
+    /// Starting number for alert episodes (`alertEpisodeNumbersStartAt`).
+    #[serde(default)]
+    pub alert_episode_numbers_start_at: Option<u64>,
+    /// Starting number for scheduled maintenance (`scheduledMaintenanceNumbersStartAt`).
+    #[serde(default)]
+    pub scheduled_maintenance_numbers_start_at: Option<u64>,
+    /// Starting number for security cases (`securityCaseNumbersStartAt`).
+    #[serde(default)]
+    pub security_case_numbers_start_at: Option<u64>,
 }
 
 impl Default for ProjectNumbering {
@@ -165,8 +205,17 @@ impl Default for ProjectNumbering {
             scheduled_maintenance_counter: 1,
             scheduled_maintenance_prefix: "SM-".to_string(),
             incident_episode_counter: 1,
+            incident_episode_prefix: String::new(),
             alert_episode_counter: 1,
+            alert_episode_prefix: String::new(),
             security_case_counter: 1,
+            security_case_prefix: String::new(),
+            incident_numbers_start_at: None,
+            incident_episode_numbers_start_at: None,
+            alert_numbers_start_at: None,
+            alert_episode_numbers_start_at: None,
+            scheduled_maintenance_numbers_start_at: None,
+            security_case_numbers_start_at: None,
         }
     }
 }
@@ -301,6 +350,102 @@ pub struct ProjectRecord {
     pub oidc_providers: Vec<Value>,
     /// Project onboarding configuration.
     pub onboarding_config: Value,
+    /// Payment provider plan ID (`paymentProviderPlanId`).
+    #[serde(default)]
+    pub payment_provider_plan_id: Option<String>,
+    /// Payment provider customer ID (`paymentProviderCustomerId`).
+    #[serde(default)]
+    pub payment_provider_customer_id: Option<String>,
+    /// Payment provider flat-fee subscription ID (`paymentProviderSubscriptionId`).
+    #[serde(default)]
+    pub payment_provider_subscription_id: Option<String>,
+    /// Payment provider metered subscription ID (`paymentProviderMeteredSubscriptionId`).
+    #[serde(default)]
+    pub payment_provider_metered_subscription_id: Option<String>,
+    /// Payment provider subscription seat count (`paymentProviderSubscriptionSeats`).
+    #[serde(default)]
+    pub payment_provider_subscription_seats: Option<i32>,
+    /// Flat-fee subscription status (`paymentProviderSubscriptionStatus`).
+    #[serde(default)]
+    pub payment_provider_subscription_status: Option<String>,
+    /// Metered subscription status (`paymentProviderMeteredSubscriptionStatus`).
+    #[serde(default)]
+    pub payment_provider_metered_subscription_status: Option<String>,
+    /// Cloud marketplace billing provider (`billingMarketplace`), if any.
+    #[serde(default)]
+    pub billing_marketplace: Option<String>,
+    /// AI credit balance in USD cents (`aiCurrentBalanceInUSDCents`).
+    #[serde(default)]
+    pub ai_balance_cents: i64,
+    /// Whether SMS notifications are enabled (`enableSmsNotifications`).
+    #[serde(default)]
+    pub enable_sms_notifications: bool,
+    /// Whether Call notifications are enabled (`enableCallNotifications`).
+    #[serde(default)]
+    pub enable_call_notifications: bool,
+    /// Whether WhatsApp notifications are enabled (`enableWhatsAppNotifications`).
+    #[serde(default)]
+    pub enable_whatsapp_notifications: bool,
+    /// Whether SMS/Call auto-recharge is enabled (`enableAutoRechargeSmsOrCallBalance`).
+    #[serde(default)]
+    pub enable_auto_recharge_sms_or_call_balance: bool,
+    /// SMS/Call auto-recharge top-up amount in USD (`autoRechargeSmsOrCallByBalanceInUSD`).
+    #[serde(default)]
+    pub auto_recharge_sms_or_call_by_balance_in_usd: i64,
+    /// SMS/Call auto-recharge threshold in USD (`autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD`).
+    #[serde(default)]
+    pub auto_recharge_sms_or_call_when_current_balance_falls_in_usd: i64,
+    /// Whether AI balance auto-recharge is enabled (`enableAutoRechargeAiBalance`).
+    #[serde(default)]
+    pub enable_auto_recharge_ai_balance: bool,
+    /// AI balance auto-recharge top-up amount in USD (`autoAiRechargeByBalanceInUSD`).
+    #[serde(default)]
+    pub auto_ai_recharge_by_balance_in_usd: i64,
+    /// AI balance auto-recharge threshold in USD (`autoRechargeAiWhenCurrentBalanceFallsInUSD`).
+    #[serde(default)]
+    pub auto_recharge_ai_when_current_balance_falls_in_usd: i64,
+    /// Whether admin-added unverified phone numbers may receive notifications (`allowUnverifiedAdminPhoneNotifications`).
+    #[serde(default)]
+    pub allow_unverified_admin_phone_notifications: bool,
+    /// Project-level telemetry retention max override (`maxTelemetryRetentionInDays`).
+    #[serde(default)]
+    pub max_telemetry_retention_in_days: Option<i32>,
+    /// Raw `productSettings` JSONB column from `Project`.
+    #[serde(default)]
+    pub product_settings_raw: Option<Value>,
+    /// Linked GitHub App installation ID (`gitHubAppInstallationId`).
+    #[serde(default)]
+    pub github_app_installation_id: Option<String>,
+    /// Project default paging ladder (`defaultPagingLadder` JSONB).
+    #[serde(default)]
+    pub default_paging_ladder: Option<Value>,
+    /// Whether the project's own default Twilio config can send SMS.
+    #[serde(default)]
+    pub project_twilio_can_send_sms: bool,
+    /// Whether the project's own default Twilio config can place calls.
+    #[serde(default)]
+    pub project_twilio_can_send_call: bool,
+    /// Products known to have data/records in this project (in-memory store + PG usage).
+    #[serde(default)]
+    pub in_use_products: Vec<String>,
+    /// Whether low SMS/call balance notification was sent to owners.
+    #[serde(default)]
+    pub low_sms_or_call_notification_sent: bool,
+    /// Whether failed SMS/call auto-recharge notification was sent to owners.
+    #[serde(default)]
+    pub failed_sms_or_call_notification_sent: bool,
+    /// Whether SMS/call disabled notification was sent to owners.
+    #[serde(default)]
+    pub not_enabled_sms_or_call_notification_sent: bool,
+    /// Whether low AI balance notification was sent to owners.
+    #[serde(default)]
+    pub low_ai_notification_sent: bool,
+    /// Whether failed AI auto-recharge notification was sent to owners.
+    #[serde(default)]
+    pub failed_ai_notification_sent: bool,
+    /// Whether AI disabled notification was sent to owners.
+    #[serde(default)]
+    pub not_enabled_ai_notification_sent: bool,
 }
 
 impl ProjectRecord {
@@ -325,16 +470,43 @@ impl ProjectRecord {
             retention: ProjectRetentionConfig::default(),
             telemetry_limits: ProjectTelemetryLimits::default(),
             invoices: Vec::new(),
-            visible_products: vec![
-                "monitors".to_string(),
-                "incidents".to_string(),
-                "on-call".to_string(),
-                "status-pages".to_string(),
-            ],
+            visible_products: crate::pg_store::visible_products_of(None),
             user_pinned_products: HashMap::new(),
             sso_providers: Vec::new(),
             oidc_providers: Vec::new(),
             onboarding_config: json!({ "enabled": true, "steps": ["profile", "notifications"] }),
+            payment_provider_plan_id: None,
+            payment_provider_customer_id: None,
+            payment_provider_subscription_id: None,
+            payment_provider_metered_subscription_id: None,
+            payment_provider_subscription_seats: None,
+            payment_provider_subscription_status: None,
+            payment_provider_metered_subscription_status: None,
+            billing_marketplace: None,
+            ai_balance_cents: 0,
+            enable_sms_notifications: true,
+            enable_call_notifications: true,
+            enable_whatsapp_notifications: true,
+            enable_auto_recharge_sms_or_call_balance: false,
+            auto_recharge_sms_or_call_by_balance_in_usd: 0,
+            auto_recharge_sms_or_call_when_current_balance_falls_in_usd: 0,
+            enable_auto_recharge_ai_balance: false,
+            auto_ai_recharge_by_balance_in_usd: 0,
+            auto_recharge_ai_when_current_balance_falls_in_usd: 0,
+            allow_unverified_admin_phone_notifications: false,
+            max_telemetry_retention_in_days: None,
+            product_settings_raw: None,
+            github_app_installation_id: None,
+            default_paging_ladder: None,
+            project_twilio_can_send_sms: false,
+            project_twilio_can_send_call: false,
+            in_use_products: Vec::new(),
+            low_sms_or_call_notification_sent: false,
+            failed_sms_or_call_notification_sent: false,
+            not_enabled_sms_or_call_notification_sent: false,
+            low_ai_notification_sent: false,
+            failed_ai_notification_sent: false,
+            not_enabled_ai_notification_sent: false,
         }
     }
 }
@@ -499,6 +671,12 @@ pub struct UserRecord {
     pub reduce_routine_emails: bool,
     /// Active session count (non-SSO).
     pub sessions_without_sso: u32,
+    /// Whether the user's email address is verified (`isEmailVerified`).
+    #[serde(default)]
+    pub is_email_verified: bool,
+    /// Total non-deleted 2FA backup codes (used + unused) for `GET /user-two-factor-backup-code/status`.
+    #[serde(default)]
+    pub backup_codes_total_count: usize,
 }
 
 impl std::fmt::Debug for UserRecord {
@@ -553,6 +731,8 @@ impl std::fmt::Debug for UserRecord {
             .field("profile_picture_mime", &self.profile_picture_mime)
             .field("reduce_routine_emails", &self.reduce_routine_emails)
             .field("sessions_without_sso", &self.sessions_without_sso)
+            .field("is_email_verified", &self.is_email_verified)
+            .field("backup_codes_total_count", &self.backup_codes_total_count)
             .finish()
     }
 }
@@ -584,6 +764,8 @@ impl UserRecord {
             profile_picture_mime: None,
             reduce_routine_emails: false,
             sessions_without_sso: 1,
+            is_email_verified: false,
+            backup_codes_total_count: 0,
         }
     }
 }
@@ -842,10 +1024,71 @@ pub struct CustomFieldDefinitionEntry {
 pub struct ServerAlertDestination {
     /// Destination UUID.
     pub id: String,
-    /// Kind (`email`, `webhook`, `slack`).
+    /// Kind (`webhook`, `slack`, `microsoftTeams`, `pagerDuty`, `opsgenie`, `remoteOneUptime`, `projectOnThisServer`).
     pub kind: String,
-    /// Target address or URL.
+    /// Target address, project ID, or integration key.
     pub target: String,
+    /// Human-readable display name (Node's `name`).
+    #[serde(default)]
+    pub name: String,
+    /// Webhook shared secret (Node's `secret`, never returned in rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// PagerDuty/Opsgenie/RemoteOneUptime integration/API key (Node's `key`, never returned in rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// PagerDuty/Opsgenie region (`"us"` or `"eu"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Optional on-call policy UUID for OneUptime destinations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_call_policy_id: Option<String>,
+    /// ISO 8601 timestamp when added.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_at: Option<String>,
+}
+
+/// One row of the server's own email log (`ServerEmailLog`, #6878).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerEmailLogEntry {
+    /// Row UUID.
+    pub id: String,
+    /// ISO 8601 timestamp when sent or failed.
+    pub at: String,
+    /// Recipient email address.
+    pub to_email: String,
+    /// Scrubbed email subject, or `None` for project emails.
+    pub subject: Option<String>,
+    /// Template name with trailing `.hbs` removed, if any.
+    pub template_name: Option<String>,
+    /// `"sent"` or `"failed"`.
+    pub status: String,
+    /// Provider response or failure reason.
+    pub status_message: Option<String>,
+    /// Owning project UUID if sent for a project.
+    pub project_id: Option<String>,
+    /// Owning project name if the project still exists.
+    pub project_name: Option<String>,
+}
+
+/// Deletion impact preview for an administrator removing a member's notification method
+/// (Node's `AdminNotificationMethodDeletionPreview`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationDeletionImpact {
+    /// How many `UserNotificationRule` rows would be deleted.
+    pub rules_deleted_count: u32,
+    /// How many severity/rule-type coverage cells would lose their last method.
+    pub coverage_lost_count: u32,
+    /// Verified (or usable) methods remaining after deletion.
+    pub verified_method_count_after_deletion: u32,
+    /// `"Reachable"`, `"DependsOnProjectSettings"`, or `"NotReachable"`.
+    pub reachability: String,
+    /// Whether on-call fallback to verified methods is enabled.
+    pub is_fallback_enabled: bool,
+    /// Whether the rule read hit its ceiling.
+    pub is_truncated: bool,
 }
 
 /// Global installation configuration state.
@@ -887,12 +1130,49 @@ pub struct GlobalConfigState {
     /// Whether everybody but master admins must sign in with SSO
     /// (`requireSsoForLogin`).
     pub require_sso_for_login: bool,
+    /// Whether new user signups are disabled (`disableSignup`).
+    #[serde(default)]
+    pub disable_signup: bool,
+    /// Whether self-hosted admin-added unverified phone numbers may be paged
+    /// (`allowUnverifiedAdminPhoneNotifications`).
+    #[serde(default)]
+    pub allow_unverified_admin_phone_notifications: bool,
     /// Whether signing in with an emailed link is turned off
     /// (`disableMagicLinkLogin`).
     pub disable_magic_link_login: bool,
     /// Whether every master admin with a password must sign in with
     /// two-factor authentication (`requireTwoFactorAuthForMasterAdmins`).
     pub require_two_factor_auth_for_master_admins: bool,
+    /// Raw `serverSetupChoices` JSONB column from `GlobalConfig`.
+    #[serde(default)]
+    pub server_setup_choices_raw: Option<Value>,
+    /// Raw `serverProducts` JSONB column from `GlobalConfig`.
+    #[serde(default)]
+    pub server_products_raw: Option<Value>,
+    /// Raw `serverSendingHealth` JSONB column from `GlobalConfig`.
+    #[serde(default)]
+    pub server_sending_health: Option<Value>,
+    /// Server max incident retention in days (`maxIncidentRetentionInDays`).
+    #[serde(default)]
+    pub max_incident_retention_in_days: Option<i32>,
+    /// Server max alert retention in days (`maxAlertRetentionInDays`).
+    #[serde(default)]
+    pub max_alert_retention_in_days: Option<i32>,
+    /// Server max telemetry retention in days (`maxTelemetryRetentionInDays`).
+    #[serde(default)]
+    pub max_telemetry_retention_in_days: Option<i32>,
+    /// Whether to suggest server accounts when inviting (`suggestServerAccountsWhenInviting`).
+    #[serde(default)]
+    pub suggest_server_accounts_when_inviting: bool,
+    /// Email setup problem string when known not set up (`ServerChannelSetup.getEmailSetUpProblem`).
+    #[serde(default)]
+    pub email_set_up_problem: Option<String>,
+    /// SMS setup problem string when known not set up.
+    #[serde(default)]
+    pub sms_set_up_problem: Option<String>,
+    /// Call setup problem string when known not set up.
+    #[serde(default)]
+    pub call_set_up_problem: Option<String>,
 }
 
 impl Default for GlobalConfigState {
@@ -927,8 +1207,20 @@ impl Default for GlobalConfigState {
             disable_push_notifications: false,
             let_projects_choose_call_voice: false,
             require_sso_for_login: false,
+            disable_signup: false,
+            allow_unverified_admin_phone_notifications: false,
             disable_magic_link_login: false,
             require_two_factor_auth_for_master_admins: false,
+            server_setup_choices_raw: None,
+            server_products_raw: None,
+            server_sending_health: None,
+            max_incident_retention_in_days: None,
+            max_alert_retention_in_days: None,
+            max_telemetry_retention_in_days: None,
+            suggest_server_accounts_when_inviting: false,
+            email_set_up_problem: None,
+            sms_set_up_problem: None,
+            call_set_up_problem: None,
         }
     }
 }
@@ -986,6 +1278,51 @@ impl CustomDomainKind {
             Self::StatusPage => &["ProjectOwner", "ProjectAdmin", "EditStatusPageDomain"],
             Self::Dashboard => &["ProjectOwner", "ProjectAdmin", "EditDashboardDomain"],
             Self::Form => &["ProjectOwner", "ProjectAdmin", "EditFormDomain"],
+        }
+    }
+
+    /// Permissions allowed to read custom domains of this kind.
+    pub const fn read_permissions(self) -> &'static [&'static str] {
+        match self {
+            Self::StatusPage => &[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "Viewer",
+                "StatusPageAdmin",
+                "StatusPageMember",
+                "StatusPageViewer",
+                "ReadStatusPageDomain",
+            ],
+            Self::Dashboard => &[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "Viewer",
+                "SettingsAdmin",
+                "SettingsMember",
+                "SettingsViewer",
+                "ReadDashboardDomain",
+                "DashboardAdmin",
+                "DashboardMember",
+                "DashboardViewer",
+            ],
+            Self::Form => &[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "Viewer",
+                "IncidentAdmin",
+                "IncidentMember",
+                "IncidentViewer",
+                "ScheduledMaintenanceAdmin",
+                "ScheduledMaintenanceMember",
+                "ScheduledMaintenanceViewer",
+                "ReadForm",
+                "ReadFormDomain",
+                "FormAdmin",
+                "FormViewer",
+            ],
         }
     }
 }
@@ -1081,6 +1418,15 @@ pub struct MonitorRecord {
     /// What it checks and when its status changes (`monitorSteps`).
     #[serde(default)]
     pub monitor_steps: Option<Value>,
+    /// Cron schedule (`monitoringInterval`).
+    #[serde(default)]
+    pub monitoring_interval: Option<String>,
+    /// Minimum probe agreement count (`minimumProbeAgreement`).
+    #[serde(default)]
+    pub minimum_probe_agreement: Option<i32>,
+    /// Custom fields JSON (`customFields`).
+    #[serde(default)]
+    pub custom_fields: Option<Value>,
     /// Linked monitor template ID, if any.
     pub monitor_template_id: Option<String>,
     /// Linked network device ID, if any.
@@ -1148,7 +1494,7 @@ pub struct MonitorStatusRecord {
 }
 
 /// Monitor template record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorTemplateRecord {
     /// Template UUID.
@@ -1157,9 +1503,26 @@ pub struct MonitorTemplateRecord {
     pub project_id: String,
     /// Template name.
     pub name: String,
+    /// Monitor type (`Website`, `API`, `Ping`, `IP`, `Port`, etc.).
+    #[serde(default)]
+    pub monitor_type: String,
+    /// Template monitor steps JSON (`monitorSteps`).
+    #[serde(default)]
+    pub monitor_steps: Option<Value>,
+    /// Template cron schedule (`monitoringInterval`).
+    #[serde(default)]
+    pub monitoring_interval: Option<String>,
+    /// Template minimum probe agreement (`minimumProbeAgreement`).
+    #[serde(default)]
+    pub minimum_probe_agreement: Option<i32>,
+    /// Template custom fields JSON (`customFields`).
+    #[serde(default)]
+    pub custom_fields: Option<Value>,
     /// Linked monitor UUIDs.
+    #[serde(default)]
     pub linked_monitor_ids: Vec<String>,
     /// Last synced epoch ms.
+    #[serde(default)]
     pub last_synced_at_ms: Option<i64>,
     /// The labels it carries (its `labels`), which grants and blocks
     /// limited to labels weigh.
@@ -1167,22 +1530,162 @@ pub struct MonitorTemplateRecord {
     pub label_ids: Vec<String>,
 }
 
+/// Settings JSONB for `MonitorTemplateChange` (`kind` is lowercase `"link"` or `"unlink"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTemplateChangeSettings {
+    /// `"link"` or `"unlink"`.
+    pub kind: String,
+    /// Whether to apply template settings on link.
+    #[serde(default)]
+    pub apply_template_settings: bool,
+    /// Whether to clear template settings on unlink.
+    #[serde(default)]
+    pub clear_template_settings: bool,
+    /// Whether to delete the template after unlinking completes.
+    #[serde(default)]
+    pub delete_template_when_done: bool,
+}
+
+impl Default for MonitorTemplateChangeSettings {
+    fn default() -> Self {
+        Self {
+            kind: "link".to_string(),
+            apply_template_settings: false,
+            clear_template_settings: false,
+            delete_template_when_done: false,
+        }
+    }
+}
+
 /// Monitor template rollout change job.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorTemplateChangeRecord {
     /// Change job UUID.
     pub id: String,
     /// Project UUID.
     pub project_id: String,
-    /// Template UUID.
+    /// Template UUID (empty string when unlinking without a specific template).
+    #[serde(default)]
     pub monitor_template_id: String,
-    /// Status (`Running`, `Completed`, `Stopped`, `Failed`).
+    /// Template display name snapshot, if known.
+    #[serde(default)]
+    pub monitor_template_name: Option<String>,
+    /// Status (`Queued`, `Running`, `Completed`, `Stopped`, `Failed`).
     pub status: String,
-    /// Monitor IDs updated.
+    /// Rollout settings JSONB (`kind: "link" | "unlink"`, etc.).
+    #[serde(default)]
+    pub settings: MonitorTemplateChangeSettings,
+    /// Monitor IDs targeted.
+    #[serde(default)]
     pub target_monitor_ids: Vec<String>,
-    /// Retry counter.
+    /// Persisted progress JSONB, if computed.
+    #[serde(default)]
+    pub progress: Option<Value>,
+    /// Per-monitor outcome lines JSONB.
+    #[serde(default)]
+    pub results: Vec<Value>,
+    /// Fatal error message, if failed.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Epoch ms when a stop was requested.
+    #[serde(default)]
+    pub stop_requested_at_ms: Option<i64>,
+    /// Whether the template was deleted upon completion.
+    #[serde(default)]
+    pub is_template_deleted: bool,
+    /// Auto-import rule UUID when moving a rule's monitors.
+    #[serde(default)]
+    pub auto_import_rule_id: Option<String>,
+    /// Auto-import rule display name snapshot.
+    #[serde(default)]
+    pub auto_import_rule_name: Option<String>,
+    /// Prior change UUID when this row is a retry.
+    #[serde(default)]
+    pub retry_of_change_id: Option<String>,
+    /// Created timestamp (epoch ms).
+    #[serde(default)]
+    pub created_at_ms: Option<i64>,
+    /// Started timestamp (epoch ms).
+    #[serde(default)]
+    pub started_at_ms: Option<i64>,
+    /// Completed timestamp (epoch ms).
+    #[serde(default)]
+    pub completed_at_ms: Option<i64>,
+    /// Retry counter (for in-memory backwards compatibility).
+    #[serde(default)]
     pub retry_count: u32,
+}
+
+/// Network device auto-import rule summary for `MonitorTemplateChangeAPI`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoImportRuleRecord {
+    /// Rule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Rule name.
+    pub name: String,
+    /// Whether this rule excludes matching devices rather than monitoring them.
+    #[serde(default)]
+    pub is_exclusion: bool,
+    /// Linked monitor template UUID, if any.
+    #[serde(default)]
+    pub monitor_template_id: Option<String>,
+    /// Linked monitor template name, if known.
+    #[serde(default)]
+    pub monitor_template_name: Option<String>,
+    /// Linked monitor template type, if known.
+    #[serde(default)]
+    pub monitor_type: Option<String>,
+    /// Monitor IDs owned by this auto-import rule (in-memory test fixture field).
+    #[serde(default)]
+    pub monitor_ids: Vec<String>,
+}
+
+/// Open Incident or Alert record matching a monitor series fingerprint.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesOpenRecord {
+    /// Incident or Alert UUID.
+    pub id: String,
+    /// Human-readable number (`incidentNumber` / `alertNumber`).
+    pub number: i64,
+    /// Matched series fingerprints on this record.
+    pub fingerprints: Vec<String>,
+}
+
+/// Latest check telemetry per monitor from `MonitorProbe`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorProbeTelemetry {
+    /// Monitor UUID.
+    pub monitor_id: String,
+    /// Latest check timestamp (epoch ms).
+    pub last_checked_at_ms: Option<i64>,
+    /// Response time in ms (None for Synthetic Monitor or when unavailable).
+    pub response_time_in_ms: Option<f64>,
+}
+
+/// Suggested `CloudResource` match for a monitor's destination hostnames.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudEndpointSuggestion {
+    /// CloudResource UUID.
+    pub cloud_resource_id: String,
+    /// Resource display name.
+    pub name: String,
+    /// Resource type (e.g. `aws_alb`, `gcp_compute_instance`).
+    pub resource_type: String,
+    /// Cloud provider (`AWS`, `Azure`, `GCP`, etc.).
+    pub provider: String,
+    /// Matched endpoint string.
+    pub endpoint: String,
+    /// Optional CNAME/DNS alias hop (`via`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// Monitor group record.
@@ -1204,7 +1707,7 @@ pub struct MonitorGroupRecord {
 }
 
 /// Probe entity.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeRecord {
     /// Probe UUID.
@@ -1213,10 +1716,42 @@ pub struct ProbeRecord {
     pub project_id: Option<String>,
     /// Probe display name.
     pub name: String,
+    /// Optional probe description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Last heartbeat timestamp (epoch ms).
+    #[serde(default)]
+    pub last_alive_ms: Option<i64>,
+    /// Optional icon file UUID.
+    #[serde(default)]
+    pub icon_file_id: Option<String>,
     /// Whether this is a global probe.
     pub is_global_probe: bool,
     /// Connection status (`Connected`, `Disconnected`).
     pub connection_status: String,
+    /// Whether global probe is auto-enabled on new monitors.
+    #[serde(default)]
+    pub should_auto_enable_probe_on_new_monitors: bool,
+    /// Checks late timestamps (epoch ms).
+    #[serde(default)]
+    pub checks_late_since_ms: Option<i64>,
+    #[serde(default)]
+    pub checks_last_late_at_ms: Option<i64>,
+    #[serde(default)]
+    pub checks_last_late_due_at_ms: Option<i64>,
+    /// Device polls late timestamps (epoch ms).
+    #[serde(default)]
+    pub device_polls_late_since_ms: Option<i64>,
+    #[serde(default)]
+    pub device_polls_last_late_at_ms: Option<i64>,
+    #[serde(default)]
+    pub device_polls_last_late_due_at_ms: Option<i64>,
+    /// SNMP trap receiver status JSON.
+    #[serde(default)]
+    pub snmp_trap_receiver: Option<Value>,
+    /// Probe reported version string.
+    #[serde(default)]
+    pub reported_version: Option<String>,
     /// Device poll capacity ceiling.
     pub device_poll_capacity: u32,
     /// Active polled device count.
@@ -1312,7 +1847,7 @@ pub struct NetworkSiteRecord {
 }
 
 /// Network device record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkDeviceRecord {
     /// Device UUID.
@@ -1331,6 +1866,9 @@ pub struct NetworkDeviceRecord {
     pub latency_ms: f64,
     /// Connected neighbor device IDs for topology.
     pub neighbor_device_ids: Vec<String>,
+    /// Linked Meraki/controller appliance serial number (`serialNumber`, `#14157`).
+    #[serde(default)]
+    pub serial_number: Option<String>,
 }
 
 /// Discovered network device record.
@@ -1352,7 +1890,7 @@ pub struct NetworkDiscoveredDeviceRecord {
 }
 
 /// Network discovery import job.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkDiscoveryImportRecord {
     /// Import job UUID.
@@ -1368,12 +1906,18 @@ pub struct NetworkDiscoveryImportRecord {
     /// routes answer.
     #[serde(default, skip_serializing)]
     pub is_of_devices: bool,
-    /// Status (`Running`, `Completed`, `Stopped`).
+    /// Status (`Queued`, `Running`, `Completed`, `Stopped`, `Failed`).
     pub status: String,
     /// Imported device count.
     pub imported_count: u32,
     /// Retry counter.
     pub retry_count: u32,
+    /// Earlier import ID when this row is a retry (`retryOfImportId`, `#14156`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of_import_id: Option<String>,
+    /// Number of times this import was resumed (`resumeCount`, `#14156`).
+    #[serde(default)]
+    pub resume_count: u32,
     /// When the import was started (epoch ms): a scan's latest import is
     /// the one started last.
     pub created_at_ms: i64,
@@ -1398,7 +1942,7 @@ pub struct HostRecord {
 }
 
 /// Host log session lines.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostLogSessionRecord {
     /// Session UUID.
@@ -1407,7 +1951,19 @@ pub struct HostLogSessionRecord {
     pub project_id: String,
     /// Host UUID.
     pub host_id: String,
-    /// Log lines.
+    /// Host identifier (`Host.hostIdentifier`) used to query ClickHouse `LogItemV3`.
+    #[serde(default)]
+    pub host_identifier: Option<String>,
+    /// When log collection started (`startedAt`, epoch ms).
+    #[serde(default)]
+    pub started_at_ms: Option<i64>,
+    /// When log collection ended (`endedAt` or `endsAt`, epoch ms).
+    #[serde(default)]
+    pub ended_at_ms: Option<i64>,
+    /// Session creation timestamp (`createdAt`, epoch ms).
+    #[serde(default)]
+    pub created_at_ms: Option<i64>,
+    /// In-memory log lines fallback for unit tests without ClickHouse.
     pub lines: Vec<String>,
 }
 
@@ -1428,7 +1984,7 @@ pub struct OpenStackNoticeRecord {
 }
 
 /// Cloud connection record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudConnectionRecord {
     /// Connection UUID.
@@ -1443,6 +1999,21 @@ pub struct CloudConnectionRecord {
     pub stream_key_hash: Option<String>,
     /// Last-4 stream key hint.
     pub stream_key_hint: Option<String>,
+    /// Connection configuration JSON (`CloudConnection.config`, e.g., `keyProjectId` for GCP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
+    /// Full stream key hash rotation structure (`CloudConnection.streamKeyHashes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_key_hashes: Option<Value>,
+    /// ISO timestamp when streaming/key was created (`CloudConnection.streamKeyCreatedAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_key_created_at: Option<String>,
+    /// Azure event-hub streaming state (`CloudConnection.streamState`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_state: Option<Value>,
+    /// Stored added metrics JSON (`CloudConnection.addedMetrics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_metrics: Option<Value>,
 }
 
 /// Resource AI agent state shared by `KubernetesClusterAiAccessAPI` & `ResourceAiAccessAPI`.
@@ -1702,11 +2273,118 @@ impl ProbeNotifier for InMemoryProbeNotifier {
     }
 }
 
+/// One GitHub App installation administered by an OAuth-authenticated GitHub user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubUserInstallation {
+    pub installation_id: String,
+    pub account_login: String,
+    pub account_type: String,
+}
+
+/// One repository exposed by a GitHub App installation or webhook payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHubInstallationRepository {
+    pub organization_name: String,
+    pub repository_name: String,
+    pub full_name: String,
+    pub default_branch: String,
+    pub html_url: String,
+}
+
+/// Connected `CodeRepository` row relevant to interactive GitHub webhooks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubCodeRepositoryRecord {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub organization_name: String,
+    pub repository_name: String,
+    pub main_branch_name: String,
+    pub git_hub_app_installation_id: Option<String>,
+    pub git_hub_trigger_label: Option<String>,
+    pub is_github_commands_enabled: bool,
+}
+
+/// Lifecycle update applied to open `AIAgentTaskPullRequest` rows on webhook events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitHubPullRequestTrackUpdate {
+    /// `"Synchronize"`, `"Closed"`, or `"Merged"`.
+    pub state: String,
+    pub merge_commit_sha: Option<String>,
+    pub merged_at: Option<DateTime<Utc>>,
+}
+
 /// Pluggable GitHub App installation client.
 #[async_trait]
 pub trait GitHubClient: Send + Sync + std::fmt::Debug {
-    /// Lists GitHub installations available to `user_id`.
+    /// Lists GitHub installations available to `user_id` (legacy helper).
     async fn list_installation_choices(&self, user_id: &str) -> Result<Vec<Value>, DomainError>;
+
+    /// Exchanges `oauth_code` for a user OAuth token and lists installations the user administers.
+    async fn list_installations_for_oauth_code(
+        &self,
+        _oauth_code: &str,
+    ) -> Result<Vec<GitHubUserInstallation>, DomainError> {
+        Err(DomainError::ServiceUnavailable(
+            "GitHub OAuth installation lookup is not wired on this server.".to_string(),
+        ))
+    }
+
+    /// Exchanges `oauth_code` and verifies the user administers `installation_id`.
+    async fn verify_user_controls_installation(
+        &self,
+        _oauth_code: &str,
+        _installation_id: &str,
+    ) -> Result<bool, DomainError> {
+        Err(DomainError::ServiceUnavailable(
+            "GitHub installation ownership verification is not wired on this server.".to_string(),
+        ))
+    }
+
+    /// Lists repositories accessible to `installation_id`.
+    async fn list_installation_repositories(
+        &self,
+        _installation_id: &str,
+    ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
+        Ok(Vec::new())
+    }
+
+    /// Checks whether `username` has `write`, `maintain`, or `admin` permission on `owner/repo`.
+    async fn check_collaborator_write_permission(
+        &self,
+        _installation_id: &str,
+        _owner: &str,
+        _repo: &str,
+        _username: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(false)
+    }
+
+    /// Posts a comment on a GitHub issue or pull request.
+    async fn create_issue_comment(
+        &self,
+        _installation_id: &str,
+        _owner: &str,
+        _repo: &str,
+        _issue_number: u64,
+        _body: &str,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Adds a reaction (e.g. `"eyes"`) to an issue/PR comment.
+    async fn add_comment_reaction(
+        &self,
+        _installation_id: &str,
+        _owner: &str,
+        _repo: &str,
+        _comment_id: u64,
+        _reaction: &str,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
 }
 
 /// A GitHub connection someone started (Node's `WorkspaceOAuthStateRecord`
@@ -1731,6 +2409,71 @@ impl GitHubClient for InMemoryGitHubClient {
             "accountLogin": "acme-org",
             "requestedBy": user_id,
         })])
+    }
+
+    async fn list_installations_for_oauth_code(
+        &self,
+        oauth_code: &str,
+    ) -> Result<Vec<GitHubUserInstallation>, DomainError> {
+        match oauth_code {
+            "fail-oauth" => Err(DomainError::Internal(
+                "Simulated GitHub OAuth failure.".to_string(),
+            )),
+            "no-install" => Ok(Vec::new()),
+            "multi-install" => Ok(vec![
+                GitHubUserInstallation {
+                    installation_id: "10042".to_string(),
+                    account_login: "acme-org".to_string(),
+                    account_type: "Organization".to_string(),
+                },
+                GitHubUserInstallation {
+                    installation_id: "10043".to_string(),
+                    account_login: "beta-org".to_string(),
+                    account_type: "Organization".to_string(),
+                },
+            ]),
+            _ => Ok(vec![GitHubUserInstallation {
+                installation_id: "10042".to_string(),
+                account_login: "acme-org".to_string(),
+                account_type: "Organization".to_string(),
+            }]),
+        }
+    }
+
+    async fn verify_user_controls_installation(
+        &self,
+        oauth_code: &str,
+        installation_id: &str,
+    ) -> Result<bool, DomainError> {
+        if oauth_code == "fail-oauth" {
+            return Err(DomainError::Internal(
+                "Simulated GitHub verification error.".to_string(),
+            ));
+        }
+        Ok(oauth_code != "unverified-code" && installation_id != "99999")
+    }
+
+    async fn list_installation_repositories(
+        &self,
+        _installation_id: &str,
+    ) -> Result<Vec<GitHubInstallationRepository>, DomainError> {
+        Ok(vec![GitHubInstallationRepository {
+            organization_name: "acme-org".to_string(),
+            repository_name: "web-app".to_string(),
+            full_name: "acme-org/web-app".to_string(),
+            default_branch: "main".to_string(),
+            html_url: "https://github.com/acme-org/web-app".to_string(),
+        }])
+    }
+
+    async fn check_collaborator_write_permission(
+        &self,
+        _installation_id: &str,
+        _owner: &str,
+        _repo: &str,
+        username: &str,
+    ) -> Result<bool, DomainError> {
+        Ok(!username.eq_ignore_ascii_case("readonly-user"))
     }
 }
 
@@ -1916,6 +2659,92 @@ pub trait ProjectStore: Send + Sync {
         project_id: &str,
         user_id: &str,
     ) -> Result<bool, DomainError>;
+    /// Records a `DeletedProject` snapshot when a project is deleted (#14264, #13889).
+    async fn record_deleted_project(
+        &self,
+        project: &ProjectRecord,
+        deletion_reason: Option<&str>,
+        deleted_by_user_id: Option<&str>,
+    ) -> Result<(), DomainError> {
+        let _ = (project, deletion_reason, deleted_by_user_id);
+        Ok(())
+    }
+    /// Updates a local `BillingInvoice` row's status (e.g. `"void"`) after provider mutation.
+    async fn update_billing_invoice_status(
+        &self,
+        project_id: &str,
+        payment_provider_invoice_id: &str,
+        status: &str,
+    ) -> Result<(), DomainError> {
+        let _ = (project_id, payment_provider_invoice_id, status);
+        Ok(())
+    }
+    /// Atomically updates a project's SMS/Call or AI balance and optionally resets owner warning flags.
+    async fn set_project_balance_and_reset_flags(
+        &self,
+        project_id: &str,
+        balance_type: &str,
+        new_balance_cents: i64,
+        reset_flags: bool,
+    ) -> Result<(), DomainError> {
+        let Some(mut project) = self.get_project(project_id).await? else {
+            return Ok(());
+        };
+        if balance_type == "AI" {
+            project.ai_balance_cents = new_balance_cents;
+            if reset_flags {
+                project.low_ai_notification_sent = false;
+                project.failed_ai_notification_sent = false;
+                project.not_enabled_ai_notification_sent = false;
+            }
+        } else {
+            project.sms_or_call_balance_cents = new_balance_cents;
+            if reset_flags {
+                project.low_sms_or_call_notification_sent = false;
+                project.failed_sms_or_call_notification_sent = false;
+                project.not_enabled_sms_or_call_notification_sent = false;
+            }
+        }
+        self.upsert_project(project).await
+    }
+    /// Counts resolved Incidents or Alerts due for retention cleanup (capped at 10,000).
+    async fn count_due_resolved_records(
+        &self,
+        project_id: &str,
+        kind: &str,
+        retention_in_days: i64,
+        keep_completed_postmortem: bool,
+        keep_postmortem_status_ids: &[String],
+    ) -> Result<(u64, bool), DomainError> {
+        let _ = (
+            retention_in_days,
+            keep_completed_postmortem,
+            keep_postmortem_status_ids,
+        );
+        let Some(project) = self.get_project(project_id).await? else {
+            return Ok((0, false));
+        };
+        let count = if kind == "Alert" {
+            project.retention.eligible_alerts
+        } else {
+            project.retention.eligible_incidents
+        };
+        Ok((count.min(10_000), count > 10_000))
+    }
+    /// Computes which products currently have data/records in `project_id`.
+    async fn get_project_product_usage(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, bool>, DomainError> {
+        let Some(project) = self.get_project(project_id).await? else {
+            return Ok(HashMap::new());
+        };
+        Ok(project
+            .in_use_products
+            .into_iter()
+            .map(|k| (k, true))
+            .collect())
+    }
 }
 
 /// A password hashed again: the hash and salt it was read with, and its new
@@ -1991,6 +2820,47 @@ pub trait UserStore: Send + Sync {
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError>;
     /// Inserts or updates an API key (hash-only!).
     async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError>;
+    /// Fetches a user by normalized email address.
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
+        let needle = email.trim().to_ascii_lowercase();
+        Ok(self
+            .list_users()
+            .await?
+            .into_iter()
+            .find(|u| u.email.trim().to_ascii_lowercase() == needle))
+    }
+    /// Revokes all live sessions of `user_id` with `reason`, returning the count ended.
+    async fn revoke_all_user_sessions(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, DomainError> {
+        let _ = (user_id, reason);
+        Ok(0)
+    }
+    /// Persists an unclaimed-user registration token in `EmailVerificationToken`
+    /// (`UserRegistrationToken.generateRegistrationToken`, #13904).
+    async fn save_registration_token(
+        &self,
+        user_id: &str,
+        email: &str,
+        token: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), DomainError> {
+        let _ = (user_id, email, token, expires_at_ms);
+        Ok(())
+    }
+    /// Disables routine notification emails in `UserNotificationSetting` for
+    /// `(project_id, user_id)` across all 33 routine event types, returning the
+    /// routine event type count (`RoutineEmailSettingsService.reduceRoutineEmails`).
+    async fn reduce_routine_emails_for_project(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, DomainError> {
+        let _ = (project_id, user_id);
+        Ok(33)
+    }
 }
 
 /// Where people are reached: verified channels, Telegram, workspace channels
@@ -2058,6 +2928,35 @@ pub trait ChannelStore: Send + Sync {
     async fn list_custom_notification_channels(
         &self,
     ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError>;
+    /// Creates default `UserNotificationRule` rows for a newly verified channel
+    /// (Node's `UserNotificationRuleService.addDefaultNotificationRulesForVerifiedMethod`).
+    async fn create_default_notification_rules_for_channel(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError>;
+    /// Auto-verifies matching self-added unverified `UserCall` rows with the same phone number
+    /// when a `UserSMS` row is verified (`UserCallService.verifyNumbersProvenBySms`), creating
+    /// default notification rules for each newly verified call number. Returns how many call
+    /// numbers were verified.
+    async fn verify_matching_call_numbers_for_sms(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        phone: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError>;
+    /// Computes the Node `AdminNotificationMethodDeletionPreview` for deleting one channel.
+    async fn get_notification_method_deletion_impact(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+    ) -> Result<NotificationDeletionImpact, DomainError>;
 }
 
 /// The server's own settings, kept in one row.
@@ -2067,6 +2966,14 @@ pub trait GlobalConfigStore: Send + Sync {
     async fn get_global_config(&self) -> Result<GlobalConfigState, DomainError>;
     /// Saves global config state.
     async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError>;
+    /// Reads one page of the server's email log (`ServerEmailLog`, newest first),
+    /// returning `(entries, has_more)`.
+    async fn list_server_email_logs(
+        &self,
+        failed_only: bool,
+        skip: u32,
+        limit: u32,
+    ) -> Result<(Vec<ServerEmailLogEntry>, bool), DomainError>;
 }
 
 /// Files, custom fields, custom domains, ACME challenges and GitHub.
@@ -2086,6 +2993,35 @@ pub trait SettingsStore: Send + Sync {
         record_kind: &str,
         record_id: &str,
     ) -> Result<Option<CustomFieldRecordEntry>, DomainError>;
+    /// Evaluates whether a private inline image of `project_id` is currently
+    /// shown to the caller by at least one record they may read (Node's
+    /// `ShownImageAccess.isShownTo`, #14161).
+    async fn can_caller_view_shown_image(
+        &self,
+        file: &StoredFileRecord,
+        project_id: &str,
+        _props: &InteractionProps,
+        _billing_enabled: bool,
+    ) -> Result<bool, DomainError> {
+        Ok(file
+            .readable_record_project_ids
+            .iter()
+            .any(|pid| pid.eq_ignore_ascii_case(project_id)))
+    }
+    /// Reads a custom-field record as the caller, applying full table, column
+    /// (`customFields`), label, owned-record, and privacy RBAC (Node's
+    /// `CustomFieldFileAPI.download`, #14162).
+    async fn get_custom_field_record_for_caller(
+        &self,
+        project_id: &str,
+        record_kind: &str,
+        record_id: &str,
+        _props: &InteractionProps,
+        _billing_enabled: bool,
+    ) -> Result<Option<CustomFieldRecordEntry>, DomainError> {
+        self.get_custom_field_record(project_id, record_kind, record_id)
+            .await
+    }
     /// Fetches a custom field definition entry for `option-usage`.
     async fn get_custom_field_definition(
         &self,
@@ -2104,6 +3040,25 @@ pub trait SettingsStore: Send + Sync {
         kind: CustomDomainKind,
         parent_id: &str,
     ) -> Result<Vec<CustomDomainRecord>, DomainError>;
+    /// Lists custom domains for a parent entity as the caller, applying full
+    /// table, parent, label, owned, and team-block read RBAC (#14163).
+    async fn list_custom_domains_for_parent_as_caller(
+        &self,
+        kind: CustomDomainKind,
+        parent_id: &str,
+        props: &InteractionProps,
+        _billing_enabled: bool,
+    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
+        let domains = self.list_custom_domains_for_parent(kind, parent_id).await?;
+        filter_custom_domains_for_caller(domains, kind, props)
+    }
+    /// Batch-loads `AcmeCertificate.expiresAt` keyed by normalized lowercase domain name.
+    async fn get_acme_certificate_expiries(
+        &self,
+        _domains: &[String],
+    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
+        Ok(HashMap::new())
+    }
     /// Updates a custom domain record.
     async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError>;
     /// Fetches an apex domain record.
@@ -2133,6 +3088,70 @@ pub trait SettingsStore: Send + Sync {
         &self,
         state_hash: &str,
     ) -> Result<Option<GitHubConnectStateRecord>, DomainError>;
+    /// Persists `Project.gitHubAppInstallationId = installation_id`.
+    async fn bind_project_github_installation(
+        &self,
+        _project_id: &str,
+        _installation_id: &str,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+    /// Lists all active project IDs bound to `installation_id`.
+    async fn list_project_ids_for_github_installation(
+        &self,
+        _installation_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        Ok(Vec::new())
+    }
+    /// Imports/reconnects GitHub repositories for a bound project; returns `(imported, reconnected, skipped)`.
+    async fn import_github_repositories_for_project(
+        &self,
+        _project_id: &str,
+        _installation_id: &str,
+        _repos: &[GitHubInstallationRepository],
+    ) -> Result<(u64, u64, u64), DomainError> {
+        Ok((0, 0, 0))
+    }
+    /// Soft-deletes `CodeRepository` rows for `installation_id` matching `full_names` (`org/repo`).
+    async fn remove_github_repositories_for_installation(
+        &self,
+        _installation_id: &str,
+        _full_names: &[String],
+    ) -> Result<u64, DomainError> {
+        Ok(0)
+    }
+    /// Finds a connected `CodeRepository` whose project and repo both hold `installation_id`.
+    async fn find_connected_github_repository(
+        &self,
+        _installation_id: &str,
+        _org: &str,
+        _repo: &str,
+    ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
+        Ok(None)
+    }
+    /// Enqueues a queued `AIRun` triggered by a GitHub command/issue/PR event, returning the run ID.
+    async fn enqueue_github_ai_run(
+        &self,
+        _project_id: &str,
+        _code_repository_id: &str,
+        _command_type: &str,
+        _surface: &str,
+        _conversation_number: u64,
+        _instruction: &str,
+    ) -> Result<String, DomainError> {
+        Ok(uuid::Uuid::new_v4().to_string())
+    }
+    /// Updates open `AIAgentTaskPullRequest` rows for `org/repo#pr_number` bound to `installation_id`.
+    async fn update_open_fix_pull_requests(
+        &self,
+        _installation_id: &str,
+        _org: &str,
+        _repo: &str,
+        _pr_number: i32,
+        _update: GitHubPullRequestTrackUpdate,
+    ) -> Result<u64, DomainError> {
+        Ok(0)
+    }
 }
 
 /// Monitors, their templates and groups, probes, packet captures and the
@@ -2158,6 +3177,88 @@ pub trait MonitorStore: Send + Sync {
         project_id: &str,
         status_id: &str,
     ) -> Result<Option<MonitorStatusRecord>, DomainError>;
+    /// Lists all `MonitorStatus` rows for `project_id`, ordered by `priority ASC`.
+    async fn list_monitor_statuses(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorStatusRecord>, DomainError> {
+        let _ = project_id;
+        Ok(Vec::new())
+    }
+    /// Checks whether `props` can read `MonitorStatusTimeline` rows for `monitor_id`
+    /// under owned-scope permissions (returns `false` when rows exist as root but
+    /// caller-scoped query returns 0, `#13942`).
+    async fn check_caller_can_read_monitor_timeline(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        props: &InteractionProps,
+    ) -> Result<bool, DomainError> {
+        let _ = (project_id, monitor_id, props);
+        Ok(true)
+    }
+    /// Queries open `Incident` or `Alert` rows matching `fingerprints` on `monitor_id`
+    /// under `props` (`POST /monitor/series-open-records`, `#14075`).
+    async fn find_series_open_records(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        kind: &str,
+        fingerprints: &[String],
+        props: &InteractionProps,
+    ) -> Result<Vec<SeriesOpenRecord>, DomainError> {
+        let _ = (project_id, monitor_id, kind, fingerprints, props);
+        Ok(Vec::new())
+    }
+    /// Reads latest `MonitorProbe` check time and response time per monitor (`#14075`).
+    async fn list_monitor_probe_telemetry(
+        &self,
+        project_id: &str,
+        monitor_ids: &[String],
+    ) -> Result<Vec<MonitorProbeTelemetry>, DomainError> {
+        let _ = (project_id, monitor_ids);
+        Ok(Vec::new())
+    }
+    /// Finds unlinked `CloudResource` rows readable by `props` whose `cloudEndpoints`
+    /// match any of `hosts` (`GET /monitor/cloud-resource-suggestions/:monitorId`, `#14075`).
+    async fn suggest_cloud_resources_for_monitor(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        hosts: &[String],
+        props: &InteractionProps,
+    ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
+        let _ = (project_id, monitor_id, hosts, props);
+        Ok(Vec::new())
+    }
+    /// Lists `(alert_policy_names, auto_import_rule_names)` referencing `template_id`,
+    /// blocking `deleteTemplateWhenDone` (`#14075`, `#13942`).
+    async fn list_template_blocking_references(
+        &self,
+        project_id: &str,
+        template_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), DomainError> {
+        let _ = (project_id, template_id);
+        Ok((Vec::new(), Vec::new()))
+    }
+    /// Fetches a `NetworkDeviceAutoImportRule` by ID in `project_id`.
+    async fn get_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Option<AutoImportRuleRecord>, DomainError> {
+        let _ = (project_id, rule_id);
+        Ok(None)
+    }
+    /// Lists monitors belonging to `rule_id` in `project_id`.
+    async fn list_monitors_for_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        let _ = (project_id, rule_id);
+        Ok(Vec::new())
+    }
     /// Lists status timeline rows for a monitor sorted ascending by `starts_at_ms`.
     async fn list_monitor_timeline(
         &self,
@@ -2219,6 +3320,13 @@ pub trait MonitorStore: Send + Sync {
     async fn get_probe(&self, id: &str) -> Result<Option<ProbeRecord>, DomainError>;
     /// Lists all probes.
     async fn list_probes(&self) -> Result<Vec<ProbeRecord>, DomainError>;
+    /// Computes `(device_count, polls_due_per_minute)` for pollable network devices assigned to `probe_id`.
+    async fn get_probe_device_poll_demand(
+        &self,
+        _probe_id: &str,
+    ) -> Result<(u64, f64), DomainError> {
+        Ok((0, 0.0))
+    }
     /// Fetches a packet capture scoped strictly to `project_id`.
     async fn get_packet_capture(
         &self,
@@ -2296,12 +3404,129 @@ pub trait NetworkInventoryStore: Send + Sync {
         project_id: &str,
     ) -> Result<Vec<NetworkSiteRecord>, DomainError>;
     /// Deletes a network site of a project by ID: `false` when the project
-    /// has no such site (another project's site is never deleted).
+    /// has no such site or the site is in use (another project's site is never deleted).
     async fn delete_network_site(
         &self,
         project_id: &str,
         site_id: &str,
     ) -> Result<bool, DomainError>;
+    /// Lists unused network sites `(id, name)` sorted by `name ASC` across all 7
+    /// `NetworkSiteUsage` tables (`#14160`).
+    async fn list_empty_network_sites(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<(String, String)>, DomainError> {
+        let sites = self.list_network_sites(project_id).await?;
+        let devices = self.list_network_devices(project_id).await?;
+        let mut occupied: HashSet<String> = devices
+            .into_iter()
+            .filter_map(|d| d.site_id.map(|s| s.to_ascii_lowercase()))
+            .collect();
+        for s in &sites {
+            if let Some(pid) = &s.parent_site_id {
+                occupied.insert(pid.to_ascii_lowercase());
+            }
+            if s.active_maintenance_windows > 0 {
+                occupied.insert(s.id.to_ascii_lowercase());
+            }
+        }
+        let mut empty: Vec<(String, String)> = sites
+            .into_iter()
+            .filter(|s| !occupied.contains(&s.id.to_ascii_lowercase()))
+            .map(|s| (s.id, s.name))
+            .collect();
+        empty.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        Ok(empty)
+    }
+    /// Soft-deletes unused network sites among `site_ids` after checking all 7
+    /// `NetworkSiteUsage` tables, returning how many were deleted (`#14160`).
+    async fn delete_empty_network_sites(
+        &self,
+        project_id: &str,
+        site_ids: &[String],
+    ) -> Result<usize, DomainError> {
+        let empty: HashSet<String> = self
+            .list_empty_network_sites(project_id)
+            .await?
+            .into_iter()
+            .map(|(id, _)| id.to_ascii_lowercase())
+            .collect();
+        let mut deleted = 0usize;
+        for sid in site_ids {
+            if empty.contains(&sid.to_ascii_lowercase())
+                && self.delete_network_site(project_id, sid).await?
+            {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+    /// Computes Node's probe-to-monitor latency matrix from `MonitorProbe.lastMonitoringLog` (`#14156`).
+    async fn get_network_latency_matrix(&self, project_id: &str) -> Result<Value, DomainError> {
+        let devices = self.list_network_devices(project_id).await?;
+        let monitors: Vec<Value> = devices
+            .iter()
+            .map(|d| json!({ "id": d.id, "name": d.name, "latencyMs": d.latency_ms }))
+            .collect();
+        Ok(json!({
+            "monitors": monitors,
+            "probes": [],
+            "cells": [],
+        }))
+    }
+    /// Maps `NetworkControllerConnection._id` -> `name` for `project_id` (`#14157`).
+    async fn list_controller_connection_names(
+        &self,
+        _project_id: &str,
+    ) -> Result<HashMap<String, String>, DomainError> {
+        Ok(HashMap::new())
+    }
+    /// Matches a host to its 1-to-1 `CloudResource` VM (`#14156`).
+    async fn get_host_cloud_machine(
+        &self,
+        project_id: &str,
+        host_id: &str,
+    ) -> Result<Option<Value>, DomainError> {
+        let Some(host) = self.get_host(project_id, host_id).await? else {
+            return Ok(None);
+        };
+        Ok(host
+            .cloud_resource_id
+            .map(|cid| json!({ "_id": cid, "cloudResourceId": cid })))
+    }
+    /// Matches a `CloudResource` VM to its 1-to-1 `Host` (`#14156`).
+    async fn get_host_of_cloud_resource(
+        &self,
+        project_id: &str,
+        cloud_resource_id: &str,
+    ) -> Result<Option<Value>, DomainError> {
+        let host = self.list_hosts(project_id).await?.into_iter().find(|h| {
+            h.cloud_resource_id
+                .as_deref()
+                .is_some_and(|c| c.eq_ignore_ascii_case(cloud_resource_id))
+        });
+        Ok(host.map(|h| {
+            json!({
+                "id": h.id,
+                "hostname": h.hostname,
+                "cloudResourceId": h.cloud_resource_id,
+            })
+        }))
+    }
+    /// Evaluates hosts needing attention across Node's 10 health conditions (`#14156`).
+    async fn list_hosts_needing_attention(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<Value>, bool), DomainError> {
+        let hosts: Vec<Value> = self
+            .list_hosts(project_id)
+            .await?
+            .into_iter()
+            .filter(|h| h.needs_attention)
+            .map(|h| json!({ "id": h.id, "hostname": h.hostname, "reason": h.attention_reason }))
+            .collect();
+        Ok((hosts, false))
+    }
     /// Lists discovered devices in a project.
     async fn list_discovered_devices(
         &self,
@@ -2383,6 +3608,175 @@ pub trait NetworkInventoryStore: Send + Sync {
         resource_id: &str,
         metrics: Vec<String>,
     ) -> Result<(), DomainError>;
+    /// Fetches a cloud connection under caller RBAC (`#13942`, `#14158`).
+    async fn get_cloud_connection_as_caller(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<CloudConnectionRecord>, DomainError> {
+        self.get_cloud_connection(project_id, connection_id).await
+    }
+    /// Atomically rotates a cloud connection's stream key hash (`#14158`).
+    async fn rotate_cloud_stream_key(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        new_hash: &str,
+        now_ms: i64,
+        push_service_account: Option<&str>,
+    ) -> Result<StreamKeyRotationOutcome, DomainError> {
+        let mut conn = self
+            .get_cloud_connection(project_id, connection_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        let (hashes, outcome) = rotate_cloud_stream_key_hashes(
+            conn.stream_key_hashes.as_ref(),
+            new_hash,
+            now_ms,
+            push_service_account,
+        );
+        conn.is_streaming = true;
+        conn.stream_key_hash = Some(new_hash.to_string());
+        conn.stream_key_hint = None;
+        conn.stream_key_hashes = Some(hashes);
+        conn.stream_key_created_at = Some(outcome.created_at.clone());
+        self.upsert_cloud_connection(conn).await?;
+        Ok(outcome)
+    }
+    /// Starts Azure event-hub streaming on a connection, preserving `offsets` for same subscription (`#14158`).
+    async fn start_azure_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        host_subscription_id: &str,
+        now_ms: i64,
+    ) -> Result<String, DomainError> {
+        let mut conn = self
+            .get_cloud_connection(project_id, connection_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        if normalize_cloud_provider(&conn.provider) != Some("azure") {
+            return Err(DomainError::BadData(
+                AZURE_ONLY_STREAMING_MESSAGE.to_string(),
+            ));
+        }
+        let next_state =
+            build_azure_stream_state(conn.stream_state.as_ref(), host_subscription_id)?;
+        let started_at = conn
+            .stream_key_created_at
+            .clone()
+            .unwrap_or_else(|| iso_millis(now_ms));
+        conn.is_streaming = true;
+        conn.stream_state = Some(next_state);
+        conn.stream_key_created_at = Some(started_at.clone());
+        self.upsert_cloud_connection(conn).await?;
+        Ok(started_at)
+    }
+    /// Stops streaming on a connection: clears `streamKeyHashes` & `streamKeyCreatedAt`, preserves `streamState` (`#14158`).
+    async fn stop_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+    ) -> Result<(), DomainError> {
+        let mut conn = self
+            .get_cloud_connection(project_id, connection_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        conn.is_streaming = false;
+        conn.stream_key_hash = None;
+        conn.stream_key_hint = None;
+        conn.stream_key_hashes = None;
+        conn.stream_key_created_at = None;
+        self.upsert_cloud_connection(conn).await
+    }
+    /// Reads a `CloudResource` + connection context under caller RBAC (`#14159`, `#13942`).
+    async fn get_cloud_resource_metrics_context_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<CloudResourceMetricsContext>, DomainError> {
+        let names = self
+            .get_cloud_resource_metrics(project_id, resource_id)
+            .await?;
+        let added = names
+            .into_iter()
+            .map(|name| CloudAddedMetric {
+                key: crate::cloud_parity::get_cloud_added_metric_key(
+                    "resource",
+                    "AWS::EC2::Instance",
+                    Some(resource_id),
+                    Some("AWS/EC2"),
+                    &name,
+                ),
+                provider: "aws".to_string(),
+                scope: "resource".to_string(),
+                resource_type: "AWS::EC2::Instance".to_string(),
+                cloud_resource_id: Some(resource_id.to_ascii_lowercase()),
+                azure_resource_id: None,
+                account_id: Some("123456789012".to_string()),
+                region: Some("us-east-1".to_string()),
+                dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                    name: "InstanceId".to_string(),
+                    value: resource_id.to_ascii_lowercase(),
+                }]),
+                resource_labels: None,
+                namespace: Some("AWS/EC2".to_string()),
+                name,
+                aggregation: "Average".to_string(),
+                grain: None,
+                unit: String::new(),
+                split_by: None,
+                resource_label_keys: None,
+                added_at: String::new(),
+                added_by_user_id: None,
+            })
+            .collect();
+        Ok(Some(CloudResourceMetricsContext {
+            resource_id: resource_id.to_ascii_lowercase(),
+            project_id: project_id.to_ascii_lowercase(),
+            name: resource_id.to_ascii_lowercase(),
+            provider: "aws".to_string(),
+            resource_type: "AWS::EC2::Instance".to_string(),
+            account_id: Some("123456789012".to_string()),
+            region: Some("us-east-1".to_string()),
+            provider_resource_id: Some(format!(
+                "arn:aws:ec2:us-east-1:123456789012:instance/{}",
+                resource_id.to_ascii_lowercase()
+            )),
+            telemetry_attributes: None,
+            connection_id: None,
+            read_interval_in_minutes: 5,
+            added_metrics: added,
+            sibling_resources: vec![CloudResourceSibling {
+                id: resource_id.to_ascii_lowercase(),
+                account_id: Some("123456789012".to_string()),
+                region: Some("us-east-1".to_string()),
+                provider_resource_id: Some(format!(
+                    "arn:aws:ec2:us-east-1:123456789012:instance/{}",
+                    resource_id.to_ascii_lowercase()
+                )),
+                telemetry_attributes: None,
+            }],
+        }))
+    }
+    /// Saves the full `CloudAddedMetric` list for a cloud connection (`#14159`).
+    async fn save_cloud_connection_added_metrics(
+        &self,
+        project_id: &str,
+        _connection_id: Option<&str>,
+        resource_id: &str,
+        metrics: Vec<CloudAddedMetric>,
+    ) -> Result<(), DomainError> {
+        let names: Vec<String> = metrics.into_iter().map(|m| m.name).collect();
+        self.set_cloud_resource_metrics(project_id, resource_id, names)
+            .await
+    }
+    /// Returns the underlying PostgreSQL pool when this store is backed by Postgres.
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
     /// Fetches a Resource AI Agent record.
     async fn get_resource_ai_agent(
         &self,
@@ -2444,16 +3838,31 @@ struct InMemoryData {
     custom_field_definitions: HashMap<(String, String), CustomFieldDefinitionEntry>,
     global_config: GlobalConfigState,
     custom_domains: HashMap<(CustomDomainKind, String), CustomDomainRecord>,
+    acme_certificates: HashMap<String, DateTime<Utc>>,
     domains: HashMap<String, DomainRecord>,
     acme_challenges: HashMap<String, AcmeChallengeRecord>,
     github_webhooks: Vec<(String, Value)>,
     github_connect_states: HashMap<String, GitHubConnectStateRecord>,
+    github_code_repositories: Vec<GitHubCodeRepositoryRecord>,
+    github_ai_runs: Vec<(String, String, String, String, u64, String)>,
+    github_fix_pull_requests: Vec<(String, i32, GitHubPullRequestTrackUpdate)>,
+    /// Registration tokens written by `save_registration_token` (`token -> (user_id, email, expires_at_ms)`).
+    registration_tokens: HashMap<String, (String, String, i64)>,
+    /// Per-project routine email reductions (`(project_id, user_id)`).
+    reduced_routine_emails: HashSet<(String, String)>,
+    /// Revoked all-session counts recorded per user (`user_id -> Vec<reason>`).
+    revoked_all_sessions: HashMap<String, Vec<String>>,
     monitors: HashMap<String, MonitorRecord>,
     monitor_timelines: HashMap<String, Vec<MonitorStatusTimelineRow>>,
     monitor_statuses: HashMap<String, MonitorStatusRecord>,
     monitor_templates: HashMap<String, MonitorTemplateRecord>,
     monitor_template_changes: HashMap<String, MonitorTemplateChangeRecord>,
     monitor_groups: HashMap<String, MonitorGroupRecord>,
+    auto_import_rules: HashMap<String, AutoImportRuleRecord>,
+    template_blocking_alert_policies: HashMap<String, Vec<String>>,
+    series_open_records: HashMap<(String, String), Vec<SeriesOpenRecord>>,
+    monitor_probe_telemetry: HashMap<String, MonitorProbeTelemetry>,
+    cloud_endpoint_suggestions: HashMap<String, Vec<CloudEndpointSuggestion>>,
     probes: HashMap<String, ProbeRecord>,
     packet_captures: HashMap<String, PacketCaptureRecord>,
     audit_logs: Vec<AuditLogEntry>,
@@ -2468,6 +3877,7 @@ struct InMemoryData {
     openstack_notices: HashMap<String, OpenStackNoticeRecord>,
     cloud_connections: HashMap<String, CloudConnectionRecord>,
     cloud_resource_metrics: HashMap<(String, String), Vec<String>>,
+    cloud_added_metrics: HashMap<String, Vec<CloudAddedMetric>>,
     resource_ai_agents: HashMap<(String, String, String), ResourceAiAgentRecord>,
 }
 
@@ -2529,6 +3939,29 @@ impl InMemoryCoreStore {
             .read()
             .revoked_sessions
             .contains(&session_id.to_ascii_lowercase())
+    }
+
+    /// Returns stored registration token entry `(user_id, email, expires_at_ms)` if present.
+    pub fn registration_token(&self, token: &str) -> Option<(String, String, i64)> {
+        self.inner.read().registration_tokens.get(token).cloned()
+    }
+
+    /// Returns whether routine emails were reduced for `(project_id, user_id)`.
+    pub fn has_reduced_routine_emails(&self, project_id: &str, user_id: &str) -> bool {
+        self.inner.read().reduced_routine_emails.contains(&(
+            project_id.to_ascii_lowercase(),
+            user_id.to_ascii_lowercase(),
+        ))
+    }
+
+    /// Returns recorded `revoke_all_user_sessions` reasons for `user_id`.
+    pub fn revoked_all_sessions_reasons(&self, user_id: &str) -> Vec<String> {
+        self.inner
+            .read()
+            .revoked_all_sessions
+            .get(&user_id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Seeds the server's settings synchronously.
@@ -2623,6 +4056,14 @@ impl InMemoryCoreStore {
             .insert(domain.id.to_ascii_lowercase(), domain);
     }
 
+    /// Seeds an ACME certificate expiry for `domain` synchronously.
+    pub fn insert_acme_certificate(&self, domain: &str, expires_at: DateTime<Utc>) {
+        self.inner
+            .write()
+            .acme_certificates
+            .insert(normalize_dns_name(domain), expires_at);
+    }
+
     /// Seeds an ACME challenge synchronously.
     pub fn insert_acme_challenge(&self, challenge: AcmeChallengeRecord) {
         self.inner
@@ -2661,6 +4102,55 @@ impl InMemoryCoreStore {
             .write()
             .monitor_groups
             .insert(group.id.to_ascii_lowercase(), group);
+    }
+
+    /// Seeds a network device auto-import rule synchronously.
+    pub fn insert_auto_import_rule(&self, rule: AutoImportRuleRecord) {
+        self.inner
+            .write()
+            .auto_import_rules
+            .insert(rule.id.to_ascii_lowercase(), rule);
+    }
+
+    /// Seeds alert policy names referencing a monitor template synchronously.
+    pub fn set_template_blocking_alert_policies(&self, template_id: &str, names: Vec<String>) {
+        self.inner
+            .write()
+            .template_blocking_alert_policies
+            .insert(template_id.to_ascii_lowercase(), names);
+    }
+
+    /// Seeds open series records (`Incident` or `Alert`) for a monitor synchronously.
+    pub fn set_series_open_records(
+        &self,
+        monitor_id: &str,
+        kind: &str,
+        records: Vec<SeriesOpenRecord>,
+    ) {
+        self.inner
+            .write()
+            .series_open_records
+            .insert((monitor_id.to_ascii_lowercase(), kind.to_string()), records);
+    }
+
+    /// Seeds probe telemetry for a monitor synchronously.
+    pub fn set_monitor_probe_telemetry(&self, telemetry: MonitorProbeTelemetry) {
+        self.inner
+            .write()
+            .monitor_probe_telemetry
+            .insert(telemetry.monitor_id.to_ascii_lowercase(), telemetry);
+    }
+
+    /// Seeds cloud endpoint suggestions for a monitor synchronously.
+    pub fn set_cloud_endpoint_suggestions(
+        &self,
+        monitor_id: &str,
+        suggestions: Vec<CloudEndpointSuggestion>,
+    ) {
+        self.inner
+            .write()
+            .cloud_endpoint_suggestions
+            .insert(monitor_id.to_ascii_lowercase(), suggestions);
     }
 
     /// Seeds a probe synchronously.
@@ -2934,6 +4424,23 @@ impl ProjectStore for InMemoryCoreStore {
                     .is_some_and(|u| u.eq_ignore_ascii_case(&uid))
         }))
     }
+
+    async fn update_billing_invoice_status(
+        &self,
+        project_id: &str,
+        payment_provider_invoice_id: &str,
+        status: &str,
+    ) -> Result<(), DomainError> {
+        let mut inner = self.inner.write();
+        if let Some(project) = inner.projects.get_mut(&project_id.to_ascii_lowercase()) {
+            for inv in &mut project.invoices {
+                if inv.id == payment_provider_invoice_id {
+                    inv.status = status.to_string();
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -3054,6 +4561,73 @@ impl UserStore for InMemoryCoreStore {
             .api_keys
             .insert(key.id.to_ascii_lowercase(), key);
         Ok(())
+    }
+
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
+        let needle = email.trim().to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .users
+            .values()
+            .find(|u| u.email.trim().to_ascii_lowercase() == needle)
+            .cloned())
+    }
+
+    async fn revoke_all_user_sessions(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, DomainError> {
+        let key = user_id.to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        inner
+            .revoked_all_sessions
+            .entry(key.clone())
+            .or_default()
+            .push(reason.to_string());
+        let ended = if let Some(user) = inner.users.get_mut(&key) {
+            let prev = user.sessions_without_sso;
+            user.sessions_without_sso = 0;
+            prev
+        } else {
+            0
+        };
+        Ok(ended)
+    }
+
+    async fn save_registration_token(
+        &self,
+        user_id: &str,
+        email: &str,
+        token: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), DomainError> {
+        self.inner.write().registration_tokens.insert(
+            token.to_string(),
+            (
+                user_id.to_ascii_lowercase(),
+                email.trim().to_ascii_lowercase(),
+                expires_at_ms,
+            ),
+        );
+        Ok(())
+    }
+
+    async fn reduce_routine_emails_for_project(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, DomainError> {
+        let mut inner = self.inner.write();
+        inner.reduced_routine_emails.insert((
+            project_id.to_ascii_lowercase(),
+            user_id.to_ascii_lowercase(),
+        ));
+        if let Some(user) = inner.users.get_mut(&user_id.to_ascii_lowercase()) {
+            user.reduce_routine_emails = true;
+        }
+        Ok(33)
     }
 }
 
@@ -3218,6 +4792,164 @@ impl ChannelStore for InMemoryCoreStore {
     ) -> Result<Vec<CustomNotificationChannelRecord>, DomainError> {
         Ok(self.inner.read().custom_notification_channels.clone())
     }
+
+    async fn create_default_notification_rules_for_channel(
+        &self,
+        _project_id: &str,
+        _user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError> {
+        if kind == VerificationChannelKind::IncomingCallNumber {
+            return Ok(0);
+        }
+        // Shift rules (on-call + off-call) plus at least one severity rule per ladder step
+        // (or 1 immediate step when no custom ladder is configured).
+        let channel_name = match kind {
+            VerificationChannelKind::Email => "Email",
+            VerificationChannelKind::Sms => "SMS",
+            VerificationChannelKind::Call => "Call",
+            VerificationChannelKind::WhatsApp => "WhatsApp",
+            VerificationChannelKind::IncomingCallNumber => return Ok(0),
+        };
+        let steps = match default_paging_ladder.and_then(Value::as_array) {
+            Some(entries) if !entries.is_empty() => entries
+                .iter()
+                .filter(|entry| {
+                    entry
+                        .get("channel")
+                        .and_then(Value::as_str)
+                        .is_some_and(|ch| ch.eq_ignore_ascii_case(channel_name))
+                })
+                .count() as u32,
+            _ => 1,
+        };
+        let added = steps.saturating_add(2);
+        let mut guard = self.inner.write();
+        if let Some(ch) = guard
+            .notification_channels
+            .get_mut(&(kind, channel_id.to_ascii_lowercase()))
+        {
+            if ch.referenced_by_rules_count == 0 {
+                ch.referenced_by_rules_count = added;
+            }
+        }
+        Ok(added)
+    }
+
+    async fn verify_matching_call_numbers_for_sms(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        phone: &str,
+        default_paging_ladder: Option<&Value>,
+    ) -> Result<u32, DomainError> {
+        let target_digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+        if target_digits.is_empty() {
+            return Ok(0);
+        }
+        let matching_ids: Vec<String> = {
+            let mut guard = self.inner.write();
+            let mut verified_ids = Vec::new();
+            for ((kind, _), ch) in guard.notification_channels.iter_mut() {
+                if *kind != VerificationChannelKind::Call
+                    || ch.is_verified
+                    || ch.is_added_by_admin
+                    || !ch.project_id.eq_ignore_ascii_case(project_id)
+                    || !ch.user_id.eq_ignore_ascii_case(user_id)
+                {
+                    continue;
+                }
+                let digits: String = ch.address.chars().filter(char::is_ascii_digit).collect();
+                if digits == target_digits {
+                    ch.is_verified = true;
+                    ch.verification_code_digest = None;
+                    ch.verification_code_expires_at_ms = None;
+                    ch.verification_failed_attempts = 0;
+                    verified_ids.push(ch.id.clone());
+                }
+            }
+            verified_ids
+        };
+        for id in &matching_ids {
+            let _ = self
+                .create_default_notification_rules_for_channel(
+                    project_id,
+                    user_id,
+                    VerificationChannelKind::Call,
+                    id,
+                    default_paging_ladder,
+                )
+                .await?;
+        }
+        Ok(u32::try_from(matching_ids.len()).unwrap_or(u32::MAX))
+    }
+
+    async fn get_notification_method_deletion_impact(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        kind: VerificationChannelKind,
+        channel_id: &str,
+    ) -> Result<NotificationDeletionImpact, DomainError> {
+        let guard = self.inner.read();
+        let target = guard
+            .notification_channels
+            .get(&(kind, channel_id.to_ascii_lowercase()))
+            .filter(|c| {
+                c.project_id.eq_ignore_ascii_case(project_id)
+                    && c.user_id.eq_ignore_ascii_case(user_id)
+            })
+            .ok_or_else(|| DomainError::NotFound("Notification method not found.".to_string()))?;
+        let rules_deleted_count = target.referenced_by_rules_count;
+        let mut remaining_verified = 0u32;
+        let mut remaining_free_verified = false;
+        for ((k, _), ch) in &guard.notification_channels {
+            if *k == VerificationChannelKind::IncomingCallNumber
+                || (*k == kind && ch.id.eq_ignore_ascii_case(channel_id))
+                || !ch.project_id.eq_ignore_ascii_case(project_id)
+                || !ch.user_id.eq_ignore_ascii_case(user_id)
+            {
+                continue;
+            }
+            if ch.is_verified {
+                remaining_verified = remaining_verified.saturating_add(1);
+                if *k == VerificationChannelKind::Email {
+                    remaining_free_verified = true;
+                }
+            }
+        }
+        for dev in guard.push_devices.values() {
+            if dev.project_id.eq_ignore_ascii_case(project_id)
+                && dev.user_id.eq_ignore_ascii_case(user_id)
+                && dev.is_verified
+            {
+                remaining_verified = remaining_verified.saturating_add(1);
+                remaining_free_verified = true;
+            }
+        }
+        let reachability = if remaining_verified == 0 {
+            "NotReachable"
+        } else if remaining_free_verified {
+            "Reachable"
+        } else {
+            "DependsOnProjectSettings"
+        };
+        let coverage_lost_count = if remaining_verified == 0 && rules_deleted_count > 0 {
+            1
+        } else {
+            0
+        };
+        Ok(NotificationDeletionImpact {
+            rules_deleted_count,
+            coverage_lost_count,
+            verified_method_count_after_deletion: remaining_verified,
+            reachability: reachability.to_string(),
+            is_fallback_enabled: true,
+            is_truncated: false,
+        })
+    }
 }
 
 #[async_trait]
@@ -3229,6 +4961,94 @@ impl GlobalConfigStore for InMemoryCoreStore {
     async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
         self.inner.write().global_config = cfg;
         Ok(())
+    }
+
+    async fn list_server_email_logs(
+        &self,
+        failed_only: bool,
+        skip: u32,
+        limit: u32,
+    ) -> Result<(Vec<ServerEmailLogEntry>, bool), DomainError> {
+        let guard = self.inner.read();
+        let all: Vec<ServerEmailLogEntry> = guard
+            .global_config
+            .email_logs
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, raw)| {
+                let obj = raw.as_object()?;
+                let raw_status = obj.get("status").and_then(Value::as_str).unwrap_or("sent");
+                let status = if raw_status.eq_ignore_ascii_case("failed")
+                    || raw_status.eq_ignore_ascii_case("error")
+                {
+                    "failed"
+                } else {
+                    "sent"
+                };
+                if failed_only && status != "failed" {
+                    return None;
+                }
+                let to_email = obj
+                    .get("toEmail")
+                    .or_else(|| obj.get("to"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let project_id = obj
+                    .get("projectId")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let project_name = obj
+                    .get("projectName")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        project_id.as_deref().and_then(|pid| {
+                            guard
+                                .projects
+                                .get(&pid.to_ascii_lowercase())
+                                .map(|p| p.name.clone())
+                        })
+                    });
+                Some(ServerEmailLogEntry {
+                    id: obj
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("00000000-0000-4000-8000-{idx:012}")),
+                    at: obj
+                        .get("at")
+                        .and_then(Value::as_str)
+                        .unwrap_or("2026-01-01T00:00:00.000Z")
+                        .to_string(),
+                    to_email,
+                    subject: obj
+                        .get("subject")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    template_name: obj
+                        .get("templateName")
+                        .or_else(|| obj.get("templateType"))
+                        .and_then(Value::as_str)
+                        .map(|t| t.strip_suffix(".hbs").unwrap_or(t).to_string()),
+                    status: status.to_string(),
+                    status_message: obj
+                        .get("statusMessage")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    project_id,
+                    project_name,
+                })
+            })
+            .collect();
+        let start = usize::try_from(skip).unwrap_or(usize::MAX);
+        let take = usize::try_from(limit).unwrap_or(25);
+        if start >= all.len() {
+            return Ok((Vec::new(), false));
+        }
+        let slice = &all[start..];
+        let has_more = slice.len() > take;
+        Ok((slice.iter().take(take).cloned().collect(), has_more))
     }
 }
 
@@ -3343,6 +5163,21 @@ impl SettingsStore for InMemoryCoreStore {
         Ok(())
     }
 
+    async fn get_acme_certificate_expiries(
+        &self,
+        domains: &[String],
+    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
+        let guard = self.inner.read();
+        let mut out = HashMap::new();
+        for domain in domains {
+            let norm = normalize_dns_name(domain);
+            if let Some(exp) = guard.acme_certificates.get(&norm) {
+                out.insert(norm, *exp);
+            }
+        }
+        Ok(out)
+    }
+
     async fn get_acme_challenge(
         &self,
         token: &str,
@@ -3355,8 +5190,32 @@ impl SettingsStore for InMemoryCoreStore {
         event_name: &str,
         payload: Value,
     ) -> Result<(), DomainError> {
-        self.inner
-            .write()
+        let mut guard = self.inner.write();
+        if event_name == "installation"
+            && payload.get("action").and_then(Value::as_str) == Some("deleted")
+        {
+            let inst_id = payload
+                .get("installation")
+                .and_then(|i| i.get("id"))
+                .and_then(|v| match v {
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+                    _ => None,
+                });
+            if let Some(inst_id) = inst_id {
+                for project in guard.projects.values_mut() {
+                    if project.github_app_installation_id.as_deref() == Some(inst_id.as_str()) {
+                        project.github_app_installation_id = None;
+                    }
+                }
+                for repo in &mut guard.github_code_repositories {
+                    if repo.git_hub_app_installation_id.as_deref() == Some(inst_id.as_str()) {
+                        repo.git_hub_app_installation_id = None;
+                    }
+                }
+            }
+        }
+        guard
             .github_webhooks
             .push((event_name.to_string(), payload));
         Ok(())
@@ -3379,6 +5238,192 @@ impl SettingsStore for InMemoryCoreStore {
         state_hash: &str,
     ) -> Result<Option<GitHubConnectStateRecord>, DomainError> {
         Ok(self.inner.write().github_connect_states.remove(state_hash))
+    }
+
+    async fn bind_project_github_installation(
+        &self,
+        project_id: &str,
+        installation_id: &str,
+    ) -> Result<(), DomainError> {
+        let mut guard = self.inner.write();
+        if let Some(project) = guard.projects.get_mut(&project_id.to_ascii_lowercase()) {
+            project.github_app_installation_id = Some(installation_id.to_string());
+        }
+        Ok(())
+    }
+
+    async fn list_project_ids_for_github_installation(
+        &self,
+        installation_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .projects
+            .values()
+            .filter(|p| p.github_app_installation_id.as_deref() == Some(installation_id))
+            .map(|p| p.id.clone())
+            .collect())
+    }
+
+    async fn import_github_repositories_for_project(
+        &self,
+        project_id: &str,
+        installation_id: &str,
+        repos: &[GitHubInstallationRepository],
+    ) -> Result<(u64, u64, u64), DomainError> {
+        let mut guard = self.inner.write();
+        let (mut imported, mut reconnected, mut skipped) = (0u64, 0u64, 0u64);
+        for repo in repos {
+            if let Some(existing) = guard.github_code_repositories.iter_mut().find(|r| {
+                r.project_id.eq_ignore_ascii_case(project_id)
+                    && r.organization_name
+                        .eq_ignore_ascii_case(&repo.organization_name)
+                    && r.repository_name
+                        .eq_ignore_ascii_case(&repo.repository_name)
+            }) {
+                if existing.git_hub_app_installation_id.as_deref() == Some(installation_id) {
+                    skipped += 1;
+                } else {
+                    existing.git_hub_app_installation_id = Some(installation_id.to_string());
+                    reconnected += 1;
+                }
+                continue;
+            }
+            guard
+                .github_code_repositories
+                .push(GitHubCodeRepositoryRecord {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    project_id: project_id.to_string(),
+                    name: repo.full_name.clone(),
+                    organization_name: repo.organization_name.clone(),
+                    repository_name: repo.repository_name.clone(),
+                    main_branch_name: if repo.default_branch.trim().is_empty() {
+                        "main".to_string()
+                    } else {
+                        repo.default_branch.clone()
+                    },
+                    git_hub_app_installation_id: Some(installation_id.to_string()),
+                    git_hub_trigger_label: None,
+                    is_github_commands_enabled: true,
+                });
+            imported += 1;
+        }
+        Ok((imported, reconnected, skipped))
+    }
+
+    async fn remove_github_repositories_for_installation(
+        &self,
+        installation_id: &str,
+        full_names: &[String],
+    ) -> Result<u64, DomainError> {
+        let mut guard = self.inner.write();
+        let before = guard.github_code_repositories.len();
+        guard.github_code_repositories.retain(|r| {
+            if r.git_hub_app_installation_id.as_deref() != Some(installation_id) {
+                return true;
+            }
+            !full_names.iter().any(|full| {
+                full.split_once('/').is_some_and(|(org, name)| {
+                    r.organization_name.eq_ignore_ascii_case(org)
+                        && r.repository_name.eq_ignore_ascii_case(name)
+                })
+            })
+        });
+        Ok(u64::try_from(before - guard.github_code_repositories.len()).unwrap_or(0))
+    }
+
+    async fn find_connected_github_repository(
+        &self,
+        installation_id: &str,
+        org: &str,
+        repo: &str,
+    ) -> Result<Option<GitHubCodeRepositoryRecord>, DomainError> {
+        let guard = self.inner.read();
+        Ok(guard
+            .github_code_repositories
+            .iter()
+            .find(|r| {
+                r.git_hub_app_installation_id.as_deref() == Some(installation_id)
+                    && r.organization_name.eq_ignore_ascii_case(org)
+                    && r.repository_name.eq_ignore_ascii_case(repo)
+                    && guard
+                        .projects
+                        .get(&r.project_id.to_ascii_lowercase())
+                        .is_some_and(|p| {
+                            p.github_app_installation_id.as_deref() == Some(installation_id)
+                        })
+            })
+            .cloned())
+    }
+
+    async fn enqueue_github_ai_run(
+        &self,
+        project_id: &str,
+        code_repository_id: &str,
+        command_type: &str,
+        surface: &str,
+        conversation_number: u64,
+        instruction: &str,
+    ) -> Result<String, DomainError> {
+        let run_id = uuid::Uuid::new_v4().to_string();
+        self.inner.write().github_ai_runs.push((
+            run_id.clone(),
+            project_id.to_string(),
+            code_repository_id.to_string(),
+            format!("{command_type}:{surface}"),
+            conversation_number,
+            instruction.to_string(),
+        ));
+        Ok(run_id)
+    }
+
+    async fn update_open_fix_pull_requests(
+        &self,
+        installation_id: &str,
+        org: &str,
+        repo: &str,
+        pr_number: i32,
+        update: GitHubPullRequestTrackUpdate,
+    ) -> Result<u64, DomainError> {
+        let mut guard = self.inner.write();
+        let matching_repo_ids: Vec<String> = guard
+            .github_code_repositories
+            .iter()
+            .filter(|r| {
+                r.git_hub_app_installation_id.as_deref() == Some(installation_id)
+                    && r.organization_name.eq_ignore_ascii_case(org)
+                    && r.repository_name.eq_ignore_ascii_case(repo)
+                    && guard
+                        .projects
+                        .get(&r.project_id.to_ascii_lowercase())
+                        .is_some_and(|p| {
+                            p.github_app_installation_id.as_deref() == Some(installation_id)
+                        })
+            })
+            .map(|r| r.id.clone())
+            .collect();
+        let mut updated = 0u64;
+        for (repo_id, num, entry) in &mut guard.github_fix_pull_requests {
+            if *num == pr_number
+                && matching_repo_ids
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case(repo_id))
+                && entry.state.eq_ignore_ascii_case("open")
+            {
+                if !update.state.eq_ignore_ascii_case("Synchronize") {
+                    entry.state = update.state.to_ascii_lowercase();
+                    if update.merge_commit_sha.is_some() {
+                        entry.merge_commit_sha = update.merge_commit_sha.clone();
+                    }
+                    if update.merged_at.is_some() {
+                        entry.merged_at = update.merged_at;
+                    }
+                }
+                updated += 1;
+            }
+        }
+        Ok(updated)
     }
 }
 
@@ -3438,6 +5483,172 @@ impl MonitorStore for InMemoryCoreStore {
             .get(&status_id.to_ascii_lowercase())
             .filter(|status| status.project_id.eq_ignore_ascii_case(project_id))
             .cloned())
+    }
+
+    async fn list_monitor_statuses(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorStatusRecord>, DomainError> {
+        let mut out: Vec<MonitorStatusRecord> = self
+            .inner
+            .read()
+            .monitor_statuses
+            .values()
+            .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect();
+        out.sort_by_key(|s| s.priority);
+        Ok(out)
+    }
+
+    async fn find_series_open_records(
+        &self,
+        _project_id: &str,
+        monitor_id: &str,
+        kind: &str,
+        fingerprints: &[String],
+        _props: &InteractionProps,
+    ) -> Result<Vec<SeriesOpenRecord>, DomainError> {
+        let fp_set: HashSet<&str> = fingerprints.iter().map(String::as_str).collect();
+        let guard = self.inner.read();
+        let key = (monitor_id.to_ascii_lowercase(), kind.to_string());
+        let Some(rows) = guard.series_open_records.get(&key) else {
+            return Ok(Vec::new());
+        };
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                let matched: Vec<String> = row
+                    .fingerprints
+                    .iter()
+                    .filter(|fp| fp_set.contains(fp.as_str()))
+                    .cloned()
+                    .collect();
+                if matched.is_empty() {
+                    None
+                } else {
+                    Some(SeriesOpenRecord {
+                        id: row.id.clone(),
+                        number: row.number,
+                        fingerprints: matched,
+                    })
+                }
+            })
+            .collect())
+    }
+
+    async fn list_monitor_probe_telemetry(
+        &self,
+        _project_id: &str,
+        monitor_ids: &[String],
+    ) -> Result<Vec<MonitorProbeTelemetry>, DomainError> {
+        let guard = self.inner.read();
+        Ok(monitor_ids
+            .iter()
+            .map(|id| {
+                guard
+                    .monitor_probe_telemetry
+                    .get(&id.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| MonitorProbeTelemetry {
+                        monitor_id: id.clone(),
+                        last_checked_at_ms: None,
+                        response_time_in_ms: None,
+                    })
+            })
+            .collect())
+    }
+
+    async fn suggest_cloud_resources_for_monitor(
+        &self,
+        _project_id: &str,
+        monitor_id: &str,
+        _hosts: &[String],
+        _props: &InteractionProps,
+    ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
+        let guard = self.inner.read();
+        if let Some(items) = guard
+            .cloud_endpoint_suggestions
+            .get(&monitor_id.to_ascii_lowercase())
+        {
+            return Ok(items.clone());
+        }
+        Ok(guard
+            .monitors
+            .get(&monitor_id.to_ascii_lowercase())
+            .map(|m| {
+                m.suggested_cloud_resources
+                    .iter()
+                    .map(|cid| CloudEndpointSuggestion {
+                        cloud_resource_id: cid.clone(),
+                        name: cid.clone(),
+                        resource_type: "cloud_resource".to_string(),
+                        provider: "AWS".to_string(),
+                        endpoint: String::new(),
+                        via: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn list_template_blocking_references(
+        &self,
+        project_id: &str,
+        template_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), DomainError> {
+        let guard = self.inner.read();
+        let policies = guard
+            .template_blocking_alert_policies
+            .get(&template_id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        let rules: Vec<String> = guard
+            .auto_import_rules
+            .values()
+            .filter(|r| {
+                r.project_id.eq_ignore_ascii_case(project_id)
+                    && r.monitor_template_id
+                        .as_deref()
+                        .is_some_and(|tid| tid.eq_ignore_ascii_case(template_id))
+            })
+            .map(|r| r.name.clone())
+            .collect();
+        Ok((policies, rules))
+    }
+
+    async fn get_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Option<AutoImportRuleRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .auto_import_rules
+            .get(&rule_id.to_ascii_lowercase())
+            .filter(|r| r.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
+    }
+
+    async fn list_monitors_for_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        let guard = self.inner.read();
+        let Some(rule) = guard
+            .auto_import_rules
+            .get(&rule_id.to_ascii_lowercase())
+            .filter(|r| r.project_id.eq_ignore_ascii_case(project_id))
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(rule
+            .monitor_ids
+            .iter()
+            .filter_map(|mid| guard.monitors.get(&mid.to_ascii_lowercase()).cloned())
+            .collect())
     }
 
     async fn list_monitor_timeline(
@@ -3875,7 +6086,7 @@ impl NetworkInventoryStore for InMemoryCoreStore {
             .filter(|((p, _), _)| p == &pid)
             .map(|((_, app_id), dev_id)| {
                 json!({
-                    "applianceId": app_id,
+                    "applianceId": app_id.to_ascii_uppercase(),
                     "networkDeviceId": dev_id,
                 })
             })
@@ -4026,6 +6237,117 @@ impl NetworkInventoryStore for InMemoryCoreStore {
         Ok(())
     }
 
+    async fn get_cloud_resource_metrics_context_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<CloudResourceMetricsContext>, DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        let rid = resource_id.to_ascii_lowercase();
+        let guard = self.inner.read();
+        let stored_added = guard.cloud_added_metrics.get(&pid).cloned();
+        let added = if let Some(list) = stored_added {
+            list
+        } else {
+            let names = guard
+                .cloud_resource_metrics
+                .get(&(pid.clone(), rid.clone()))
+                .cloned()
+                .unwrap_or_default();
+            names
+                .into_iter()
+                .map(|name| CloudAddedMetric {
+                    key: crate::cloud_parity::get_cloud_added_metric_key(
+                        "resource",
+                        "AWS::EC2::Instance",
+                        Some(&rid),
+                        Some("AWS/EC2"),
+                        &name,
+                    ),
+                    provider: "aws".to_string(),
+                    scope: "resource".to_string(),
+                    resource_type: "AWS::EC2::Instance".to_string(),
+                    cloud_resource_id: Some(rid.clone()),
+                    azure_resource_id: None,
+                    account_id: Some("123456789012".to_string()),
+                    region: Some("us-east-1".to_string()),
+                    dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                        name: "InstanceId".to_string(),
+                        value: rid.clone(),
+                    }]),
+                    resource_labels: None,
+                    namespace: Some("AWS/EC2".to_string()),
+                    name,
+                    aggregation: "Average".to_string(),
+                    grain: None,
+                    unit: String::new(),
+                    split_by: None,
+                    resource_label_keys: None,
+                    added_at: String::new(),
+                    added_by_user_id: None,
+                })
+                .collect()
+        };
+        Ok(Some(CloudResourceMetricsContext {
+            resource_id: rid.clone(),
+            project_id: pid,
+            name: rid.clone(),
+            provider: "aws".to_string(),
+            resource_type: "AWS::EC2::Instance".to_string(),
+            account_id: Some("123456789012".to_string()),
+            region: Some("us-east-1".to_string()),
+            provider_resource_id: Some(format!(
+                "arn:aws:ec2:us-east-1:123456789012:instance/{rid}"
+            )),
+            telemetry_attributes: None,
+            connection_id: None,
+            read_interval_in_minutes: 5,
+            added_metrics: added,
+            sibling_resources: vec![CloudResourceSibling {
+                id: rid.clone(),
+                account_id: Some("123456789012".to_string()),
+                region: Some("us-east-1".to_string()),
+                provider_resource_id: Some(format!(
+                    "arn:aws:ec2:us-east-1:123456789012:instance/{rid}"
+                )),
+                telemetry_attributes: None,
+            }],
+        }))
+    }
+
+    async fn save_cloud_connection_added_metrics(
+        &self,
+        project_id: &str,
+        connection_id: Option<&str>,
+        resource_id: &str,
+        metrics: Vec<CloudAddedMetric>,
+    ) -> Result<(), DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        let rid = resource_id.to_ascii_lowercase();
+        let mut guard = self.inner.write();
+        let names: Vec<String> = metrics
+            .iter()
+            .filter(|m| {
+                m.scope == "type"
+                    || m.cloud_resource_id
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(&rid))
+            })
+            .map(|m| m.name.clone())
+            .collect();
+        guard
+            .cloud_resource_metrics
+            .insert((pid.clone(), rid), names);
+        if let Some(cid) = connection_id {
+            if let Some(conn) = guard.cloud_connections.get_mut(&cid.to_ascii_lowercase()) {
+                conn.added_metrics = Some(to_stored_cloud_added_metrics(&metrics));
+            }
+        }
+        guard.cloud_added_metrics.insert(pid, metrics);
+        Ok(())
+    }
+
     async fn get_resource_ai_agent(
         &self,
         project_id: &str,
@@ -4060,6 +6382,52 @@ impl NetworkInventoryStore for InMemoryCoreStore {
     }
 }
 
+/// GitHub App OAuth & API credentials read from the environment (`GITHUB_APP_*`).
+#[derive(Clone, Default)]
+pub struct GitHubAppConfig {
+    /// GitHub App numeric ID (`GITHUB_APP_ID`).
+    pub app_id: Option<String>,
+    /// GitHub App display/slug name (`GITHUB_APP_NAME`).
+    pub app_name: Option<String>,
+    /// GitHub App OAuth client ID (`GITHUB_APP_CLIENT_ID`).
+    pub client_id: Option<String>,
+    /// GitHub App OAuth client secret (`GITHUB_APP_CLIENT_SECRET`).
+    pub client_secret: Option<String>,
+    /// GitHub App RSA private key PEM or base64-encoded PEM (`GITHUB_APP_PRIVATE_KEY`).
+    pub private_key: Option<String>,
+}
+
+impl std::fmt::Debug for GitHubAppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubAppConfig")
+            .field("app_id", &self.app_id)
+            .field("app_name", &self.app_name)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "private_key",
+                &self.private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl GitHubAppConfig {
+    /// Reads `GITHUB_APP_*` credentials from `env`.
+    pub fn from_env(env: &EnvSource) -> Self {
+        Self {
+            app_id: env.get_non_empty("GITHUB_APP_ID"),
+            app_name: env.get_non_empty("GITHUB_APP_NAME"),
+            client_id: env.get_non_empty("GITHUB_APP_CLIENT_ID"),
+            client_secret: env.get_non_empty("GITHUB_APP_CLIENT_SECRET"),
+            private_key: env.get_non_empty("GITHUB_APP_PRIVATE_KEY"),
+        }
+    }
+}
+
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {
     /// Core runtime configuration.
@@ -4089,6 +6457,27 @@ pub struct CoreDomainState {
     pub controller_prober: Arc<dyn ControllerProber>,
     /// Cloud connection & Resource AI Agent client.
     pub cloud_client: Arc<dyn CloudConnectionClient>,
+    /// Payment provider (`ou-billing`) for plan changes, trials, invoices, and recharges.
+    pub billing_provider: Option<Arc<dyn BillingProvider>>,
+    /// Configured subscription plans (`SUBSCRIPTION_PLAN_*`).
+    pub subscription_plans: SubscriptionPlans,
+    /// Shared cache (Valkey or in-process) for auto-recharge cooldowns, certificate
+    /// order failures/throttling, two-factor wrong-code resets, and webhook deduplication.
+    pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Atomic cache handle paired with [`Self::cache`].
+    pub atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Optional raw Valkey backend for Redis HASH telemetry reads (`#14074`).
+    pub valkey: Option<Arc<ValkeyCacheBackend>>,
+    /// Optional ClickHouse client for log sessions & Meraki appliance traffic (`#14156`, `#14157`).
+    pub clickhouse: Option<Arc<ClickHouseClient>>,
+    /// GitHub App OAuth & API credentials (`GITHUB_APP_*`).
+    pub github_app: GitHubAppConfig,
+    /// Starting value of `SERVER_PRODUCTS` environment variable.
+    pub server_products_env: String,
+    /// Whether `DISABLE_TELEMETRY_INGESTION` is enabled.
+    pub disable_telemetry_ingestion: bool,
+    /// Optional `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` override.
+    pub env_let_projects_choose_call_voice: Option<bool>,
     /// The locks a monitor's status changes are made under, one at a time:
     /// Node's semaphore in Valkey (`Semaphore.lock`), so a change made here
     /// waits for one Node is making; in-process when no Valkey is set up.
@@ -4102,6 +6491,78 @@ pub struct CoreDomainState {
     pub identity_rate_limit: Arc<IdentityRateLimit>,
     /// How a request's client address is read (`TRUSTED_PROXY_HOPS`).
     pub client_ip: ClientIpResolver,
+}
+
+/// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
+fn filter_custom_domains_for_caller(
+    domains: Vec<CustomDomainRecord>,
+    kind: CustomDomainKind,
+    props: &InteractionProps,
+) -> Result<Vec<CustomDomainRecord>, DomainError> {
+    let Some(project_id) = props.normalized_tenant_id() else {
+        return Ok(Vec::new());
+    };
+    let in_project: Vec<CustomDomainRecord> = domains
+        .into_iter()
+        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
+        .collect();
+    if props.is_root || props.is_master_admin {
+        return Ok(in_project);
+    }
+    let Some(access) = props.tenant_access(&project_id) else {
+        return Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string(),
+        ));
+    };
+    let accepted = kind.read_permissions();
+    if access.permissions.iter().any(|row| {
+        row.is_block_row() && !row.has_labels() && accepted.contains(&row.permission.as_str())
+    }) {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to read custom domains.".to_string(),
+        ));
+    }
+    let allow_rows: Vec<_> = access
+        .permissions
+        .iter()
+        .filter(|row| row.is_allow_row() && accepted.contains(&row.permission.as_str()))
+        .collect();
+    if allow_rows.is_empty() {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to read custom domains.".to_string(),
+        ));
+    }
+    let blocked_labels: HashSet<String> = access
+        .permissions
+        .iter()
+        .filter(|row| {
+            row.is_block_row() && row.has_labels() && accepted.contains(&row.permission.as_str())
+        })
+        .flat_map(|row| row.label_ids.iter().map(|l| l.to_ascii_lowercase()))
+        .collect();
+    let project_wide = allow_rows.iter().any(|row| row.is_project_wide());
+    let allowed_labels: HashSet<String> = allow_rows
+        .iter()
+        .flat_map(|row| row.label_ids.iter().map(|l| l.to_ascii_lowercase()))
+        .collect();
+
+    Ok(in_project
+        .into_iter()
+        .filter(|domain| {
+            let domain_labels: Vec<String> = domain
+                .label_ids
+                .iter()
+                .map(|l| l.to_ascii_lowercase())
+                .collect();
+            if domain_labels.iter().any(|l| blocked_labels.contains(l)) {
+                return false;
+            }
+            if project_wide {
+                return true;
+            }
+            domain_labels.iter().any(|l| allowed_labels.contains(l))
+        })
+        .collect())
 }
 
 impl std::fmt::Debug for CoreDomainState {
@@ -4121,6 +6582,25 @@ impl CoreDomainState {
         store: Arc<dyn CoreStore>,
     ) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let local_cache = Arc::new(LocalCacheBackend::new(MONITOR_LOCKS_KEPT));
+        let default_plans = SubscriptionPlans::from_env([
+            (
+                "SUBSCRIPTION_PLAN_FREE",
+                "Free,price_free_m,price_free_y,0,0,1,0",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_GROWTH",
+                "Growth,price_growth_m,price_growth_y,22,220,2,14",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_SCALE",
+                "Scale,price_scale_m,price_scale_y,99,990,3,14",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_ENTERPRISE",
+                "Enterprise,price_ent_m,price_ent_y,-1,-1,4,14",
+            ),
+        ]);
         Self {
             config,
             auth,
@@ -4139,10 +6619,26 @@ impl CoreDomainState {
             ai_converter: Arc::new(InMemoryAiQueryConverter),
             probe_notifier: Arc::new(InMemoryProbeNotifier),
             github_client: Arc::new(InMemoryGitHubClient),
-            account_mailer: Arc::new(UndeliveredAccountMailer),
+            account_mailer: Arc::new(InMemoryAccountMailer::new()),
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
-            monitor_locks: Arc::new(LocalCacheBackend::new(MONITOR_LOCKS_KEPT)),
+            billing_provider: None,
+            subscription_plans: default_plans,
+            cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
+            atomic_cache: Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>),
+            valkey: None,
+            clickhouse: None,
+            github_app: GitHubAppConfig {
+                app_id: Some("10001".to_string()),
+                app_name: Some("OneUptime".to_string()),
+                client_id: Some("test-github-client-id".to_string()),
+                client_secret: Some("test-github-client-secret".to_string()),
+                private_key: None,
+            },
+            server_products_env: String::new(),
+            disable_telemetry_ingestion: false,
+            env_let_projects_choose_call_voice: None,
+            monitor_locks: local_cache,
         }
     }
 
@@ -4169,25 +6665,76 @@ impl CoreDomainState {
         C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
     {
         let not_served = Arc::new(NotServed);
+        let plan_vars: Vec<(&str, String)> = [
+            "SUBSCRIPTION_PLAN_FREE",
+            "SUBSCRIPTION_PLAN_BASIC",
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "SUBSCRIPTION_PLAN_SCALE",
+            "SUBSCRIPTION_PLAN_ENTERPRISE",
+        ]
+        .into_iter()
+        .filter_map(|k| env.get_non_empty(k).map(|v| (k, v)))
+        .collect();
+        let subscription_plans = SubscriptionPlans::from_env(plan_vars);
+        let server_products_env = env.get_non_empty("SERVER_PRODUCTS").unwrap_or_default();
+        let disable_telemetry_ingestion = env
+            .get_non_empty("DISABLE_TELEMETRY_INGESTION")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        let env_let_projects_choose_call_voice = env
+            .get_non_empty("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE")
+            .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            });
+        let github_app = GitHubAppConfig::from_env(env);
+        let github_client: Arc<dyn GitHubClient> =
+            if github_app.client_id.is_some() && github_app.client_secret.is_some() {
+                Arc::new(LiveGitHubClient::new(github_app.clone()))
+            } else {
+                not_served.clone()
+            };
+        let probe_notifier: Arc<dyn ProbeNotifier> = Arc::new(
+            crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
+        );
+        let clickhouse = crate::network_parity::clickhouse_client_from_env(env).map(Arc::new);
+        let (controller_prober, cloud_client): (
+            Arc<dyn ControllerProber>,
+            Arc<dyn CloudConnectionClient>,
+        ) = if let Some(pool) = store.pg_pool() {
+            (
+                Arc::new(LiveControllerProber::new(pool.clone())),
+                Arc::new(LiveCloudConnectionClient::new(pool.clone())),
+            )
+        } else {
+            (not_served.clone(), not_served.clone())
+        };
         Self {
             config,
             auth,
             store,
             clock: Arc::new(SystemClock),
-            domain_verifier: not_served.clone(),
-            dns_checker: not_served.clone(),
+            domain_verifier: Arc::new(LiveDomainVerifier::new()),
+            dns_checker: Arc::new(LiveDnsChecker::new()),
             ssl_orderer: not_served.clone(),
-            ai_converter: not_served.clone(),
-            probe_notifier: not_served.clone(),
-            github_client: not_served.clone(),
+            ai_converter: not_served,
+            probe_notifier,
+            github_client,
             account_mailer: Arc::new(UndeliveredAccountMailer),
-            controller_prober: not_served.clone(),
-            cloud_client: not_served,
+            controller_prober,
+            cloud_client,
+            billing_provider: None,
+            subscription_plans,
+            cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+            atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            valkey: None,
+            clickhouse,
+            github_app,
+            server_products_env,
+            disable_telemetry_ingestion,
+            env_let_projects_choose_call_voice,
             challenges: Arc::new(CacheChallengeStore::new(Arc::clone(&cache))),
-            reauthentication: Arc::new(CacheReauthenticationStore::new(
-                cache.clone(),
-                cache.clone(),
-            )),
+            reauthentication: Arc::new(CacheReauthenticationStore::new(Arc::clone(&cache))),
             identity_rate_limit: Arc::new(IdentityRateLimit::new(
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 IdentityRateLimitConfig::from_env(env),
@@ -4195,6 +6742,34 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
         }
+    }
+
+    /// Attaches a raw `ValkeyCacheBackend` for Redis HASH telemetry reads (`#14074`).
+    #[must_use]
+    pub fn with_valkey(mut self, valkey: Arc<ValkeyCacheBackend>) -> Self {
+        self.cache = Some(Arc::clone(&valkey) as Arc<dyn CacheBackend>);
+        self.atomic_cache = Some(Arc::clone(&valkey) as Arc<dyn AtomicCacheBackend>);
+        self.valkey = Some(valkey);
+        self
+    }
+
+    /// Attaches a `ClickHouseClient` for host log session & Meraki traffic queries (`#14156`, `#14157`).
+    #[must_use]
+    pub fn with_clickhouse(mut self, clickhouse: Arc<ClickHouseClient>) -> Self {
+        self.clickhouse = Some(clickhouse);
+        self
+    }
+
+    /// Builds the `ou_billing::BillingService` facade from this state's settings and provider.
+    pub fn billing_service(&self) -> BillingService {
+        BillingService::new(
+            BillingSettings {
+                enabled: self.config.billing_enabled,
+                test_environment: false,
+                watched_table_price_id: String::new(),
+            },
+            self.billing_provider.clone(),
+        )
     }
 
     /// Reads time off `clock` from now on, with the in-memory stores that

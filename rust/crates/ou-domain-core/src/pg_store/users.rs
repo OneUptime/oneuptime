@@ -56,8 +56,45 @@ pub const API_KEY_WITHOUT_END_MS: i64 = 253_402_300_799_000;
 const LIVE_SESSION_WITHOUT_SSO: &str = r#"s."isRevoked" = false AND s."refreshTokenExpiresAt" > now()
     AND (s."additionalInfo" ->> 'isGlobalLogin') IS DISTINCT FROM 'false' AND s."deletedAt" IS NULL"#;
 
+/// Exact 33 routine email event types (`ROUTINE_EMAIL_EVENT_TYPES`).
+pub const ROUTINE_EMAIL_EVENT_TYPES: [&str; 33] = [
+    "Send incident note posted notification when I am the owner of the incident",
+    "Send alert note posted notification when I am the owner of the alert",
+    "Send incident episode note posted notification when I am the owner of the incident episode",
+    "Send alert episode note posted notification when I am the owner of the alert episode",
+    "Send event note posted notification when I am the owner of the event",
+    "Send notification when I am added as a owner to the incident",
+    "Send notification when I am added as a owner to the alert",
+    "Send notification when I am added as a owner to the incident episode",
+    "Send notification when I am added as a owner to the alert episode",
+    "Send notification when I am added as a owner to the monitor",
+    "Send notification when I am added as a owner to the SLO",
+    "Send notification when I am added as a owner to the probe",
+    "Send notification when I am added as a owner to the AI agent",
+    "Send notification when I am added as a owner to the status page",
+    "Send notification when I am added as a owner to the event",
+    "Send notification when I am added as an owner of a table",
+    "Send notification when I am added as an owner of a pipeline",
+    "Send notification when I am added as an owner of a data store",
+    "Send notification when I am added as an owner of a service or infrastructure",
+    "Send notification when I am added as an owner of a dashboard",
+    "Send notification when I am added as an owner of a workflow",
+    "Send notification when I am added as an owner of a runbook",
+    "Send notification when I am added as an owner of a runner",
+    "Send notification when I am added as an owner of a monitor group",
+    "Send notification when I am added as an owner of an on-call policy",
+    "Send notification when I am added as an owner of an on-call schedule",
+    "Send notification when I am added as an owner of an incoming call policy",
+    "Send notification when a new incident is added to an incident episode I own",
+    "Send notification when a new alert is added to an alert episode I own",
+    "When user is added to on-call policy",
+    "When user is removed from on-call policy",
+    "Send monitor created notification when I am the owner of the monitor",
+    "Send status page created notification when I am the owner of the status page",
+];
+
 const SELECT_USERS: &str = r#"SELECT u."_id", u."email", u."name", u."timezone", u."companyName",
-    u."isMasterAdmin", u."password", u."passwordSalt", u."isPasswordGenerated",
+    u."isMasterAdmin", u."isEmailVerified", u."password", u."passwordSalt", u."isPasswordGenerated",
     u."enableTwoFactorAuth", u."webauthnRegistrationChallenge", u."resetPasswordToken",
     u."resetPasswordExpires", f."file" AS "pictureBytes", f."fileType" AS "pictureType"
     FROM "User" u LEFT JOIN "File" f ON f."_id" = u."profilePictureId" AND f."deletedAt" IS NULL
@@ -69,6 +106,7 @@ fn user_from(row: &PgRow) -> Result<(Uuid, UserRecord), sqlx::Error> {
     user.timezone = row.try_get("timezone")?;
     user.company_name = row.try_get("companyName")?;
     user.is_master_admin = flag(row, "isMasterAdmin")?;
+    user.is_email_verified = flag(row, "isEmailVerified")?;
     user.password_hash = row.try_get("password")?;
     user.password_salt = row.try_get("passwordSalt")?;
     user.is_password_generated = flag(row, "isPasswordGenerated")?;
@@ -173,8 +211,8 @@ impl PgCoreStore {
         .fetch_all(&self.pool)
         .await
         .map_err(failed)?;
-        // When each person's codes were made, and those not used yet.
-        let mut codes_of: HashMap<Uuid, (Option<i64>, Vec<String>)> = HashMap::new();
+        // When each person's codes were made, total count, and those not used yet.
+        let mut codes_of: HashMap<Uuid, (Option<i64>, usize, Vec<String>)> = HashMap::new();
         for row in &codes {
             let user: Uuid = row.try_get("userId").map_err(failed)?;
             let made = ms_of(row, "createdAt").map_err(failed)?;
@@ -182,7 +220,8 @@ impl PgCoreStore {
             let hash = text(row, "codeHash").map_err(failed)?;
             let kept = codes_of.entry(user).or_default();
             kept.0 = kept.0.max(made);
-            kept.1.extend(unused.then_some(hash));
+            kept.1 += 1;
+            kept.2.extend(unused.then_some(hash));
         }
         let keys = sqlx::query(
             r#"SELECT "_id", "userId", "name", "createdAt", "credentialId", "publicKey", "counter",
@@ -211,16 +250,38 @@ impl PgCoreStore {
             let user: Uuid = row.try_get("userId").map_err(failed)?;
             sessions_of.insert(user, row.try_get("sessions").map_err(failed)?);
         }
+        let routine_rows = sqlx::query(
+            r#"SELECT "userId", COUNT(DISTINCT "eventType")::bigint AS "offCount"
+               FROM "UserNotificationSetting"
+               WHERE "userId" = ANY($1)
+                 AND "deletedAt" IS NULL
+                 AND "alertByEmail" = false
+                 AND "eventType" = ANY($2)
+               GROUP BY "userId""#,
+        )
+        .bind(&ids)
+        .bind(ROUTINE_EMAIL_EVENT_TYPES.as_slice())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut reduced_routine_users: HashMap<Uuid, bool> = HashMap::new();
+        for row in &routine_rows {
+            let user: Uuid = row.try_get("userId").map_err(failed)?;
+            let count: i64 = row.try_get("offCount").map_err(failed)?;
+            reduced_routine_users.insert(user, count > 0);
+        }
         Ok(users
             .into_iter()
             .map(|(id, mut user)| {
                 user.totp_authenticators = apps_of.remove(&id).unwrap_or_default();
-                let (made, unused) = codes_of.remove(&id).unwrap_or_default();
+                let (made, total_codes, unused) = codes_of.remove(&id).unwrap_or_default();
                 user.backup_codes_generated_at_ms = made;
+                user.backup_codes_total_count = total_codes;
                 user.backup_code_hashes = unused;
                 user.webauthn_credentials = keys_of.remove(&id).unwrap_or_default();
                 let live = sessions_of.remove(&id).unwrap_or(0);
                 user.sessions_without_sso = u32::try_from(live).unwrap_or(u32::MAX);
+                user.reduce_routine_emails = reduced_routine_users.remove(&id).unwrap_or(false);
                 user.has_local_sign_in = user.password_hash.is_some()
                     || !user.webauthn_credentials.is_empty()
                     || !user.totp_authenticators.is_empty();
@@ -331,15 +392,23 @@ impl PgCoreStore {
             .await
             .map_err(failed)?;
         }
-        sqlx::query(
-            r#"DELETE FROM "UserTwoFactorBackupCode" WHERE "userId" = $1 AND "usedAt" IS NULL
-               AND NOT ("codeHash" = ANY($2))"#,
-        )
-        .bind(user)
-        .bind(&record.backup_code_hashes)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
+        if record.backup_code_hashes.is_empty() && record.backup_codes_total_count == 0 {
+            sqlx::query(r#"DELETE FROM "UserTwoFactorBackupCode" WHERE "userId" = $1"#)
+                .bind(user)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+        } else {
+            sqlx::query(
+                r#"DELETE FROM "UserTwoFactorBackupCode" WHERE "userId" = $1 AND "usedAt" IS NULL
+                   AND NOT ("codeHash" = ANY($2))"#,
+            )
+            .bind(user)
+            .bind(&record.backup_code_hashes)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        }
         let made = record
             .backup_codes_generated_at_ms
             .and_then(at)
@@ -446,11 +515,12 @@ impl UserStore for PgCoreStore {
                "enableTwoFactorAuth", "webauthnRegistrationChallenge", "resetPasswordToken",
                "resetPasswordExpires", "isEmailVerified", "isBlocked", "version",
                "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false, false,
-               1, $15, now(), now())
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false,
+               1, $16, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "email" = EXCLUDED."email",
                "name" = EXCLUDED."name", "timezone" = EXCLUDED."timezone",
                "companyName" = EXCLUDED."companyName", "isMasterAdmin" = EXCLUDED."isMasterAdmin",
+               "isEmailVerified" = EXCLUDED."isEmailVerified",
                "password" = EXCLUDED."password", "passwordSalt" = EXCLUDED."passwordSalt",
                "isPasswordGenerated" = EXCLUDED."isPasswordGenerated",
                "enableTwoFactorAuth" = EXCLUDED."enableTwoFactorAuth",
@@ -476,6 +546,7 @@ impl UserStore for PgCoreStore {
         .bind(&user.pending_webauthn_challenge)
         .bind(&user.reset_password_token_hash)
         .bind(user.reset_password_expires_at_ms.and_then(at))
+        .bind(user.is_email_verified)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)
         .await
@@ -682,5 +753,135 @@ impl UserStore for PgCoreStore {
         .await
         .map_err(failed)?;
         Ok(())
+    }
+
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
+        let normalized = email.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            return Ok(None);
+        }
+        let rows = sqlx::query(&format!(
+            r#"{SELECT_USERS} AND LOWER(u."email") = $1 ORDER BY u."createdAt", u."_id" LIMIT 1"#
+        ))
+        .bind(normalized)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(self.users_from(rows).await?.pop())
+    }
+
+    async fn revoke_all_user_sessions(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, DomainError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(0);
+        };
+        let ended: Vec<String> = sqlx::query_scalar(
+            r#"WITH ended AS (
+                 UPDATE "UserSession" s
+                 SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
+                     "version" = s."version" + 1, "updatedAt" = now()
+                 WHERE s."userId" = $1 AND s."isRevoked" = false
+                   AND s."refreshTokenExpiresAt" > now() AND s."deletedAt" IS NULL
+                 RETURNING s."_id", s."createdAt"
+               )
+               SELECT "_id"::text FROM ended ORDER BY "createdAt" DESC, "_id" ASC"#,
+        )
+        .bind(user)
+        .bind(reason)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let count = u32::try_from(ended.len()).unwrap_or(u32::MAX);
+        self.announce_sessions_ended(ended).await;
+        Ok(count)
+    }
+
+    async fn save_registration_token(
+        &self,
+        user_id: &str,
+        email: &str,
+        token: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), DomainError> {
+        let (Some(uid), Some(tok_uuid)) = (id_of(user_id), id_of(token)) else {
+            return Err(DomainError::BadData(
+                "Registration token userId and token must be UUIDs.".to_string(),
+            ));
+        };
+        let expires = at(expires_at_ms).unwrap_or_else(Utc::now);
+        sqlx::query(
+            r#"INSERT INTO "EmailVerificationToken"
+               ("_id", "userId", "email", "token", "expires", "version",
+                "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, 1, $6, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(uid)
+        .bind(email.trim().to_ascii_lowercase())
+        .bind(tok_uuid)
+        .bind(expires)
+        .bind(SYSTEM_ACTOR)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn reduce_routine_emails_for_project(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, DomainError> {
+        let (Some(pid), Some(uid)) = (id_of(project_id), id_of(user_id)) else {
+            return Err(DomainError::BadData(
+                "Project ID and User ID must be UUIDs.".to_string(),
+            ));
+        };
+        let lock_key = format!("routine-email-settings:{pid}:{uid}");
+        let events: Vec<&str> = ROUTINE_EMAIL_EVENT_TYPES.to_vec();
+        let mut tx = self.pool.begin().await.map_err(failed)?;
+        sqlx::query(r#"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))"#)
+            .bind(&lock_key)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        sqlx::query(
+            r#"UPDATE "UserNotificationSetting"
+               SET "alertByEmail" = false, "updatedAt" = now(), "version" = "version" + 1
+               WHERE "userId" = $1 AND "projectId" = $2
+                 AND "eventType" = ANY($3::text[])
+                 AND "deletedAt" IS NULL AND "alertByEmail" = true"#,
+        )
+        .bind(uid)
+        .bind(pid)
+        .bind(&events)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        sqlx::query(
+            r#"INSERT INTO "UserNotificationSetting"
+                 ("userId", "projectId", "eventType", "alertByEmail",
+                  "createdByUserId", "createdByActorType", "version", "createdAt", "updatedAt")
+               SELECT $1::uuid, $2::uuid, event."eventType", false, $1::uuid, $4, 1, now(), now()
+               FROM unnest($3::text[]) AS event("eventType")
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM "UserNotificationSetting" setting
+                 WHERE setting."userId" = $1 AND setting."projectId" = $2
+                   AND setting."eventType" = event."eventType"
+                   AND setting."deletedAt" IS NULL
+               )"#,
+        )
+        .bind(uid)
+        .bind(pid)
+        .bind(&events)
+        .bind(SYSTEM_ACTOR)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(ROUTINE_EMAIL_EVENT_TYPES.len())
     }
 }

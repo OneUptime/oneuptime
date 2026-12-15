@@ -171,12 +171,42 @@ pub fn onboarding_state_of(value: Option<&Value>) -> MemberOnboardingState {
 }
 
 const SELECT_PROJECTS: &str = r#"SELECT "_id", "name", "planName", "trialEndsAt",
-    "smsOrCallCurrentBalanceInUSDCents", "requireSsoForLogin", "manageSignInWithSso",
+    "smsOrCallCurrentBalanceInUSDCents", "aiCurrentBalanceInUSDCents",
+    "requireSsoForLogin", "manageSignInWithSso",
     "incidentCounter", "alertCounter", "scheduledMaintenanceCounter", "incidentEpisodeCounter",
-    "alertEpisodeCounter", "securityCaseCounter", "incidentNumberPrefix", "alertNumberPrefix",
-    "scheduledMaintenanceNumberPrefix", "incidentRetentionInDays", "alertRetentionInDays",
-    "productSettings", "memberOnboardingConfig"
+    "alertEpisodeCounter", "securityCaseCounter",
+    "incidentNumberPrefix", "alertNumberPrefix", "scheduledMaintenanceNumberPrefix",
+    "incidentEpisodeNumberPrefix", "alertEpisodeNumberPrefix", "securityCaseNumberPrefix",
+    "incidentNumbersStartAt", "incidentEpisodeNumbersStartAt",
+    "alertNumbersStartAt", "alertEpisodeNumbersStartAt",
+    "scheduledMaintenanceNumbersStartAt", "securityCaseNumbersStartAt",
+    "incidentRetentionInDays", "alertRetentionInDays",
+    "productSettings", "memberOnboardingConfig",
+    "paymentProviderPlanId", "paymentProviderCustomerId",
+    "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
+    "paymentProviderSubscriptionSeats",
+    "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
+    "billingMarketplace",
+    "enableSmsNotifications", "enableCallNotifications", "enableWhatsAppNotifications",
+    "enableAutoRechargeSmsOrCallBalance",
+    "autoRechargeSmsOrCallByBalanceInUSD",
+    "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
+    "enableAutoRechargeAiBalance",
+    "autoAiRechargeByBalanceInUSD",
+    "autoRechargeAiWhenCurrentBalanceFallsInUSD",
+    "lowCallAndSMSBalanceNotificationSentToOwners",
+    "failedCallAndSMSBalanceChargeNotificationSentToOwners",
+    "notEnabledSmsOrCallNotificationSentToOwners",
+    "lowAiBalanceNotificationSentToOwners",
+    "failedAiBalanceChargeNotificationSentToOwners",
+    "notEnabledAiNotificationSentToOwners",
+    "maxTelemetryRetentionInDays", "defaultPagingLadder", "gitHubAppInstallationId"
     FROM "Project" WHERE "deletedAt" IS NULL"#;
+
+fn opt_u64(row: &PgRow, column: &str) -> Result<Option<u64>, sqlx::Error> {
+    let val: Option<i32> = row.try_get(column)?;
+    Ok(val.and_then(|v| u64::try_from(v).ok()))
+}
 
 fn project_from(row: &PgRow) -> Result<(Uuid, ProjectRecord), sqlx::Error> {
     let id: Uuid = row.try_get("_id")?;
@@ -191,6 +221,7 @@ fn project_from(row: &PgRow) -> Result<(Uuid, ProjectRecord), sqlx::Error> {
     project.trial_ends_at_ms = ms_of(row, "trialEndsAt")?;
     project.sms_or_call_balance_cents =
         i64::from(row.try_get::<i32, _>("smsOrCallCurrentBalanceInUSDCents")?);
+    project.ai_balance_cents = i64::from(row.try_get::<i32, _>("aiCurrentBalanceInUSDCents")?);
     project.require_sso_for_login = flag(row, "requireSsoForLogin")?;
     project.manage_sign_in_with_sso = flag(row, "manageSignInWithSso")?;
     let numbering = &mut project.numbering;
@@ -203,15 +234,65 @@ fn project_from(row: &PgRow) -> Result<(Uuid, ProjectRecord), sqlx::Error> {
     numbering.incident_prefix = text(row, "incidentNumberPrefix")?;
     numbering.alert_prefix = text(row, "alertNumberPrefix")?;
     numbering.scheduled_maintenance_prefix = text(row, "scheduledMaintenanceNumberPrefix")?;
+    numbering.incident_episode_prefix = text(row, "incidentEpisodeNumberPrefix")?;
+    numbering.alert_episode_prefix = text(row, "alertEpisodeNumberPrefix")?;
+    numbering.security_case_prefix = text(row, "securityCaseNumberPrefix")?;
+    numbering.incident_numbers_start_at = opt_u64(row, "incidentNumbersStartAt")?;
+    numbering.incident_episode_numbers_start_at = opt_u64(row, "incidentEpisodeNumbersStartAt")?;
+    numbering.alert_numbers_start_at = opt_u64(row, "alertNumbersStartAt")?;
+    numbering.alert_episode_numbers_start_at = opt_u64(row, "alertEpisodeNumbersStartAt")?;
+    numbering.scheduled_maintenance_numbers_start_at =
+        opt_u64(row, "scheduledMaintenanceNumbersStartAt")?;
+    numbering.security_case_numbers_start_at = opt_u64(row, "securityCaseNumbersStartAt")?;
     project.retention.incident_days =
         u32::try_from(unsigned(row, "incidentRetentionInDays")?).unwrap_or(u32::MAX);
     project.retention.alert_days =
         u32::try_from(unsigned(row, "alertRetentionInDays")?).unwrap_or(u32::MAX);
-    project.visible_products =
-        visible_products_of(row.try_get::<Option<Value>, _>("productSettings")?.as_ref());
+    let product_settings = row.try_get::<Option<Value>, _>("productSettings")?;
+    project.visible_products = visible_products_of(product_settings.as_ref());
+    project.product_settings_raw = product_settings;
     if let Some(config) = row.try_get::<Option<Value>, _>("memberOnboardingConfig")? {
         project.onboarding_config = config;
     }
+    project.payment_provider_plan_id = row.try_get("paymentProviderPlanId")?;
+    project.payment_provider_customer_id = row.try_get("paymentProviderCustomerId")?;
+    project.payment_provider_subscription_id = row.try_get("paymentProviderSubscriptionId")?;
+    project.payment_provider_metered_subscription_id =
+        row.try_get("paymentProviderMeteredSubscriptionId")?;
+    project.payment_provider_subscription_seats =
+        row.try_get::<Option<i32>, _>("paymentProviderSubscriptionSeats")?;
+    project.payment_provider_subscription_status =
+        row.try_get("paymentProviderSubscriptionStatus")?;
+    project.payment_provider_metered_subscription_status =
+        row.try_get("paymentProviderMeteredSubscriptionStatus")?;
+    project.billing_marketplace = row.try_get("billingMarketplace")?;
+    project.enable_sms_notifications = flag(row, "enableSmsNotifications")?;
+    project.enable_call_notifications = flag(row, "enableCallNotifications")?;
+    project.enable_whatsapp_notifications = flag(row, "enableWhatsAppNotifications")?;
+    project.enable_auto_recharge_sms_or_call_balance =
+        flag(row, "enableAutoRechargeSmsOrCallBalance")?;
+    project.auto_recharge_sms_or_call_by_balance_in_usd =
+        i64::from(row.try_get::<i32, _>("autoRechargeSmsOrCallByBalanceInUSD")?);
+    project.auto_recharge_sms_or_call_when_current_balance_falls_in_usd =
+        i64::from(row.try_get::<i32, _>("autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD")?);
+    project.enable_auto_recharge_ai_balance = flag(row, "enableAutoRechargeAiBalance")?;
+    project.auto_ai_recharge_by_balance_in_usd =
+        i64::from(row.try_get::<i32, _>("autoAiRechargeByBalanceInUSD")?);
+    project.auto_recharge_ai_when_current_balance_falls_in_usd =
+        i64::from(row.try_get::<i32, _>("autoRechargeAiWhenCurrentBalanceFallsInUSD")?);
+    project.low_sms_or_call_notification_sent =
+        flag(row, "lowCallAndSMSBalanceNotificationSentToOwners")?;
+    project.failed_sms_or_call_notification_sent =
+        flag(row, "failedCallAndSMSBalanceChargeNotificationSentToOwners")?;
+    project.not_enabled_sms_or_call_notification_sent =
+        flag(row, "notEnabledSmsOrCallNotificationSentToOwners")?;
+    project.low_ai_notification_sent = flag(row, "lowAiBalanceNotificationSentToOwners")?;
+    project.failed_ai_notification_sent =
+        flag(row, "failedAiBalanceChargeNotificationSentToOwners")?;
+    project.not_enabled_ai_notification_sent = flag(row, "notEnabledAiNotificationSentToOwners")?;
+    project.max_telemetry_retention_in_days = row.try_get("maxTelemetryRetentionInDays")?;
+    project.default_paging_ladder = row.try_get("defaultPagingLadder")?;
+    project.github_app_installation_id = row.try_get("gitHubAppInstallationId")?;
     Ok((id, project))
 }
 
@@ -287,12 +368,66 @@ impl PgCoreStore {
                 providers[slot].entry(project).or_default().push(provider);
             }
         }
+        let twilio_rows = sqlx::query(
+            r#"SELECT "projectId", "usedFor", "isProjectDefault", "isProjectDefaultForSms",
+               "isProjectDefaultForCalls", "twilioAccountSID", "twilioAuthToken",
+               "providerType", "providerConfig", "sendingHealth"
+               FROM "ProjectCallSMSConfig"
+               WHERE "projectId" = ANY($1) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut twilio_caps: HashMap<Uuid, (bool, bool)> = HashMap::new();
+        for row in &twilio_rows {
+            let pid: Uuid = row.try_get("projectId").map_err(failed)?;
+            let is_default = flag(row, "isProjectDefault").map_err(failed)?;
+            let default_sms = flag(row, "isProjectDefaultForSms").map_err(failed)?;
+            let default_calls = flag(row, "isProjectDefaultForCalls").map_err(failed)?;
+            let sid = text(row, "twilioAccountSID").map_err(failed)?;
+            let token = text(row, "twilioAuthToken").map_err(failed)?;
+            let provider_type = text(row, "providerType").map_err(failed)?;
+            let provider_cfg: Option<Value> = row.try_get("providerConfig").map_err(failed)?;
+            let configured =
+                if provider_type.eq_ignore_ascii_case("Twilio") || provider_type.is_empty() {
+                    !sid.trim().is_empty() && !token.trim().is_empty()
+                } else {
+                    provider_cfg.is_some()
+                };
+            if !configured {
+                continue;
+            }
+            let health: Option<Value> = row.try_get("sendingHealth").map_err(failed)?;
+            let health_failing = health
+                .as_ref()
+                .and_then(|h| h.get("status"))
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("failing"));
+            if health_failing {
+                continue;
+            }
+            let used_for = text(row, "usedFor").map_err(failed)?;
+            let for_sms = matches!(used_for.as_str(), "" | "Calls and SMS" | "SMS only");
+            let for_calls = matches!(used_for.as_str(), "" | "Calls and SMS" | "Calls only");
+            let entry = twilio_caps.entry(pid).or_insert((false, false));
+            if for_sms && (default_sms || is_default) {
+                entry.0 = true;
+            }
+            if for_calls && (default_calls || is_default) {
+                entry.1 = true;
+            }
+        }
         Ok(projects
             .into_iter()
             .map(|(id, mut project)| {
                 project.user_pinned_products = pinned.remove(&id).unwrap_or_default();
                 project.sso_providers = providers[0].remove(&id).unwrap_or_default();
                 project.oidc_providers = providers[1].remove(&id).unwrap_or_default();
+                if let Some((can_sms, can_call)) = twilio_caps.remove(&id) {
+                    project.project_twilio_can_send_sms = can_sms;
+                    project.project_twilio_can_send_call = can_call;
+                }
                 project
             })
             .collect())
@@ -436,24 +571,68 @@ impl ProjectStore for PgCoreStore {
             return Ok(());
         }
         let numbering = &project.numbering;
-        let hidden = json!(hidden_products_of(&project.visible_products));
+        let hidden_list = hidden_products_of(&project.visible_products);
+        let hidden = json!(&hidden_list);
+        let explicit_product_settings = project.product_settings_raw.as_ref().and_then(|raw| {
+            let raw_hidden: Vec<&str> = raw
+                .get("hidden")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let same = raw_hidden.len() == hidden_list.len()
+                && hidden_list.iter().all(|h| raw_hidden.contains(h));
+            same.then(|| raw.clone())
+        });
         let default_config = ProjectRecord::new(&project.id, "").onboarding_config;
+        let opt_i32 = |v: Option<u64>, label: &str| -> Result<Option<i32>, DomainError> {
+            v.map(|n| count4(n, label)).transpose()
+        };
         sqlx::query(
             r#"INSERT INTO "Project" AS p ("_id", "name", "slug", "planName", "trialEndsAt",
-               "smsOrCallCurrentBalanceInUSDCents", "requireSsoForLogin", "manageSignInWithSso",
+               "smsOrCallCurrentBalanceInUSDCents", "aiCurrentBalanceInUSDCents",
+               "requireSsoForLogin", "manageSignInWithSso",
                "incidentCounter", "alertCounter", "scheduledMaintenanceCounter",
                "incidentEpisodeCounter", "alertEpisodeCounter", "securityCaseCounter",
                "incidentNumberPrefix", "alertNumberPrefix", "scheduledMaintenanceNumberPrefix",
+               "incidentEpisodeNumberPrefix", "alertEpisodeNumberPrefix", "securityCaseNumberPrefix",
+               "incidentNumbersStartAt", "incidentEpisodeNumbersStartAt",
+               "alertNumbersStartAt", "alertEpisodeNumbersStartAt",
+               "scheduledMaintenanceNumbersStartAt", "securityCaseNumbersStartAt",
                "incidentRetentionInDays", "alertRetentionInDays", "productSettings",
-               "memberOnboardingConfig", "version", "createdAt", "updatedAt")
+               "memberOnboardingConfig",
+               "paymentProviderPlanId", "paymentProviderCustomerId",
+               "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
+               "paymentProviderSubscriptionSeats",
+               "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
+               "billingMarketplace",
+               "enableSmsNotifications", "enableCallNotifications", "enableWhatsAppNotifications",
+               "enableAutoRechargeSmsOrCallBalance",
+               "autoRechargeSmsOrCallByBalanceInUSD",
+               "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
+               "enableAutoRechargeAiBalance",
+               "autoAiRechargeByBalanceInUSD",
+               "autoRechargeAiWhenCurrentBalanceFallsInUSD",
+               "lowCallAndSMSBalanceNotificationSentToOwners",
+               "failedCallAndSMSBalanceChargeNotificationSentToOwners",
+               "notEnabledSmsOrCallNotificationSentToOwners",
+               "lowAiBalanceNotificationSentToOwners",
+               "failedAiBalanceChargeNotificationSentToOwners",
+               "notEnabledAiNotificationSentToOwners",
+               "maxTelemetryRetentionInDays", "defaultPagingLadder", "gitHubAppInstallationId",
+               "version", "createdAt", "updatedAt")
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-               $18, $19,
-               CASE WHEN $20::jsonb = '[]'::jsonb THEN NULL ELSE jsonb_build_object('hidden', $20::jsonb,
-               'keptHiddenWithData', '[]'::jsonb, 'chosenBy', 'member') END,
-               CASE WHEN $21::jsonb = $22::jsonb THEN NULL ELSE $21::jsonb END, 1, now(), now())
+               $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
+               COALESCE($30::jsonb, CASE WHEN $31::jsonb = '[]'::jsonb THEN NULL ELSE jsonb_build_object('hidden', $31::jsonb,
+               'keptHiddenWithData', '[]'::jsonb, 'chosenBy', 'member') END),
+               CASE WHEN $32::jsonb = $33::jsonb THEN NULL ELSE $32::jsonb END,
+               $34, $35, $36, $37, $38, $39, $40, $41,
+               $42, $43, $44, $45, $46, $47, $48, $49, $50,
+               $51, $52, $53, $54, $55, $56, $57, $58, $59,
+               1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
                "planName" = EXCLUDED."planName", "trialEndsAt" = EXCLUDED."trialEndsAt",
                "smsOrCallCurrentBalanceInUSDCents" = EXCLUDED."smsOrCallCurrentBalanceInUSDCents",
+               "aiCurrentBalanceInUSDCents" = EXCLUDED."aiCurrentBalanceInUSDCents",
                "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
                "manageSignInWithSso" = EXCLUDED."manageSignInWithSso",
                "incidentCounter" = EXCLUDED."incidentCounter",
@@ -465,18 +644,54 @@ impl ProjectStore for PgCoreStore {
                "incidentNumberPrefix" = EXCLUDED."incidentNumberPrefix",
                "alertNumberPrefix" = EXCLUDED."alertNumberPrefix",
                "scheduledMaintenanceNumberPrefix" = EXCLUDED."scheduledMaintenanceNumberPrefix",
+               "incidentEpisodeNumberPrefix" = EXCLUDED."incidentEpisodeNumberPrefix",
+               "alertEpisodeNumberPrefix" = EXCLUDED."alertEpisodeNumberPrefix",
+               "securityCaseNumberPrefix" = EXCLUDED."securityCaseNumberPrefix",
+               "incidentNumbersStartAt" = EXCLUDED."incidentNumbersStartAt",
+               "incidentEpisodeNumbersStartAt" = EXCLUDED."incidentEpisodeNumbersStartAt",
+               "alertNumbersStartAt" = EXCLUDED."alertNumbersStartAt",
+               "alertEpisodeNumbersStartAt" = EXCLUDED."alertEpisodeNumbersStartAt",
+               "scheduledMaintenanceNumbersStartAt" = EXCLUDED."scheduledMaintenanceNumbersStartAt",
+               "securityCaseNumbersStartAt" = EXCLUDED."securityCaseNumbersStartAt",
                "incidentRetentionInDays" = EXCLUDED."incidentRetentionInDays",
                "alertRetentionInDays" = EXCLUDED."alertRetentionInDays",
                "productSettings" = CASE
-                 WHEN COALESCE(p."productSettings" -> 'hidden', '[]'::jsonb) @> $20::jsonb
-                  AND $20::jsonb @> COALESCE(p."productSettings" -> 'hidden', '[]'::jsonb)
+                 WHEN $30::jsonb IS NOT NULL THEN $30::jsonb
+                 WHEN COALESCE(p."productSettings" -> 'hidden', '[]'::jsonb) @> $31::jsonb
+                  AND $31::jsonb @> COALESCE(p."productSettings" -> 'hidden', '[]'::jsonb)
                  THEN p."productSettings"
-                 ELSE jsonb_build_object('hidden', $20::jsonb, 'keptHiddenWithData',
+                 ELSE jsonb_build_object('hidden', $31::jsonb, 'keptHiddenWithData',
                    COALESCE(p."productSettings" -> 'keptHiddenWithData', '[]'::jsonb),
                    'chosenBy', 'member') END,
                "memberOnboardingConfig" = CASE
-                 WHEN p."memberOnboardingConfig" IS NULL AND $21::jsonb = $22::jsonb THEN NULL
-                 ELSE $21::jsonb END,
+                 WHEN p."memberOnboardingConfig" IS NULL AND $32::jsonb = $33::jsonb THEN NULL
+                 ELSE $32::jsonb END,
+               "paymentProviderPlanId" = EXCLUDED."paymentProviderPlanId",
+               "paymentProviderCustomerId" = EXCLUDED."paymentProviderCustomerId",
+               "paymentProviderSubscriptionId" = EXCLUDED."paymentProviderSubscriptionId",
+               "paymentProviderMeteredSubscriptionId" = EXCLUDED."paymentProviderMeteredSubscriptionId",
+               "paymentProviderSubscriptionSeats" = EXCLUDED."paymentProviderSubscriptionSeats",
+               "paymentProviderSubscriptionStatus" = EXCLUDED."paymentProviderSubscriptionStatus",
+               "paymentProviderMeteredSubscriptionStatus" = EXCLUDED."paymentProviderMeteredSubscriptionStatus",
+               "billingMarketplace" = EXCLUDED."billingMarketplace",
+               "enableSmsNotifications" = EXCLUDED."enableSmsNotifications",
+               "enableCallNotifications" = EXCLUDED."enableCallNotifications",
+               "enableWhatsAppNotifications" = EXCLUDED."enableWhatsAppNotifications",
+               "enableAutoRechargeSmsOrCallBalance" = EXCLUDED."enableAutoRechargeSmsOrCallBalance",
+               "autoRechargeSmsOrCallByBalanceInUSD" = EXCLUDED."autoRechargeSmsOrCallByBalanceInUSD",
+               "autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD" = EXCLUDED."autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD",
+               "enableAutoRechargeAiBalance" = EXCLUDED."enableAutoRechargeAiBalance",
+               "autoAiRechargeByBalanceInUSD" = EXCLUDED."autoAiRechargeByBalanceInUSD",
+               "autoRechargeAiWhenCurrentBalanceFallsInUSD" = EXCLUDED."autoRechargeAiWhenCurrentBalanceFallsInUSD",
+               "lowCallAndSMSBalanceNotificationSentToOwners" = EXCLUDED."lowCallAndSMSBalanceNotificationSentToOwners",
+               "failedCallAndSMSBalanceChargeNotificationSentToOwners" = EXCLUDED."failedCallAndSMSBalanceChargeNotificationSentToOwners",
+               "notEnabledSmsOrCallNotificationSentToOwners" = EXCLUDED."notEnabledSmsOrCallNotificationSentToOwners",
+               "lowAiBalanceNotificationSentToOwners" = EXCLUDED."lowAiBalanceNotificationSentToOwners",
+               "failedAiBalanceChargeNotificationSentToOwners" = EXCLUDED."failedAiBalanceChargeNotificationSentToOwners",
+               "notEnabledAiNotificationSentToOwners" = EXCLUDED."notEnabledAiNotificationSentToOwners",
+               "maxTelemetryRetentionInDays" = EXCLUDED."maxTelemetryRetentionInDays",
+               "defaultPagingLadder" = EXCLUDED."defaultPagingLadder",
+               "gitHubAppInstallationId" = EXCLUDED."gitHubAppInstallationId",
                "version" = p."version" + 1, "updatedAt" = now()"#,
         )
         .bind(id)
@@ -485,6 +700,7 @@ impl ProjectStore for PgCoreStore {
         .bind(project.plan.as_str())
         .bind(project.trial_ends_at_ms.and_then(at))
         .bind(int4(project.sms_or_call_balance_cents, "The SMS and call balance")?)
+        .bind(int4(project.ai_balance_cents, "The AI balance")?)
         .bind(project.require_sso_for_login)
         .bind(project.manage_sign_in_with_sso)
         .bind(count4(numbering.incident_counter, "The incident counter")?)
@@ -496,11 +712,47 @@ impl ProjectStore for PgCoreStore {
         .bind(nonempty(&numbering.incident_prefix))
         .bind(nonempty(&numbering.alert_prefix))
         .bind(nonempty(&numbering.scheduled_maintenance_prefix))
+        .bind(nonempty(&numbering.incident_episode_prefix))
+        .bind(nonempty(&numbering.alert_episode_prefix))
+        .bind(nonempty(&numbering.security_case_prefix))
+        .bind(opt_i32(numbering.incident_numbers_start_at, "Incident start")?)
+        .bind(opt_i32(numbering.incident_episode_numbers_start_at, "Incident episode start")?)
+        .bind(opt_i32(numbering.alert_numbers_start_at, "Alert start")?)
+        .bind(opt_i32(numbering.alert_episode_numbers_start_at, "Alert episode start")?)
+        .bind(opt_i32(numbering.scheduled_maintenance_numbers_start_at, "Scheduled maintenance start")?)
+        .bind(opt_i32(numbering.security_case_numbers_start_at, "Security case start")?)
         .bind(count4(u64::from(project.retention.incident_days), "The incident retention")?)
         .bind(count4(u64::from(project.retention.alert_days), "The alert retention")?)
+        .bind(&explicit_product_settings)
         .bind(&hidden)
         .bind(&project.onboarding_config)
         .bind(&default_config)
+        .bind(&project.payment_provider_plan_id)
+        .bind(&project.payment_provider_customer_id)
+        .bind(&project.payment_provider_subscription_id)
+        .bind(&project.payment_provider_metered_subscription_id)
+        .bind(project.payment_provider_subscription_seats)
+        .bind(&project.payment_provider_subscription_status)
+        .bind(&project.payment_provider_metered_subscription_status)
+        .bind(&project.billing_marketplace)
+        .bind(project.enable_sms_notifications)
+        .bind(project.enable_call_notifications)
+        .bind(project.enable_whatsapp_notifications)
+        .bind(project.enable_auto_recharge_sms_or_call_balance)
+        .bind(int4(project.auto_recharge_sms_or_call_by_balance_in_usd, "SMS auto-recharge amount")?)
+        .bind(int4(project.auto_recharge_sms_or_call_when_current_balance_falls_in_usd, "SMS auto-recharge threshold")?)
+        .bind(project.enable_auto_recharge_ai_balance)
+        .bind(int4(project.auto_ai_recharge_by_balance_in_usd, "AI auto-recharge amount")?)
+        .bind(int4(project.auto_recharge_ai_when_current_balance_falls_in_usd, "AI auto-recharge threshold")?)
+        .bind(project.low_sms_or_call_notification_sent)
+        .bind(project.failed_sms_or_call_notification_sent)
+        .bind(project.not_enabled_sms_or_call_notification_sent)
+        .bind(project.low_ai_notification_sent)
+        .bind(project.failed_ai_notification_sent)
+        .bind(project.not_enabled_ai_notification_sent)
+        .bind(project.max_telemetry_retention_in_days)
+        .bind(&project.default_paging_ladder)
+        .bind(&project.github_app_installation_id)
         .execute(&self.pool)
         .await
         .map_err(failed)?;
@@ -722,5 +974,239 @@ impl ProjectStore for PgCoreStore {
         .fetch_one(&self.pool)
         .await
         .map_err(failed)
+    }
+
+    async fn record_deleted_project(
+        &self,
+        project: &ProjectRecord,
+        deletion_reason: Option<&str>,
+        deleted_by_user_id: Option<&str>,
+    ) -> Result<(), DomainError> {
+        let Some(pid) = id_of(&project.id) else {
+            return Ok(());
+        };
+        let deleter = deleted_by_user_id.and_then(id_of);
+        let slug = Slug::get_slug(nonempty(&project.name).unwrap_or("project"), Some(100));
+        sqlx::query(
+            r#"INSERT INTO "DeletedProject"
+               ("_id", "projectId", "projectName", "projectSlug", "projectDeletedAt",
+                "deletionReason", "projectDeletedByUserId", "planName",
+                "paymentProviderPlanId", "paymentProviderCustomerId",
+                "paymentProviderSubscriptionId", "paymentProviderSubscriptionStatus",
+                "paymentProviderSubscriptionSeats", "trialEndsAt",
+                "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, now(), $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14, now(), now())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .bind(&project.name)
+        .bind(&slug)
+        .bind(deletion_reason)
+        .bind(deleter)
+        .bind(project.plan.as_str())
+        .bind(&project.payment_provider_plan_id)
+        .bind(&project.payment_provider_customer_id)
+        .bind(&project.payment_provider_subscription_id)
+        .bind(&project.payment_provider_subscription_status)
+        .bind(project.payment_provider_subscription_seats)
+        .bind(project.trial_ends_at_ms.and_then(at))
+        .bind(SYSTEM_ACTOR)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn update_billing_invoice_status(
+        &self,
+        project_id: &str,
+        payment_provider_invoice_id: &str,
+        status: &str,
+    ) -> Result<(), DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "BillingInvoice"
+               SET "status" = $3, "version" = "version" + 1, "updatedAt" = now()
+               WHERE "projectId" = $1 AND "paymentProviderInvoiceId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(payment_provider_invoice_id)
+        .bind(status)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn set_project_balance_and_reset_flags(
+        &self,
+        project_id: &str,
+        balance_type: &str,
+        new_balance_cents: i64,
+        reset_flags: bool,
+    ) -> Result<(), DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Ok(());
+        };
+        let bal = int4(new_balance_cents, "Project balance")?;
+        if balance_type == "AI" {
+            let sql = if reset_flags {
+                r#"UPDATE "Project"
+                   SET "aiCurrentBalanceInUSDCents" = $2,
+                       "lowAiBalanceNotificationSentToOwners" = false,
+                       "failedAiBalanceChargeNotificationSentToOwners" = false,
+                       "notEnabledAiNotificationSentToOwners" = false,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            } else {
+                r#"UPDATE "Project"
+                   SET "aiCurrentBalanceInUSDCents" = $2,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            };
+            sqlx::query(sql)
+                .bind(pid)
+                .bind(bal)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+        } else {
+            let sql = if reset_flags {
+                r#"UPDATE "Project"
+                   SET "smsOrCallCurrentBalanceInUSDCents" = $2,
+                       "lowCallAndSMSBalanceNotificationSentToOwners" = false,
+                       "failedCallAndSMSBalanceChargeNotificationSentToOwners" = false,
+                       "notEnabledSmsOrCallNotificationSentToOwners" = false,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            } else {
+                r#"UPDATE "Project"
+                   SET "smsOrCallCurrentBalanceInUSDCents" = $2,
+                       "version" = "version" + 1, "updatedAt" = now()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+            };
+            sqlx::query(sql)
+                .bind(pid)
+                .bind(bal)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    async fn count_due_resolved_records(
+        &self,
+        project_id: &str,
+        kind: &str,
+        retention_in_days: i64,
+        keep_completed_postmortem: bool,
+        keep_postmortem_status_ids: &[String],
+    ) -> Result<(u64, bool), DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Ok((0, false));
+        };
+        let cutoff = Utc::now() - chrono::Duration::days(retention_in_days.max(0));
+        let limit: i64 = 10_001;
+        let rows_count: i64 = if kind == "Alert" {
+            sqlx::query_scalar(
+                r#"SELECT COUNT(*)::bigint FROM (
+                     SELECT a."_id"
+                     FROM "Alert" a
+                     INNER JOIN "AlertState" s ON s."_id" = a."currentAlertStateId"
+                     WHERE a."projectId" = $1
+                       AND a."deletedAt" IS NULL
+                       AND s."isResolvedState" = true
+                       AND COALESCE(
+                             (SELECT MAX(t."createdAt") FROM "AlertStateTimeline" t
+                              WHERE t."alertId" = a."_id" AND t."deletedAt" IS NULL),
+                             a."updatedAt"
+                           ) <= $2
+                     LIMIT $3
+                   ) sub"#,
+            )
+            .bind(pid)
+            .bind(cutoff)
+            .bind(limit)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)?
+        } else {
+            let status_uuids: Vec<Uuid> = keep_postmortem_status_ids
+                .iter()
+                .filter_map(|s| id_of(s))
+                .collect();
+            sqlx::query_scalar(
+                r#"SELECT COUNT(*)::bigint FROM (
+                     SELECT i."_id"
+                     FROM "Incident" i
+                     INNER JOIN "IncidentState" s ON s."_id" = i."currentIncidentStateId"
+                     WHERE i."projectId" = $1
+                       AND i."deletedAt" IS NULL
+                       AND s."isResolvedState" = true
+                       AND (NOT $3 OR i."postmortemPostedAt" IS NULL)
+                       AND (cardinality($4::uuid[]) = 0
+                            OR i."postmortemStatusId" IS NULL
+                            OR NOT (i."postmortemStatusId" = ANY($4::uuid[])))
+                       AND COALESCE(
+                             (SELECT MAX(t."createdAt") FROM "IncidentStateTimeline" t
+                              WHERE t."incidentId" = i."_id" AND t."deletedAt" IS NULL),
+                             i."updatedAt"
+                           ) <= $2
+                     LIMIT $5
+                   ) sub"#,
+            )
+            .bind(pid)
+            .bind(cutoff)
+            .bind(keep_completed_postmortem)
+            .bind(&status_uuids)
+            .bind(limit)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(failed)?
+        };
+        let is_at_least = rows_count > 10_000;
+        let capped = u64::try_from(rows_count.clamp(0, 10_000)).unwrap_or(0);
+        Ok((capped, is_at_least))
+    }
+
+    async fn get_project_product_usage(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, bool>, DomainError> {
+        let Some(pid) = id_of(project_id) else {
+            return Ok(HashMap::new());
+        };
+        // Single lightweight UNION query checking record presence for core product tables.
+        let checks: &[(&str, &str)] = &[
+            ("monitors", "Monitor"),
+            ("incidents", "Incident"),
+            ("alerts", "Alert"),
+            ("on-call", "OnCallDutyPolicy"),
+            ("status-pages", "StatusPage"),
+            ("scheduled-maintenance", "ScheduledMaintenance"),
+            ("slos", "ServiceLevelObjective"),
+            ("code", "CodeRepository"),
+            ("services", "Service"),
+            ("dashboards", "Dashboard"),
+            ("workflows", "Workflow"),
+            ("runbooks", "Runbook"),
+            ("forms", "Form"),
+        ];
+        let mut parts = Vec::with_capacity(checks.len());
+        for (key, table) in checks {
+            parts.push(format!(
+                r#"SELECT '{key}'::text AS k WHERE EXISTS (SELECT 1 FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 1)"#
+            ));
+        }
+        let sql = parts.join(" UNION ALL ");
+        let used: Vec<String> = sqlx::query_scalar(&sql)
+            .bind(pid)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(used.into_iter().map(|k| (k, true)).collect())
     }
 }

@@ -211,3 +211,70 @@ async fn node_and_rust_take_turns_on_a_monitor_in_valkey() -> TestResult {
     node.quit().await?;
     Ok(())
 }
+
+/// While a monitor status operation runs longer than the initial 5s TTL,
+/// `RenewableLockGuard` renews the lease every 80% of TTL (4s) via
+/// `DistributedLock::extend` so another replica cannot steal the monitor (#14076).
+#[derive(Debug, Default)]
+struct ExtendCountingLock {
+    acquired: AtomicUsize,
+    extended: AtomicUsize,
+    released: AtomicUsize,
+}
+
+#[async_trait]
+impl DistributedLock for ExtendCountingLock {
+    async fn acquire(&self, key: &str, _ttl: Duration) -> Result<Option<LockLease>, CacheError> {
+        self.acquired.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(LockLease {
+            key: key.to_string(),
+            token: "renewable-token".to_string(),
+        }))
+    }
+
+    async fn release(&self, _lease: &LockLease) -> Result<bool, CacheError> {
+        self.released.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }
+
+    async fn extend(&self, _lease: &LockLease, _ttl: Duration) -> Result<bool, CacheError> {
+        self.extended.fetch_add(1, Ordering::SeqCst);
+        Ok(true)
+    }
+
+    fn supports_extend(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_monitor_lock_renews_its_lease_via_renewable_lock_guard() -> TestResult {
+    let locks = Arc::new(ExtendCountingLock::default());
+    let key = monitor_status_lock_key(MONITOR);
+    let guard = ou_cache::RenewableLockGuard::acquire_with_retry(
+        Arc::clone(&locks) as Arc<dyn DistributedLock>,
+        &key,
+        MONITOR_STATUS_LOCK_TTL,
+        MONITOR_STATUS_LOCK_WAIT,
+        ou_cache::RenewableLockOptions::default(),
+    )
+    .await?
+    .ok_or("expected guard")?;
+
+    // Let the background refresher arm its timer, then advance across two 4s renewal intervals.
+    tokio::task::yield_now().await;
+    for _ in 0..2 {
+        tokio::time::advance(Duration::from_millis(4_100)).await;
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        locks.extended.load(Ordering::SeqCst) >= 2,
+        "expected at least 2 lease renewals, got {}",
+        locks.extended.load(Ordering::SeqCst)
+    );
+    assert!(guard.is_held());
+    assert!(!guard.is_lost());
+    guard.release().await?;
+    assert_eq!(locks.released.load(Ordering::SeqCst), 1);
+    Ok(())
+}

@@ -6,14 +6,18 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_auth::account_links::hash_link_token;
-use ou_auth::account_mail::{AccountMailKind, InMemoryAccountMailer};
+use ou_auth::account_mail::{
+    AccountMailError, AccountMailKind, InMemoryAccountMailer, UndeliveredAccountMailer,
+};
 use ou_auth::crypto_tokens::{generate_totp_code, generate_totp_secret, hash_backup_code};
 use ou_auth::HttpProtocol;
 use ou_base_api::UserSessionClaims;
 use ou_crypto::{generate_password_salt, hash_password, legacy_hash_bare, verify_password};
 use ou_domain_core::users::{
     CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE,
-    MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE, SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE,
+    CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE, CLEAR_OWN_LOCAL_SIGN_IN_MESSAGE,
+    MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE, PASSWORD_RESET_LINK_CANNOT_BE_EMAILED_MESSAGE,
+    SET_PASSWORD_LINK_CANNOT_BE_EMAILED_MESSAGE, SET_PASSWORD_LINK_HAS_PASSWORD_MESSAGE,
     SSO_MANAGED_SIGN_IN_MESSAGE,
 };
 use ou_domain_core::{
@@ -74,14 +78,18 @@ fn totp_now(fx: &Fixture, secret: &str) -> Res<String> {
     Ok(generate_totp_code(secret, seconds)?)
 }
 
-async fn required(fx: &Fixture, token: String) -> Res<serde_json::Value> {
+async fn two_factor_status(fx: &Fixture, token: String) -> Res<serde_json::Value> {
     let reply = fx
         .get("/api/user/two-factor-auth-status")
         .bearer(&token)
         .send()
         .await?;
     reply.assert_ok();
-    Ok(reply.json["isTwoFactorAuthRequired"].clone())
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
+    Ok(reply.json)
 }
 
 #[tokio::test]
@@ -96,14 +104,15 @@ async fn sign_in_management_describes_the_callers_own_sign_in() -> TestResult {
         .await?;
     reply.assert_ok();
     assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
+    assert_eq!(
         reply.json,
         json!({
-            "userId": OWNER,
-            "email": "owner@acme.test",
-            "hasLocalSignIn": true,
-            "hasPassword": true,
-            "enableTwoFactorAuth": false,
-            "passkeyCount": 1,
+            "isManagedBySso": false,
+            "ssoProviderNames": [],
+            "localSignInProjectNames": ["Acme Prod"],
         })
     );
 
@@ -129,40 +138,43 @@ async fn sign_in_management_describes_the_callers_own_sign_in() -> TestResult {
 #[tokio::test]
 async fn two_factor_status_says_when_a_second_factor_is_required() -> TestResult {
     let fx = Fixture::new()?;
-    assert_eq!(required(&fx, fx.owner.clone()).await?, json!(false));
-    assert_eq!(required(&fx, fx.master.clone()).await?, json!(false));
+    assert_eq!(
+        two_factor_status(&fx, fx.owner.clone()).await?,
+        json!({ "status": "NotEnabled", "verifiedMethodCount": 0 })
+    );
+    assert_eq!(
+        two_factor_status(&fx, fx.master.clone()).await?,
+        json!({ "status": "NotEnabled", "verifiedMethodCount": 0 })
+    );
 
     let mut marked = UserRecord::new(OWNER, "owner@acme.test", "Olive Owner");
     marked.is_two_factor_auth_required = true;
     fx.store.insert_user(marked);
-    assert_eq!(required(&fx, fx.owner.clone()).await?, json!(true));
+    assert_eq!(
+        two_factor_status(&fx, fx.owner.clone()).await?,
+        json!({ "status": "EnabledPendingSetup", "verifiedMethodCount": 0 })
+    );
 
     let mut enabled = UserRecord::new(MEMBER, "member@acme.test", "Milo Member");
     enabled.enable_two_factor_auth = true;
     enabled.totp_authenticators = vec![authenticator("JBSWY3DPEHPK3PXP", true)];
     enabled.backup_code_hashes = vec!["h1".to_string(), "h2".to_string()];
     fx.store.insert_user(enabled);
-    let reply = fx
-        .get("/api/user/two-factor-auth-status")
-        .by_member()
-        .send()
-        .await?;
     assert_eq!(
-        reply.json,
-        json!({
-            "userId": MEMBER,
-            "enableTwoFactorAuth": true,
-            "isTwoFactorAuthRequired": true,
-            "totpVerified": true,
-            "backupCodesRemaining": 2,
-            "passkeyCount": 0,
-        })
+        two_factor_status(&fx, fx.member.clone()).await?,
+        json!({ "status": "EnabledConfigured", "verifiedMethodCount": 1 })
     );
 
     let strict = Fixture::new()?;
     strict.require_two_factor_of_master_admins().await?;
-    assert_eq!(required(&strict, strict.master.clone()).await?, json!(true));
-    assert_eq!(required(&strict, strict.owner.clone()).await?, json!(false));
+    assert_eq!(
+        two_factor_status(&strict, strict.master.clone()).await?,
+        json!({ "status": "EnabledPendingSetup", "verifiedMethodCount": 0 })
+    );
+    assert_eq!(
+        two_factor_status(&strict, strict.owner.clone()).await?,
+        json!({ "status": "NotEnabled", "verifiedMethodCount": 0 })
+    );
     Ok(())
 }
 
@@ -380,10 +392,7 @@ async fn an_administrator_removes_a_user_from_a_project() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "userId": MEMBER, "projectId": PROJECT, "removedMemberships": 1 })
-    );
+    assert_eq!(reply.json, json!({ "numberOfMembershipsDeleted": 1 }));
     assert!(!fx.store.is_active_project_member(PROJECT, MEMBER).await?);
 
     let again = fx
@@ -392,7 +401,7 @@ async fn an_administrator_removes_a_user_from_a_project() -> TestResult {
         .json(json!({ "projectId": PROJECT }))
         .send()
         .await?;
-    assert_eq!(again.json["removedMemberships"], 0);
+    assert_eq!(again.json["numberOfMembershipsDeleted"], 0);
     Ok(())
 }
 
@@ -407,16 +416,21 @@ async fn an_administrator_reads_a_users_authentication_status() -> TestResult {
         .await?;
     reply.assert_ok();
     assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
+    assert_eq!(
         reply.json,
         json!({
-            "userId": OWNER,
             "hasPassword": true,
-            "hasLocalSignIn": true,
-            "enableTwoFactorAuth": false,
-            "isTwoFactorAuthRequired": false,
-            "backupCodesRemaining": 0,
-            "passkeyCount": 1,
-            "sessionsWithoutSso": 1,
+            "isEmailVerified": false,
+            "isTwoFactorAuthEnabled": false,
+            "twoFactorAuthStatus": "NotEnabled",
+            "verifiedTwoFactorAuthMethodCount": 2,
+            "unusedTwoFactorBackupCodeCount": 0,
+            "hasPendingPasswordResetLink": false,
+            "isMasterAdmin": false,
+            "signInManagedBy": null,
         })
     );
     fx.get(&format!("/api/user/{NOBODY}/authentication-status"))
@@ -466,10 +480,7 @@ async fn an_administrator_sets_a_password_of_at_least_eight_characters() -> Test
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "userId": MEMBER, "passwordUpdated": true })
-    );
+    assert_eq!(reply.json, json!({}));
 
     let saved = user(&fx, MEMBER).await?;
     assert!(saved.has_local_sign_in);
@@ -778,12 +789,11 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
         .by_master()
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "userId": OWNER, "twoFactorReset": true })
-    );
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({}));
     let reset = user(&fx, OWNER).await?;
-    assert!(!reset.enable_two_factor_auth && reset.totp_authenticators.is_empty());
+    // Node keeps enableTwoFactorAuth unchanged while clearing all 2FA credentials.
+    assert!(reset.enable_two_factor_auth && reset.totp_authenticators.is_empty());
     assert!(reset.backup_code_hashes.is_empty() && reset.webauthn_credentials.is_empty());
     assert_eq!(reset.backup_codes_generated_at_ms, None);
     assert!(
@@ -797,7 +807,47 @@ async fn an_administrator_requires_resets_and_clears_a_users_sign_in() -> TestRe
         .by_master()
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "userId": OWNER, "cleared": true }));
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({
+            "cleared": {
+                "hasPassword": true,
+                "hasPasswordResetLink": false,
+                "isTwoFactorAuthEnabled": false,
+                "authenticatorAppCount": 1,
+                "passkeyAndSecurityKeyCount": 1,
+                "backupCodeCount": 0,
+            },
+            "sessionsEnded": 1,
+        })
+    );
+    // A master admin cannot clear their own local sign-in.
+    fx.post(&format!("/api/user/{MASTER}/clear-local-sign-in"))
+        .by_master()
+        .json(json!({ "isMasterAdminConfirmed": true }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, CLEAR_OWN_LOCAL_SIGN_IN_MESSAGE);
+    // Clearing another master admin requires explicit confirmation.
+    let mut second_admin = UserRecord::new(MEMBER, "member@acme.test", "Milo Master");
+    second_admin.is_master_admin = true;
+    fx.store.insert_user(second_admin);
+    fx.post(&format!("/api/user/{MEMBER}/clear-local-sign-in"))
+        .by_master()
+        .json(json!({ "isMasterAdminConfirmed": false }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE,
+        );
+    fx.post(&format!("/api/user/{MEMBER}/clear-local-sign-in"))
+        .by_master()
+        .json(json!({ "isMasterAdminConfirmed": true }))
+        .send()
+        .await?
+        .assert_ok();
     let cleared = user(&fx, OWNER).await?;
     assert!(!cleared.has_local_sign_in && !cleared.enable_two_factor_auth);
     assert_eq!((cleared.password_hash, cleared.password_salt), (None, None));
@@ -1025,14 +1075,20 @@ async fn no_app_is_set_up_where_single_sign_on_manages_sign_in() -> TestResult {
 #[tokio::test]
 async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
     let fx = Fixture::new()?;
+    owner_with_credentials(&fx)?;
     let status = fx
         .get("/api/user-two-factor-backup-code/status")
         .by_owner()
         .send()
         .await?;
+    status.assert_ok();
+    assert_eq!(
+        status.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
     assert_eq!(
         status.json,
-        json!({ "hasBackupCodes": false, "remainingCount": 0, "generatedAtMs": null })
+        json!({ "total": 0, "unused": 0, "generatedAt": null })
     );
 
     let reply = fx
@@ -1042,8 +1098,8 @@ async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
         .await?;
     reply.assert_ok();
     assert_eq!(reply.header("cache-control"), Some("no-store"));
-    assert_eq!(reply.json["count"], 10);
-    let codes: Vec<String> = reply.json["backupCodes"]
+    assert_eq!(reply.json["replacedCodeCount"], 0);
+    let codes: Vec<String> = reply.json["codes"]
         .as_array()
         .map(|a| {
             a.iter()
@@ -1063,19 +1119,51 @@ async fn backup_codes_are_shown_once_and_stored_hashed() -> TestResult {
         .by_owner()
         .send()
         .await?;
-    assert_eq!(
-        status.json,
-        json!({ "hasBackupCodes": true, "remainingCount": 10, "generatedAtMs": fx.now_ms() })
-    );
+    status.assert_ok();
+    assert_eq!(status.json["total"], 10);
+    assert_eq!(status.json["unused"], 10);
+    assert_eq!(status.json["generatedAt"], "2026-01-01T00:00:00.000Z");
 
-    fx.post("/api/user-two-factor-backup-code/generate")
-        .through_read_only_mcp()
+    // Replacing unused backup codes requires recent reauthentication (#13891).
+    let unconfirmed = fx
+        .post("/api/user-two-factor-backup-code/generate")
+        .by_owner()
+        .send()
+        .await?;
+    unconfirmed.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Confirm it's you before you change how you sign in, then try again.",
+    );
+    assert_eq!(unconfirmed.json["refusalCode"], "reauthentication_required");
+
+    fx.post("/api/user/reauthentication")
+        .by_owner()
+        .json(json!({ "password": PASSWORD }))
         .send()
         .await?
-        .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.",
+        .assert_ok();
+    let replaced = fx
+        .post("/api/user-two-factor-backup-code/generate")
+        .by_owner()
+        .send()
+        .await?;
+    replaced.assert_ok();
+    assert_eq!(replaced.json["replacedCodeCount"], 10);
+
+    // API keys and delegated MCP tokens cannot manage backup codes (401).
+    for denied in [
+        fx.post("/api/user-two-factor-backup-code/generate")
+            .through_read_only_mcp(),
+        fx.post("/api/user-two-factor-backup-code/generate")
+            .with_api_key(),
+        fx.get("/api/user-two-factor-backup-code/status")
+            .with_api_key(),
+    ] {
+        denied.send().await?.assert_error(
+            StatusCode::UNAUTHORIZED,
+            "API keys and delegated tokens cannot manage two-factor backup codes. Sign in to your session instead.",
         );
+    }
     Ok(())
 }
 
@@ -1170,9 +1258,86 @@ async fn routine_emails_are_reduced_for_the_caller() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "reduced": true }));
+    assert_eq!(
+        reply.json,
+        json!({ "success": true, "routineEventTypeCount": 33 })
+    );
     assert!(user(&fx, MEMBER).await?.reduce_routine_emails);
     assert!(!user(&fx, OWNER).await?.reduce_routine_emails);
+    Ok(())
+}
+
+/// Wave 1 handoff (#13890): `admin_send_password_reset_link` refuses before minting
+/// a token when email is unconfigured, and rolls back the token if delivery fails.
+#[tokio::test]
+async fn send_password_reset_link_prechecks_email_and_rolls_back_on_delivery_failure() -> TestResult
+{
+    let uri = format!("/api/user/{MEMBER}/send-password-reset-link");
+
+    // 1. Unconfigured mailer refuses before minting a token.
+    let unconfigured = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.account_mailer = Arc::new(UndeliveredAccountMailer);
+    })?;
+    unconfigured
+        .post(&uri)
+        .by_master()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            SET_PASSWORD_LINK_CANNOT_BE_EMAILED_MESSAGE,
+        );
+    assert_eq!(
+        user(&unconfigured, MEMBER).await?.reset_password_token_hash,
+        None
+    );
+
+    // Same pre-check for a user who already has a password returns the reset-specific wording.
+    let mut with_pw = user(&unconfigured, MEMBER).await?;
+    with_pw.password_hash = Some("existing-hash".to_string());
+    unconfigured.store.insert_user(with_pw);
+    unconfigured
+        .post(&uri)
+        .by_master()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            PASSWORD_RESET_LINK_CANNOT_BE_EMAILED_MESSAGE,
+        );
+    assert_eq!(
+        user(&unconfigured, MEMBER).await?.reset_password_token_hash,
+        None
+    );
+
+    // 2. Delivery failure after minting rolls back to the prior token state.
+    let failing_mailer = Arc::new(InMemoryAccountMailer::new());
+    failing_mailer.set_configured(Some(true));
+    failing_mailer.set_try_send_error(Some(AccountMailError::DeliveryFailed(
+        "SMTP refused connection".to_string(),
+    )));
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.account_mailer = failing_mailer;
+    })?;
+    let mut member = user(&fx, MEMBER).await?;
+    member.password_hash = Some("existing-hash".to_string());
+    member.reset_password_token_hash = Some("previous-valid-hash".to_string());
+    member.reset_password_expires_at_ms = Some(START_MS as i64 + 60_000);
+    fx.store.insert_user(member);
+
+    fx.post(&uri).by_master().send().await?.assert_error(
+        StatusCode::BAD_REQUEST,
+        "The password reset email was not sent. SMTP refused connection",
+    );
+    let after = user(&fx, MEMBER).await?;
+    assert_eq!(
+        after.reset_password_token_hash.as_deref(),
+        Some("previous-valid-hash")
+    );
+    assert_eq!(
+        after.reset_password_expires_at_ms,
+        Some(START_MS as i64 + 60_000)
+    );
     Ok(())
 }
 

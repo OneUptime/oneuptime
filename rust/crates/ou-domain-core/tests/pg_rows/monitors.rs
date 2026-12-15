@@ -866,6 +866,7 @@ async fn templates_their_changes_and_groups_are_nodes_rows(pool: &PgPool) -> Tes
         status: "Queued".to_string(),
         target_monitor_ids: vec![API_MONITOR.to_string(), MANUAL_MONITOR.to_string()],
         retry_count: 2,
+        ..MonitorTemplateChangeRecord::default()
     };
     store.upsert_monitor_template_change(change.clone()).await?;
     let row = sqlx::query(
@@ -895,7 +896,7 @@ async fn templates_their_changes_and_groups_are_nodes_rows(pool: &PgPool) -> Tes
     assert_eq!(
         row.try_get::<Value, _>("settings")?,
         json!({
-            "kind": "Link",
+            "kind": "link",
             "applyTemplateSettings": false,
             "clearTemplateSettings": false,
             "deleteTemplateWhenDone": false,
@@ -907,7 +908,7 @@ async fn templates_their_changes_and_groups_are_nodes_rows(pool: &PgPool) -> Tes
     );
     assert_eq!(
         row.try_get::<Value, _>("results")?,
-        json!({ "processedCount": 0, "lines": [] })
+        json!({ "processedCount": 0, "lines": [], "isTemplateDeleted": false })
     );
     assert_eq!(
         row.try_get::<Value, _>("progress")?,

@@ -5,7 +5,7 @@
 use async_trait::async_trait;
 use fred::prelude::{Builder, ClientLike, Config, Expiration, KeysInterface, LuaInterface};
 use ou_cache::{
-    CacheBackend, CacheError, DistributedLock, LocalCacheBackend, LockLease, ValkeyCacheBackend,
+    AtomicCacheBackend, CacheBackend, CacheError, LocalCacheBackend, ValkeyCacheBackend,
 };
 use ou_domain_core::{CacheReauthenticationStore, DomainError, ReauthenticationStore};
 use std::sync::Arc;
@@ -21,7 +21,7 @@ const COUNT_ATTEMPT_SCRIPT: &str = "local count = redis.call('INCR', KEYS[1]); i
 
 fn local() -> CacheReauthenticationStore {
     let cache = Arc::new(LocalCacheBackend::new(1_000));
-    CacheReauthenticationStore::new(cache.clone(), cache)
+    CacheReauthenticationStore::new(cache)
 }
 
 #[tokio::test]
@@ -78,12 +78,9 @@ async fn attempts_made_at_once_are_each_counted() -> TestResult {
     Ok(())
 }
 
-/// A cache and a lock that fail as told.
+/// A cache that fails every operation as told.
 #[derive(Default)]
-struct Failing {
-    never_locks: bool,
-    release_fails: bool,
-}
+struct Failing;
 
 #[async_trait]
 impl CacheBackend for Failing {
@@ -101,29 +98,33 @@ impl CacheBackend for Failing {
 }
 
 #[async_trait]
-impl DistributedLock for Failing {
-    async fn acquire(&self, key: &str, _: Duration) -> Result<Option<LockLease>, CacheError> {
-        if self.never_locks {
-            return Ok(None);
-        }
-        Ok(Some(LockLease {
-            key: key.to_string(),
-            token: "token".to_string(),
-        }))
+impl AtomicCacheBackend for Failing {
+    async fn set_if_absent(&self, _: &str, _: String, _: Duration) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("connection refused".to_string()))
     }
 
-    async fn release(&self, _: &LockLease) -> Result<bool, CacheError> {
-        if self.release_fails {
-            return Err(CacheError::Backend("connection reset".to_string()));
-        }
-        Ok(true)
+    async fn take(&self, _: &str) -> Result<Option<String>, CacheError> {
+        Err(CacheError::Backend("connection refused".to_string()))
+    }
+
+    async fn delete_if_value(&self, _: &str, _: &str) -> Result<bool, CacheError> {
+        Err(CacheError::Backend("connection refused".to_string()))
+    }
+
+    async fn increment_by_with_expiry(
+        &self,
+        _: &str,
+        _: u64,
+        _: Duration,
+    ) -> Result<u64, CacheError> {
+        Err(CacheError::Backend("connection refused".to_string()))
     }
 }
 
 #[tokio::test]
 async fn a_cache_that_cannot_be_reached_is_said_so() -> TestResult {
-    let failing = Arc::new(Failing::default());
-    let store = CacheReauthenticationStore::new(failing.clone(), failing);
+    let failing = Arc::new(Failing);
+    let store = CacheReauthenticationStore::new(failing);
     let unreachable = "cache backend error: connection refused";
     let errors: [DomainError; 4] = [
         store.get("k").await.err().ok_or("read")?,
@@ -145,24 +146,21 @@ async fn a_cache_that_cannot_be_reached_is_said_so() -> TestResult {
             "{error:?}"
         );
     }
+    Ok(())
+}
 
-    let locked_out = Arc::new(Failing {
-        never_locks: true,
-        ..Failing::default()
-    });
-    let store = CacheReauthenticationStore::new(Arc::new(LocalCacheBackend::new(10)), locked_out);
-    let Err(error) = store.increment("k", TEN_MINUTES).await else {
-        return Err("a count was made without the lock".into());
-    };
-    assert_eq!(error.to_string(), "The attempt could not be counted.");
-
-    let cache = Arc::new(LocalCacheBackend::new(10));
-    let sticky = Arc::new(Failing {
-        release_fails: true,
-        ..Failing::default()
-    });
-    let store = CacheReauthenticationStore::new(cache, sticky);
-    assert_eq!(store.increment("k", TEN_MINUTES).await?, 1);
+/// Subsequent increments never extend the fixed window set on the first increment (#14039).
+#[tokio::test]
+async fn subsequent_increments_never_extend_the_window() -> TestResult {
+    let store = local();
+    let key = "reauthentication:attempts:5e551010-0000-4000-8000-000000000003";
+    assert_eq!(store.increment(key, Duration::from_millis(120)).await?, 1);
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    // Even passing a much longer TTL must keep the original 120ms deadline.
+    assert_eq!(store.increment(key, Duration::from_secs(60)).await?, 2);
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    // Window has expired: the counter resets to 1.
+    assert_eq!(store.increment(key, Duration::from_secs(60)).await?, 1);
     Ok(())
 }
 
@@ -173,7 +171,7 @@ async fn a_cache_that_cannot_be_reached_is_said_so() -> TestResult {
 async fn node_and_rust_share_what_valkey_keeps() -> TestResult {
     let url = ou_testkit::or_skip!(ou_testkit::service_url(ou_testkit::VALKEY_URL_VAR)?);
     let backend = Arc::new(ValkeyCacheBackend::connect(&url).await?);
-    let store = CacheReauthenticationStore::new(backend.clone(), backend);
+    let store = CacheReauthenticationStore::new(backend);
     let node = Builder::from_config(Config::from_url(&url)?).build()?;
     node.init().await?;
     let session = uuid::Uuid::new_v4();
@@ -200,14 +198,16 @@ async fn node_and_rust_share_what_valkey_keeps() -> TestResult {
     assert!((590..=600).contains(&ttl), "{ttl}");
 
     let counted: i64 = node
-        .eval(
-            COUNT_ATTEMPT_SCRIPT,
-            vec![attempts.clone()],
-            vec!["2592000"],
-        )
+        .eval(COUNT_ATTEMPT_SCRIPT, vec![attempts.clone()], vec!["120"])
         .await?;
     assert_eq!(counted, 1);
+    // Subsequent Rust increment with THIRTY_DAYS must NOT extend the 120s window (#14039).
     assert_eq!(store.increment(&attempts, THIRTY_DAYS).await?, 2);
+    let ttl_after_rust: i64 = node.ttl(&attempts).await?;
+    assert!(
+        (1..=120).contains(&ttl_after_rust),
+        "expected fixed window <=120s, got {ttl_after_rust}"
+    );
     let counted: i64 = node
         .eval(
             COUNT_ATTEMPT_SCRIPT,
@@ -217,7 +217,7 @@ async fn node_and_rust_share_what_valkey_keeps() -> TestResult {
         .await?;
     assert_eq!(counted, 3);
     let ttl: i64 = node.ttl(&attempts).await?;
-    assert!(ttl > 2_591_000, "{ttl}");
+    assert!((1..=120).contains(&ttl), "{ttl}");
 
     store.delete(&confirmed).await?;
     store.delete(&attempts).await?;

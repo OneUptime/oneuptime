@@ -29,7 +29,8 @@ use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
     ApiKeyRecord, CoreDomainConfig, DomainError, GlobalConfigState, GlobalConfigStore,
     InMemoryCoreStore, MemberOnboardingState, PasswordRehash, ProjectPlanLimits, ProjectRecord,
-    ProjectStore, TeamMemberRecord, TeamRecord, UserRecord, UserStore, UserTotpAuthenticator,
+    ProjectStore, ServerEmailLogEntry, TeamMemberRecord, TeamRecord, UserRecord, UserStore,
+    UserTotpAuthenticator,
 };
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -54,8 +55,11 @@ const COPY_WAIT_SECONDS: u64 = 240;
 
 /// Every table the store and the seeds write, rows that refer to others
 /// first: what a test leaves behind.
-const WRITTEN_TABLES: [&str; 62] = [
+const WRITTEN_TABLES: &[&str] = &[
+    "ServerEmailLog",
+    "AlertSeverity",
     "UserNotificationRule",
+    "UserNotificationSetting",
     "UserEmail",
     "UserSMS",
     "UserCall",
@@ -75,9 +79,13 @@ const WRITTEN_TABLES: [&str; 62] = [
     "StatusPage",
     "Dashboard",
     "Form",
+    "IncidentStateTimeline",
     "Incident",
     "IncidentState",
     "IncidentSeverity",
+    "AlertStateTimeline",
+    "Alert",
+    "AlertState",
     "IncidentCustomField",
     "AlertCustomField",
     "ScheduledMaintenanceCustomField",
@@ -90,6 +98,11 @@ const WRITTEN_TABLES: [&str; 62] = [
     "SecurityCaseCustomField",
     "ServiceCustomField",
     "AcmeChallenge",
+    "AcmeCertificate",
+    "ShownImage",
+    "AIAgentTaskPullRequest",
+    "AIRun",
+    "CodeRepository",
     "MonitorStatusTimeline",
     "MonitorProbe",
     "MonitorLabel",
@@ -97,6 +110,32 @@ const WRITTEN_TABLES: [&str; 62] = [
     "MonitorGroupLabel",
     "MonitorTemplateLabel",
     "MonitorTemplateChange",
+    "NetworkDeviceAutoImportRule",
+    "NetworkDeviceNamingRuleSite",
+    "NetworkDeviceNamingRule",
+    "NetworkSiteAssignmentRule",
+    "NetworkSiteLink",
+    "NetworkControllerConnection",
+    "KubernetesAiAgent",
+    "KubernetesCluster",
+    "ResourceAiAgent",
+    "CloudResourceLabel",
+    "CloudResource",
+    "CloudConnection",
+    "OpenStackProjectNotice",
+    "OpenStackCloud",
+    "HostLogSession",
+    "Host",
+    "NetworkDeviceDiscoveryImport",
+    "NetworkDeviceDiscoveryScan",
+    "NetworkTopologySuppression",
+    "NetworkEndpoint",
+    "NetworkDeviceLink",
+    "NetworkDevice",
+    "ScheduledMaintenanceNetworkSite",
+    "ScheduledMaintenance",
+    "ScheduledMaintenanceState",
+    "NetworkSite",
     "PacketCapture",
     "MonitorGroup",
     "Monitor",
@@ -109,11 +148,15 @@ const WRITTEN_TABLES: [&str; 62] = [
     "ProjectUserPreference",
     "ProjectSSO",
     "ProjectOIDC",
+    "ProjectCallSMSConfig",
+    "BillingInvoice",
+    "DeletedProject",
     "ApiKey",
     "UserSession",
     "UserTotpAuth",
     "UserTwoFactorBackupCode",
     "UserWebAuthn",
+    "EmailVerificationToken",
     "Project",
     "User",
     "File",
@@ -149,13 +192,14 @@ pub fn session_of(user: &str) -> String {
 enum Seed {
     GlobalConfig(GlobalConfigState),
     User(UserRecord),
-    Project(ProjectRecord),
+    Project(Box<ProjectRecord>),
     ApiKey(ApiKeyRecord),
     Team(TeamRecord),
     TeamMember(TeamMemberRecord),
     Monitors(monitors::MonitorSeed),
     Channels(channels::ChannelSeed),
     Settings(settings::SettingsSeed),
+    Network(network::NetworkSeed),
 }
 
 impl Seed {
@@ -170,6 +214,7 @@ impl Seed {
             Self::Monitors(seed) => seed.rank(),
             Self::Channels(seed) => seed.rank(),
             Self::Settings(seed) => seed.rank(),
+            Self::Network(seed) => seed.rank(),
         }
     }
 }
@@ -181,10 +226,10 @@ struct Written {
     projects: HashMap<String, ProjectRecord>,
     users: HashMap<String, UserRecord>,
     members: HashMap<String, TeamMemberRecord>,
-    global: Option<GlobalConfigState>,
     monitors: monitors::MonitorsWritten,
     channels: channels::ChannelsWritten,
     settings: settings::SettingsWritten,
+    network: network::NetworkWritten,
 }
 
 struct Postgres {
@@ -243,18 +288,21 @@ impl TwinStore {
         };
         let mut written = postgres.written.lock();
         match &seed {
-            Seed::GlobalConfig(cfg) => written.global = Some(cfg.clone()),
+            Seed::GlobalConfig(_) => {}
             Seed::User(user) => {
                 written.users.insert(key(&user.id), user.clone());
             }
             Seed::Project(project) => {
-                written.projects.insert(key(&project.id), project.clone());
+                written
+                    .projects
+                    .insert(key(&project.id), project.as_ref().clone());
             }
             Seed::TeamMember(member) => {
                 written.members.insert(key(&member.id), member.clone());
             }
             Seed::Monitors(seed) => seed.note(&mut written.monitors),
             Seed::Settings(seed) => seed.note(&mut written.settings),
+            Seed::Network(seed) => seed.note(&mut written.network),
             Seed::ApiKey(_) | Seed::Team(_) | Seed::Channels(_) => {}
         }
         postgres.pending.lock().push(seed);
@@ -319,7 +367,7 @@ impl TwinStore {
             .and_then(|w| w.users.get(&key(&user.id)).cloned())
         {
             user.is_two_factor_auth_required = seeded.is_two_factor_auth_required;
-            user.reduce_routine_emails = seeded.reduce_routine_emails;
+            user.reduce_routine_emails = user.reduce_routine_emails || seeded.reduce_routine_emails;
             user.has_local_sign_in = seeded.has_local_sign_in;
         }
         user
@@ -337,21 +385,8 @@ impl TwinStore {
         member
     }
 
-    fn overlay_global(&self, mut cfg: GlobalConfigState) -> GlobalConfigState {
-        if let Some(seeded) = self.written().and_then(|w| w.global.clone()) {
-            cfg.email_configured = seeded.email_configured;
-            cfg.twilio_configured = seeded.twilio_configured;
-            cfg.setup_checklist_choices = seeded.setup_checklist_choices;
-            cfg.setup_checklist_hidden = seeded.setup_checklist_hidden;
-            cfg.server_alert_destinations = seeded.server_alert_destinations;
-            cfg.server_products = seeded.server_products;
-            cfg.email_logs = seeded.email_logs;
-        }
-        cfg
-    }
-
     pub fn insert_project(&self, project: ProjectRecord) {
-        self.seed(Seed::Project(project));
+        self.seed(Seed::Project(Box::new(project)));
     }
 
     /// Sets what the project `project_id`'s plan holds it to, in Node's
@@ -603,13 +638,14 @@ fn seed_memory(memory: &InMemoryCoreStore, seed: Seed) {
     match seed {
         Seed::GlobalConfig(cfg) => memory.insert_global_config(cfg),
         Seed::User(user) => memory.insert_user(user),
-        Seed::Project(project) => memory.insert_project(project),
+        Seed::Project(project) => memory.insert_project(*project),
         Seed::ApiKey(key) => memory.insert_api_key(key),
         Seed::Team(team) => memory.insert_team(team),
         Seed::TeamMember(member) => memory.insert_team_member(member),
         Seed::Monitors(seed) => seed.into_memory(memory),
         Seed::Channels(seed) => seed.into_memory(memory),
         Seed::Settings(seed) => seed.into_memory(memory),
+        Seed::Network(seed) => seed.into_memory(memory),
     }
 }
 
@@ -619,7 +655,7 @@ fn sql(err: sqlx::Error) -> DomainError {
 
 async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainError> {
     match seed {
-        Seed::GlobalConfig(cfg) => store.set_global_config(cfg).await,
+        Seed::GlobalConfig(cfg) => seed_global_config(store, cfg).await,
         Seed::User(user) => {
             let sessions = user.sessions_without_sso;
             let id = key(&user.id);
@@ -627,6 +663,7 @@ async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainErro
             seed_sessions(store.pool(), &id, sessions).await
         }
         Seed::Project(project) => {
+            let project = *project;
             let id = key(&project.id);
             let deleted = project.is_deleted;
             let providers = (
@@ -646,7 +683,151 @@ async fn seed_postgres(store: &PgCoreStore, seed: Seed) -> Result<(), DomainErro
         Seed::Monitors(seed) => seed.into_postgres(store).await,
         Seed::Channels(seed) => seed.into_postgres(store, &encryption_secret()).await,
         Seed::Settings(seed) => seed.into_postgres(store).await,
+        Seed::Network(seed) => seed.into_postgres(store).await,
     }
+}
+
+/// Seeds `GlobalConfig` and any test-seeded `ServerEmailLog` rows into real
+/// PostgreSQL columns (no overlay needed).
+async fn seed_global_config(
+    store: &PgCoreStore,
+    cfg: GlobalConfigState,
+) -> Result<(), DomainError> {
+    let email_configured = cfg.email_configured;
+    let twilio_configured = cfg.twilio_configured;
+    let seeded_logs = cfg.email_logs.clone();
+    store.set_global_config(cfg).await?;
+
+    if email_configured {
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET
+                 "emailServerType" = 'Custom SMTP',
+                 "smtpHost" = 'smtp.oneuptime.test',
+                 "smtpPort" = 587,
+                 "smtpFromEmail" = 'noreply@oneuptime.test',
+                 "smtpFromName" = 'OneUptime'
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .execute(store.pool())
+        .await
+        .map_err(sql)?;
+    } else {
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET
+                 "emailServerType" = NULL,
+                 "smtpHost" = NULL,
+                 "smtpPort" = NULL,
+                 "smtpFromEmail" = NULL,
+                 "smtpFromName" = NULL,
+                 "sendgridApiKey" = NULL,
+                 "amazonSesAccessKeyId" = NULL,
+                 "mailgunApiKey" = NULL,
+                 "postmarkServerToken" = NULL,
+                 "resendApiKey" = NULL
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .execute(store.pool())
+        .await
+        .map_err(sql)?;
+    }
+
+    if twilio_configured {
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET
+                 "callAndSmsProvider" = 'Twilio',
+                 "twilioAccountSID" = 'ACtest0000000000000000000000000001',
+                 "twilioAuthToken" = 'test-auth-token',
+                 "twilioPrimaryPhoneNumber" = '+15550001111'
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .execute(store.pool())
+        .await
+        .map_err(sql)?;
+    } else {
+        sqlx::query(
+            r#"UPDATE "GlobalConfig" SET
+                 "twilioAccountSID" = NULL,
+                 "twilioAuthToken" = NULL,
+                 "twilioPrimaryPhoneNumber" = NULL,
+                 "twilioSecondaryPhoneNumbers" = NULL,
+                 "twilioSmsPhoneNumbers" = NULL,
+                 "callAndSmsGatewayUrl" = NULL,
+                 "smsProvider" = NULL,
+                 "callProvider" = NULL
+               WHERE "_id" = $1"#,
+        )
+        .bind(Uuid::nil())
+        .execute(store.pool())
+        .await
+        .map_err(sql)?;
+    }
+
+    if !seeded_logs.is_empty() {
+        sqlx::query(r#"DELETE FROM "ServerEmailLog""#)
+            .execute(store.pool())
+            .await
+            .map_err(sql)?;
+        for (idx, log) in seeded_logs.iter().enumerate() {
+            let Some(obj) = log.as_object() else {
+                continue;
+            };
+            let id = obj
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .unwrap_or_else(Uuid::new_v4);
+            let to_email = obj
+                .get("toEmail")
+                .or_else(|| obj.get("to"))
+                .and_then(Value::as_str)
+                .unwrap_or("ops@acme.test");
+            let raw_status = obj
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("Success");
+            let db_status = if raw_status.eq_ignore_ascii_case("failed")
+                || raw_status.eq_ignore_ascii_case("error")
+            {
+                "Error"
+            } else {
+                "Success"
+            };
+            let subject = obj.get("subject").and_then(Value::as_str);
+            let template_type = obj
+                .get("templateType")
+                .or_else(|| obj.get("templateName"))
+                .and_then(Value::as_str);
+            let status_message = obj.get("statusMessage").and_then(Value::as_str);
+            let project_id = obj
+                .get("projectId")
+                .and_then(Value::as_str)
+                .and_then(|s| Uuid::parse_str(s).ok());
+            // Keep seeded entries ordered as given (first = newest).
+            let created_offset_secs = i64::try_from(idx).unwrap_or(0);
+            sqlx::query(
+                r#"INSERT INTO "ServerEmailLog"
+                   ("_id", "toEmail", "subject", "templateType", "status", "statusMessage",
+                    "projectId", "version", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1,
+                           now() - make_interval(secs => $8), now())"#,
+            )
+            .bind(id)
+            .bind(to_email)
+            .bind(subject)
+            .bind(template_type)
+            .bind(db_status)
+            .bind(status_message)
+            .bind(project_id)
+            .bind(created_offset_secs as f64)
+            .execute(store.pool())
+            .await
+            .map_err(sql)?;
+        }
+    }
+    Ok(())
 }
 
 /// The secret the fixture's server encrypts with, which the store reads what
@@ -945,6 +1126,117 @@ impl ProjectStore for TwinStore {
             }
         }
     }
+
+    async fn record_deleted_project(
+        &self,
+        project: &ProjectRecord,
+        deletion_reason: Option<&str>,
+        deleted_by_user_id: Option<&str>,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.record_deleted_project(project, deletion_reason, deleted_by_user_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .record_deleted_project(project, deletion_reason, deleted_by_user_id)
+                    .await
+            }
+        }
+    }
+
+    async fn update_billing_invoice_status(
+        &self,
+        project_id: &str,
+        payment_provider_invoice_id: &str,
+        status: &str,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.update_billing_invoice_status(project_id, payment_provider_invoice_id, status)
+                    .await
+            }
+            None => {
+                self.memory
+                    .update_billing_invoice_status(project_id, payment_provider_invoice_id, status)
+                    .await
+            }
+        }
+    }
+
+    async fn set_project_balance_and_reset_flags(
+        &self,
+        project_id: &str,
+        balance_type: &str,
+        new_balance_cents: i64,
+        reset_flags: bool,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.set_project_balance_and_reset_flags(
+                    project_id,
+                    balance_type,
+                    new_balance_cents,
+                    reset_flags,
+                )
+                .await
+            }
+            None => {
+                self.memory
+                    .set_project_balance_and_reset_flags(
+                        project_id,
+                        balance_type,
+                        new_balance_cents,
+                        reset_flags,
+                    )
+                    .await
+            }
+        }
+    }
+
+    async fn count_due_resolved_records(
+        &self,
+        project_id: &str,
+        kind: &str,
+        retention_in_days: i64,
+        keep_completed_postmortem: bool,
+        keep_postmortem_status_ids: &[String],
+    ) -> Result<(u64, bool), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.count_due_resolved_records(
+                    project_id,
+                    kind,
+                    retention_in_days,
+                    keep_completed_postmortem,
+                    keep_postmortem_status_ids,
+                )
+                .await
+            }
+            None => {
+                self.memory
+                    .count_due_resolved_records(
+                        project_id,
+                        kind,
+                        retention_in_days,
+                        keep_completed_postmortem,
+                        keep_postmortem_status_ids,
+                    )
+                    .await
+            }
+        }
+    }
+
+    async fn get_project_product_usage(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, bool>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_project_product_usage(project_id).await,
+            None => self.memory.get_project_product_usage(project_id).await,
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -954,6 +1246,16 @@ impl UserStore for TwinStore {
             return self.memory.get_user(user_id).await;
         };
         Ok(pg.get_user(user_id).await?.map(|u| self.overlay_user(u)))
+    }
+
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.find_user_by_email(email).await;
+        };
+        Ok(pg
+            .find_user_by_email(email)
+            .await?
+            .map(|u| self.overlay_user(u)))
     }
 
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
@@ -1029,6 +1331,60 @@ impl UserStore for TwinStore {
         }
     }
 
+    async fn revoke_all_user_sessions(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.revoke_all_user_sessions(user_id, reason).await,
+            None => self.memory.revoke_all_user_sessions(user_id, reason).await,
+        }
+    }
+
+    async fn save_registration_token(
+        &self,
+        user_id: &str,
+        email: &str,
+        token: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.save_registration_token(user_id, email, token, expires_at_ms)
+                    .await
+            }
+            None => {
+                self.memory
+                    .save_registration_token(user_id, email, token, expires_at_ms)
+                    .await
+            }
+        }
+    }
+
+    async fn reduce_routine_emails_for_project(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, DomainError> {
+        if let Some(mut written) = self.written() {
+            if let Some(u) = written.users.get_mut(&key(user_id)) {
+                u.reduce_routine_emails = true;
+            }
+        }
+        match self.pg().await? {
+            Some(pg) => {
+                pg.reduce_routine_emails_for_project(project_id, user_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .reduce_routine_emails_for_project(project_id, user_id)
+                    .await
+            }
+        }
+    }
+
     async fn rehash_password(
         &self,
         user_id: &str,
@@ -1073,17 +1429,30 @@ impl GlobalConfigStore for TwinStore {
         let Some(pg) = self.pg().await? else {
             return self.memory.get_global_config().await;
         };
-        Ok(self.overlay_global(pg.get_global_config().await?))
+        pg.get_global_config().await
     }
 
     async fn set_global_config(&self, cfg: GlobalConfigState) -> Result<(), DomainError> {
         let Some(pg) = self.pg().await? else {
             return self.memory.set_global_config(cfg).await;
         };
-        if let Some(mut written) = self.written() {
-            written.global = Some(cfg.clone());
+        seed_global_config(pg, cfg).await
+    }
+
+    async fn list_server_email_logs(
+        &self,
+        failed_only: bool,
+        skip: u32,
+        limit: u32,
+    ) -> Result<(Vec<ServerEmailLogEntry>, bool), DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.list_server_email_logs(failed_only, skip, limit).await,
+            None => {
+                self.memory
+                    .list_server_email_logs(failed_only, skip, limit)
+                    .await
+            }
         }
-        pg.set_global_config(cfg).await
     }
 }
 
@@ -1094,6 +1463,10 @@ mod channels;
 /// Monitors, probes and packet captures on PostgreSQL.
 #[path = "twin_monitors.rs"]
 mod monitors;
+/// Network inventory, hosts, OpenStack, cloud connections and AI agents on
+/// PostgreSQL.
+#[path = "twin_network.rs"]
+mod network;
 /// Stored files, custom fields and domains on PostgreSQL.
 #[path = "twin_settings.rs"]
 mod settings;

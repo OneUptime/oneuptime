@@ -173,7 +173,14 @@ async fn a_method_type_is_read_in_either_spelling() -> TestResult {
             reply.assert_ok();
             assert_eq!(
                 reply.json,
-                json!({ "methodId": ROW, "referencedByRulesCount": rules }),
+                json!({
+                    "rulesDeletedCount": rules,
+                    "coverageLostCount": if rules > 0 { 1 } else { 0 },
+                    "verifiedMethodCountAfterDeletion": 0,
+                    "reachability": "NotReachable",
+                    "isFallbackEnabled": true,
+                    "isTruncated": false,
+                }),
                 "{name}"
             );
         }
@@ -190,12 +197,12 @@ async fn an_administrator_adds_an_unverified_method_with_a_code_on_its_way() -> 
     let uri = admin_methods(MEMBER);
     for (body, message) in [
         (
-            json!({ "methodType": "fax", "address": "x" }),
+            json!({ "methodType": "fax", "value": "x" }),
             "Invalid methodType.",
         ),
         (
-            json!({ "methodType": "sms", "address": " " }),
-            "address is required.",
+            json!({ "methodType": "sms", "value": " " }),
+            "value is required.",
         ),
     ] {
         fx.post(&uri)
@@ -209,14 +216,23 @@ async fn an_administrator_adds_an_unverified_method_with_a_code_on_its_way() -> 
     let reply = fx
         .post(&uri)
         .by_owner()
-        .json(json!({ "methodType": "sms", "address": " +15551230100 " }))
+        .json(json!({ "methodType": "sms", "value": " +15551230100 " }))
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json["kind"], "sms");
-    assert_eq!(reply.json["address"], "+15551230100");
+    assert_eq!(reply.json["methodType"], "SMS");
+    assert_eq!(
+        reply.json["maskedIdentifier"],
+        "+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100"
+    );
     assert_eq!(reply.json["isVerified"], false);
-    let id = reply.json["id"].as_str().unwrap_or_default().to_string();
+    assert_eq!(reply.json["isAddedByAdmin"], true);
+    assert_eq!(reply.json["isAdminAddable"], true);
+    assert!(!reply.json.to_string().contains("+15551230100"));
+    let id = reply.json["methodId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let added = row(&fx, VerificationChannelKind::Sms, &id).await?;
     assert_eq!(
         (added.project_id.as_str(), added.user_id.as_str()),
@@ -314,7 +330,7 @@ async fn an_administrator_resends_a_code_and_deletes_a_method() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "methodId": ROW, "sent": true }));
+    assert_eq!(reply.json, json!({}));
     assert_eq!(
         row(&fx, kind, ROW).await?.verification_code_sent_at_ms,
         Some(fx.now_ms())
@@ -326,7 +342,7 @@ async fn an_administrator_resends_a_code_and_deletes_a_method() -> TestResult {
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(reply.json, json!({ "deleted": true, "methodId": ROW }));
+    assert_eq!(reply.json, json!({}));
     assert!(fx
         .store
         .get_notification_channel(kind, ROW)
@@ -346,13 +362,21 @@ async fn an_update_without_an_address_changes_nothing() -> TestResult {
     let reply = fx
         .put(&admin_method(MEMBER, "whatsapp", ROW))
         .by_owner()
-        .json(json!({ "address": "  " }))
+        .json(json!({ "value": "  " }))
         .send()
         .await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "id": ROW, "address": "+15551230100", "isVerified": true })
+        json!({
+            "methodId": ROW,
+            "methodType": "WhatsApp",
+            "maskedIdentifier": "+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0100",
+            "isVerified": true,
+            "isAddedByAdmin": false,
+            "isUsableUnverified": false,
+            "isAdminAddable": true,
+        })
     );
     assert!(row(&fx, kind, ROW).await?.is_verified);
     Ok(())
@@ -1041,7 +1065,7 @@ async fn critical_alert_settings_apply_to_every_one_of_the_callers_devices() -> 
         .await?
         .assert_ok();
 
-    let prefs = json!({ "volume": 0.8, "sound": "siren" });
+    let prefs = json!({ "volume": 80, "sound": "siren" });
     let reply = fx
         .post("/api/user-push/critical-alert-preferences")
         .by_owner()
@@ -1049,6 +1073,26 @@ async fn critical_alert_settings_apply_to_every_one_of_the_callers_devices() -> 
         .send()
         .await?;
     assert_eq!(reply.json, json!({ "updated": true, "preferences": prefs }));
+
+    // Invalid sound and out-of-range volume are rejected.
+    fx.post("/api/user-push/critical-alert-preferences")
+        .by_owner()
+        .json(json!({ "sound": "foghorn" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Invalid critical alert sound. Choose default, klaxon, siren, digital, smoke_alarm or rising.",
+        );
+    fx.post("/api/user-push/critical-alert-preferences")
+        .by_owner()
+        .json(json!({ "volume": 5 }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Critical alert volume must be a whole percentage between 10 and 100.",
+        );
 
     for id in [DEVICE, OTHER_DEVICE] {
         let mine = push(&fx, id).await?;
@@ -1140,7 +1184,17 @@ async fn an_administrators_list_shows_masked_identifiers_only() -> TestResult {
         .cloned()
         .unwrap_or_default();
     listed.sort_by_key(|m| m["methodId"].as_str().unwrap_or_default().to_string());
-    let view = |id: &str, kind: &str, masked: &str, verified: bool| json!({ "methodId": id, "methodType": kind, "maskedIdentifier": masked, "isVerified": verified });
+    let view = |id: &str, kind: &str, masked: &str, verified: bool| {
+        json!({
+            "methodId": id,
+            "methodType": kind,
+            "maskedIdentifier": masked,
+            "isVerified": verified,
+            "isAddedByAdmin": false,
+            "isUsableUnverified": false,
+            "isAdminAddable": true,
+        })
+    };
     assert_eq!(
         listed,
         vec![
@@ -1208,14 +1262,23 @@ async fn a_new_address_cannot_be_verified_with_the_old_addresses_code() -> TestR
         let reply = fx
             .put(&admin_method(MEMBER, "sms", id))
             .by_owner()
-            .json(json!({ "address": " +15559990000 " }))
+            .json(json!({ "value": " +15559990000 " }))
             .send()
             .await?;
         reply.assert_ok();
         assert_eq!(
             reply.json,
-            json!({ "id": id, "address": "+15559990000", "isVerified": false })
+            json!({
+                "methodId": id,
+                "methodType": "SMS",
+                "maskedIdentifier": "+1 \u{2022}\u{2022}\u{2022} \u{2022}\u{2022}\u{2022} 0000",
+                "isVerified": false,
+                "isAddedByAdmin": true,
+                "isUsableUnverified": false,
+                "isAdminAddable": true,
+            })
         );
+        assert!(!reply.json.to_string().contains("+15559990000"));
         let changed = row(&fx, kind, id).await?;
         assert!(!changed.is_verified);
         assert_eq!(changed.verification_code_sent_at_ms, Some(fx.now_ms()));

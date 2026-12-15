@@ -13,9 +13,9 @@ use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantA
 use ou_domain_core::monitors_probes::{MonitorStatusTimelineEngine, RecordMonitorStatusInput};
 use ou_domain_core::{
     build_router, CloudConnectionRecord, CoreDomainConfig, CoreDomainState, HostLogSessionRecord,
-    HostRecord, MonitorGroupRecord, MonitorRecord, MonitorTemplateRecord, NetworkDeviceRecord,
-    NetworkDiscoveredDeviceRecord, NetworkSiteRecord, OpenStackNoticeRecord, PacketCaptureRecord,
-    ProbeRecord, ProjectRecord, ResourceAiAgentRecord, StoredFileRecord,
+    HostRecord, MonitorGroupRecord, MonitorRecord, MonitorStatusRecord, MonitorTemplateRecord,
+    NetworkDeviceRecord, NetworkDiscoveredDeviceRecord, NetworkSiteRecord, OpenStackNoticeRecord,
+    PacketCaptureRecord, ProbeRecord, ProjectRecord, ResourceAiAgentRecord, StoredFileRecord,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -29,6 +29,7 @@ const MON_1: &str = "21111111-1111-4111-8111-111111111111";
 const MGRP_1: &str = "22222222-2222-4222-8222-222222222222";
 const MTPL_1: &str = "23333333-3333-4333-8333-333333333333";
 const PROBE_1: &str = "31111111-1111-4111-8111-111111111111";
+const GLOBAL_PROBE_ONLY: &str = "31111111-1111-4111-8111-111111111112";
 const PCAP_1: &str = "32222222-2222-4222-8222-222222222222";
 const PCAP_FILE: &str = "33333333-3333-4333-8333-333333333333";
 const DEV_1: &str = "41111111-1111-4111-8111-111111111111";
@@ -94,6 +95,24 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         suggested_cloud_resources: vec!["arn:aws:ec2:us-east-1:123:instance/i-1".to_string()],
         ..MonitorRecord::default()
     });
+    store.insert_monitor_status(MonitorStatusRecord {
+        id: STATUS_UP.to_string(),
+        project_id: PROJ_ID.to_string(),
+        name: "Operational".to_string(),
+        color: "#2ecc71".to_string(),
+        is_operational_state: true,
+        is_offline_state: false,
+        priority: 1,
+    });
+    store.insert_monitor_status(MonitorStatusRecord {
+        id: STATUS_DOWN.to_string(),
+        project_id: PROJ_ID.to_string(),
+        name: "Offline".to_string(),
+        color: "#e74c3c".to_string(),
+        is_operational_state: false,
+        is_offline_state: true,
+        priority: 3,
+    });
     store.insert_monitor_group(MonitorGroupRecord {
         id: MGRP_1.to_string(),
         project_id: PROJ_ID.to_string(),
@@ -108,6 +127,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         linked_monitor_ids: vec![MON_1.to_string()],
         last_synced_at_ms: None,
         label_ids: Vec::new(),
+        ..MonitorTemplateRecord::default()
     });
     store.insert_probe(ProbeRecord {
         id: PROBE_1.to_string(),
@@ -120,6 +140,15 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         self_checks: vec![json!({ "name": "dns", "ok": true })],
         key_refusal: None,
         recent_problems: Vec::new(),
+        ..ProbeRecord::default()
+    });
+    store.insert_probe(ProbeRecord {
+        id: GLOBAL_PROBE_ONLY.to_string(),
+        project_id: None,
+        name: "Global US-West Probe".to_string(),
+        is_global_probe: true,
+        connection_status: "Connected".to_string(),
+        ..ProbeRecord::default()
     });
     store.insert_file(StoredFileRecord {
         id: PCAP_FILE.to_string(),
@@ -173,6 +202,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         status: "Up".to_string(),
         latency_ms: 1.5,
         neighbor_device_ids: Vec::new(),
+        ..Default::default()
     });
     store.insert_discovered_device(NetworkDiscoveredDeviceRecord {
         id: DISC_1.to_string(),
@@ -195,6 +225,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         project_id: PROJ_ID.to_string(),
         host_id: HOST_1.to_string(),
         lines: vec!["systemd started".to_string(), "nginx ready".to_string()],
+        ..Default::default()
     });
     store.insert_openstack_notice(OpenStackNoticeRecord {
         id: "os-1".to_string(),
@@ -210,6 +241,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         is_streaming: false,
         stream_key_hash: None,
         stream_key_hint: None,
+        ..Default::default()
     });
     store.insert_resource_ai_agent(ResourceAiAgentRecord {
         project_id: PROJ_ID.to_string(),
@@ -331,7 +363,7 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         (
             Method::POST,
             "/api/monitor/recommendation-coverage",
-            Some(json!({})),
+            Some(json!({ "questions": [] })),
         ),
         (
             Method::POST,
@@ -346,9 +378,13 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         (
             Method::POST,
             "/api/monitor/series-open-records",
-            Some(json!({ "monitorId": MON_1 })),
+            Some(json!({ "monitorId": MON_1, "kind": "Incident", "fingerprints": [] })),
         ),
-        (Method::POST, "/api/monitor/list-telemetry", Some(json!({}))),
+        (
+            Method::POST,
+            "/api/monitor/list-telemetry",
+            Some(json!({ "monitorIds": [MON_1] })),
+        ),
         (
             Method::GET,
             format!("/api/monitor/refresh-status/{MON_1}").as_str(),
@@ -448,7 +484,7 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
         ),
         (
             Method::GET,
-            format!("/api/probe/{PROBE_1}/global-recent-problems").as_str(),
+            format!("/api/probe/{GLOBAL_PROBE_ONLY}/global-recent-problems").as_str(),
             None,
         ),
         (
@@ -501,8 +537,8 @@ async fn wave2_monitors_timeline_engine_templates_groups_probes_and_pcap() -> Te
     .await?;
     assert!(st.is_success());
     if let Some(cid) = started
-        .get("id")
-        .or_else(|| started.get("changeId"))
+        .get("change")
+        .and_then(|c| c.get("id"))
         .and_then(Value::as_str)
     {
         let (st_g, _) = send_req(
