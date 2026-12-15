@@ -4,6 +4,13 @@
 //! Docker Swarm, Proxmox, VMware, Ceph, Storage Array, XCP-ng & IoT Device inventory summaries;
 //! `CloudResourceAPI`, `CloudConnectionAPI`, and `ResourceAiAccessAPI`.
 
+use crate::cloud_parity::{
+    add_cloud_added_metric, build_cloud_added_metric_from_context,
+    extract_gcp_push_service_account, generate_cloud_stream_key,
+    get_cloud_added_metrics_of_resource, keep_cloud_added_metric_for, normalize_cloud_provider,
+    remove_cloud_added_metric, AddCloudMetricInput, AZURE_ONLY_STREAMING_MESSAGE,
+    CLOUD_RESOURCE_NOT_FOUND_MESSAGE, HOST_SUBSCRIPTION_REQUIRED_MESSAGE,
+};
 use crate::network_parity::{
     has_appliance_reported_in_7d, host_log_file_name, parse_delete_empty_site_ids,
     query_host_log_session_lines_from_clickhouse, query_usage_appliances_from_clickhouse,
@@ -575,14 +582,6 @@ pub const ADD_CONTROLLER_DEVICES_REFUSED_MESSAGE: &str = "You may not create net
 /// Node's refusal of a stream key for a connection that streams without
 /// one (`CloudConnectionAPI.readStreamConnection`).
 pub const STREAMS_WITHOUT_A_KEY_MESSAGE: &str = "Only AWS, Azure and Google Cloud connections stream, and only AWS and Google Cloud with a stream key.";
-
-/// The providers whose connections stream with a stream key.
-const STREAM_KEY_PROVIDERS: [&str; 2] = ["aws", "gcp"];
-
-/// What asking for a cloud connection's stream key answers: this server
-/// does not make one yet.
-pub const STREAM_KEY_NOT_SERVED_MESSAGE: &str =
-    "Making a cloud connection's stream key is not served by this OneUptime server yet.";
 
 /// What asking for a resource's AI agent key answers: this server does not
 /// issue one yet.
@@ -2532,15 +2531,16 @@ async fn cloud_connection_read_now(
     assert_can_operate_cloud(&props, &project_id)?;
     let _conn = state
         .store
-        .get_cloud_connection(&project_id, &cid)
+        .get_cloud_connection_as_caller(&project_id, &cid, &props)
         .await?
         .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
     let res = state.cloud_client.read_now(&project_id, &cid).await?;
     Ok(Json(res))
 }
 
-/// Asking for a cloud connection's stream key: refused as Node's
-/// `readStreamConnection` refuses it, and otherwise not served yet.
+/// Issues and rotates a cloud connection's stream key (`#14158`, `#13942`):
+/// AWS and GCP only; returns the plaintext key once (`Cache-Control: no-store`)
+/// and persists only its SHA-256 hash with 24-hour grace for up to 3 previous keys.
 async fn cloud_connection_stream_key(
     State(state): State<Arc<CoreDomainState>>,
     Path(connection_id): Path<String>,
@@ -2553,61 +2553,103 @@ async fn cloud_connection_stream_key(
     assert_can_operate_cloud(&props, &project_id)?;
     let conn = state
         .store
-        .get_cloud_connection(&project_id, &cid)
+        .get_cloud_connection_as_caller(&project_id, &cid, &props)
         .await?
         .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
-    if !STREAM_KEY_PROVIDERS.contains(&conn.provider.as_str()) {
+    let provider = normalize_cloud_provider(&conn.provider);
+    if !matches!(provider, Some("aws") | Some("gcp")) {
         return Err(DomainError::BadData(
             STREAMS_WITHOUT_A_KEY_MESSAGE.to_string(),
         ));
     }
-    Err(DomainError::BadData(
-        STREAM_KEY_NOT_SERVED_MESSAGE.to_string(),
+    let push_sa = if provider == Some("gcp") {
+        Some(extract_gcp_push_service_account(
+            &cid,
+            conn.config.as_ref(),
+        )?)
+    } else {
+        None
+    };
+    let (stream_key, key_hash) = generate_cloud_stream_key(&cid);
+    let outcome = state
+        .store
+        .rotate_cloud_stream_key(
+            &project_id,
+            &cid,
+            &key_hash,
+            state.now_ms(),
+            push_sa.as_deref(),
+        )
+        .await?;
+    Ok(no_store_json(
+        StatusCode::OK,
+        json!({
+            "streamKey": stream_key,
+            "createdAt": outcome.created_at,
+            "previousKeyWorksUntil": outcome.previous_key_works_until,
+            "pushServiceAccount": outcome.push_service_account,
+        }),
     ))
 }
 
-async fn cloud_connection_set_streaming(
-    state: Arc<CoreDomainState>,
-    connection_id: String,
+/// Turns on Azure event-hub streaming (`#14158`, `#13942`): Azure connections only,
+/// validating `hostSubscriptionId` UUID and preserving existing offsets for the same subscription.
+async fn cloud_connection_start_streaming(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
     headers: HeaderMap,
-    qp: HashMap<String, String>,
+    Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-    streaming: bool,
+) -> Result<Json<Value>, DomainError> {
+    let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_operate_cloud(&props, &project_id)?;
+    let conn = state
+        .store
+        .get_cloud_connection_as_caller(&project_id, &cid, &props)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+    if normalize_cloud_provider(&conn.provider) != Some("azure") {
+        return Err(DomainError::BadData(
+            AZURE_ONLY_STREAMING_MESSAGE.to_string(),
+        ));
+    }
+    let host_subscription_id = payload
+        .get("hostSubscriptionId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DomainError::BadData(HOST_SUBSCRIPTION_REQUIRED_MESSAGE.to_string()))?;
+    let started_at = state
+        .store
+        .start_azure_cloud_streaming(&project_id, &cid, host_subscription_id, state.now_ms())
+        .await?;
+    Ok(Json(json!({ "startedAt": started_at })))
+}
+
+/// Stops streaming on an AWS, Azure, or GCP connection (`#14158`, `#13942`):
+/// clears `streamKeyHashes` & `streamKeyCreatedAt`, keeping Azure `streamState` offsets intact.
+async fn cloud_connection_stop_streaming(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(connection_id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let cid = parse_uuid(&connection_id, "Invalid connectionId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_operate_cloud(&props, &project_id)?;
-    let mut conn = state
+    let conn = state
         .store
-        .get_cloud_connection(&project_id, &cid)
+        .get_cloud_connection_as_caller(&project_id, &cid, &props)
         .await?
         .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
-    conn.is_streaming = streaming;
-    state.store.upsert_cloud_connection(conn).await?;
-    Ok(Json(json!({
-        "connectionId": cid,
-        "isStreaming": streaming,
-    })))
-}
-
-async fn cloud_connection_start_streaming(
-    State(st): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    cloud_connection_set_streaming(st, id, headers, qp, body, true).await
-}
-
-async fn cloud_connection_stop_streaming(
-    State(st): State<Arc<CoreDomainState>>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    cloud_connection_set_streaming(st, id, headers, qp, body, false).await
+    if normalize_cloud_provider(&conn.provider).is_none() {
+        return Err(DomainError::BadData(
+            STREAMS_WITHOUT_A_KEY_MESSAGE.to_string(),
+        ));
+    }
+    state.store.stop_cloud_streaming(&project_id, &cid).await?;
+    Ok(Json(json!({ "stopped": true })))
 }
 
 async fn cloud_metrics_published(
@@ -2620,11 +2662,26 @@ async fn cloud_metrics_published(
     let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
     let (project_id, props, _) = auth_person_request(&state, &headers, qp, &body, false).await?;
     assert_can_read_cloud_resource(&props, &project_id)?;
-    let metrics = state
+    let ctx = state
         .store
-        .get_cloud_resource_metrics(&project_id, &rid)
-        .await?;
-    Ok(Json(json!({ "cloudResourceId": rid, "metrics": metrics })))
+        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
+        .await?
+        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
+    let can_edit = assert_can_change_cloud_reads(&props, &project_id).is_ok();
+    let added_for_resource = get_cloud_added_metrics_of_resource(
+        &ctx.added_metrics,
+        &ctx.resource_type,
+        &ctx.resource_id,
+    );
+    Ok(Json(json!({
+        "provider": ctx.provider,
+        "resourceType": ctx.resource_type,
+        "metrics": [],
+        "resourcesOfType": ctx.sibling_resources.len(),
+        "readIntervalInMinutes": ctx.read_interval_in_minutes,
+        "addedForResource": added_for_resource,
+        "canEdit": can_edit,
+    })))
 }
 
 async fn cloud_metrics_add(
@@ -2638,23 +2695,71 @@ async fn cloud_metrics_add(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_change_cloud_reads(&props, &project_id)?;
-    let metric = payload
-        .get("metricName")
+    let name = payload
+        .get("name")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DomainError::BadData("metricName is required.".to_string()))?;
-    let mut metrics = state
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("Name the metric to add.".to_string()))?;
+    let scope = payload
+        .get("scope")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "resource" | "type"))
+        .ok_or_else(|| {
+            DomainError::BadData(
+                "Say whether to read the metric for this resource or for every resource of its type."
+                    .to_string(),
+            )
+        })?;
+    let ctx = state
         .store
-        .get_cloud_resource_metrics(&project_id, &rid)
-        .await?;
-    if !metrics.iter().any(|m| m == metric) {
-        metrics.push(metric.to_string());
-    }
+        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
+        .await?
+        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
+    let metric = build_cloud_added_metric_from_context(
+        &ctx,
+        AddCloudMetricInput {
+            name: name.to_string(),
+            scope: scope.to_string(),
+            namespace: payload
+                .get("namespace")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            aggregation: payload
+                .get("aggregation")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            split_by: payload
+                .get("splitBy")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            grain: payload
+                .get("grain")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            unit: payload
+                .get("unit")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            user_id: props.user_id.clone(),
+            now_ms: state.now_ms(),
+        },
+    )?;
+    let sibling_ids: Vec<String> = ctx.sibling_resources.iter().map(|s| s.id.clone()).collect();
+    let (added, next_metrics) = add_cloud_added_metric(&ctx.added_metrics, metric, &sibling_ids)?;
     state
         .store
-        .set_cloud_resource_metrics(&project_id, &rid, metrics.clone())
+        .save_cloud_connection_added_metrics(
+            &project_id,
+            ctx.connection_id.as_deref(),
+            &rid,
+            next_metrics.clone(),
+        )
         .await?;
-    Ok(Json(json!({ "cloudResourceId": rid, "metrics": metrics })))
+    Ok(Json(json!({
+        "added": added,
+        "addedMetrics": next_metrics,
+    })))
 }
 
 async fn cloud_metrics_remove(
@@ -2668,20 +2773,77 @@ async fn cloud_metrics_remove(
     let (project_id, props, payload) =
         auth_person_request(&state, &headers, qp, &body, true).await?;
     assert_can_change_cloud_reads(&props, &project_id)?;
-    let metric = payload
-        .get("metricName")
+    let key = payload
+        .get("key")
         .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("metricName is required.".to_string()))?;
-    let mut metrics = state
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("Say which added metric to remove.".to_string()))?;
+    let ctx = state
         .store
-        .get_cloud_resource_metrics(&project_id, &rid)
-        .await?;
-    metrics.retain(|m| m != metric);
+        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
+        .await?
+        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
+    let next_metrics = remove_cloud_added_metric(&ctx.added_metrics, key);
     state
         .store
-        .set_cloud_resource_metrics(&project_id, &rid, metrics.clone())
+        .save_cloud_connection_added_metrics(
+            &project_id,
+            ctx.connection_id.as_deref(),
+            &rid,
+            next_metrics.clone(),
+        )
         .await?;
-    Ok(Json(json!({ "cloudResourceId": rid, "metrics": metrics })))
+    Ok(Json(json!({ "addedMetrics": next_metrics })))
+}
+
+async fn cloud_metrics_keep_for(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(rid_raw): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let rid = parse_uuid(&rid_raw, "Invalid cloudResourceId.")?;
+    let (project_id, props, payload) =
+        auth_person_request(&state, &headers, qp, &body, true).await?;
+    assert_can_change_cloud_reads(&props, &project_id)?;
+    let key = payload
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("Say which added metric to keep.".to_string()))?;
+    let ids_arr = payload
+        .get("cloudResourceIds")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            DomainError::BadData("Say which resources to keep the metric for.".to_string())
+        })?;
+    let selected_ids: Vec<String> = ids_arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let ctx = state
+        .store
+        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
+        .await?
+        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
+    let next_metrics = keep_cloud_added_metric_for(
+        &ctx.added_metrics,
+        key,
+        &selected_ids,
+        &ctx.sibling_resources,
+    )?;
+    state
+        .store
+        .save_cloud_connection_added_metrics(
+            &project_id,
+            ctx.connection_id.as_deref(),
+            &rid,
+            next_metrics.clone(),
+        )
+        .await?;
+    Ok(Json(json!({ "addedMetrics": next_metrics })))
 }
 
 /// What a resource-metrics route asks of the person, given the project.
@@ -2712,30 +2874,24 @@ async fn cloud_metrics_query_action(
     let (project_id, props, _) =
         auth_person_request(&state, &headers, qp, &body, require_write).await?;
     gate(&props, &project_id)?;
-    let metrics = state
+    let ctx = state
         .store
-        .get_cloud_resource_metrics(&project_id, &rid)
-        .await?;
+        .get_cloud_resource_metrics_context_as_caller(&project_id, &rid, &props)
+        .await?
+        .ok_or_else(|| DomainError::BadData(CLOUD_RESOURCE_NOT_FOUND_MESSAGE.to_string()))?;
+    let added = get_cloud_added_metrics_of_resource(
+        &ctx.added_metrics,
+        &ctx.resource_type,
+        &ctx.resource_id,
+    );
+    if action == "collection" {
+        return Ok(Json(json!({ "collection": Value::Null })));
+    }
     Ok(Json(json!({
         "cloudResourceId": rid,
         "action": action,
-        "metrics": metrics,
+        "metrics": added,
     })))
-}
-
-async fn cloud_metrics_keep_for(
-    State(st): State<Arc<CoreDomainState>>,
-    Path(rid): Path<String>,
-    headers: HeaderMap,
-    Query(qp): Query<HashMap<String, String>>,
-    body: Bytes,
-) -> Result<Json<Value>, DomainError> {
-    let route = CloudMetricsAction {
-        action: "keep-for",
-        require_write: true,
-        gate: assert_can_change_cloud_reads,
-    };
-    cloud_metrics_query_action(st, rid, route, headers, qp, body).await
 }
 
 async fn cloud_metrics_readers(

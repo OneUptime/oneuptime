@@ -3,6 +3,7 @@
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
 pub mod billing_projects;
+pub mod cloud_parity;
 pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;

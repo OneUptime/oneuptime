@@ -1,6 +1,11 @@
 //! Storage traits, external provider traits, domain models, and complete
 //! in-memory reference implementations for `ou-domain-core`.
 
+use crate::cloud_parity::{
+    build_azure_stream_state, iso_millis, normalize_cloud_provider, rotate_cloud_stream_key_hashes,
+    to_stored_cloud_added_metrics, CloudAddedMetric, CloudResourceMetricsContext,
+    CloudResourceSibling, StreamKeyRotationOutcome, AZURE_ONLY_STREAMING_MESSAGE,
+};
 use crate::custom_domains::{normalize_dns_name, LiveDnsChecker, LiveDomainVerifier};
 use crate::github::LiveGitHubClient;
 use crate::not_served::NotServed;
@@ -1978,7 +1983,7 @@ pub struct OpenStackNoticeRecord {
 }
 
 /// Cloud connection record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudConnectionRecord {
     /// Connection UUID.
@@ -1993,6 +1998,21 @@ pub struct CloudConnectionRecord {
     pub stream_key_hash: Option<String>,
     /// Last-4 stream key hint.
     pub stream_key_hint: Option<String>,
+    /// Connection configuration JSON (`CloudConnection.config`, e.g., `keyProjectId` for GCP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
+    /// Full stream key hash rotation structure (`CloudConnection.streamKeyHashes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_key_hashes: Option<Value>,
+    /// ISO timestamp when streaming/key was created (`CloudConnection.streamKeyCreatedAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_key_created_at: Option<String>,
+    /// Azure event-hub streaming state (`CloudConnection.streamState`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_state: Option<Value>,
+    /// Stored added metrics JSON (`CloudConnection.addedMetrics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added_metrics: Option<Value>,
 }
 
 /// Resource AI agent state shared by `KubernetesClusterAiAccessAPI` & `ResourceAiAccessAPI`.
@@ -3587,6 +3607,171 @@ pub trait NetworkInventoryStore: Send + Sync {
         resource_id: &str,
         metrics: Vec<String>,
     ) -> Result<(), DomainError>;
+    /// Fetches a cloud connection under caller RBAC (`#13942`, `#14158`).
+    async fn get_cloud_connection_as_caller(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<CloudConnectionRecord>, DomainError> {
+        self.get_cloud_connection(project_id, connection_id).await
+    }
+    /// Atomically rotates a cloud connection's stream key hash (`#14158`).
+    async fn rotate_cloud_stream_key(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        new_hash: &str,
+        now_ms: i64,
+        push_service_account: Option<&str>,
+    ) -> Result<StreamKeyRotationOutcome, DomainError> {
+        let mut conn = self
+            .get_cloud_connection(project_id, connection_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        let (hashes, outcome) = rotate_cloud_stream_key_hashes(
+            conn.stream_key_hashes.as_ref(),
+            new_hash,
+            now_ms,
+            push_service_account,
+        );
+        conn.is_streaming = true;
+        conn.stream_key_hash = Some(new_hash.to_string());
+        conn.stream_key_hint = None;
+        conn.stream_key_hashes = Some(hashes);
+        conn.stream_key_created_at = Some(outcome.created_at.clone());
+        self.upsert_cloud_connection(conn).await?;
+        Ok(outcome)
+    }
+    /// Starts Azure event-hub streaming on a connection, preserving `offsets` for same subscription (`#14158`).
+    async fn start_azure_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        host_subscription_id: &str,
+        now_ms: i64,
+    ) -> Result<String, DomainError> {
+        let mut conn = self
+            .get_cloud_connection(project_id, connection_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        if normalize_cloud_provider(&conn.provider) != Some("azure") {
+            return Err(DomainError::BadData(
+                AZURE_ONLY_STREAMING_MESSAGE.to_string(),
+            ));
+        }
+        let next_state =
+            build_azure_stream_state(conn.stream_state.as_ref(), host_subscription_id)?;
+        let started_at = conn
+            .stream_key_created_at
+            .clone()
+            .unwrap_or_else(|| iso_millis(now_ms));
+        conn.is_streaming = true;
+        conn.stream_state = Some(next_state);
+        conn.stream_key_created_at = Some(started_at.clone());
+        self.upsert_cloud_connection(conn).await?;
+        Ok(started_at)
+    }
+    /// Stops streaming on a connection: clears `streamKeyHashes` & `streamKeyCreatedAt`, preserves `streamState` (`#14158`).
+    async fn stop_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+    ) -> Result<(), DomainError> {
+        let mut conn = self
+            .get_cloud_connection(project_id, connection_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        conn.is_streaming = false;
+        conn.stream_key_hash = None;
+        conn.stream_key_hint = None;
+        conn.stream_key_hashes = None;
+        conn.stream_key_created_at = None;
+        self.upsert_cloud_connection(conn).await
+    }
+    /// Reads a `CloudResource` + connection context under caller RBAC (`#14159`, `#13942`).
+    async fn get_cloud_resource_metrics_context_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<CloudResourceMetricsContext>, DomainError> {
+        let names = self
+            .get_cloud_resource_metrics(project_id, resource_id)
+            .await?;
+        let added = names
+            .into_iter()
+            .map(|name| CloudAddedMetric {
+                key: crate::cloud_parity::get_cloud_added_metric_key(
+                    "resource",
+                    "AWS::EC2::Instance",
+                    Some(resource_id),
+                    Some("AWS/EC2"),
+                    &name,
+                ),
+                provider: "aws".to_string(),
+                scope: "resource".to_string(),
+                resource_type: "AWS::EC2::Instance".to_string(),
+                cloud_resource_id: Some(resource_id.to_ascii_lowercase()),
+                azure_resource_id: None,
+                account_id: Some("123456789012".to_string()),
+                region: Some("us-east-1".to_string()),
+                dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                    name: "InstanceId".to_string(),
+                    value: resource_id.to_ascii_lowercase(),
+                }]),
+                resource_labels: None,
+                namespace: Some("AWS/EC2".to_string()),
+                name,
+                aggregation: "Average".to_string(),
+                grain: None,
+                unit: String::new(),
+                split_by: None,
+                resource_label_keys: None,
+                added_at: String::new(),
+                added_by_user_id: None,
+            })
+            .collect();
+        Ok(Some(CloudResourceMetricsContext {
+            resource_id: resource_id.to_ascii_lowercase(),
+            project_id: project_id.to_ascii_lowercase(),
+            name: resource_id.to_ascii_lowercase(),
+            provider: "aws".to_string(),
+            resource_type: "AWS::EC2::Instance".to_string(),
+            account_id: Some("123456789012".to_string()),
+            region: Some("us-east-1".to_string()),
+            provider_resource_id: Some(format!(
+                "arn:aws:ec2:us-east-1:123456789012:instance/{}",
+                resource_id.to_ascii_lowercase()
+            )),
+            telemetry_attributes: None,
+            connection_id: None,
+            read_interval_in_minutes: 5,
+            added_metrics: added,
+            sibling_resources: vec![CloudResourceSibling {
+                id: resource_id.to_ascii_lowercase(),
+                account_id: Some("123456789012".to_string()),
+                region: Some("us-east-1".to_string()),
+                provider_resource_id: Some(format!(
+                    "arn:aws:ec2:us-east-1:123456789012:instance/{}",
+                    resource_id.to_ascii_lowercase()
+                )),
+                telemetry_attributes: None,
+            }],
+        }))
+    }
+    /// Saves the full `CloudAddedMetric` list for a cloud connection (`#14159`).
+    async fn save_cloud_connection_added_metrics(
+        &self,
+        project_id: &str,
+        _connection_id: Option<&str>,
+        resource_id: &str,
+        metrics: Vec<CloudAddedMetric>,
+    ) -> Result<(), DomainError> {
+        let names: Vec<String> = metrics.into_iter().map(|m| m.name).collect();
+        self.set_cloud_resource_metrics(project_id, resource_id, names)
+            .await
+    }
     /// Fetches a Resource AI Agent record.
     async fn get_resource_ai_agent(
         &self,
@@ -3687,6 +3872,7 @@ struct InMemoryData {
     openstack_notices: HashMap<String, OpenStackNoticeRecord>,
     cloud_connections: HashMap<String, CloudConnectionRecord>,
     cloud_resource_metrics: HashMap<(String, String), Vec<String>>,
+    cloud_added_metrics: HashMap<String, Vec<CloudAddedMetric>>,
     resource_ai_agents: HashMap<(String, String, String), ResourceAiAgentRecord>,
 }
 
@@ -6043,6 +6229,117 @@ impl NetworkInventoryStore for InMemoryCoreStore {
             ),
             metrics,
         );
+        Ok(())
+    }
+
+    async fn get_cloud_resource_metrics_context_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        _props: &InteractionProps,
+    ) -> Result<Option<CloudResourceMetricsContext>, DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        let rid = resource_id.to_ascii_lowercase();
+        let guard = self.inner.read();
+        let stored_added = guard.cloud_added_metrics.get(&pid).cloned();
+        let added = if let Some(list) = stored_added {
+            list
+        } else {
+            let names = guard
+                .cloud_resource_metrics
+                .get(&(pid.clone(), rid.clone()))
+                .cloned()
+                .unwrap_or_default();
+            names
+                .into_iter()
+                .map(|name| CloudAddedMetric {
+                    key: crate::cloud_parity::get_cloud_added_metric_key(
+                        "resource",
+                        "AWS::EC2::Instance",
+                        Some(&rid),
+                        Some("AWS/EC2"),
+                        &name,
+                    ),
+                    provider: "aws".to_string(),
+                    scope: "resource".to_string(),
+                    resource_type: "AWS::EC2::Instance".to_string(),
+                    cloud_resource_id: Some(rid.clone()),
+                    azure_resource_id: None,
+                    account_id: Some("123456789012".to_string()),
+                    region: Some("us-east-1".to_string()),
+                    dimensions: Some(vec![crate::cloud_parity::CloudAddedMetricDimension {
+                        name: "InstanceId".to_string(),
+                        value: rid.clone(),
+                    }]),
+                    resource_labels: None,
+                    namespace: Some("AWS/EC2".to_string()),
+                    name,
+                    aggregation: "Average".to_string(),
+                    grain: None,
+                    unit: String::new(),
+                    split_by: None,
+                    resource_label_keys: None,
+                    added_at: String::new(),
+                    added_by_user_id: None,
+                })
+                .collect()
+        };
+        Ok(Some(CloudResourceMetricsContext {
+            resource_id: rid.clone(),
+            project_id: pid,
+            name: rid.clone(),
+            provider: "aws".to_string(),
+            resource_type: "AWS::EC2::Instance".to_string(),
+            account_id: Some("123456789012".to_string()),
+            region: Some("us-east-1".to_string()),
+            provider_resource_id: Some(format!(
+                "arn:aws:ec2:us-east-1:123456789012:instance/{rid}"
+            )),
+            telemetry_attributes: None,
+            connection_id: None,
+            read_interval_in_minutes: 5,
+            added_metrics: added,
+            sibling_resources: vec![CloudResourceSibling {
+                id: rid.clone(),
+                account_id: Some("123456789012".to_string()),
+                region: Some("us-east-1".to_string()),
+                provider_resource_id: Some(format!(
+                    "arn:aws:ec2:us-east-1:123456789012:instance/{rid}"
+                )),
+                telemetry_attributes: None,
+            }],
+        }))
+    }
+
+    async fn save_cloud_connection_added_metrics(
+        &self,
+        project_id: &str,
+        connection_id: Option<&str>,
+        resource_id: &str,
+        metrics: Vec<CloudAddedMetric>,
+    ) -> Result<(), DomainError> {
+        let pid = project_id.to_ascii_lowercase();
+        let rid = resource_id.to_ascii_lowercase();
+        let mut guard = self.inner.write();
+        let names: Vec<String> = metrics
+            .iter()
+            .filter(|m| {
+                m.scope == "type"
+                    || m.cloud_resource_id
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case(&rid))
+            })
+            .map(|m| m.name.clone())
+            .collect();
+        guard
+            .cloud_resource_metrics
+            .insert((pid.clone(), rid), names);
+        if let Some(cid) = connection_id {
+            if let Some(conn) = guard.cloud_connections.get_mut(&cid.to_ascii_lowercase()) {
+                conn.added_metrics = Some(to_stored_cloud_added_metrics(&metrics));
+            }
+        }
+        guard.cloud_added_metrics.insert(pid, metrics);
         Ok(())
     }
 

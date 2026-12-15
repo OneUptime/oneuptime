@@ -1590,6 +1590,7 @@ fn connection(id: &str, streaming: bool, key: Option<String>) -> CloudConnection
         is_streaming: streaming,
         stream_key_hash: key,
         stream_key_hint: Some("oucs…9f2a".to_string()),
+        ..Default::default()
     }
 }
 

@@ -206,6 +206,82 @@ impl NetworkInventoryStore for TwinStore {
         self.memory().upsert_cloud_connection(conn).await
     }
 
+    async fn get_cloud_connection_as_caller(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        props: &ou_db_pg::InteractionProps,
+    ) -> Result<Option<CloudConnectionRecord>, DomainError> {
+        self.memory()
+            .get_cloud_connection_as_caller(project_id, connection_id, props)
+            .await
+    }
+
+    async fn rotate_cloud_stream_key(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        new_hash: &str,
+        now_ms: i64,
+        push_service_account: Option<&str>,
+    ) -> Result<ou_domain_core::cloud_parity::StreamKeyRotationOutcome, DomainError> {
+        self.memory()
+            .rotate_cloud_stream_key(
+                project_id,
+                connection_id,
+                new_hash,
+                now_ms,
+                push_service_account,
+            )
+            .await
+    }
+
+    async fn start_azure_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        host_subscription_id: &str,
+        now_ms: i64,
+    ) -> Result<String, DomainError> {
+        self.memory()
+            .start_azure_cloud_streaming(project_id, connection_id, host_subscription_id, now_ms)
+            .await
+    }
+
+    async fn stop_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+    ) -> Result<(), DomainError> {
+        self.memory()
+            .stop_cloud_streaming(project_id, connection_id)
+            .await
+    }
+
+    async fn get_cloud_resource_metrics_context_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        props: &ou_db_pg::InteractionProps,
+    ) -> Result<Option<ou_domain_core::cloud_parity::CloudResourceMetricsContext>, DomainError>
+    {
+        self.memory()
+            .get_cloud_resource_metrics_context_as_caller(project_id, resource_id, props)
+            .await
+    }
+
+    async fn save_cloud_connection_added_metrics(
+        &self,
+        project_id: &str,
+        connection_id: Option<&str>,
+        resource_id: &str,
+        metrics: Vec<ou_domain_core::cloud_parity::CloudAddedMetric>,
+    ) -> Result<(), DomainError> {
+        self.memory()
+            .save_cloud_connection_added_metrics(project_id, connection_id, resource_id, metrics)
+            .await
+    }
+
     async fn get_cloud_resource_metrics(
         &self,
         project_id: &str,

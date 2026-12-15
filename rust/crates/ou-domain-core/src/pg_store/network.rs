@@ -34,9 +34,16 @@
 use super::{
     failed, id_of, ms_of, optional_id, required_id, text, uuid_text, PgCoreStore, SYSTEM_ACTOR,
 };
+use crate::cloud_parity::{
+    build_azure_stream_state, normalize_cloud_provider, read_cloud_added_metrics,
+    rotate_cloud_stream_key_hashes, to_stored_cloud_added_metrics, CloudAddedMetric,
+    CloudResourceMetricsContext, CloudResourceSibling, StreamKeyRotationOutcome,
+    AZURE_ONLY_STREAMING_MESSAGE,
+};
 use crate::network_parity::{
     host_matches_cloud_resource, CloudMachineCandidate, HostCloudCandidate,
 };
+use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
 use crate::state::{
     CloudConnectionRecord, HostLogSessionRecord, HostRecord, NetworkDeviceRecord,
     NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
@@ -45,10 +52,12 @@ use crate::state::{
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use serde_json::{json, Value};
+use ou_db_pg::{find_table, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
+use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// A device that answered its last poll.
@@ -352,7 +361,8 @@ const TURN_NOTICE: &str = r#"
     WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
 
 const CONNECTION: &str = r#"
-    SELECT "_id", "projectId", "provider", "streamKeyHashes", "streamKeyCreatedAt"
+    SELECT "_id", "projectId", "provider", "config", "streamKeyHashes", "streamKeyCreatedAt",
+           "streamState", "addedMetrics"
     FROM "CloudConnection"
     WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#;
 
@@ -361,6 +371,17 @@ const STREAM: &str = r#"
       "version" = "version" + 1, "updatedAt" = now()
     WHERE "_id" = $1
       AND ("streamKeyHashes", "streamKeyCreatedAt") IS DISTINCT FROM ($2::jsonb, $3)"#;
+
+const STREAM_AZURE: &str = r#"
+    UPDATE "CloudConnection" SET "streamState" = $2, "streamKeyCreatedAt" = $3,
+      "version" = "version" + 1, "updatedAt" = now()
+    WHERE "_id" = $1"#;
+
+const STOP_STREAM: &str = r#"
+    UPDATE "CloudConnection" SET "streamKeyHashes" = NULL, "streamKeyCreatedAt" = NULL,
+      "version" = "version" + 1, "updatedAt" = now()
+    WHERE "_id" = $1
+      AND ("streamKeyHashes" IS NOT NULL OR "streamKeyCreatedAt" IS NOT NULL)"#;
 
 /// A resource of the project, with the connection that reads it.
 const RESOURCE_CONNECTION: &str = r#"
@@ -1536,19 +1557,368 @@ impl NetworkInventoryStore for PgCoreStore {
             .map_err(failed)?;
         row.map(|row| -> Result<CloudConnectionRecord, sqlx::Error> {
             let hashes = row.try_get::<Option<Value>, _>("streamKeyHashes")?;
+            let created_at = row.try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")?;
             Ok(CloudConnectionRecord {
                 id: row.try_get::<Uuid, _>("_id")?.to_string(),
                 project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
                 provider: text(&row, "provider")?,
-                is_streaming: row
-                    .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")?
-                    .is_some(),
+                is_streaming: created_at.is_some(),
                 stream_key_hash: current_stream_key(hashes.as_ref()).map(str::to_string),
                 stream_key_hint: None,
+                config: row.try_get("config")?,
+                stream_key_hashes: hashes,
+                stream_key_created_at: created_at
+                    .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                stream_state: row.try_get("streamState")?,
+                added_metrics: row.try_get("addedMetrics")?,
             })
         })
         .transpose()
         .map_err(failed)
+    }
+
+    async fn get_cloud_connection_as_caller(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        props: &InteractionProps,
+    ) -> Result<Option<CloudConnectionRecord>, DomainError> {
+        let (Some(pid), Some(cid)) = (id_of(project_id), id_of(connection_id)) else {
+            return Ok(None);
+        };
+        let Some(table) = find_table("CloudConnection") else {
+            return self.get_cloud_connection(project_id, connection_id).await;
+        };
+        let enriched = enrich_props_for_project(self.pool(), props, project_id).await?;
+        let pg_service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool().clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(cid.to_string()));
+        query.insert("projectId".to_string(), Value::String(pid.to_string()));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        match pg_service
+            .find_by(table, query, Some(&select), None, 0, 1, &enriched, false)
+            .await
+        {
+            Ok(res) => {
+                if res
+                    .rows
+                    .first()
+                    .and_then(|r| extract_row_uuid(r.get("_id")))
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+            }
+            Err(err) if is_access_refusal(&err) => {
+                return Err(DomainError::NotAuthorized(err.to_string()));
+            }
+            Err(err) => {
+                return Err(DomainError::Internal(format!(
+                    "CloudConnection caller-scoped read failed: {err}"
+                )));
+            }
+        }
+        self.get_cloud_connection(project_id, connection_id).await
+    }
+
+    async fn rotate_cloud_stream_key(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        new_hash: &str,
+        now_ms: i64,
+        push_service_account: Option<&str>,
+    ) -> Result<StreamKeyRotationOutcome, DomainError> {
+        let cid = required_id(connection_id)?;
+        let pid = required_id(project_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let row = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+            .bind(cid)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        let existing_hashes = row
+            .try_get::<Option<Value>, _>("streamKeyHashes")
+            .map_err(failed)?;
+        let (next_hashes, outcome) = rotate_cloud_stream_key_hashes(
+            existing_hashes.as_ref(),
+            new_hash,
+            now_ms,
+            push_service_account,
+        );
+        let created_dt = DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now);
+        sqlx::query(STREAM)
+            .bind(cid)
+            .bind(next_hashes)
+            .bind(created_dt)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(outcome)
+    }
+
+    async fn start_azure_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+        host_subscription_id: &str,
+        now_ms: i64,
+    ) -> Result<String, DomainError> {
+        let cid = required_id(connection_id)?;
+        let pid = required_id(project_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let row = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+            .bind(cid)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+            .ok_or_else(|| DomainError::NotFound("Cloud connection not found.".to_string()))?;
+        let provider = text(&row, "provider").map_err(failed)?;
+        if normalize_cloud_provider(&provider) != Some("azure") {
+            return Err(DomainError::BadData(
+                AZURE_ONLY_STREAMING_MESSAGE.to_string(),
+            ));
+        }
+        let existing_state = row
+            .try_get::<Option<Value>, _>("streamState")
+            .map_err(failed)?;
+        let existing_since = row
+            .try_get::<Option<DateTime<Utc>>, _>("streamKeyCreatedAt")
+            .map_err(failed)?;
+        let next_state = build_azure_stream_state(existing_state.as_ref(), host_subscription_id)?;
+        let started_dt = existing_since.unwrap_or_else(|| {
+            DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or_else(Utc::now)
+        });
+        sqlx::query(STREAM_AZURE)
+            .bind(cid)
+            .bind(next_state)
+            .bind(started_dt)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(started_dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+    }
+
+    async fn stop_cloud_streaming(
+        &self,
+        project_id: &str,
+        connection_id: &str,
+    ) -> Result<(), DomainError> {
+        let cid = required_id(connection_id)?;
+        let pid = required_id(project_id)?;
+        let mut tx = self.pool().begin().await.map_err(failed)?;
+        let exists = sqlx::query(&format!("{CONNECTION} FOR UPDATE"))
+            .bind(cid)
+            .bind(pid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if exists.is_none() {
+            return Err(DomainError::NotFound(
+                "Cloud connection not found.".to_string(),
+            ));
+        }
+        sqlx::query(STOP_STREAM)
+            .bind(cid)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)
+    }
+
+    async fn get_cloud_resource_metrics_context_as_caller(
+        &self,
+        project_id: &str,
+        resource_id: &str,
+        props: &InteractionProps,
+    ) -> Result<Option<CloudResourceMetricsContext>, DomainError> {
+        let (Some(pid), Some(rid)) = (id_of(project_id), id_of(resource_id)) else {
+            return Ok(None);
+        };
+        // Caller-scoped read through PgService enforces table permissions + @AccessControlColumn("labels").
+        let Some(table) = find_table("CloudResource") else {
+            return Ok(None);
+        };
+        let enriched = enrich_props_for_project(self.pool(), props, project_id).await?;
+        let pg_service = PgService::new(
+            Arc::new(SqlxPgExecutor::new(self.pool().clone(), None)),
+            PgServiceConfig::default(),
+        );
+        let mut query = Map::new();
+        query.insert("_id".to_string(), Value::String(rid.to_string()));
+        query.insert("projectId".to_string(), Value::String(pid.to_string()));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        select.insert("projectId".to_string(), Value::Bool(true));
+        match pg_service
+            .find_by(table, query, Some(&select), None, 0, 1, &enriched, false)
+            .await
+        {
+            Ok(res) => {
+                if res
+                    .rows
+                    .first()
+                    .and_then(|r| extract_row_uuid(r.get("_id")))
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+            }
+            Err(err) if is_access_refusal(&err) => {
+                return Err(DomainError::NotAuthorized(err.to_string()));
+            }
+            Err(err) => {
+                return Err(DomainError::Internal(format!(
+                    "CloudResource caller-scoped read failed: {err}"
+                )));
+            }
+        }
+
+        let res_row = sqlx::query(
+            r#"SELECT r."_id", r."projectId", COALESCE(r."name", '')::text AS "name",
+                      COALESCE(r."cloudProvider", '')::text AS "cloudProvider",
+                      COALESCE(r."cloudResourceType", '')::text AS "cloudResourceType",
+                      r."cloudAccountId", r."cloudRegion", r."providerResourceId",
+                      r."telemetryAttributes", r."cloudConnectionId",
+                      c."provider" AS "connProvider", c."addedMetrics", c."config" AS "connConfig"
+               FROM "CloudResource" r
+               LEFT JOIN "CloudConnection" c
+                 ON c."_id" = r."cloudConnectionId" AND c."deletedAt" IS NULL
+               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(rid)
+        .bind(pid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = res_row else {
+            return Ok(None);
+        };
+
+        let conn_provider: Option<String> = row.try_get("connProvider").map_err(failed)?;
+        let res_provider = text(&row, "cloudProvider").map_err(failed)?;
+        let provider = normalize_cloud_provider(conn_provider.as_deref().unwrap_or(&res_provider))
+            .unwrap_or("aws")
+            .to_string();
+        let resource_type = text(&row, "cloudResourceType").map_err(failed)?;
+        let connection_uuid: Option<Uuid> = row.try_get("cloudConnectionId").map_err(failed)?;
+        let added_json: Option<Value> = row.try_get("addedMetrics").map_err(failed)?;
+        let conn_config: Option<Value> = row.try_get("connConfig").map_err(failed)?;
+        let read_interval = conn_config
+            .as_ref()
+            .and_then(|c| {
+                c.get("pollIntervalInMinutes")
+                    .or_else(|| c.get("readIntervalInMinutes"))
+            })
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(5);
+        let added_metrics = read_cloud_added_metrics(added_json.as_ref());
+
+        let sibling_resources: Vec<CloudResourceSibling> = if let Some(cid) = connection_uuid {
+            let sib_rows = sqlx::query(
+                r#"SELECT "_id", "cloudAccountId", "cloudRegion", "providerResourceId",
+                          "telemetryAttributes"
+                   FROM "CloudResource"
+                   WHERE "projectId" = $1 AND "cloudConnectionId" = $2
+                     AND lower(COALESCE("cloudResourceType", '')) = lower($3)
+                     AND "deletedAt" IS NULL
+                   ORDER BY "createdAt" ASC, "_id" ASC
+                   LIMIT 10000"#,
+            )
+            .bind(pid)
+            .bind(cid)
+            .bind(&resource_type)
+            .fetch_all(self.pool())
+            .await
+            .map_err(failed)?;
+            sib_rows
+                .iter()
+                .map(|sr| -> Result<CloudResourceSibling, sqlx::Error> {
+                    Ok(CloudResourceSibling {
+                        id: sr.try_get::<Uuid, _>("_id")?.to_string(),
+                        account_id: sr.try_get("cloudAccountId")?,
+                        region: sr.try_get("cloudRegion")?,
+                        provider_resource_id: sr.try_get("providerResourceId")?,
+                        telemetry_attributes: sr.try_get("telemetryAttributes")?,
+                    })
+                })
+                .collect::<Result<_, _>>()
+                .map_err(failed)?
+        } else {
+            vec![CloudResourceSibling {
+                id: rid.to_string(),
+                account_id: row.try_get("cloudAccountId").map_err(failed)?,
+                region: row.try_get("cloudRegion").map_err(failed)?,
+                provider_resource_id: row.try_get("providerResourceId").map_err(failed)?,
+                telemetry_attributes: row.try_get("telemetryAttributes").map_err(failed)?,
+            }]
+        };
+
+        Ok(Some(CloudResourceMetricsContext {
+            resource_id: rid.to_string(),
+            project_id: pid.to_string(),
+            name: text(&row, "name").map_err(failed)?,
+            provider,
+            resource_type,
+            account_id: row.try_get("cloudAccountId").map_err(failed)?,
+            region: row.try_get("cloudRegion").map_err(failed)?,
+            provider_resource_id: row.try_get("providerResourceId").map_err(failed)?,
+            telemetry_attributes: row.try_get("telemetryAttributes").map_err(failed)?,
+            connection_id: connection_uuid.map(|u| u.to_string()),
+            read_interval_in_minutes: read_interval,
+            added_metrics,
+            sibling_resources,
+        }))
+    }
+
+    async fn save_cloud_connection_added_metrics(
+        &self,
+        project_id: &str,
+        connection_id: Option<&str>,
+        resource_id: &str,
+        metrics: Vec<CloudAddedMetric>,
+    ) -> Result<(), DomainError> {
+        let pid = required_id(project_id)?;
+        let conn_uuid = if let Some(cid) = connection_id {
+            required_id(cid)?
+        } else {
+            let rid = required_id(resource_id)?;
+            let cid: Option<Uuid> = sqlx::query_scalar(
+                r#"SELECT "cloudConnectionId" FROM "CloudResource"
+                   WHERE "_id" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+            )
+            .bind(rid)
+            .bind(pid)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(failed)?
+            .flatten();
+            cid.ok_or_else(|| {
+                DomainError::BadData(
+                    "This resource has no cloud connection to save added metrics on.".to_string(),
+                )
+            })?
+        };
+        let stored = to_stored_cloud_added_metrics(&metrics);
+        sqlx::query(ADDED_METRICS)
+            .bind(conn_uuid)
+            .bind(stored)
+            .execute(self.pool())
+            .await
+            .map_err(failed)?;
+        Ok(())
     }
 
     async fn upsert_cloud_connection(

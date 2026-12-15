@@ -241,6 +241,7 @@ fn setup_wave2() -> Result<(axum::Router, Arc<CoreDomainState>, String), Box<dyn
         is_streaming: false,
         stream_key_hash: None,
         stream_key_hint: None,
+        ..Default::default()
     });
     store.insert_resource_ai_agent(ResourceAiAgentRecord {
         project_id: PROJ_ID.to_string(),

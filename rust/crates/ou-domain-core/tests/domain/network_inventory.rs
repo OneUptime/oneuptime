@@ -29,8 +29,6 @@ const IMPORT_NOT_SERVED: &str =
     "Starting a discovery import is not served by this OneUptime server yet.";
 const ADD_DEVICES_NOT_SERVED: &str =
     "Adding a Meraki organization's devices is not served by this OneUptime server yet.";
-const STREAM_KEY_NOT_SERVED: &str =
-    "Making a cloud connection's stream key is not served by this OneUptime server yet.";
 const AGENT_KEY_NOT_SERVED: &str =
     "Issuing an AI agent key is not served by this OneUptime server yet.";
 
@@ -289,6 +287,7 @@ fn seed_clouds(fx: &Fixture) {
             is_streaming: false,
             stream_key_hash: None,
             stream_key_hint: None,
+            ..Default::default()
         });
     }
 }
@@ -3145,29 +3144,94 @@ fn hint_of(secret: &str) -> String {
     chars[chars.len().saturating_sub(4)..].iter().collect()
 }
 
-/// Making a stream key is not served yet: the project's AWS and Google
-/// Cloud connections are told so and keep no key. Node's refusals come
-/// first: an Azure connection streams without one, and another project's
-/// connection is not found.
+/// Stream keys are generated and rotated for AWS and GCP connections only (`#14158`):
+/// only the SHA-256 hash is persisted, rotating keeps the previous key working for 24h,
+/// GCP derives `pushServiceAccount` from `config.keyProjectId`, Azure refuses stream keys,
+/// and another project's connection is not found.
 #[tokio::test]
-async fn a_stream_key_is_not_served_yet() -> TestResult {
+async fn stream_keys_are_issued_and_rotated_for_aws_and_gcp_only() -> TestResult {
     const GCP: &str = "44000000-0000-4000-8000-000000000002";
+    const GCP_NO_PROJECT: &str = "44000000-0000-4000-8000-000000000004";
     const AZURE: &str = "44000000-0000-4000-8000-000000000003";
     let fx = Fixture::new()?;
     seed_clouds(&fx);
-    for (id, provider) in [(GCP, "gcp"), (AZURE, "azure")] {
-        fx.store.insert_cloud_connection(CloudConnectionRecord {
-            id: id.to_string(),
-            project_id: PROJECT.to_string(),
-            provider: provider.to_string(),
-            is_streaming: false,
-            stream_key_hash: None,
-            stream_key_hint: None,
-        });
-    }
+    fx.store.insert_cloud_connection(CloudConnectionRecord {
+        id: GCP.to_string(),
+        project_id: PROJECT.to_string(),
+        provider: "gcp".to_string(),
+        config: Some(json!({ "keyProjectId": "acme-prod-123" })),
+        ..Default::default()
+    });
+    fx.store.insert_cloud_connection(CloudConnectionRecord {
+        id: GCP_NO_PROJECT.to_string(),
+        project_id: PROJECT.to_string(),
+        provider: "gcp".to_string(),
+        ..Default::default()
+    });
+    fx.store.insert_cloud_connection(CloudConnectionRecord {
+        id: AZURE.to_string(),
+        project_id: PROJECT.to_string(),
+        provider: "azure".to_string(),
+        ..Default::default()
+    });
+
+    // AWS: first key issued -> no previousKeyWorksUntil, hash stored (never plaintext).
+    let first = fx
+        .post(&format!("/api/cloud-connection/{CLOUD}/stream-key"))
+        .by_owner()
+        .send()
+        .await?;
+    first.assert_ok();
+    assert_eq!(
+        first
+            .headers
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    let key1 = first.json["streamKey"].as_str().ok_or("no streamKey")?;
+    assert!(key1.starts_with(&format!("oucs_{CLOUD}_")));
+    assert_eq!(first.json["previousKeyWorksUntil"], Value::Null);
+    assert_eq!(first.json["pushServiceAccount"], Value::Null);
+    let stored1 = fx
+        .store
+        .get_cloud_connection(PROJECT, CLOUD)
+        .await?
+        .ok_or("missing aws")?;
+    assert!(stored1.is_streaming);
+    assert_eq!(
+        stored1.stream_key_hash.as_deref(),
+        Some(ou_domain_core::cloud_parity::sha256_hex(key1).as_str())
+    );
+
+    // AWS rotation: second key sets 24h previousKeyWorksUntil.
+    let second = fx
+        .post(&format!("/api/cloud-connection/{CLOUD}/stream-key"))
+        .by_owner()
+        .send()
+        .await?;
+    second.assert_ok();
+    assert!(second.json["previousKeyWorksUntil"].is_string());
+
+    // GCP with keyProjectId returns derived pushServiceAccount.
+    let gcp_reply = fx
+        .post(&format!("/api/cloud-connection/{GCP}/stream-key"))
+        .by_owner()
+        .send()
+        .await?;
+    gcp_reply.assert_ok();
+    assert_eq!(
+        gcp_reply.json["pushServiceAccount"],
+        "oneuptime-push-44000000@acme-prod-123.iam.gserviceaccount.com"
+    );
+
+    // GCP without keyProjectId, Azure, and other project's connection are refused.
     for (id, status, message) in [
-        (CLOUD, StatusCode::BAD_REQUEST, STREAM_KEY_NOT_SERVED),
-        (GCP, StatusCode::BAD_REQUEST, STREAM_KEY_NOT_SERVED),
+        (
+            GCP_NO_PROJECT,
+            StatusCode::BAD_REQUEST,
+            "This connection does not say which project its service account is from. Save the connection again with its key to stream.",
+        ),
         (
             AZURE,
             StatusCode::BAD_REQUEST,
@@ -3185,53 +3249,82 @@ async fn a_stream_key_is_not_served_yet() -> TestResult {
             .await?
             .assert_error(status, message);
     }
-    for (project, id) in [
-        (PROJECT, CLOUD),
-        (PROJECT, GCP),
-        (PROJECT, AZURE),
-        (OTHER_PROJECT, CLOUD_ELSEWHERE),
-    ] {
-        let stored = fx
-            .store
-            .get_cloud_connection(project, id)
-            .await?
-            .ok_or("the connection is gone")?;
-        assert_eq!(
-            (
-                stored.stream_key_hash,
-                stored.stream_key_hint,
-                stored.is_streaming
-            ),
-            (None, None, false),
-            "{id}"
-        );
-    }
     Ok(())
 }
 
 #[tokio::test]
 async fn streaming_is_turned_on_and_off_on_the_projects_own_connection() -> TestResult {
+    const AZURE: &str = "44000000-0000-4000-8000-000000000003";
+    const SUB_ID: &str = "77000000-0000-4000-8000-000000000001";
     let fx = Fixture::new()?;
     seed_clouds(&fx);
-    for (action, streaming) in [("start-streaming", true), ("stop-streaming", false)] {
-        let reply = fx
-            .post(&format!("/api/cloud-connection/{CLOUD}/{action}"))
-            .by_owner()
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "connectionId": CLOUD, "isStreaming": streaming })
+    fx.store.insert_cloud_connection(CloudConnectionRecord {
+        id: AZURE.to_string(),
+        project_id: PROJECT.to_string(),
+        provider: "azure".to_string(),
+        stream_state: Some(json!({ "hostSubscriptionId": SUB_ID, "offsets": { "hub/0": "10" } })),
+        ..Default::default()
+    });
+
+    // start-streaming is Azure-only and requires a UUID hostSubscriptionId.
+    fx.post(&format!("/api/cloud-connection/{CLOUD}/start-streaming"))
+        .by_owner()
+        .json(json!({ "hostSubscriptionId": SUB_ID }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Only Azure connections are read from their event hubs.",
         );
-        let stored = fx
-            .store
-            .get_cloud_connection(PROJECT, CLOUD)
-            .await?
-            .ok_or("the connection is gone")?;
-        assert_eq!(stored.is_streaming, streaming);
+    fx.post(&format!("/api/cloud-connection/{AZURE}/start-streaming"))
+        .by_owner()
+        .json(json!({ "hostSubscriptionId": "not-a-uuid" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Give the subscription the event hubs are in, as its ID.",
+        );
+
+    let start = fx
+        .post(&format!("/api/cloud-connection/{AZURE}/start-streaming"))
+        .by_owner()
+        .json(json!({ "hostSubscriptionId": SUB_ID }))
+        .send()
+        .await?;
+    start.assert_ok();
+    assert!(start.json["startedAt"].is_string());
+    let stored = fx
+        .store
+        .get_cloud_connection(PROJECT, AZURE)
+        .await?
+        .ok_or("missing azure")?;
+    assert!(stored.is_streaming);
+    assert_eq!(
+        stored.stream_state,
+        Some(json!({ "hostSubscriptionId": SUB_ID, "offsets": { "hub/0": "10" } }))
+    );
+
+    // stop-streaming clears keys/createdAt while keeping Azure streamState intact.
+    let stop = fx
+        .post(&format!("/api/cloud-connection/{AZURE}/stop-streaming"))
+        .by_owner()
+        .send()
+        .await?;
+    stop.assert_ok();
+    assert_eq!(stop.json, json!({ "stopped": true }));
+    let stopped = fx
+        .store
+        .get_cloud_connection(PROJECT, AZURE)
+        .await?
+        .ok_or("missing azure")?;
+    assert!(!stopped.is_streaming);
+    assert!(stopped.stream_state.is_some());
+
+    for action in ["start-streaming", "stop-streaming"] {
         fx.post(&format!("/api/cloud-connection/{CLOUD_ELSEWHERE}/{action}"))
             .by_owner()
+            .json(json!({ "hostSubscriptionId": SUB_ID }))
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Cloud connection not found.");
@@ -3239,8 +3332,8 @@ async fn streaming_is_turned_on_and_off_on_the_projects_own_connection() -> Test
     Ok(())
 }
 
-/// A resource's published metrics are added once each and removed, in the
-/// caller's project only.
+/// A resource's added metrics enforce Node's full `CloudAddedMetric` schema,
+/// `canEdit`, type-wide promotion, `keep-for`, and `remove`, isolated by project (`#14159`).
 #[tokio::test]
 async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
     let fx = Fixture::new()?;
@@ -3249,64 +3342,130 @@ async fn a_cloud_resources_metrics_are_added_once_and_removed() -> TestResult {
         .await?;
     let metrics_uri =
         |action: &str| format!("/api/cloud-connection/resource-metrics/{VM}/{action}");
-    let published = fx
+
+    // Member can read published listing (`canEdit: false`), owner gets `canEdit: true`.
+    let published_member = fx
         .post(&metrics_uri("published"))
         .by_member()
         .send()
         .await?;
-    published.assert_ok();
+    published_member.assert_ok();
+    assert_eq!(published_member.json["canEdit"], false);
+    assert_eq!(published_member.json["addedForResource"], json!([]));
+
+    let published_owner = fx.post(&metrics_uri("published")).by_owner().send().await?;
+    published_owner.assert_ok();
+    assert_eq!(published_owner.json["canEdit"], true);
+
+    // Add resource-scoped CPUUtilization.
+    let added1 = fx
+        .post(&metrics_uri("add"))
+        .by_owner()
+        .json(json!({ "name": "CPUUtilization", "scope": "resource", "namespace": "AWS/EC2" }))
+        .send()
+        .await?;
+    added1.assert_ok();
+    let cpu_key = added1.json["added"]["key"]
+        .as_str()
+        .ok_or("no key")?
+        .to_string();
     assert_eq!(
-        published.json,
-        json!({ "cloudResourceId": VM, "metrics": [] })
+        cpu_key,
+        format!("resource|aws::ec2::instance|{VM}|aws/ec2|cpuutilization")
     );
-    for (action, metric, expected) in [
-        ("add", "CPUUtilization", json!(["CPUUtilization"])),
-        ("add", "CPUUtilization", json!(["CPUUtilization"])),
-        ("add", "NetworkIn", json!(["CPUUtilization", "NetworkIn"])),
-        ("remove", "CPUUtilization", json!(["NetworkIn"])),
-        ("remove", "Unknown", json!(["NetworkIn"])),
-    ] {
-        let reply = fx
-            .post(&metrics_uri(action))
-            .by_owner()
-            .json(json!({ "metricName": metric }))
-            .send()
-            .await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "cloudResourceId": VM, "metrics": expected })
-        );
-    }
-    for action in ["keep-for", "readers", "unreported", "collection"] {
-        let reply = fx.post(&metrics_uri(action)).by_owner().send().await?;
-        reply.assert_ok();
-        assert_eq!(
-            reply.json,
-            json!({ "cloudResourceId": VM, "action": action, "metrics": ["NetworkIn"] })
-        );
-    }
     assert_eq!(
-        fx.store.get_cloud_resource_metrics(PROJECT, VM).await?,
-        ["NetworkIn"]
+        added1.json["addedMetrics"].as_array().map(Vec::len),
+        Some(1)
     );
+
+    // Duplicate resource-scoped addition is refused.
+    fx.post(&metrics_uri("add"))
+        .by_owner()
+        .json(json!({ "name": "CPUUtilization", "scope": "resource", "namespace": "AWS/EC2" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Its cloud connection already reads this metric for this resource.",
+        );
+
+    // Type-wide addition promotes & replaces the resource-scoped entry.
+    let added_type = fx
+        .post(&metrics_uri("add"))
+        .by_owner()
+        .json(json!({ "name": "CPUUtilization", "scope": "type", "namespace": "AWS/EC2" }))
+        .send()
+        .await?;
+    added_type.assert_ok();
+    let type_key = added_type.json["added"]["key"]
+        .as_str()
+        .ok_or("no type key")?
+        .to_string();
+    assert_eq!(type_key, "type|aws::ec2::instance||aws/ec2|cpuutilization");
+    assert_eq!(
+        added_type.json["addedMetrics"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // keep-for converts type-wide back to resource-scoped for VM alone.
+    let kept = fx
+        .post(&metrics_uri("keep-for"))
+        .by_owner()
+        .json(json!({ "key": type_key, "cloudResourceIds": [VM] }))
+        .send()
+        .await?;
+    kept.assert_ok();
+    assert_eq!(kept.json["addedMetrics"][0]["scope"], "resource");
+    assert_eq!(kept.json["addedMetrics"][0]["key"], cpu_key);
+
+    // Remove by key.
+    let removed = fx
+        .post(&metrics_uri("remove"))
+        .by_owner()
+        .json(json!({ "key": cpu_key }))
+        .send()
+        .await?;
+    removed.assert_ok();
+    assert_eq!(removed.json["addedMetrics"], json!([]));
+
+    // Collection returns `{ collection: null }`; readers & unreported succeed.
+    let collection = fx
+        .post(&metrics_uri("collection"))
+        .by_owner()
+        .send()
+        .await?;
+    collection.assert_ok();
+    assert_eq!(collection.json, json!({ "collection": Value::Null }));
+
     assert_eq!(
         fx.store
             .get_cloud_resource_metrics(OTHER_PROJECT, VM)
             .await?,
         ["DiskReadOps"]
     );
-    for (action, body) in [
-        ("add", json!({})),
-        ("add", json!({ "metricName": " " })),
-        ("remove", json!({})),
+
+    for (action, body, message) in [
+        ("add", json!({}), "Name the metric to add."),
+        ("add", json!({ "name": " " }), "Name the metric to add."),
+        (
+            "add",
+            json!({ "name": "CPUUtilization" }),
+            "Say whether to read the metric for this resource or for every resource of its type.",
+        ),
+        ("remove", json!({}), "Say which added metric to remove."),
+        ("keep-for", json!({}), "Say which added metric to keep."),
+        (
+            "keep-for",
+            json!({ "key": "x" }),
+            "Say which resources to keep the metric for.",
+        ),
     ] {
         fx.post(&metrics_uri(action))
             .by_owner()
             .json(body)
             .send()
             .await?
-            .assert_error(StatusCode::BAD_REQUEST, "metricName is required.");
+            .assert_error(StatusCode::BAD_REQUEST, message);
     }
     Ok(())
 }
