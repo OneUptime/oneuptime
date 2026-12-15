@@ -13,7 +13,7 @@
 
 use chrono::{
     DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Offset, SubsecRound,
-    TimeZone, Utc,
+    TimeZone, Timelike, Utc,
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -27,6 +27,15 @@ pub const DEFAULT_IN_WINDOW_CAP: usize = 1_000_000;
 pub const CALENDAR_FEED_SIMULATION_CAP: usize = 200_000;
 /// Checkpoint stride during restricted rotation simulation.
 pub const CHECKPOINT_EVERY_TURNS: usize = 256;
+/// Seconds across which adjacent on-call hours windows are joined
+/// (`ScheduleOnCallHours.ON_CALL_HOURS_SETTLE_SECONDS`).
+pub const ON_CALL_HOURS_SETTLE_SECONDS: i64 = 5;
+/// Maximum gap (in milliseconds) between two segments of the same turn/override that are folded
+/// into one contiguous timeline shift (`ScheduleShiftUtil.CONTIGUITY_TOLERANCE_SECONDS`).
+const TIMELINE_CONTIGUITY_TOLERANCE_MS: i64 = 5_000;
+/// Maximum gap (in milliseconds) closed between adjacent timeline shifts during seam normalization
+/// (`ShiftSeamUtil.SEAM_TOLERANCE_MILLISECONDS`).
+const SHIFT_SEAM_TOLERANCE_MS: i64 = 1_000;
 
 /// UTC half-open interval `(starts_at, ends_at)`.
 pub type UtcInterval = (DateTime<Utc>, DateTime<Utc>);
@@ -421,6 +430,15 @@ pub struct OverrideMeta {
     pub is_skip: bool,
     /// Precedence rank (`0..=3`) of the winning override.
     pub precedence: u8,
+    /// The override's own start timestamp (UTC), not the split segment's (`overrideStartsAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_starts_at: Option<DateTime<Utc>>,
+    /// The override's own end timestamp (UTC), not the split segment's (`overrideEndsAt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_ends_at: Option<DateTime<Utc>>,
+    /// Policy scope of the winning override (`None` when global).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_call_duty_policy_id: Option<String>,
 }
 
 /// One resolved on-call schedule event slice.
@@ -1582,6 +1600,12 @@ impl UserOverrideUtil {
                     original_user_id: event.user_id.clone(),
                     is_skip: true,
                     precedence: skip.precedence(),
+                    override_starts_at: Some(skip.starts_at),
+                    override_ends_at: Some(skip.ends_at),
+                    on_call_duty_policy_id: skip
+                        .on_call_duty_policy_id
+                        .clone()
+                        .filter(|s| !s.is_empty()),
                 });
             }
             let same_as_last = pieces.last_mut().filter(|(last, last_skip)| {
@@ -1693,6 +1717,9 @@ impl UserOverrideUtil {
                 original_user_id: event.user_id.clone(),
                 is_skip: false,
                 precedence: ov.precedence(),
+                override_starts_at: Some(ov.starts_at),
+                override_ends_at: Some(ov.ends_at),
+                on_call_duty_policy_id: ov.on_call_duty_policy_id.clone().filter(|s| !s.is_empty()),
             }),
             ..event.clone()
         });
@@ -1916,4 +1943,218 @@ impl ScheduleResolution {
         .map(|ev| ev.user_id)
         .collect()
     }
+}
+
+/// One grouped and seam-normalized shift emitted for the schedule timeline
+/// (`ScheduleShiftUtil.getTimelineShifts` + `ShiftSeamUtil.normalizeSeams`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineShift {
+    /// Active on-call user UUID.
+    pub user_id: String,
+    /// Seam-normalized shift start (UTC).
+    pub start: DateTime<Utc>,
+    /// Seam-normalized exclusive shift end (UTC).
+    pub end: DateTime<Utc>,
+    /// Originating layer UUID (`None` if empty).
+    pub layer_id: Option<String>,
+    /// Override provenance inherited from the shift's segments, if any.
+    pub override_meta: Option<OverrideMeta>,
+}
+
+/// Snaps a start timestamp on second `:01` down to the start of its minute
+/// (`ShiftSeamUtil.snapStart`).
+fn snap_shift_start(at: DateTime<Utc>) -> DateTime<Utc> {
+    if at.second() == 1 {
+        let floored_ms = at.timestamp_millis().div_euclid(60_000) * 60_000;
+        DateTime::from_timestamp_millis(floored_ms).unwrap_or(at)
+    } else {
+        at
+    }
+}
+
+/// Snaps an end timestamp on second `:59` up to the start of the next minute
+/// (`ShiftSeamUtil.snapEnd`).
+fn snap_shift_end(at: DateTime<Utc>) -> DateTime<Utc> {
+    if at.second() == 59 {
+        let ceiled_ms = (at.timestamp_millis().div_euclid(60_000) + 1) * 60_000;
+        DateTime::from_timestamp_millis(ceiled_ms).unwrap_or(at)
+    } else {
+        at
+    }
+}
+
+/// Group key matching `ScheduleShiftUtil.groupKeyByUserOverrideAndLayer`: keeps a shift inside
+/// one user, one override window (ignoring rotation period so an override spanning a handoff
+/// stays one shift), one layer, and (for non-override turns) one rotation period.
+fn timeline_shift_group_key(event: &ScheduleEvent) -> String {
+    let user = event.user_id.to_lowercase();
+    let layer = event.layer_id.to_lowercase();
+    let (override_part, period_part) = match event.override_meta.as_ref() {
+        Some(meta) => {
+            let ov_start = meta.override_starts_at.unwrap_or(event.starts_at);
+            let ov_end = meta.override_ends_at.unwrap_or(event.ends_at);
+            (
+                format!(
+                    "{}@{}-{}",
+                    meta.original_user_id.to_lowercase(),
+                    ov_start.timestamp_millis(),
+                    ov_end.timestamp_millis()
+                ),
+                String::new(),
+            )
+        }
+        None => (
+            String::new(),
+            event.rotation_period_starts_at_ms.to_string(),
+        ),
+    };
+    format!("{user}|{override_part}|{layer}|{period_part}")
+}
+
+/// Normalizes 1-second engine seams on a list of [`TimelineShift`]s (`ShiftSeamUtil.normalizeSeams`):
+/// 1. Starts on second `:01` snap down to `:00`; ends on second `:59` snap up to the next minute.
+/// 2. Shifts are sorted by `(start, end)`.
+/// 3. Adjacent shifts within `0..=1000ms` are made to touch (`shift.end = next.start`).
+pub fn normalize_shift_seams(shifts: Vec<TimelineShift>) -> Vec<TimelineShift> {
+    let mut normalized: Vec<TimelineShift> = shifts
+        .into_iter()
+        .map(|mut shift| {
+            let snapped_start = snap_shift_start(shift.start);
+            let snapped_end = snap_shift_end(shift.end);
+            if shift.end > shift.start && snapped_end > snapped_start {
+                shift.start = snapped_start;
+                shift.end = snapped_end;
+            }
+            shift
+        })
+        .collect();
+
+    normalized.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+
+    for idx in 0..normalized.len().saturating_sub(1) {
+        let next_start = normalized[idx + 1].start;
+        let delta_ms = (next_start - normalized[idx].end).num_milliseconds();
+        if (0..=SHIFT_SEAM_TOLERANCE_MS).contains(&delta_ms) {
+            normalized[idx].end = next_start;
+        }
+    }
+
+    normalized.retain(|shift| shift.end > shift.start);
+    normalized
+}
+
+/// Collapses resolved [`ScheduleEvent`] segments into contiguous, seam-normalized
+/// [`TimelineShift`]s (`ScheduleShiftUtil.getTimelineShifts`).
+pub fn group_events_into_timeline_shifts(events: &[ScheduleEvent]) -> Vec<TimelineShift> {
+    let mut sorted: Vec<&ScheduleEvent> = events
+        .iter()
+        .filter(|ev| !ev.user_id.is_empty() && ev.ends_at > ev.starts_at)
+        .collect();
+    sorted.sort_by_key(|a| a.starts_at);
+
+    let mut grouped: Vec<TimelineShift> = Vec::new();
+    let mut last_key: Option<String> = None;
+
+    for ev in sorted {
+        let key = timeline_shift_group_key(ev);
+        let merged_with_last =
+            if let (Some(last), Some(prev_key)) = (grouped.last_mut(), last_key.as_deref()) {
+                let gap_ms = (ev.starts_at - last.end).num_milliseconds().abs();
+                if prev_key == key
+                    && gap_ms <= TIMELINE_CONTIGUITY_TOLERANCE_MS
+                    && last.end <= ev.ends_at
+                {
+                    if ev.ends_at > last.end {
+                        last.end = ev.ends_at;
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+        if merged_with_last {
+            continue;
+        }
+
+        grouped.push(TimelineShift {
+            user_id: ev.user_id.clone(),
+            start: ev.starts_at,
+            end: ev.ends_at,
+            layer_id: (!ev.layer_id.is_empty()).then(|| ev.layer_id.clone()),
+            override_meta: ev.override_meta.clone(),
+        });
+        last_key = Some(key);
+    }
+
+    normalize_shift_seams(grouped)
+}
+
+/// Active hours of a single layer over `[from, until)` (`LayerUtil.getActiveWindows`):
+/// starting no earlier than `layer.config.start_date_time_of_layer`, trimmed to its
+/// restriction times, and minus its holidays - regardless of whether anyone is assigned.
+pub fn layer_active_windows(
+    layer: &LayerInput,
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> Vec<UtcInterval> {
+    let effective_from = from.max(layer.config.start_date_time_of_layer);
+    if effective_from >= until {
+        return Vec::new();
+    }
+    let tz = parse_timezone(layer.config.timezone.as_deref());
+    let trimmed = merge_intervals(trim_turn(
+        effective_from,
+        until,
+        &layer.config.restriction_times,
+        tz,
+    ));
+    merge_intervals(subtract_holidays(trimmed, &layer.holidays, tz))
+}
+
+/// Joins intervals that overlap, touch, or are separated by at most `across_seconds`
+/// (`ScheduleOnCallHours.join`).
+pub fn join_intervals_across(
+    mut intervals: Vec<UtcInterval>,
+    across_seconds: i64,
+) -> Vec<UtcInterval> {
+    intervals.retain(|(s, e)| e > s);
+    intervals.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let slack = Duration::seconds(across_seconds.max(0));
+    let mut joined: Vec<UtcInterval> = Vec::with_capacity(intervals.len());
+    for (s, e) in intervals {
+        if let Some(last) = joined.last_mut() {
+            let limit = last
+                .1
+                .checked_add_signed(slack)
+                .unwrap_or(DateTime::<Utc>::MAX_UTC);
+            if s <= limit {
+                if e > last.1 {
+                    last.1 = e;
+                }
+                continue;
+            }
+        }
+        joined.push((s, e));
+    }
+    joined
+}
+
+/// The schedule's on-call hours over `[from, until)` (`ScheduleOnCallHours.getWindows`):
+/// every layer's active windows joined across [`ON_CALL_HOURS_SETTLE_SECONDS`].
+pub fn schedule_on_call_hours(
+    layers: &[LayerInput],
+    from: DateTime<Utc>,
+    until: DateTime<Utc>,
+) -> Vec<UtcInterval> {
+    if until <= from {
+        return Vec::new();
+    }
+    let mut all = Vec::new();
+    for layer in layers {
+        all.extend(layer_active_windows(layer, from, until));
+    }
+    join_intervals_across(all, ON_CALL_HOURS_SETTLE_SECONDS)
 }

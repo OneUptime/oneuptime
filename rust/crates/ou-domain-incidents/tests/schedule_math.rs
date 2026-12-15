@@ -5,12 +5,12 @@
 
 use chrono::{DateTime, Duration, NaiveDate, SecondsFormat, TimeZone, Utc};
 use ou_domain_incidents::schedule_math::{
-    apply_restrictions, parse_timezone, step_rotation, subtract_holidays, DailyRestriction,
-    DayOfWeek, HolidayDates, LayerConfig, LayerInput, LayerUtil, RestrictionTimes, RestrictionType,
-    RotationCheckpoint, RotationInterval, RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil,
-    ScheduleLayersState, ScheduleLayersStateLayer, ScheduleLayersStateLayerUser,
-    ScheduleResolution, SimulationCaps, TimeLogStint, UserOverrideRecord, WallClockTime,
-    WeeklyRestriction,
+    apply_restrictions, group_events_into_timeline_shifts, parse_timezone, schedule_on_call_hours,
+    step_rotation, subtract_holidays, DailyRestriction, DayOfWeek, HolidayDates, LayerConfig,
+    LayerInput, LayerUtil, RestrictionTimes, RestrictionType, RotationCheckpoint, RotationInterval,
+    RotationUnit, ScheduleEvent, ScheduleLayersSaveUtil, ScheduleLayersState,
+    ScheduleLayersStateLayer, ScheduleLayersStateLayerUser, ScheduleResolution, SimulationCaps,
+    TimeLogStint, UserOverrideRecord, WallClockTime, WeeklyRestriction,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -1733,5 +1733,193 @@ fn a_rotation_too_long_for_the_calendar_ends_at_the_end_of_time() -> TestResult 
         .map(|e| (e.user_id.as_str(), e.starts_at, e.ends_at))
         .collect();
     assert_eq!(shifts, [("u1", start, start + Duration::days(1))]);
+    Ok(())
+}
+
+/// Timeline shift grouping and seam normalization collapse overnight splits, close 1-second
+/// priority-merge seams on minute boundaries, and preserve override window metadata.
+#[test]
+fn timeline_shifts_normalize_seams_merge_overnight_and_carry_override_window() -> TestResult {
+    let day1_start = utc(2026, 6, 1, 0, 0, 0)?;
+    let day2_start = utc(2026, 6, 2, 0, 0, 0)?;
+    let day3_start = utc(2026, 6, 3, 0, 0, 0)?;
+
+    // Layer 1 (priority 1): Daily 09:00..17:00 UTC with Alice.
+    // Layer 2 (priority 2): 24/7 fallback with Bob.
+    let layer1 = LayerInput {
+        layer_id: "layer-1".to_string(),
+        priority: 1,
+        users: vec!["alice".to_string()],
+        config: LayerConfig {
+            start_date_time_of_layer: day1_start,
+            hand_off_time: day1_start,
+            rotation: RotationInterval::new(RotationUnit::Day, 1),
+            restriction_times: RestrictionTimes {
+                restriction_type: RestrictionType::Daily,
+                day_restriction_times: Some(DailyRestriction {
+                    start_time: WallClockTime::new(9, 0, 0),
+                    end_time: WallClockTime::new(17, 0, 0),
+                }),
+                weekly_restriction_times: Vec::new(),
+            },
+            timezone: Some("UTC".to_string()),
+        },
+        holidays: Vec::new(),
+    };
+    let layer2 = LayerInput {
+        layer_id: "layer-2".to_string(),
+        priority: 2,
+        users: vec!["bob".to_string()],
+        config: LayerConfig {
+            start_date_time_of_layer: day1_start,
+            hand_off_time: day1_start,
+            rotation: RotationInterval::new(RotationUnit::Day, 1),
+            restriction_times: RestrictionTimes::default(),
+            timezone: Some("UTC".to_string()),
+        },
+        holidays: Vec::new(),
+    };
+
+    // Global cover: Carol covers Alice from 11:00..14:00 on June 1.
+    let cover = UserOverrideRecord {
+        override_user_id: "alice".to_string(),
+        route_alerts_to_user_id: Some("carol".to_string()),
+        on_call_duty_policy_id: None,
+        starts_at: utc(2026, 6, 1, 11, 0, 0)?,
+        ends_at: utc(2026, 6, 1, 14, 0, 0)?,
+    };
+
+    let resolved = ScheduleResolution::resolve(
+        &[layer1, layer2],
+        std::slice::from_ref(&cover),
+        None,
+        day1_start,
+        day2_start,
+        SimulationCaps::calendar_feed(),
+    );
+    let shifts = group_events_into_timeline_shifts(&resolved.events);
+    type ShiftSummary<'a> = (&'a str, DateTime<Utc>, DateTime<Utc>, Option<&'a str>);
+    let summary: Vec<ShiftSummary<'_>> = shifts
+        .iter()
+        .map(|s| (s.user_id.as_str(), s.start, s.end, s.layer_id.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                "bob",
+                day1_start,
+                utc(2026, 6, 1, 9, 0, 0)?,
+                Some("layer-2")
+            ),
+            (
+                "alice",
+                utc(2026, 6, 1, 9, 0, 0)?,
+                utc(2026, 6, 1, 11, 0, 0)?,
+                Some("layer-1"),
+            ),
+            (
+                "carol",
+                utc(2026, 6, 1, 11, 0, 0)?,
+                utc(2026, 6, 1, 14, 0, 0)?,
+                Some("layer-1"),
+            ),
+            (
+                "alice",
+                utc(2026, 6, 1, 14, 0, 0)?,
+                utc(2026, 6, 1, 17, 0, 0)?,
+                Some("layer-1"),
+            ),
+            (
+                "bob",
+                utc(2026, 6, 1, 17, 0, 0)?,
+                day2_start,
+                Some("layer-2"),
+            ),
+        ]
+    );
+    let carol_meta = shifts[2].override_meta.as_ref().ok_or("missing override")?;
+    assert_eq!(carol_meta.original_user_id, "alice");
+    assert!(!carol_meta.is_skip);
+    assert_eq!(carol_meta.override_starts_at, Some(cover.starts_at));
+    assert_eq!(carol_meta.override_ends_at, Some(cover.ends_at));
+    assert_eq!(carol_meta.on_call_duty_policy_id, None);
+
+    // Overnight daily restriction (22:00..06:00):
+    // 1. With June 2 as a holiday, June 2's active portions are cut out and the remaining
+    //    June 1 22:00..23:59:59.999 segment snaps cleanly to June 2 00:00.
+    // 2. Without holidays, the midnight split joins into one continuous 22:00..06:00 shift,
+    //    and schedule_on_call_hours produces the same joined windows even with 0 users.
+    let mut overnight_layer = LayerInput {
+        layer_id: "layer-night".to_string(),
+        priority: 1,
+        users: vec!["alice".to_string()],
+        config: LayerConfig {
+            start_date_time_of_layer: day1_start,
+            hand_off_time: day1_start,
+            rotation: RotationInterval::new(RotationUnit::Day, 2),
+            restriction_times: RestrictionTimes {
+                restriction_type: RestrictionType::Daily,
+                day_restriction_times: Some(DailyRestriction {
+                    start_time: WallClockTime::new(22, 0, 0),
+                    end_time: WallClockTime::new(6, 0, 0),
+                }),
+                weekly_restriction_times: Vec::new(),
+            },
+            timezone: Some("UTC".to_string()),
+        },
+        holidays: vec![HolidayDates::new(None, "2026-06-02", "2026-06-02")],
+    };
+    let night_resolved = ScheduleResolution::resolve(
+        &[overnight_layer.clone()],
+        &[],
+        None,
+        day1_start,
+        day3_start,
+        SimulationCaps::calendar_feed(),
+    );
+    let night_shifts = group_events_into_timeline_shifts(&night_resolved.events);
+    let night_spans: Vec<(DateTime<Utc>, DateTime<Utc>)> =
+        night_shifts.iter().map(|s| (s.start, s.end)).collect();
+    assert_eq!(
+        night_spans,
+        vec![
+            (day1_start, utc(2026, 6, 1, 6, 0, 0)?),
+            (utc(2026, 6, 1, 22, 0, 0)?, day2_start),
+        ]
+    );
+
+    overnight_layer.holidays.clear();
+    let day2_noon = utc(2026, 6, 2, 12, 0, 0)?;
+    let continuous_resolved = ScheduleResolution::resolve(
+        &[overnight_layer.clone()],
+        &[],
+        None,
+        day1_start,
+        day2_noon,
+        SimulationCaps::calendar_feed(),
+    );
+    let continuous_spans: Vec<(DateTime<Utc>, DateTime<Utc>)> =
+        group_events_into_timeline_shifts(&continuous_resolved.events)
+            .into_iter()
+            .map(|s| (s.start, s.end))
+            .collect();
+    assert_eq!(
+        continuous_spans,
+        vec![
+            (day1_start, utc(2026, 6, 1, 6, 0, 0)?),
+            (utc(2026, 6, 1, 22, 0, 0)?, utc(2026, 6, 2, 6, 0, 0)?),
+        ]
+    );
+
+    overnight_layer.users.clear();
+    let hours = schedule_on_call_hours(&[overnight_layer], day1_start, day2_noon);
+    assert_eq!(
+        hours,
+        vec![
+            (day1_start, utc(2026, 6, 1, 6, 0, 0)?),
+            (utc(2026, 6, 1, 22, 0, 0)?, utc(2026, 6, 2, 6, 0, 0)?),
+        ]
+    );
     Ok(())
 }
