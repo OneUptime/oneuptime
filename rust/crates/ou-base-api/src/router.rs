@@ -872,6 +872,22 @@ async fn handle_count_by_group(
     }
 }
 
+/// Parses the `{id}` path segment of a CRUD item route.
+///
+/// Axum's `matchit` matches an empty segment (`POST /api/label//get-item`) with `id_param == ""`,
+/// whereas Express's `/:id/get-item` never matches an empty segment and falls through to `404`.
+/// Crossplane/Upjet relies on that `404` when observing a new resource before its external name
+/// exists, so an empty `{id}` returns `NotFound` while non-empty malformed IDs return `BadData`.
+fn parse_route_id(table: &PgTableDescriptor, id_param: &str) -> Result<Uuid, DbError> {
+    if id_param.is_empty() {
+        return Err(DbError::NotFound(format!(
+            "{} not found.",
+            table.singular_name
+        )));
+    }
+    validate_uuid(id_param)
+}
+
 async fn handle_get_item(
     state: &BaseApiState,
     table: &'static PgTableDescriptor,
@@ -881,7 +897,7 @@ async fn handle_get_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
-    let id = match validate_uuid(&id_param) {
+    let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -931,7 +947,7 @@ async fn handle_update_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
-    let id = match validate_uuid(&id_param) {
+    let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -1002,7 +1018,7 @@ async fn handle_delete_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
-    let id = match validate_uuid(&id_param) {
+    let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -1243,7 +1259,7 @@ async fn handle_move_item(
             req_id.as_deref(),
         );
     }
-    let id = match validate_uuid(&id_param) {
+    let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
     };
@@ -2968,6 +2984,29 @@ mod tests {
             created_key["expiresAt"]["value"],
             json!("2027-12-14T00:00:00.000Z")
         );
+
+        // Empty `{id}` path segment (`POST /api/label//get-item`, sent by Crossplane/Upjet when
+        // observing a resource with no external-name yet) must return 404 (matching Express),
+        // while a non-empty invalid UUID still returns 400 Bad Request.
+        let (empty_status, _, _) = send_req(
+            &test_app.app,
+            Method::POST,
+            "/api/label//get-item",
+            &borrowed(&user),
+            Some(json!({ "select": { "_id": true } })),
+        )
+        .await?;
+        assert_eq!(empty_status, StatusCode::NOT_FOUND);
+
+        let (invalid_status, _, _) = send_req(
+            &test_app.app,
+            Method::POST,
+            "/api/label/not-a-uuid/get-item",
+            &borrowed(&user),
+            Some(json!({ "select": { "_id": true } })),
+        )
+        .await?;
+        assert_eq!(invalid_status, StatusCode::BAD_REQUEST);
         Ok(())
     }
 }
