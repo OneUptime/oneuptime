@@ -1083,7 +1083,7 @@ impl PgScimStore {
                 .map_err(db_fail)?;
                 user.groups.clear();
             } else if active && !conn.enable_push_groups && !conn.config.below_plan {
-                let put_name = body.get("displayName").and_then(|v| v.as_str());
+                let put_name = body.get("displayName").and_then(Value::as_str);
                 for &team_id in &conn.default_team_ids {
                     self.ensure_team_membership(conn.project_id, team_id, user_id, put_name)
                         .await
@@ -1096,7 +1096,7 @@ impl PgScimStore {
             }
         }
         if is_put {
-            if let Some(name) = body.get("displayName").and_then(|v| v.as_str()) {
+            if let Some(name) = body.get("displayName").and_then(Value::as_str) {
                 user.display_name = name.to_string();
                 if let Some(invitee_name) = cap_scim_name(Some(name), 100) {
                     sqlx::query(

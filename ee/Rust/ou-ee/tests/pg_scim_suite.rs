@@ -1705,6 +1705,34 @@ async fn pg_scim_cloud_distinguishes_pending_invitations_from_accepted_members()
     assert!(!grp1_member.0);
     assert_eq!(grp1_member.1.as_deref(), Some("Renamed Invitee"));
 
+    // Blank displayName on PUT does not clobber inviteeName on pending invitations.
+    assert_eq!(
+        send(
+            &id_app,
+            "PUT",
+            &format!("/scim/v2/{scim_id}/Users/{user_id}"),
+            &[auth],
+            Some(json!({
+                "userName": "cloud-invitee@scim.test",
+                "displayName": "   ",
+                "active": true
+            }))
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let still_named: Option<String> = sqlx::query_scalar(
+        r#"SELECT "inviteeName" FROM "TeamMember"
+           WHERE "projectId" = $1 AND "teamId" = $2 AND "userId" = $3 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .bind(grp1_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(still_named.as_deref(), Some("Renamed Invitee"));
+
     // 4. Once the user accepts and has a verified email, subsequent SCIM group memberships auto-accept
     //    and seed default UserNotificationSetting rows, and PUT updates User.name.
     sqlx::query(r#"UPDATE "User" SET "isEmailVerified" = true WHERE _id = $1"#)
