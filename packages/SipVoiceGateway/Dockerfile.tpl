@@ -48,15 +48,13 @@ RUN apt-get update \
     && chmod 0755 /opt/piper/piper \
     && rm -f /tmp/piper.tar.gz
 
-FROM public.ecr.aws/docker/library/node:26-bookworm-slim
+# Runtime starts from plain Debian and copies only the `node` binary from the
+# builder stage (no npm, npx, corepack, or global node_modules): the gateway
+# has zero npm runtime dependencies, and leaving npm in the shipped image only
+# pulls in npm's bundled packages (tar, node-gyp, pacote, etc.).
+FROM public.ecr.aws/docker/library/debian:bookworm-slim
 
-# Update npm to npm@latest with every dependency it bundles (tar, undici,
-# brace-expansion, ip-address, ...) reinstalled at the newest version npm's own
-# ranges accept. `npm install -g npm@latest` alone ships the dependencies npm
-# was packed with, and scanners flagged them in every image. See
-# Scripts/Docker/UpdateNpmCli.js.
-COPY ./Scripts/Docker/UpdateNpmCli.js /tmp/UpdateNpmCli.js
-RUN node /tmp/UpdateNpmCli.js && rm /tmp/UpdateNpmCli.js
+COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 
 LABEL org.opencontainers.image.title="OneUptime SIP Voice Gateway"
 LABEL org.opencontainers.image.description="OneUptime SIP Voice Gateway — places on-call phone calls over your own SIP PBX, with offline speech synthesis."
@@ -68,12 +66,14 @@ LABEL org.opencontainers.image.licenses="Apache-2.0"
 
 # Install eSpeak-NG alongside the bundled Piper ONNX runtime for offline multilingual TTS.
 # The base image's own Debian packages are upgraded first, as the Probe's and
-# the Runner's are: the node image lags Debian's security fixes (glibc, PAM,
+# the Runner's are: the base image lags Debian's security fixes (glibc, PAM,
 # zlib), and the Vulnerability gate fails on every one a newer package fixes.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && apt-get install -y --no-install-recommends espeak-ng ca-certificates \
+    && apt-get install -y --no-install-recommends espeak-ng ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 node \
+    && useradd --uid 1000 --gid node --shell /bin/sh --create-home node \
     && mkdir -p /voices \
     && chown node:node /voices
 
