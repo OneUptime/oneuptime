@@ -23,10 +23,10 @@ use crate::server_sending::ServerEmailConfig;
 use crate::store::{
     CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
     GlobalAuthSettings, IdentityStore, InMemoryIdentityStore, InvitationRecord, OidcProviderConfig,
-    PrivateResourceConfig, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
-    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
-    SessionTimes, SsoDomainRecord, TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
-    BACKUP_CODES_UNCOUNTED,
+    PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord,
+    PrivateUserRecord, ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn,
+    SessionRenewal, SessionTimes, SsoDomainRecord, TotpAuthenticatorRecord, UserRecord,
+    UserSessionRecord, BACKUP_CODES_UNCOUNTED,
 };
 use crate::{AuthConfig, AuthError};
 use async_trait::async_trait;
@@ -103,7 +103,7 @@ macro_rules! twin_tests {
 #[derive(Debug)]
 enum Seed {
     Settings(GlobalAuthSettings),
-    ServerEmail(Option<ServerEmailConfig>),
+    ServerEmail(Option<Box<ServerEmailConfig>>),
     Project(String, Vec<String>, Option<usize>),
     ManagesSso(String),
     Saml(SamlProviderConfig),
@@ -115,6 +115,7 @@ enum Seed {
     Invitation(InvitationRecord),
     Reseller(String, String, String),
     PrivateResource(PrivateResourceConfig),
+    PrivateResourceDetails(PrivateResourceDetails),
     RemoveUser(String),
     RemovePrivateUser(String),
     Picture(String),
@@ -162,7 +163,7 @@ impl TwinStore {
         if self.postgres.is_none() {
             return self.memory.set_server_email_config(config);
         }
-        self.seed(Seed::ServerEmail(config));
+        self.seed(Seed::ServerEmail(config.map(Box::new)));
     }
 
     pub fn seed_project(&self, project_id: &str, team_ids: Vec<String>, seat_limit: Option<usize>) {
@@ -258,6 +259,22 @@ impl TwinStore {
         self.seed(Seed::PrivateResource(config));
     }
 
+    /// Seeds a private resource with full archived, master-password, logo, and
+    /// custom SMTP metadata (#13939).
+    pub fn seed_private_resource_details(&self, details: PrivateResourceDetails) {
+        if self.postgres.is_none() {
+            return self.memory.seed_private_resource_details(details);
+        }
+        self.public_urls.lock().insert(
+            (
+                details.config.kind,
+                details.config.resource_id.to_ascii_lowercase(),
+            ),
+            details.config.public_url.clone(),
+        );
+        self.seed(Seed::PrivateResourceDetails(details));
+    }
+
     /// Keeps a picture an account can show: Node's `User.profilePictureId`
     /// names a `File` row. An account in memory names any picture.
     pub fn seed_picture(&self, file_id: &str) {
@@ -344,7 +361,7 @@ impl TwinStore {
             let written = match seed {
                 Seed::Settings(settings) => postgres.seed_global_settings(&settings).await,
                 Seed::ServerEmail(config) => {
-                    postgres.seed_server_email_config(config.as_ref()).await
+                    postgres.seed_server_email_config(config.as_deref()).await
                 }
                 Seed::Project(project, teams, seats) => {
                     postgres.seed_project(&project, &teams, seats).await
@@ -369,6 +386,9 @@ impl TwinStore {
                     postgres.seed_reseller(&id, &username, &password).await
                 }
                 Seed::PrivateResource(config) => postgres.seed_private_resource(&config).await,
+                Seed::PrivateResourceDetails(details) => {
+                    postgres.seed_private_resource_details(&details).await
+                }
                 Seed::RemoveUser(user) => postgres.remove_user(&user).await,
                 Seed::RemovePrivateUser(user) => postgres.remove_private_user(&user).await,
                 Seed::Picture(file) => postgres.seed_picture(&file).await,
@@ -937,6 +957,29 @@ impl IdentityStore for TwinStore {
         }))
     }
 
+    async fn find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
+        let found = self
+            .ready()
+            .await?
+            .find_private_resource_details(kind, resource_id)
+            .await?;
+        let seeded = self
+            .public_urls
+            .lock()
+            .get(&(kind, resource_id.to_ascii_lowercase()))
+            .cloned();
+        Ok(found.map(|mut details| {
+            if let Some(url) = seeded {
+                details.config.public_url = url;
+            }
+            details
+        }))
+    }
+
     async fn find_private_user_by_email(
         &self,
         kind: PrivateResourceKind,
@@ -1053,6 +1096,18 @@ impl IdentityStore for TwinStore {
     ) -> Result<(), AuthError> {
         let store = self.ready().await?;
         store.end_private_session(kind, session_id, reason).await
+    }
+
+    async fn revoke_all_private_sessions(
+        &self,
+        kind: PrivateResourceKind,
+        private_user_id: &str,
+        reason: &str,
+    ) -> Result<usize, AuthError> {
+        let store = self.ready().await?;
+        store
+            .revoke_all_private_sessions(kind, private_user_id, reason)
+            .await
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

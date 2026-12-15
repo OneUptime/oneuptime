@@ -36,9 +36,9 @@ use crate::server_sending::{
 use crate::store::{
     CreateSessionInput, DiscoveredProtocol, DiscoveredProvider, EmailVerificationTokenRecord,
     GlobalAuthSettings, IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord, ProjectSignInRule,
-    ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal, TotpAuthenticatorRecord,
-    UserRecord, UserSessionRecord,
+    PrivateResourceDetails, PrivateResourceKind, PrivateSessionRecord, PrivateUserRecord,
+    ProjectSignInRule, ResellerRecord, SamlProviderConfig, SamlSessionSignIn, SessionRenewal,
+    TotpAuthenticatorRecord, UserRecord, UserSessionRecord,
 };
 use crate::{AuthConfig, AuthError, HttpProtocol};
 use async_trait::async_trait;
@@ -2337,27 +2337,66 @@ impl IdentityStore for PgIdentityStore {
         kind: PrivateResourceKind,
         resource_id: &str,
     ) -> Result<Option<PrivateResourceConfig>, AuthError> {
+        Ok(self
+            .find_private_resource_details(kind, resource_id)
+            .await?
+            .filter(|details| !details.is_archived)
+            .map(|details| details.config))
+    }
+
+    async fn find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
         let Some(id) = id_of(resource_id) else {
             return Ok(None);
         };
         let sql = match kind {
             PrivateResourceKind::StatusPage => {
-                r#"SELECT "projectId", NOT "isPublicStatusPage" AS "requireSignIn", "requireSsoForLogin",
-                   "enableMagicLinkLogin", COALESCE(NULLIF("pageTitle", ''), "name") AS "name",
-                   NULL::uuid AS "shareKey"
-                   FROM "StatusPage" WHERE "_id" = $1 AND "isArchived" = false
-                   AND "deletedAt" IS NULL"#
+                r#"SELECT sp."projectId",
+                          NOT sp."isPublicStatusPage" AS "requireSignIn",
+                          sp."requireSsoForLogin",
+                          sp."enableMagicLinkLogin",
+                          COALESCE(NULLIF(sp."pageTitle", ''), sp."name") AS "name",
+                          sp."isArchived",
+                          (sp."enableMasterPassword" AND NULLIF(sp."masterPassword", '') IS NOT NULL) AS "hasMasterPassword",
+                          (NOT sp."isArchived" AND f."_id" IS NOT NULL) AS "isLogoServed",
+                          sp."smtpConfigId",
+                          NULL::uuid AS "shareKey"
+                   FROM "StatusPage" sp
+                   LEFT JOIN "File" f
+                     ON f."_id" = sp."logoFileId"
+                    AND f."projectId" = sp."projectId"
+                    AND f."deletedAt" IS NULL
+                   WHERE sp."_id" = $1 AND sp."deletedAt" IS NULL"#
             }
             PrivateResourceKind::Dashboard => {
-                r#"SELECT "projectId", (NOT "isPublicDashboard" OR "requireSignIn") AS "requireSignIn",
-                   "requireSsoForLogin", false AS "enableMagicLinkLogin", "name",
-                   NULL::uuid AS "shareKey"
-                   FROM "Dashboard" WHERE "_id" = $1 AND "isArchived" = false
-                   AND "deletedAt" IS NULL"#
+                r#"SELECT "projectId",
+                          (NOT "isPublicDashboard" OR "requireSignIn") AS "requireSignIn",
+                          "requireSsoForLogin",
+                          false AS "enableMagicLinkLogin",
+                          COALESCE(NULLIF("pageTitle", ''), "name") AS "name",
+                          "isArchived",
+                          ("enableMasterPassword" AND NULLIF("masterPassword", '') IS NOT NULL) AS "hasMasterPassword",
+                          false AS "isLogoServed",
+                          NULL::uuid AS "smtpConfigId",
+                          NULL::uuid AS "shareKey"
+                   FROM "Dashboard"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
             PrivateResourceKind::Form => {
-                r#"SELECT "projectId", "requireSignIn", "requireSsoForLogin",
-                   false AS "enableMagicLinkLogin", "name", "shareKey" FROM "Form"
+                r#"SELECT "projectId",
+                          "requireSignIn",
+                          "requireSsoForLogin",
+                          false AS "enableMagicLinkLogin",
+                          "name",
+                          NOT "isEnabled" AS "isArchived",
+                          false AS "hasMasterPassword",
+                          false AS "isLogoServed",
+                          NULL::uuid AS "smtpConfigId",
+                          "shareKey"
+                   FROM "Form"
                    WHERE "_id" = $1 AND "deletedAt" IS NULL"#
             }
         };
@@ -2370,16 +2409,43 @@ impl IdentityStore for PgIdentityStore {
             return Ok(None);
         };
         let project: Uuid = row.try_get("projectId").map_err(failed)?;
-        let read = || -> Result<(bool, bool, bool, String, Option<Uuid>), sqlx::Error> {
+        let read = || -> Result<
+            (
+                bool,
+                bool,
+                bool,
+                String,
+                bool,
+                bool,
+                bool,
+                Option<String>,
+                Option<Uuid>,
+            ),
+            sqlx::Error,
+        > {
             Ok((
                 flag(&row, "requireSignIn")?,
                 flag(&row, "requireSsoForLogin")?,
                 flag(&row, "enableMagicLinkLogin")?,
                 text(&row, "name")?,
+                flag(&row, "isArchived")?,
+                flag(&row, "hasMasterPassword")?,
+                flag(&row, "isLogoServed")?,
+                uuid_text(&row, "smtpConfigId")?,
                 row.try_get("shareKey")?,
             ))
         };
-        let (require_sign_in, sso_only, magic_links, name, share_key) = read().map_err(failed)?;
+        let (
+            require_sign_in,
+            sso_only,
+            magic_links,
+            name,
+            is_archived,
+            has_master_password,
+            is_logo_served,
+            smtp_config_id,
+            share_key,
+        ) = read().map_err(failed)?;
         let public_url = match kind {
             PrivateResourceKind::StatusPage => {
                 self.public_address(
@@ -2410,15 +2476,28 @@ impl IdentityStore for PgIdentityStore {
                 .await?
             }
         };
-        Ok(Some(PrivateResourceConfig {
-            kind,
-            resource_id: id.to_string(),
-            project_id: project.to_string(),
-            require_sign_in,
-            allow_password_sign_in: !sso_only,
-            allow_magic_link_sign_in: magic_links,
-            public_url,
-            name,
+        let logo_url = is_logo_served.then(|| {
+            format!(
+                "{}{}/status-page-api/logo/{id}",
+                self.protocol.as_prefix(),
+                self.host
+            )
+        });
+        Ok(Some(PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: id.to_string(),
+                project_id: project.to_string(),
+                require_sign_in,
+                allow_password_sign_in: !sso_only,
+                allow_magic_link_sign_in: magic_links,
+                public_url,
+                name,
+            },
+            is_archived,
+            has_master_password,
+            logo_url,
+            smtp_config_id,
         }))
     }
 
@@ -2746,6 +2825,33 @@ impl IdentityStore for PgIdentityStore {
             .await
             .map_err(failed)?;
         Ok(())
+    }
+
+    async fn revoke_all_private_sessions(
+        &self,
+        kind: PrivateResourceKind,
+        private_user_id: &str,
+        reason: &str,
+    ) -> Result<usize, AuthError> {
+        let Some(user) = id_of(private_user_id) else {
+            return Ok(0);
+        };
+        let tables = private_tables(kind);
+        let sql = format!(
+            r#"UPDATE "{sessions}"
+               SET "isRevoked" = true, "revokedAt" = now(), "revokedReason" = $2,
+                   "updatedAt" = now(), "version" = "version" + 1
+               WHERE "{session_user}" = $1 AND "isRevoked" = false AND "deletedAt" IS NULL"#,
+            sessions = tables.sessions,
+            session_user = tables.session_user,
+        );
+        let done = sqlx::query(&sql)
+            .bind(user)
+            .bind(reason)
+            .execute(&self.pool)
+            .await
+            .map_err(failed)?;
+        Ok(usize::try_from(done.rows_affected()).unwrap_or(0))
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

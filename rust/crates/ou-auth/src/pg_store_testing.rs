@@ -5,7 +5,7 @@ use super::{failed, id_of, private_tables, PgIdentityStore, SYSTEM_ACTOR};
 use crate::server_sending::ServerEmailConfig;
 use crate::store::{
     GlobalAuthSettings, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, SamlProviderConfig, SessionTimes, SsoDomainRecord,
+    PrivateResourceDetails, PrivateResourceKind, SamlProviderConfig, SessionTimes, SsoDomainRecord,
 };
 use crate::AuthError;
 use chrono::{DateTime, Utc};
@@ -767,67 +767,156 @@ impl PgIdentityStore {
         &self,
         config: &PrivateResourceConfig,
     ) -> Result<(), AuthError> {
+        self.seed_private_resource_details(&PrivateResourceDetails {
+            config: config.clone(),
+            is_archived: false,
+            has_master_password: false,
+            logo_url: None,
+            smtp_config_id: None,
+        })
+        .await
+    }
+
+    /// A status page, dashboard or form with full archived, master-password,
+    /// logo file, and custom SMTP config metadata (#13939).
+    pub async fn seed_private_resource_details(
+        &self,
+        details: &PrivateResourceDetails,
+    ) -> Result<(), AuthError> {
+        let config = &details.config;
         let id = uuid(&config.resource_id)?;
         let project = uuid(&config.project_id)?;
         self.ensure_project(project).await?;
         let require = config.require_sign_in;
         let sso_only = !config.allow_password_sign_in;
         let name = &config.name;
-        let query = match config.kind {
-            PrivateResourceKind::StatusPage => sqlx::query(
-                r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "pageTitle", "slug",
-                   "isPublicStatusPage", "requireSsoForLogin", "enableMagicLinkLogin",
-                   "version", "createdAt", "updatedAt")
-                   VALUES ($1, $7, $2, $2, $3, $4, $5, $6, 1, now(), now())
-                   ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
-                   "pageTitle" = EXCLUDED."pageTitle",
-                   "isPublicStatusPage" = EXCLUDED."isPublicStatusPage",
-                   "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
-                   "enableMagicLinkLogin" = EXCLUDED."enableMagicLinkLogin""#,
-            )
-            .bind(id)
-            .bind(name)
-            .bind(Slug::get_slug(name, Some(100)))
-            .bind(!require)
-            .bind(sso_only)
-            .bind(config.allow_magic_link_sign_in),
-            PrivateResourceKind::Dashboard => sqlx::query(
-                r#"INSERT INTO "Dashboard" ("_id", "projectId", "name", "slug",
-                   "dashboardViewConfig", "isPublicDashboard", "requireSignIn",
-                   "requireSsoForLogin", "version", "createdAt", "updatedAt")
-                   VALUES ($1, $8, $2, $3, $4, $5, $6, $7, 1, now(), now())
-                   ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
-                   "isPublicDashboard" = EXCLUDED."isPublicDashboard",
-                   "requireSignIn" = EXCLUDED."requireSignIn",
-                   "requireSsoForLogin" = EXCLUDED."requireSsoForLogin""#,
-            )
-            .bind(id)
-            .bind(name)
-            .bind(Slug::get_slug(name, Some(100)))
-            .bind(json!({ "_type": "DashboardViewConfig", "components": [] }))
-            .bind(!require)
-            .bind(require)
-            .bind(sso_only),
-            PrivateResourceKind::Form => sqlx::query(
-                r#"INSERT INTO "Form" ("_id", "projectId", "name", "shareKey", "requireSignIn",
-                   "requireSsoForLogin", "version", "createdAt", "updatedAt")
-                   VALUES ($1, $6, $2, $3, $4, $5, 1, now(), now())
-                   ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
-                   "requireSignIn" = EXCLUDED."requireSignIn",
-                   "requireSsoForLogin" = EXCLUDED."requireSsoForLogin""#,
-            )
-            .bind(id)
-            .bind(name)
-            .bind(Uuid::new_v4())
-            .bind(require)
-            .bind(sso_only),
-        };
-        // Each statement takes the project last.
-        query
-            .bind(project)
-            .execute(&self.pool)
-            .await
-            .map_err(failed)?;
+        let master_password = details
+            .has_master_password
+            .then_some("seeded-master-password");
+        match config.kind {
+            PrivateResourceKind::StatusPage => {
+                let logo_file_id: Option<Uuid> = if details.logo_url.is_some() {
+                    let file_id = Uuid::new_v4();
+                    sqlx::query(
+                        r#"INSERT INTO "File" ("_id", "projectId", "file", "name", "fileType",
+                           "slug", "isPublic", "version", "createdAt", "updatedAt")
+                           VALUES ($1, $2, '\x89504e47', 'logo.png', 'image/png', $3, false, 1,
+                           now(), now())"#,
+                    )
+                    .bind(file_id)
+                    .bind(project)
+                    .bind(Slug::get_slug("logo", Some(100)))
+                    .execute(&self.pool)
+                    .await
+                    .map_err(failed)?;
+                    Some(file_id)
+                } else {
+                    None
+                };
+                let smtp_config_id: Option<Uuid> = match details.smtp_config_id.as_deref() {
+                    Some(smtp) => {
+                        let smtp_id = uuid(smtp)?;
+                        sqlx::query(
+                            r#"INSERT INTO "ProjectSMTPConfig" ("_id", "projectId", "name", "slug",
+                               "fromEmail", "fromName", "version", "createdAt", "updatedAt")
+                               VALUES ($1, $2, 'Status SMTP', $3, 'status@example.com', 'Status',
+                               1, now(), now()) ON CONFLICT ("_id") DO NOTHING"#,
+                        )
+                        .bind(smtp_id)
+                        .bind(project)
+                        .bind(Slug::get_slug("status-smtp", Some(100)))
+                        .execute(&self.pool)
+                        .await
+                        .map_err(failed)?;
+                        Some(smtp_id)
+                    }
+                    None => None,
+                };
+                sqlx::query(
+                    r#"INSERT INTO "StatusPage" ("_id", "projectId", "name", "pageTitle", "slug",
+                       "isPublicStatusPage", "requireSsoForLogin", "enableMagicLinkLogin",
+                       "isArchived", "enableMasterPassword", "masterPassword", "logoFileId",
+                       "smtpConfigId", "version", "createdAt", "updatedAt")
+                       VALUES ($1, $12, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, now(), now())
+                       ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                       "pageTitle" = EXCLUDED."pageTitle",
+                       "isPublicStatusPage" = EXCLUDED."isPublicStatusPage",
+                       "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
+                       "enableMagicLinkLogin" = EXCLUDED."enableMagicLinkLogin",
+                       "isArchived" = EXCLUDED."isArchived",
+                       "enableMasterPassword" = EXCLUDED."enableMasterPassword",
+                       "masterPassword" = EXCLUDED."masterPassword",
+                       "logoFileId" = EXCLUDED."logoFileId",
+                       "smtpConfigId" = EXCLUDED."smtpConfigId""#,
+                )
+                .bind(id)
+                .bind(name)
+                .bind(Slug::get_slug(name, Some(100)))
+                .bind(!require)
+                .bind(sso_only)
+                .bind(config.allow_magic_link_sign_in)
+                .bind(details.is_archived)
+                .bind(details.has_master_password)
+                .bind(master_password)
+                .bind(logo_file_id)
+                .bind(smtp_config_id)
+                .bind(project)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            PrivateResourceKind::Dashboard => {
+                sqlx::query(
+                    r#"INSERT INTO "Dashboard" ("_id", "projectId", "name", "slug",
+                       "dashboardViewConfig", "isPublicDashboard", "requireSignIn",
+                       "requireSsoForLogin", "isArchived", "enableMasterPassword",
+                       "masterPassword", "version", "createdAt", "updatedAt")
+                       VALUES ($1, $11, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, now(), now())
+                       ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                       "isPublicDashboard" = EXCLUDED."isPublicDashboard",
+                       "requireSignIn" = EXCLUDED."requireSignIn",
+                       "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
+                       "isArchived" = EXCLUDED."isArchived",
+                       "enableMasterPassword" = EXCLUDED."enableMasterPassword",
+                       "masterPassword" = EXCLUDED."masterPassword""#,
+                )
+                .bind(id)
+                .bind(name)
+                .bind(Slug::get_slug(name, Some(100)))
+                .bind(json!({ "_type": "DashboardViewConfig", "components": [] }))
+                .bind(!require)
+                .bind(require)
+                .bind(sso_only)
+                .bind(details.is_archived)
+                .bind(details.has_master_password)
+                .bind(master_password)
+                .bind(project)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+            PrivateResourceKind::Form => {
+                sqlx::query(
+                    r#"INSERT INTO "Form" ("_id", "projectId", "name", "shareKey", "requireSignIn",
+                       "requireSsoForLogin", "isEnabled", "version", "createdAt", "updatedAt")
+                       VALUES ($1, $7, $2, $3, $4, $5, $6, 1, now(), now())
+                       ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
+                       "requireSignIn" = EXCLUDED."requireSignIn",
+                       "requireSsoForLogin" = EXCLUDED."requireSsoForLogin",
+                       "isEnabled" = EXCLUDED."isEnabled""#,
+                )
+                .bind(id)
+                .bind(name)
+                .bind(Uuid::new_v4())
+                .bind(require)
+                .bind(sso_only)
+                .bind(!details.is_archived)
+                .bind(project)
+                .execute(&self.pool)
+                .await
+                .map_err(failed)?;
+            }
+        }
         Ok(())
     }
 

@@ -21,7 +21,8 @@ use crate::account_links::{
     VERIFICATION_LINK_INVALID_MESSAGE, VERIFY_EMAIL_LINK_EXPIRY_DAYS,
 };
 use crate::account_mail::{
-    AccountMail, AccountMailKind, AccountMailer, UndeliveredAccountMailer, PRODUCT_NAME,
+    AccountMail, AccountMailKind, AccountMailer, ExtendedAccountMail, ExtendedAccountMailKind,
+    StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
@@ -44,6 +45,7 @@ use crate::crypto_tokens::{
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS, SIGN_IN_AUTHENTICATOR_APP_NAME,
 };
 use crate::first_admin;
+use crate::invitation_email_window::InvitationEmailWindow;
 use crate::invitation_sso_sign_in;
 use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
 use crate::message_page;
@@ -67,7 +69,7 @@ use crate::passkeys::{
     RegistrationResponsePayload, RelyingPartyConfig, StoredWebAuthnCredential,
     UserVerificationPolicy,
 };
-use crate::password_rule::supplied_password_error;
+use crate::password_rule::{password_validation_error, supplied_password_error};
 use crate::project_sso_confirmation::{
     confirm_account_page, confirm_new_account_page, expired_link_page, invalid_link_page,
     is_confirmation_signature_valid, is_project_sso_kind, outcome_page, project_name,
@@ -6854,28 +6856,79 @@ fn status_page_id(data: &Value) -> Result<&str, AuthError> {
     )
 }
 
-/// `kind`'s `resource_id`, when its visitors sign in with a password.
+/// Status-page email branding and custom SMTP delivery context (#13939).
+fn status_page_delivery(details: &PrivateResourceDetails) -> Option<StatusPageEmailDelivery> {
+    (details.config.kind == PrivateResourceKind::StatusPage).then(|| StatusPageEmailDelivery {
+        status_page_id: details.config.resource_id.clone(),
+        logo_url: details.logo_url.clone(),
+        smtp_config_id: details.smtp_config_id.clone(),
+    })
+}
+
+/// Per-resource refusal when a private resource is missing, archived, or turned off (#13939).
+fn private_resource_not_found(kind: PrivateResourceKind) -> AuthError {
+    match kind {
+        PrivateResourceKind::StatusPage => AuthError::BadData("Status Page not found".to_string()),
+        PrivateResourceKind::Dashboard => AuthError::NotFound("Dashboard not found".to_string()),
+        PrivateResourceKind::Form => AuthError::NotFound(
+            "This form is not available. It may have been turned off, or the link may be out of date."
+                .to_string(),
+        ),
+    }
+}
+
+/// `kind`'s `resource_id`, when it exists, is active, and asks its visitors to
+/// sign in as private users (not public and not master-password protected) (#13939).
+async fn sign_in_resource(
+    state: &IdentityAppState,
+    kind: PrivateResourceKind,
+    resource_id: &str,
+) -> Result<PrivateResourceDetails, AuthError> {
+    let details = state
+        .store
+        .find_private_resource_details(kind, resource_id)
+        .await?
+        .filter(|d| !d.is_archived)
+        .ok_or_else(|| private_resource_not_found(kind))?;
+    if !details.config.require_sign_in || details.has_master_password {
+        let message = match kind {
+            PrivateResourceKind::StatusPage => {
+                "Status Page does not allow private user password authentication."
+            }
+            PrivateResourceKind::Dashboard => {
+                "This dashboard does not ask its visitors to sign in. Open its link to view it."
+            }
+            PrivateResourceKind::Form => {
+                "This form does not ask its visitors to sign in. Open its link to fill it in."
+            }
+        };
+        return Err(AuthError::BadData(message.to_string()));
+    }
+    Ok(details)
+}
+
+/// `kind`'s `resource_id`, when its visitors sign in with a password (#13939).
 async fn password_resource(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
-) -> Result<PrivateResourceConfig, AuthError> {
-    let res = state
-        .store
-        .find_private_resource(kind, resource_id)
-        .await?
-        .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))?;
-    if !res.require_sign_in {
-        return Err(AuthError::BadData(
-            "This resource does not require sign-in.".to_string(),
-        ));
+) -> Result<PrivateResourceDetails, AuthError> {
+    let details = sign_in_resource(state, kind, resource_id).await?;
+    if !details.config.allow_password_sign_in {
+        let message = match kind {
+            PrivateResourceKind::StatusPage => {
+                "Status Page supports authentication by SSO. You cannot use email and password for authentication."
+            }
+            PrivateResourceKind::Dashboard => {
+                "This dashboard signs its visitors in with single sign-on only. Use Sign in with SSO."
+            }
+            PrivateResourceKind::Form => {
+                "This form signs its visitors in with single sign-on only. Use Sign in with SSO."
+            }
+        };
+        return Err(AuthError::BadData(message.to_string()));
     }
-    if !res.allow_password_sign_in {
-        return Err(AuthError::BadData(
-            "This resource signs its visitors in with single sign-on only.".to_string(),
-        ));
-    }
-    Ok(res)
+    Ok(details)
 }
 
 async fn private_login_common(
@@ -6970,6 +7023,10 @@ async fn issue_private_session_response(
         refresh_ttl,
         cookie_protocol,
     )?;
+    if kind == PrivateResourceKind::StatusPage {
+        InvitationEmailWindow::end_for_status_page(&*state.challenges, resource_id, &user.email)
+            .await;
+    }
     let token = answers_token.then_some(access_token.as_str());
     let answer = private_user_answer(kind, user, token);
     Ok(json_with_cookies(StatusCode::OK, answer, &cookies))
@@ -7369,13 +7426,15 @@ async fn private_forgot_password_common(
     resource_id: &str,
     data: &Value,
     client: &str,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let email = CredentialGuard::assert_present(
         private_field(kind, data, "email", TextType::Email),
         "Email",
         None,
     )?;
-    let resource = password_resource(state, kind, resource_id).await?;
+    let details = password_resource(state, kind, resource_id).await?;
+    let resource = &details.config;
     // Counted before the token is replaced, so the link in the latest email
     // still works, and before the address is looked up, so a refusal says
     // nothing about who is a private user.
@@ -7400,13 +7459,15 @@ async fn private_forgot_password_common(
         user.reset_password_expires_at = Some(Utc::now() + lifetime);
         let user = state.store.upsert_private_user(user).await?;
         let base = resource.public_url.trim_end_matches('/');
-        let (mail_kind, link) = match kind {
+        let (mail_kind, ext_kind, link) = match kind {
             PrivateResourceKind::StatusPage => (
                 AccountMailKind::StatusPageForgotPassword,
+                ExtendedAccountMailKind::StatusPageForgotPassword,
                 format!("{base}/reset-password/{token}"),
             ),
             PrivateResourceKind::Dashboard => (
                 AccountMailKind::PrivateUserForgotPassword,
+                ExtendedAccountMailKind::PrivateUserForgotPassword,
                 format!("{base}/reset-password/{token}"),
             ),
             PrivateResourceKind::Form => {
@@ -7418,16 +7479,37 @@ async fn private_forgot_password_common(
                 let url = &resource.public_url;
                 let token = encode_uri_component(&token);
                 let link = format!("{url}{separator}resetPasswordToken={token}");
-                (AccountMailKind::PrivateUserForgotPassword, link)
+                (
+                    AccountMailKind::PrivateUserForgotPassword,
+                    ExtendedAccountMailKind::PrivateUserForgotPassword,
+                    link,
+                )
             }
         };
+        let subject = format!("Password Reset Request for {}", resource.name);
         state
             .mailer
             .send(AccountMail {
                 kind: mail_kind,
+                to: user.email.clone(),
+                subject: subject.clone(),
+                link: Some(link.clone()),
+            })
+            .await;
+        state
+            .mailer
+            .send_extended(ExtendedAccountMail {
+                kind: ext_kind,
                 to: user.email,
-                subject: format!("Password Reset Request for {}", resource.name),
+                subject,
                 link: Some(link),
+                home_url: Some(resource.public_url.clone()),
+                resource_name: Some(resource.name.clone()),
+                project_id: Some(resource.project_id.clone()),
+                origin: Some(meta.origin.to_email_vars(Utc::now())),
+                status_page_delivery: status_page_delivery(&details),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
             })
             .await;
     }
@@ -7435,12 +7517,15 @@ async fn private_forgot_password_common(
 }
 
 /// A new password from a reset link of `kind`'s `resource_id`, while the
-/// link works: it works once (`findByResetPasswordToken`).
+/// link works: enforces `NewPasswordRule`, clears both reset and magic-link
+/// tokens, revokes all active private sessions, ends any status-page
+/// invitation email window, and emails `"Password Changed."` (#13939).
 async fn private_reset_password_common(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
     data: &Value,
+    meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
     let token = CredentialGuard::assert_present(
         field_str(data, "resetPasswordToken"),
@@ -7453,7 +7538,8 @@ async fn private_reset_password_common(
         "password",
         TextType::HashedString,
     ))?;
-    password_resource(state, kind, resource_id).await?;
+    let details = password_resource(state, kind, resource_id).await?;
+    let resource = &details.config;
     let token_hash = hash_link_token(token, &state.config.encryption_secret);
     let mut user = state
         .store
@@ -7464,12 +7550,47 @@ async fn private_reset_password_common(
     if expires_at.is_none_or(|at| has_expired(at, Utc::now())) {
         return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
     }
+    if let Some(error) = password_validation_error(password) {
+        return Err(AuthError::BadData(error.to_string()));
+    }
     let salt = PasswordHash::generate_salt();
     user.password_hash = PasswordHash::hash(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.reset_password_token = None;
     user.reset_password_expires_at = None;
-    let _ = state.store.upsert_private_user(user).await?;
+    user.magic_link_token = None;
+    user.magic_link_expires_at = None;
+    let user = state.store.upsert_private_user(user).await?;
+    let _ = state
+        .store
+        .revoke_all_private_sessions(kind, &user.id, "Password changed")
+        .await?;
+    if kind == PrivateResourceKind::StatusPage {
+        InvitationEmailWindow::end_for_status_page(&*state.challenges, resource_id, &user.email)
+            .await;
+    }
+    let ext_kind = match kind {
+        PrivateResourceKind::StatusPage => ExtendedAccountMailKind::StatusPagePasswordChanged,
+        PrivateResourceKind::Dashboard | PrivateResourceKind::Form => {
+            ExtendedAccountMailKind::PrivateUserPasswordChanged
+        }
+    };
+    state
+        .mailer
+        .send_extended(ExtendedAccountMail {
+            kind: ext_kind,
+            to: user.email,
+            subject: "Password Changed.".to_string(),
+            link: None,
+            home_url: Some(resource.public_url.clone()),
+            resource_name: Some(resource.name.clone()),
+            project_id: Some(resource.project_id.clone()),
+            origin: Some(meta.origin.to_email_vars(Utc::now())),
+            status_page_delivery: status_page_delivery(&details),
+            sso_projects: Vec::new(),
+            has_more_sso_projects: false,
+        })
+        .await;
     Ok(empty_success())
 }
 
@@ -7505,11 +7626,8 @@ async fn private_sign_in_methods_common(
     kind: PrivateResourceKind,
     resource_id: &str,
 ) -> Result<Response, AuthError> {
-    let res = state
-        .store
-        .find_private_resource(kind, resource_id)
-        .await?
-        .ok_or_else(|| AuthError::NotFound("Resource not found.".to_string()))?;
+    let details = sign_in_resource(state, kind, resource_id).await?;
+    let res = details.config;
     let saml = state.store.list_scoped_saml_providers(resource_id).await?;
     let oidc = state.store.list_scoped_oidc_providers(resource_id).await?;
     Ok((
@@ -7576,45 +7694,48 @@ async fn handle_sp_refresh(
 async fn handle_sp_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
     let kind = PrivateResourceKind::StatusPage;
-    private_forgot_password_common(&state, kind, sp_id, data, &client).await
+    private_forgot_password_common(&state, kind, sp_id, data, &client, &meta).await
 }
 
 async fn handle_sp_reset_password(
     State(state): State<Arc<IdentityAppState>>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
-    private_reset_password_common(&state, PrivateResourceKind::StatusPage, sp_id, data).await
+    private_reset_password_common(&state, PrivateResourceKind::StatusPage, sp_id, data, &meta).await
 }
 
 /// The status page `sp_id`, when it offers sign-in links
-/// (`getMagicLinkRefusalFor`).
+/// (`getMagicLinkRefusalFor`, #13939).
 async fn magic_link_status_page(
     state: &IdentityAppState,
     sp_id: &str,
-) -> Result<PrivateResourceConfig, AuthError> {
+) -> Result<PrivateResourceDetails, AuthError> {
     let refused = |message: &str| AuthError::BadData(message.to_string());
-    let page = state
+    let details = state
         .store
-        .find_private_resource(PrivateResourceKind::StatusPage, sp_id)
+        .find_private_resource_details(PrivateResourceKind::StatusPage, sp_id)
         .await?
+        .filter(|d| !d.is_archived)
         .ok_or_else(|| refused("Status Page not found"))?;
-    if !page.require_sign_in {
+    if !details.config.require_sign_in || details.has_master_password {
         return Err(refused(STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE));
     }
-    if !page.allow_password_sign_in {
+    if !details.config.allow_password_sign_in {
         return Err(refused(STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE));
     }
-    if !page.allow_magic_link_sign_in {
+    if !details.config.allow_magic_link_sign_in {
         return Err(refused(STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE));
     }
-    Ok(page)
+    Ok(details)
 }
 
 /// A sign-in link for the status page's private user at the address `data`
@@ -7623,12 +7744,14 @@ async fn magic_link_status_page(
 async fn handle_sp_send_magic_link(
     State(state): State<Arc<IdentityAppState>>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
     let sp_id = status_page_id(data)?;
     let email = request_fields::email(data, "email")?;
-    let page = magic_link_status_page(&state, sp_id).await?;
+    let details = magic_link_status_page(&state, sp_id).await?;
+    let page = &details.config;
     let limits = &state.message_limits;
     let kind = MessageKind::StatusPageMagicLink;
     limits.assert_may_send(&client, kind, email).await?;
@@ -7643,13 +7766,31 @@ async fn handle_sp_send_magic_link(
         user.magic_link_expires_at = Some(Utc::now() + lifetime);
         let user = state.store.upsert_private_user(user).await?;
         let base = page.public_url.trim_end_matches('/');
+        let link = format!("{base}/magic-link-login/{token}");
+        let subject = format!("Sign in to {}", page.name);
         state
             .mailer
             .send(AccountMail {
                 kind: AccountMailKind::StatusPageMagicLink,
+                to: user.email.clone(),
+                subject: subject.clone(),
+                link: Some(link.clone()),
+            })
+            .await;
+        state
+            .mailer
+            .send_extended(ExtendedAccountMail {
+                kind: ExtendedAccountMailKind::StatusPageMagicLink,
                 to: user.email,
-                subject: format!("Sign in to {}", page.name),
-                link: Some(format!("{base}/magic-link-login/{token}")),
+                subject,
+                link: Some(link),
+                home_url: Some(page.public_url.clone()),
+                resource_name: Some(page.name.clone()),
+                project_id: Some(page.project_id.clone()),
+                origin: Some(meta.origin.to_email_vars(Utc::now())),
+                status_page_delivery: status_page_delivery(&details),
+                sso_projects: Vec::new(),
+                has_more_sso_projects: false,
             })
             .await;
     }
@@ -7753,20 +7894,29 @@ async fn handle_dash_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(dash_id): Path<String>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let kind = PrivateResourceKind::Dashboard;
     let data = payload_data(&body);
-    private_forgot_password_common(&state, kind, &dash_id, data, &client).await
+    private_forgot_password_common(&state, kind, &dash_id, data, &client, &meta).await
 }
 
 async fn handle_dash_reset_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(dash_id): Path<String>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    private_reset_password_common(&state, PrivateResourceKind::Dashboard, &dash_id, data).await
+    private_reset_password_common(
+        &state,
+        PrivateResourceKind::Dashboard,
+        &dash_id,
+        data,
+        &meta,
+    )
+    .await
 }
 
 async fn handle_dash_exchange_code(
@@ -7845,20 +7995,22 @@ async fn handle_form_forgot_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(form_id): Path<String>,
     MessageClient(client): MessageClient,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let kind = PrivateResourceKind::Form;
     let data = payload_data(&body);
-    private_forgot_password_common(&state, kind, &form_id, data, &client).await
+    private_forgot_password_common(&state, kind, &form_id, data, &client, &meta).await
 }
 
 async fn handle_form_reset_password(
     State(state): State<Arc<IdentityAppState>>,
     Path(form_id): Path<String>,
+    meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    private_reset_password_common(&state, PrivateResourceKind::Form, &form_id, data).await
+    private_reset_password_common(&state, PrivateResourceKind::Form, &form_id, data, &meta).await
 }
 
 async fn handle_form_exchange_code(

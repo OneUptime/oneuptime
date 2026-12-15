@@ -1055,10 +1055,9 @@ pub fn read_auth_time(claims: &Map<String, Value>) -> Option<DateTime<Utc>> {
     let value = claims.get("auth_time")?;
     let seconds = if let Some(i) = value.as_i64() {
         (i > 0).then_some(i as f64)?
-    } else if let Some(f) = value.as_f64() {
-        (f.is_finite() && f > 0.0).then_some(f)?
     } else {
-        return None;
+        let f = value.as_f64()?;
+        (f.is_finite() && f > 0.0).then_some(f)?
     };
     let ms = (seconds * 1000.0).round() as i64;
     DateTime::from_timestamp_millis(ms)

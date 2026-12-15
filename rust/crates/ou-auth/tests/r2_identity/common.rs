@@ -12,7 +12,7 @@ use bytes::Bytes;
 use chrono::{Duration, Utc};
 use http::HeaderMap;
 use http_body_util::BodyExt;
-use ou_auth::account_mail::{AccountMail, InMemoryAccountMailer};
+use ou_auth::account_mail::{AccountMail, ExtendedAccountMail, InMemoryAccountMailer};
 use ou_auth::crypto_tokens::PasswordHash;
 use ou_auth::message_limits::MessageLimits;
 use ou_auth::oidc::{OidcHttpFetcher, OidcHttpResponse};
@@ -251,6 +251,15 @@ impl App {
         let done = self.state.after_answer.wait();
         tokio::time::timeout(std::time::Duration::from_secs(30), done).await?;
         Ok(self.mailer.sent())
+    }
+
+    /// The extended email sent so far, once the work after the answers is done.
+    pub async fn extended_outbox(
+        &self,
+    ) -> Result<Vec<ExtendedAccountMail>, Box<dyn std::error::Error>> {
+        let done = self.state.after_answer.wait();
+        tokio::time::timeout(std::time::Duration::from_secs(30), done).await?;
+        Ok(self.mailer.sent_extended())
     }
 
     /// The account at `email`.

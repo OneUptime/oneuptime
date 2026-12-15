@@ -1993,7 +1993,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
     let (st, _, _) = app
         .post_json(
             "/status-page/reset-password",
-            json!({"statusPageId": sp_id, "resetPasswordToken": sp_reset_tok, "password": "NewPrivate2!"}),
+            json!({"statusPageId": sp_id, "resetPasswordToken": sp_reset_tok, "password": "NewPrivatePassword2!"}),
             &[],
         )
         .await?;
@@ -2085,7 +2085,7 @@ async fn e2e_all_five_oidc_scopes_google_microsoft_and_private_user_auth(
         let (st, _, _) = app
             .post_json(
                 &format!("{prefix}/reset-password/{res_id}"),
-                json!({"resetPasswordToken": reset_tok, "password": "NewPrivate3!"}),
+                json!({"resetPasswordToken": reset_tok, "password": "NewPrivatePassword3!"}),
                 &[],
             )
             .await?;

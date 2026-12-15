@@ -535,6 +535,26 @@ pub struct PrivateResourceConfig {
     pub name: String,
 }
 
+/// Extended metadata for a private-access resource (`StatusPage`, `Dashboard`,
+/// `Form`) used for archived/master-password refusals and status-page email
+/// branding/SMTP delivery (#13939).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrivateResourceDetails {
+    /// Core sign-in configuration.
+    pub config: PrivateResourceConfig,
+    /// Whether the resource is archived (`StatusPage.isArchived`,
+    /// `Dashboard.isArchived`) or disabled (`!Form.isEnabled`).
+    pub is_archived: bool,
+    /// Whether the resource uses master-password protection
+    /// (`enableMasterPassword && masterPassword` set).
+    pub has_master_password: bool,
+    /// Public status-page email logo URL (`StatusPageEmailLogo.getLogoUrl`),
+    /// set only when the page is active and its `logoFile` belongs to the page's project.
+    pub logo_url: Option<String>,
+    /// Optional custom `ProjectSMTPConfig` UUID on a status page (`smtpConfigId`).
+    pub smtp_config_id: Option<String>,
+}
+
 /// Private user belonging to a StatusPage, Dashboard, or Form.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PrivateUserRecord {
@@ -932,6 +952,24 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         kind: PrivateResourceKind,
         resource_id: &str,
     ) -> Result<Option<PrivateResourceConfig>, AuthError>;
+    /// Extended private resource metadata including archived/enabled state,
+    /// master-password mode, status-page email logo URL, and custom SMTP ID (#13939).
+    async fn find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
+        Ok(self
+            .find_private_resource(kind, resource_id)
+            .await?
+            .map(|config| PrivateResourceDetails {
+                config,
+                is_archived: false,
+                has_master_password: false,
+                logo_url: None,
+                smtp_config_id: None,
+            }))
+    }
     async fn find_private_user_by_email(
         &self,
         kind: PrivateResourceKind,
@@ -1005,6 +1043,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         session_id: &str,
         reason: &str,
     ) -> Result<(), AuthError>;
+    /// Ends all active private sessions of `private_user_id` for `kind` with
+    /// `reason` (`revokeAllSessionsByPrivateUserId`, #13939).
+    async fn revoke_all_private_sessions(
+        &self,
+        _kind: PrivateResourceKind,
+        _private_user_id: &str,
+        _reason: &str,
+    ) -> Result<usize, AuthError> {
+        Ok(0)
+    }
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError>;
 }
 
@@ -1063,9 +1111,10 @@ struct MemState {
     project_seat_limits: HashMap<String, usize>,
     projects_managing_sign_in_with_sso: HashSet<String>,
     resellers: HashMap<String, ResellerRecord>,
-    private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceConfig>,
+    private_resources: HashMap<(PrivateResourceKind, String), PrivateResourceDetails>,
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
+    private_session_end_reasons: HashMap<String, String>,
     user_attributions: HashMap<String, SignUpAttribution>,
     server_email_config: Option<ServerEmailConfig>,
     is_session_revocation_down: bool,
@@ -1202,15 +1251,28 @@ impl InMemoryIdentityStore {
 
     /// Seeds a StatusPage, Dashboard, or Form private-access resource.
     pub fn seed_private_resource(&self, cfg: PrivateResourceConfig) {
+        self.seed_private_resource_details(PrivateResourceDetails {
+            config: cfg,
+            is_archived: false,
+            has_master_password: false,
+            logo_url: None,
+            smtp_config_id: None,
+        });
+    }
+
+    /// Seeds a StatusPage, Dashboard, or Form private-access resource with
+    /// full archived, master-password, logo, and custom SMTP metadata (#13939).
+    pub fn seed_private_resource_details(&self, details: PrivateResourceDetails) {
         let mut inner = self.inner.write();
         // Its project is one of the server's.
         inner
             .project_teams
-            .entry(cfg.project_id.clone())
+            .entry(details.config.project_id.clone())
             .or_default();
-        inner
-            .private_resources
-            .insert((cfg.kind, cfg.resource_id.clone()), cfg);
+        inner.private_resources.insert(
+            (details.config.kind, details.config.resource_id.clone()),
+            details,
+        );
     }
 
     /// Makes revoking a session fail until turned off again, as a database
@@ -2163,6 +2225,20 @@ impl IdentityStore for InMemoryIdentityStore {
             .read()
             .private_resources
             .get(&(kind, resource_id.to_string()))
+            .filter(|d| !d.is_archived)
+            .map(|d| d.config.clone()))
+    }
+
+    async fn find_private_resource_details(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+    ) -> Result<Option<PrivateResourceDetails>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .private_resources
+            .get(&(kind, resource_id.to_string()))
             .cloned())
     }
 
@@ -2326,14 +2402,44 @@ impl IdentityStore for InMemoryIdentityStore {
         &self,
         kind: PrivateResourceKind,
         session_id: &str,
-        _reason: &str,
+        reason: &str,
     ) -> Result<(), AuthError> {
         let mut inner = self.inner.write();
-        let session = inner.private_sessions.get_mut(session_id);
-        if let Some(session) = session.filter(|s| s.kind == kind) {
-            session.is_revoked = true;
+        if inner
+            .private_sessions
+            .get_mut(session_id)
+            .filter(|s| s.kind == kind)
+            .map(|s| s.is_revoked = true)
+            .is_some()
+        {
+            inner
+                .private_session_end_reasons
+                .insert(session_id.to_string(), reason.to_string());
         }
         Ok(())
+    }
+
+    async fn revoke_all_private_sessions(
+        &self,
+        kind: PrivateResourceKind,
+        private_user_id: &str,
+        reason: &str,
+    ) -> Result<usize, AuthError> {
+        let mut inner = self.inner.write();
+        let mut revoked_ids = Vec::new();
+        for session in inner.private_sessions.values_mut() {
+            if session.kind == kind && session.user_id == private_user_id && !session.is_revoked {
+                session.is_revoked = true;
+                revoked_ids.push(session.id.clone());
+            }
+        }
+        let count = revoked_ids.len();
+        for id in revoked_ids {
+            inner
+                .private_session_end_reasons
+                .insert(id, reason.to_string());
+        }
+        Ok(count)
     }
 
     async fn revoke_private_session(&self, session_id: &str) -> Result<bool, AuthError> {

@@ -12,6 +12,7 @@ pub mod attribution;
 pub mod confirmation_page;
 pub mod crypto_tokens;
 pub mod first_admin;
+pub mod invitation_email_window;
 pub mod invitation_sso_sign_in;
 pub mod message_limits;
 pub mod message_page;

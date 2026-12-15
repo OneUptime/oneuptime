@@ -26,7 +26,9 @@ fn password() -> String {
     ["Attribution", "Mobile", "Social", "88"].join("-")
 }
 
-fn social_app() -> Result<(App, Arc<Provider>, Rs256, Rs256), Box<dyn std::error::Error>> {
+type SocialTestHarness = (App, Arc<Provider>, Rs256, Rs256);
+
+fn social_app() -> Result<SocialTestHarness, Box<dyn std::error::Error>> {
     let idp = Arc::new(Provider::default());
     let google = Rs256::new("g1")?;
     let microsoft = Rs256::new("m1")?;
