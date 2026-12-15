@@ -1,10 +1,17 @@
 //! Wave 2 (`#13740`) — `MonitorAPI`, `MonitorTemplateAPI`, `MonitorTemplateChangeAPI`,
 //! `MonitorStatusTimelineEngine`, `MonitorGroupAPI`, `ProbeAPI`, and `PacketCaptureAPI`.
 
+use crate::monitors_parity::{
+    apply_template_fields_to_monitor, build_group_uptime_summary, build_monitor_uptime_summary,
+    compute_recommendation_coverage, extract_hosts_from_monitor_steps, parse_iana_timezone,
+    parse_list_telemetry_monitor_ids, parse_recommendation_questions,
+    parse_series_open_records_request, parse_template_change_settings, parse_template_sync_fields,
+    serialize_template_change_view,
+};
 use crate::probe_valkey;
 use crate::state::{
-    AuditLogEntry, CoreDomainState, MonitorRecord, MonitorStatusTimelineRow,
-    MonitorTemplateChangeRecord, MonitorTemplateRecord, ProbeRecord,
+    AuditLogEntry, CoreDomainState, MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow,
+    MonitorTemplateChangeRecord, MonitorTemplateChangeSettings, MonitorTemplateRecord, ProbeRecord,
 };
 use crate::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -226,8 +233,39 @@ pub const CHANGE_MONITORS_REFUSED_MESSAGE: &str = "You may not edit monitors in 
 pub const SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE: &str =
     "You may not see this project's monitors, so you cannot see changes of their template.";
 
-/// What a monitor the caller does not reach is answered with.
-const MONITOR_NOT_FOUND_MESSAGE: &str = "Monitor not found.";
+/// Node's refusal of a person who may not delete monitor templates when requesting
+/// `deleteTemplateWhenDone` (`MonitorTemplateChangeRunner.assertCanDeleteTemplate`).
+pub const DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE: &str =
+    "You may not delete monitor templates in this project. Ask a Project Owner or Project Admin.";
+
+/// Permissions allowed to edit `NetworkDeviceAutoImportRule` (`#13942`).
+pub const AUTO_IMPORT_RULE_EDIT_PERMISSIONS: &[&str] = &[
+    "ProjectOwner",
+    "ProjectAdmin",
+    "EditNetworkDeviceAutoImportRule",
+    "NetworkAdmin",
+];
+
+/// Node's refusal when a caller lacks `NetworkDeviceAutoImportRule` update permission.
+pub const MOVE_AUTO_IMPORT_RULE_REFUSED_MESSAGE: &str = "You may not edit auto import rules in this project, so you cannot move a rule's monitors to another template. Ask a Project Owner or Project Admin.";
+
+/// Node's refusal when a monitor template is missing or unreachable by caller.
+pub const MONITOR_TEMPLATE_UNREACHABLE_MESSAGE: &str = "This monitor template does not exist in this project, or you do not have access to it. Reload the page, then try again.";
+
+/// Node's refusal when a monitor is missing or unreachable on a template route.
+pub const MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE: &str =
+    "This monitor does not exist in this project, or you do not have access to it.";
+
+/// Node's refusal when a template change is missing or belongs to another project.
+pub const TEMPLATE_CHANGE_NOT_FOUND_MESSAGE: &str =
+    "This change was not found. Reload the page, then try again.";
+
+/// Node's refusal when an auto-import rule is missing or belongs to another project.
+pub const AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE: &str =
+    "The auto import rule was not found. Reload the page, then try again.";
+
+/// Active template change statuses matching Node's `ACTIVE_MONITOR_TEMPLATE_CHANGE_STATUSES`.
+const ACTIVE_TEMPLATE_CHANGE_STATUSES: &[&str] = &["Queued", "Running"];
 
 /// Node's refusal when a monitor's status lock cannot be taken
 /// (`MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE`).
@@ -860,8 +898,8 @@ fn strip_run_screenshots(run: &Value, depth: usize) -> Value {
 
 /// The project's monitor `monitor_id`, as `op` with `props` reaches it: the
 /// monitors table as Node's ORM asks it of the caller, then the monitor's
-/// labels. One the caller does not reach is not found, like one of another
-/// project. OneUptime's own reads pass root props.
+/// labels. One the caller does not reach is refused with `NOT_THIS_PROJECTS_DATA_MESSAGE`
+/// (`#13942`), or `custom_not_found` when a route uses a specific 400 message.
 async fn require_project_monitor(
     state: &CoreDomainState,
     props: &InteractionProps,
@@ -878,11 +916,35 @@ async fn require_project_monitor(
             m.project_id.eq_ignore_ascii_case(project_id)
                 && may_reach_record(&MONITOR, props, op, &m.label_ids)
         })
-        .ok_or_else(|| DomainError::NotFound(MONITOR_NOT_FOUND_MESSAGE.to_string()))
+        .ok_or_else(|| DomainError::NotAuthorized(NOT_THIS_PROJECTS_DATA_MESSAGE.to_string()))
+}
+
+/// Same as [`require_project_monitor`] for `MonitorTemplateAPI` routes, which
+/// refuse unreachable monitors with Node's 400 message.
+async fn require_template_target_monitor(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    op: DatabaseRequestType,
+    project_id: &str,
+    monitor_id: &str,
+) -> Result<MonitorRecord, DomainError> {
+    check_model_permissions(&MONITOR, props, op)?;
+    state
+        .store
+        .get_monitor(monitor_id)
+        .await?
+        .filter(|m| {
+            m.project_id.eq_ignore_ascii_case(project_id)
+                && may_reach_record(&MONITOR, props, op, &m.label_ids)
+        })
+        .ok_or_else(|| {
+            DomainError::BadData(MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE.to_string())
+        })
 }
 
 /// The project's monitor template `template_id`, as a read with `props`
-/// reaches it (Node's template routes read it with the caller's props).
+/// reaches it (Node's template routes read it with the caller's props and
+/// return 400 when unreachable or missing).
 async fn require_project_template(
     state: &CoreDomainState,
     props: &InteractionProps,
@@ -899,7 +961,7 @@ async fn require_project_template(
             t.project_id.eq_ignore_ascii_case(project_id)
                 && may_reach_record(&MONITOR_TEMPLATE, props, read, &t.label_ids)
         })
-        .ok_or_else(|| DomainError::NotFound("Monitor template not found.".to_string()))
+        .ok_or_else(|| DomainError::BadData(MONITOR_TEMPLATE_UNREACHABLE_MESSAGE.to_string()))
 }
 
 /// A person of the project who may `op` its monitors, as a change of their
@@ -970,18 +1032,22 @@ async fn recommendation_coverage(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    body: Bytes,
+) -> Result<Response, DomainError> {
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_read(&props, &project_id, &MONITOR, READ_MONITORS_REFUSED_MESSAGE)?;
-    let monitors = state.store.list_monitors_in_project(&project_id).await?;
-    let active = monitors.iter().filter(|m| m.is_active).count();
-    Ok(Json(json!({
-        "projectId": project_id,
-        "totalMonitors": monitors.len(),
-        "activeMonitors": active,
-        "coveredRecommendations": active,
-    })))
+    let questions = parse_recommendation_questions(&payload)?;
+    let monitors: Vec<MonitorRecord> = state
+        .store
+        .list_monitors_in_project(&project_id)
+        .await?
+        .into_iter()
+        .filter(|m| may_reach_record(&MONITOR, &props, DatabaseRequestType::Read, &m.label_ids))
+        .collect();
+    let covered = compute_recommendation_coverage(&questions, &monitors);
+    Ok(no_cache_json(json!({ "covered": covered })))
 }
 
 async fn kubernetes_warning_events_monitors(
@@ -1038,7 +1104,7 @@ async fn series_open_records(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
@@ -1057,16 +1123,22 @@ async fn series_open_records(
         ),
     };
     assert_can_operate_on_table(model, &props, DatabaseRequestType::Read, refusal)?;
-    let monitor_id = payload
-        .get("monitorId")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    Ok(Json(json!({
-        "projectId": project_id,
-        "monitorId": monitor_id,
-        "openIncidents": [],
-        "openAlerts": [],
-    })))
+    let (monitor_id, kind, fingerprints) = parse_series_open_records_request(&payload)?;
+    let records = state
+        .store
+        .find_series_open_records(&project_id, &monitor_id, kind, &fingerprints, &props)
+        .await?;
+    let serialized: Vec<Value> = records
+        .into_iter()
+        .map(|r| {
+            json!({
+                "_id": r.id,
+                "number": r.number,
+                "fingerprints": r.fingerprints,
+            })
+        })
+        .collect();
+    Ok(no_cache_json(json!({ "records": serialized })))
 }
 
 async fn list_telemetry(
@@ -1074,9 +1146,9 @@ async fn list_telemetry(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload)).await?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     if !props.is_master_admin {
         assert_authenticated_project_member(&props, &project_id)?;
@@ -1087,19 +1159,49 @@ async fn list_telemetry(
         DatabaseRequestType::Read,
         READ_MONITOR_PROBES_REFUSED_MESSAGE,
     )?;
-    let monitors = state.store.list_monitors_in_project(&project_id).await?;
-    let items: Vec<Value> = monitors
+    let monitor_ids = parse_list_telemetry_monitor_ids(&payload)?;
+    let reachable: Vec<String> = {
+        let mut allowed = Vec::with_capacity(monitor_ids.len());
+        for mid in &monitor_ids {
+            if let Some(m) = state.store.get_monitor(mid).await? {
+                if m.project_id.eq_ignore_ascii_case(&project_id)
+                    && may_reach_record(&MONITOR, &props, DatabaseRequestType::Read, &m.label_ids)
+                {
+                    allowed.push(m.id);
+                }
+            }
+        }
+        allowed
+    };
+    let telemetry = state
+        .store
+        .list_monitor_probe_telemetry(&project_id, &reachable)
+        .await?;
+    let by_id: HashMap<String, _> = telemetry
         .into_iter()
-        .map(|m| {
+        .map(|t| (t.monitor_id.to_ascii_lowercase(), t))
+        .collect();
+    let monitors: Vec<Value> = monitor_ids
+        .into_iter()
+        .map(|mid| {
+            let entry = by_id.get(&mid.to_ascii_lowercase());
+            let last_checked_at = entry
+                .and_then(|e| e.last_checked_at_ms)
+                .and_then(DateTime::<Utc>::from_timestamp_millis)
+                .map(|dt| Value::String(dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)))
+                .unwrap_or(Value::Null);
+            let response_time = entry
+                .and_then(|e| e.response_time_in_ms)
+                .map(|ms| json!(ms))
+                .unwrap_or(Value::Null);
             json!({
-                "monitorId": m.id,
-                "name": m.name,
-                "isActive": m.is_active,
-                "isMonitoringOff": m.is_monitoring_off,
+                "monitorId": mid,
+                "lastCheckedAt": last_checked_at,
+                "responseTimeInMs": response_time,
             })
         })
         .collect();
-    Ok(Json(json!({ "items": items })))
+    Ok(no_cache_json(json!({ "monitors": monitors })))
 }
 
 /// How many active monitors the project may have, and has (Node's
@@ -1200,7 +1302,7 @@ async fn monitor_uptime_summary(
     Path(monitor_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     let project_id = assert_tenant_scoped(&props)?;
@@ -1210,24 +1312,23 @@ async fn monitor_uptime_summary(
         &MONITOR_STATUS_TIMELINE,
         READ_MONITOR_HISTORY_REFUSED_MESSAGE,
     )?;
+    let (tz, tz_name) = parse_iana_timezone(qp.get("timezone").map(String::as_str))?;
     let read = DatabaseRequestType::Read;
     let _monitor = require_project_monitor(&state, &props, read, &project_id, &mid).await?;
+    if !state
+        .store
+        .check_caller_can_read_monitor_timeline(&project_id, &mid, &props)
+        .await?
+    {
+        return Err(DomainError::NotAuthorized(
+            NOT_THIS_PROJECTS_DATA_MESSAGE.to_string(),
+        ));
+    }
     let rows = state.store.list_monitor_timeline(&mid).await?;
-    let now_ms = state.now_ms();
-    let window_end = qp
-        .get("endMs")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(now_ms);
-    let window_start = qp
-        .get("startMs")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or_else(|| window_end.saturating_sub(30 * 86_400_000));
+    let statuses = state.store.list_monitor_statuses(&project_id).await?;
     let summary =
-        MonitorStatusTimelineEngine::compute_uptime_summary(&rows, window_start, window_end);
-    Ok(Json(json!({
-        "monitorId": mid,
-        "summary": summary,
-    })))
+        build_monitor_uptime_summary(&mid, tz, &tz_name, state.now_ms(), &rows, &statuses);
+    Ok(no_cache_json(summary))
 }
 
 async fn cloud_resource_suggestions(
@@ -1235,7 +1336,7 @@ async fn cloud_resource_suggestions(
     Path(monitor_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
@@ -1247,11 +1348,38 @@ async fn cloud_resource_suggestions(
         READ_CLOUD_RESOURCES_REFUSED_MESSAGE,
     )?;
     let read = DatabaseRequestType::Read;
-    let monitor = require_project_monitor(&state, &props, read, &project_id, &mid).await?;
-    Ok(Json(json!({
-        "monitorId": monitor.id,
-        "suggestions": monitor.suggested_cloud_resources,
-    })))
+    // Node returns `{ suggestions: [] }` (200) when the monitor is missing, belongs to
+    // another project, or is hidden by label permissions (`#13942`, `#14075`).
+    let Some(monitor) = state.store.get_monitor(&mid).await?.filter(|m| {
+        m.project_id.eq_ignore_ascii_case(&project_id)
+            && may_reach_record(&MONITOR, &props, read, &m.label_ids)
+    }) else {
+        return Ok(no_cache_json(json!({ "suggestions": [] })));
+    };
+    let hosts = extract_hosts_from_monitor_steps(monitor.monitor_steps.as_ref());
+    let suggestions = state
+        .store
+        .suggest_cloud_resources_for_monitor(&project_id, &monitor.id, &hosts, &props)
+        .await?;
+    let serialized: Vec<Value> = suggestions
+        .into_iter()
+        .map(|s| {
+            let mut obj = Map::new();
+            obj.insert(
+                "cloudResourceId".to_string(),
+                Value::String(s.cloud_resource_id),
+            );
+            obj.insert("name".to_string(), Value::String(s.name));
+            obj.insert("type".to_string(), Value::String(s.resource_type));
+            obj.insert("provider".to_string(), Value::String(s.provider));
+            obj.insert("endpoint".to_string(), Value::String(s.endpoint));
+            if let Some(via) = s.via {
+                obj.insert("via".to_string(), Value::String(via));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    Ok(no_cache_json(json!({ "suggestions": serialized })))
 }
 
 // ============================================================================
@@ -1263,23 +1391,42 @@ async fn template_sync_linked(
     Path(template_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let payload = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
+    let fields = parse_template_sync_fields(&payload)?;
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
-    // Syncing updates the linked monitors with the caller's props.
-    if !tpl.linked_monitor_ids.is_empty() {
-        check_model_permissions(&MONITOR, &props, DatabaseRequestType::Update)?;
+    let total_linked = tpl.linked_monitor_ids.len();
+    let update = DatabaseRequestType::Update;
+    if total_linked > 0 {
+        check_model_permissions(&MONITOR, &props, update)?;
+    }
+    let mut synced = 0usize;
+    for mid in &tpl.linked_monitor_ids {
+        if let Some(mut mon) = state.store.get_monitor(mid).await? {
+            if mon.project_id.eq_ignore_ascii_case(&project_id)
+                && may_reach_record(&MONITOR, &props, update, &mon.label_ids)
+            {
+                apply_template_fields_to_monitor(&tpl, &mut mon, &fields);
+                state.store.upsert_monitor(mon).await?;
+                synced += 1;
+            }
+        }
     }
     tpl.last_synced_at_ms = Some(state.now_ms());
-    let synced_count = tpl.linked_monitor_ids.len();
     state.store.upsert_monitor_template(tpl).await?;
     Ok(Json(json!({
-        "monitorTemplateId": tid,
-        "syncedCount": synced_count,
+        "totalLinkedMonitors": total_linked,
+        "syncedMonitors": synced,
     })))
 }
 
@@ -1288,21 +1435,34 @@ async fn template_sync_one(
     Path((template_id, monitor_id)): Path<(String, String)>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let payload = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
-    let _tpl = require_project_template(&state, &props, &project_id, &tid).await?;
+    let fields = parse_template_sync_fields(&payload)?;
+    let tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let update = DatabaseRequestType::Update;
-    let _mon = require_project_monitor(&state, &props, update, &project_id, &mid).await?;
-    Ok(Json(json!({
-        "monitorTemplateId": tid,
-        "monitorId": mid,
-        "synced": true,
-    })))
+    let mut mon =
+        require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
+    if !mon
+        .monitor_template_id
+        .as_deref()
+        .is_some_and(|linked| linked.eq_ignore_ascii_case(&tid))
+    {
+        return Err(DomainError::BadData(MONITOR_NOT_LINKED_MESSAGE.to_string()));
+    }
+    apply_template_fields_to_monitor(&tpl, &mut mon, &fields);
+    state.store.upsert_monitor(mon).await?;
+    Ok(Json(json!({})))
 }
 
 async fn template_link_monitor(
@@ -1310,29 +1470,67 @@ async fn template_link_monitor(
     Path((template_id, monitor_id)): Path<(String, String)>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let tid = parse_uuid(&template_id, "Invalid monitorTemplateId.")?;
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let payload = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let update = DatabaseRequestType::Update;
-    let mut mon = require_project_monitor(&state, &props, update, &project_id, &mid).await?;
-    if !tpl
-        .linked_monitor_ids
-        .iter()
-        .any(|id| id.eq_ignore_ascii_case(&mid))
+    let mut mon =
+        require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
+    if !tpl.monitor_type.is_empty()
+        && !mon.monitor_type.is_empty()
+        && !tpl.monitor_type.eq_ignore_ascii_case(&mon.monitor_type)
     {
-        tpl.linked_monitor_ids.push(mid.clone());
+        return Err(DomainError::BadData(format!(
+            "This monitor's type is {}, and this template's type is {}. Only monitors of the template's type can be linked to it.",
+            mon.monitor_type, tpl.monitor_type
+        )));
     }
-    mon.monitor_template_id = Some(tid.clone());
-    state.store.upsert_monitor_template(tpl).await?;
-    state.store.upsert_monitor(mon).await?;
-    Ok(Json(
-        json!({ "linked": true, "monitorTemplateId": tid, "monitorId": mid }),
-    ))
+    let already_linked = mon
+        .monitor_template_id
+        .as_deref()
+        .is_some_and(|linked| linked.eq_ignore_ascii_case(&tid));
+    let apply_settings = payload
+        .get("applyTemplateSettings")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let outcome = if already_linked && !apply_settings {
+        "unchanged"
+    } else {
+        if !tpl
+            .linked_monitor_ids
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&mid))
+        {
+            tpl.linked_monitor_ids.push(mid.clone());
+        }
+        mon.monitor_template_id = Some(tid.clone());
+        if apply_settings {
+            let default_fields: Vec<String> = crate::monitors_parity::DEFAULT_TEMPLATE_SYNC_FIELDS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            apply_template_fields_to_monitor(&tpl, &mut mon, &default_fields);
+        }
+        state.store.upsert_monitor_template(tpl).await?;
+        state.store.upsert_monitor(mon).await?;
+        "changed"
+    };
+    Ok(Json(json!({
+        "outcome": outcome,
+        "resolvedIncidentCount": 0,
+        "resolvedAlertCount": 0,
+    })))
 }
 
 async fn template_unlink_monitor(
@@ -1349,7 +1547,8 @@ async fn template_unlink_monitor(
     assert_authenticated_project_principal(&props, &project_id)?;
     let mut tpl = require_project_template(&state, &props, &project_id, &tid).await?;
     let update = DatabaseRequestType::Update;
-    let mut mon = require_project_monitor(&state, &props, update, &project_id, &mid).await?;
+    let mut mon =
+        require_template_target_monitor(&state, &props, update, &project_id, &mid).await?;
     // Unlinking from another template must not cut the monitor loose from
     // its own (Node's `MonitorTemplateService.unlinkMonitor`).
     if !mon
@@ -1364,9 +1563,46 @@ async fn template_unlink_monitor(
     mon.monitor_template_id = None;
     state.store.upsert_monitor_template(tpl).await?;
     state.store.upsert_monitor(mon).await?;
-    Ok(Json(
-        json!({ "unlinked": true, "monitorTemplateId": tid, "monitorId": mid }),
-    ))
+    Ok(Json(json!({
+        "outcome": "changed",
+        "resolvedIncidentCount": 0,
+        "resolvedAlertCount": 0,
+    })))
+}
+
+/// Validates `deleteTemplateWhenDone` permission and blocking alert policy / auto-import rule references.
+async fn assert_can_delete_template_when_done(
+    state: &CoreDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    template_id: &str,
+) -> Result<(), DomainError> {
+    refused_as(
+        check_table_level_permissions(&MONITOR_TEMPLATE, props, DatabaseRequestType::Delete),
+        DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE,
+    )?;
+    let (policies, rules) = state
+        .store
+        .list_template_blocking_references(project_id, template_id)
+        .await?;
+    if !policies.is_empty() {
+        let preview: String = policies
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(DomainError::BadData(format!(
+            "This monitor template cannot be deleted because it is used by network alert policies ({preview})."
+        )));
+    }
+    if !rules.is_empty() {
+        let preview: String = rules.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        return Err(DomainError::BadData(format!(
+            "This monitor template cannot be deleted because it is used by auto import rules ({preview})."
+        )));
+    }
+    Ok(())
 }
 
 async fn template_change_start(
@@ -1385,28 +1621,170 @@ async fn template_change_start(
         DatabaseRequestType::Update,
         CHANGE_MONITORS_REFUSED_MESSAGE,
     )?;
-    let template_id = parse_uuid(
-        payload
-            .get("monitorTemplateId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DomainError::BadData("monitorTemplateId is required.".to_string()))?,
-        "Invalid monitorTemplateId.",
-    )?;
-    let tpl = require_project_template(&state, &props, &project_id, &template_id).await?;
 
+    let maybe_template_id = payload
+        .get("monitorTemplateId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(|raw| parse_uuid(raw, "Invalid monitorTemplateId."))
+        .transpose()?;
+
+    let settings: MonitorTemplateChangeSettings =
+        parse_template_change_settings(&payload, maybe_template_id.is_some())?;
+
+    let tpl = if let Some(ref tid) = maybe_template_id {
+        Some(require_project_template(&state, &props, &project_id, tid).await?)
+    } else {
+        None
+    };
+
+    if settings.delete_template_when_done {
+        if let Some(ref t) = tpl {
+            assert_can_delete_template_when_done(&state, &props, &project_id, &t.id).await?;
+        }
+    }
+
+    let auto_import_rule_id_raw = payload
+        .get("autoImportRuleId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+
+    let (target_monitor_ids, auto_import_rule_id, auto_import_rule_name) = if let Some(
+        raw_rule_id,
+    ) =
+        auto_import_rule_id_raw
+    {
+        let Some(ref target_tpl) = tpl else {
+            return Err(DomainError::BadData(
+                    "Only a change that links monitors to a template can move an auto import rule's monitors."
+                        .to_string(),
+                ));
+        };
+        if settings.kind != "link" || settings.delete_template_when_done {
+            return Err(DomainError::BadData(
+                    "Only a change that links monitors to a template can move an auto import rule's monitors."
+                        .to_string(),
+                ));
+        }
+        assert_permitted_in_project(
+            &props,
+            &project_id,
+            AUTO_IMPORT_RULE_EDIT_PERMISSIONS,
+            MOVE_AUTO_IMPORT_RULE_REFUSED_MESSAGE,
+        )?;
+        let rid = parse_uuid(raw_rule_id, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE)?;
+        let rule = state
+            .store
+            .get_auto_import_rule(&project_id, &rid)
+            .await?
+            .ok_or_else(|| DomainError::BadData(AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE.to_string()))?;
+        if rule.is_exclusion || rule.monitor_template_id.is_none() {
+            return Err(DomainError::BadData(
+                "This rule gives its devices no monitor, so none of its monitors can move."
+                    .to_string(),
+            ));
+        }
+        if rule
+            .monitor_template_id
+            .as_deref()
+            .is_some_and(|tid| tid.eq_ignore_ascii_case(&target_tpl.id))
+        {
+            return Err(DomainError::BadData(
+                "The rule uses this template already, so its monitors are on it.".to_string(),
+            ));
+        }
+        if let (Some(rule_mt), false) = (
+            rule.monitor_type.as_deref(),
+            target_tpl.monitor_type.is_empty(),
+        ) {
+            if !rule_mt.eq_ignore_ascii_case(&target_tpl.monitor_type) {
+                return Err(DomainError::BadData(
+                        "The rule's monitors are of another type than this template, so they cannot move to it. Save the rule without moving them."
+                            .to_string(),
+                    ));
+            }
+        }
+        let existing = state
+            .store
+            .list_monitor_template_changes(&project_id)
+            .await?;
+        if existing.iter().any(|c| {
+            c.auto_import_rule_id
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(&rid))
+                && ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str())
+        }) {
+            return Err(DomainError::BadData(
+                    "A move of this rule's monitors is running already. Wait for it to finish, or stop it, then try again."
+                        .to_string(),
+                ));
+        }
+        let rule_monitors = state
+            .store
+            .list_monitors_for_auto_import_rule(&project_id, &rid)
+            .await?;
+        let ids: Vec<String> = rule_monitors.into_iter().map(|m| m.id).collect();
+        (ids, Some(rule.id), Some(rule.name))
+    } else {
+        let ids: Vec<String> = if payload
+            .get("allLinkedToTemplate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            tpl.as_ref()
+                .map(|t| t.linked_monitor_ids.clone())
+                .unwrap_or_default()
+        } else if let Some(arr) = payload.get("monitorIds").and_then(Value::as_array) {
+            let mut parsed = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| DomainError::BadData("Invalid monitorId.".to_string()))?;
+                parsed.push(parse_uuid(s, "Invalid monitorId.")?);
+            }
+            parsed
+        } else if let Some(ref t) = tpl {
+            t.linked_monitor_ids.clone()
+        } else {
+            Vec::new()
+        };
+        if ids.is_empty() && !settings.delete_template_when_done {
+            return Err(DomainError::BadData(
+                "Select the monitors to change, then try again.".to_string(),
+            ));
+        }
+        (ids, None, None)
+    };
+
+    let now_ms = state.now_ms();
     let change = MonitorTemplateChangeRecord {
         id: Uuid::new_v4().to_string(),
         project_id,
-        monitor_template_id: tpl.id,
-        status: "Running".to_string(),
-        target_monitor_ids: tpl.linked_monitor_ids,
+        monitor_template_id: tpl.as_ref().map(|t| t.id.clone()).unwrap_or_default(),
+        monitor_template_name: tpl.as_ref().map(|t| t.name.clone()),
+        status: "Queued".to_string(),
+        settings,
+        target_monitor_ids,
+        progress: None,
+        results: Vec::new(),
+        error: None,
+        stop_requested_at_ms: None,
+        is_template_deleted: false,
+        auto_import_rule_id,
+        auto_import_rule_name,
+        retry_of_change_id: None,
+        created_at_ms: Some(now_ms),
+        started_at_ms: None,
+        completed_at_ms: None,
         retry_count: 0,
     };
     state
         .store
         .upsert_monitor_template_change(change.clone())
         .await?;
-    Ok(Json(json!({ "change": change })))
+    Ok(Json(json!({
+        "change": serialize_template_change_view(&change, false),
+    })))
 }
 
 async fn template_change_get(
@@ -1415,7 +1793,10 @@ async fn template_change_get(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&change_id, "Invalid changeId.")?;
+    let cid = parse_uuid(&change_id, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE)?;
+    let include_all = qp
+        .get("lines")
+        .is_some_and(|v| v.eq_ignore_ascii_case("all"));
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_change_templates(
@@ -1429,8 +1810,10 @@ async fn template_change_get(
         .get_monitor_template_change(&cid)
         .await?
         .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Template change job not found.".to_string()))?;
-    Ok(Json(json!({ "change": change })))
+        .ok_or_else(|| DomainError::BadData(TEMPLATE_CHANGE_NOT_FOUND_MESSAGE.to_string()))?;
+    Ok(Json(json!({
+        "change": serialize_template_change_view(&change, include_all),
+    })))
 }
 
 async fn template_change_active_for_template(
@@ -1452,9 +1835,13 @@ async fn template_change_active_for_template(
         .store
         .list_monitor_template_changes(&project_id)
         .await?;
-    let active: Vec<MonitorTemplateChangeRecord> = changes
+    let active: Vec<Value> = changes
         .into_iter()
-        .filter(|c| c.monitor_template_id.eq_ignore_ascii_case(&tid) && c.status == "Running")
+        .filter(|c| {
+            c.monitor_template_id.eq_ignore_ascii_case(&tid)
+                && ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str())
+        })
+        .map(|c| serialize_template_change_view(&c, false))
         .collect();
     Ok(Json(json!({ "changes": active })))
 }
@@ -1476,9 +1863,10 @@ async fn template_change_active_for_project(
         .store
         .list_monitor_template_changes(&project_id)
         .await?;
-    let active: Vec<MonitorTemplateChangeRecord> = changes
+    let active: Vec<Value> = changes
         .into_iter()
-        .filter(|c| c.status == "Running")
+        .filter(|c| ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str()))
+        .map(|c| serialize_template_change_view(&c, false))
         .collect();
     Ok(Json(json!({ "changes": active })))
 }
@@ -1489,7 +1877,7 @@ async fn template_change_auto_import_monitors(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let rid = parse_uuid(&rule_id, "Invalid ruleId.")?;
+    let rid = parse_uuid(&rule_id, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_member_may_change_templates(
@@ -1498,11 +1886,44 @@ async fn template_change_auto_import_monitors(
         DatabaseRequestType::Read,
         SEE_TEMPLATE_CHANGES_REFUSED_MESSAGE,
     )?;
-    let monitors = state.store.list_monitors_in_project(&project_id).await?;
-    Ok(Json(json!({
-        "ruleId": rid,
-        "monitors": monitors.into_iter().map(|m| json!({ "id": m.id, "name": m.name })).collect::<Vec<_>>(),
-    })))
+    let rule = state
+        .store
+        .get_auto_import_rule(&project_id, &rid)
+        .await?
+        .ok_or_else(|| DomainError::BadData(AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE.to_string()))?;
+    let changes = state
+        .store
+        .list_monitor_template_changes(&project_id)
+        .await?;
+    let is_move_running = changes.iter().any(|c| {
+        c.auto_import_rule_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(&rid))
+            && ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&c.status.as_str())
+    });
+    if rule.is_exclusion || rule.monitor_template_id.is_none() {
+        return Ok(Json(json!({
+            "count": 0,
+            "isMoveRunning": is_move_running,
+        })));
+    }
+    let monitors = state
+        .store
+        .list_monitors_for_auto_import_rule(&project_id, &rid)
+        .await?;
+    let mut out = Map::new();
+    out.insert("count".to_string(), json!(monitors.len()));
+    if let Some(tid) = rule.monitor_template_id {
+        out.insert("monitorTemplateId".to_string(), Value::String(tid));
+    }
+    if let Some(tname) = rule.monitor_template_name {
+        out.insert("monitorTemplateName".to_string(), Value::String(tname));
+    }
+    if let Some(mtype) = rule.monitor_type {
+        out.insert("monitorType".to_string(), Value::String(mtype));
+    }
+    out.insert("isMoveRunning".to_string(), Value::Bool(is_move_running));
+    Ok(Json(Value::Object(out)))
 }
 
 async fn template_change_stop(
@@ -1511,7 +1932,7 @@ async fn template_change_stop(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&change_id, "Invalid changeId.")?;
+    let cid = parse_uuid(&change_id, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
@@ -1526,13 +1947,40 @@ async fn template_change_stop(
         .get_monitor_template_change(&cid)
         .await?
         .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Template change job not found.".to_string()))?;
-    change.status = "Stopped".to_string();
-    state
-        .store
-        .upsert_monitor_template_change(change.clone())
-        .await?;
-    Ok(Json(json!({ "change": change })))
+        .ok_or_else(|| DomainError::BadData(TEMPLATE_CHANGE_NOT_FOUND_MESSAGE.to_string()))?;
+    let now_ms = state.now_ms();
+    if change.status == "Queued" {
+        change.status = "Stopped".to_string();
+        change.stop_requested_at_ms.get_or_insert(now_ms);
+        change.completed_at_ms = Some(now_ms);
+        let processed: HashSet<String> = change
+            .results
+            .iter()
+            .filter_map(|line| line.get("monitorId").and_then(Value::as_str))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        for mid in &change.target_monitor_ids {
+            if !processed.contains(&mid.to_ascii_lowercase()) {
+                change.results.push(json!({
+                    "monitorId": mid,
+                    "outcome": "notReached",
+                }));
+            }
+        }
+        state
+            .store
+            .upsert_monitor_template_change(change.clone())
+            .await?;
+    } else if change.status == "Running" {
+        change.stop_requested_at_ms.get_or_insert(now_ms);
+        state
+            .store
+            .upsert_monitor_template_change(change.clone())
+            .await?;
+    }
+    Ok(Json(json!({
+        "change": serialize_template_change_view(&change, false),
+    })))
 }
 
 async fn template_change_retry(
@@ -1541,7 +1989,7 @@ async fn template_change_retry(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let cid = parse_uuid(&change_id, "Invalid changeId.")?;
+    let cid = parse_uuid(&change_id, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
@@ -1551,19 +1999,74 @@ async fn template_change_retry(
         DatabaseRequestType::Update,
         CHANGE_MONITORS_REFUSED_MESSAGE,
     )?;
-    let mut change = state
+    let earlier = state
         .store
         .get_monitor_template_change(&cid)
         .await?
         .filter(|c| c.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Template change job not found.".to_string()))?;
-    change.status = "Running".to_string();
-    change.retry_count = change.retry_count.saturating_add(1);
+        .ok_or_else(|| DomainError::BadData(TEMPLATE_CHANGE_NOT_FOUND_MESSAGE.to_string()))?;
+    if ACTIVE_TEMPLATE_CHANGE_STATUSES.contains(&earlier.status.as_str()) {
+        return Err(DomainError::BadData(
+            "This change is still running. Wait for it to finish, or stop it, then retry what it left."
+                .to_string(),
+        ));
+    }
+    if earlier.settings.delete_template_when_done && !earlier.monitor_template_id.is_empty() {
+        assert_can_delete_template_when_done(
+            &state,
+            &props,
+            &project_id,
+            &earlier.monitor_template_id,
+        )
+        .await?;
+    }
+    let retry_ids: Vec<String> = earlier
+        .results
+        .iter()
+        .filter(|line| {
+            matches!(
+                line.get("outcome").and_then(Value::as_str),
+                Some("failed" | "notReached")
+            )
+        })
+        .filter_map(|line| line.get("monitorId").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    if retry_ids.is_empty() {
+        return Err(DomainError::BadData(
+            "Nothing in this change failed or was left out, so there is nothing to retry."
+                .to_string(),
+        ));
+    }
+    let now_ms = state.now_ms();
+    let retried = MonitorTemplateChangeRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        monitor_template_id: earlier.monitor_template_id,
+        monitor_template_name: earlier.monitor_template_name,
+        status: "Queued".to_string(),
+        settings: earlier.settings,
+        target_monitor_ids: retry_ids,
+        progress: None,
+        results: Vec::new(),
+        error: None,
+        stop_requested_at_ms: None,
+        is_template_deleted: false,
+        auto_import_rule_id: earlier.auto_import_rule_id,
+        auto_import_rule_name: earlier.auto_import_rule_name,
+        retry_of_change_id: Some(earlier.id),
+        created_at_ms: Some(now_ms),
+        started_at_ms: None,
+        completed_at_ms: None,
+        retry_count: earlier.retry_count.saturating_add(1),
+    };
     state
         .store
-        .upsert_monitor_template_change(change.clone())
+        .upsert_monitor_template_change(retried.clone())
         .await?;
-    Ok(Json(json!({ "change": change })))
+    Ok(Json(json!({
+        "change": serialize_template_change_view(&retried, false),
+    })))
 }
 
 // ============================================================================
@@ -1573,7 +2076,7 @@ async fn template_change_retry(
 /// The monitors of the project's monitor group `group_id`, the group read
 /// with `props` as Node's group routes read it: its table as the ORM asks
 /// it of the caller, then its labels. A group the caller does not reach is
-/// not found.
+/// refused with 400 `"Monitor group not found."` (`#14075`).
 async fn require_monitor_group_monitors(
     state: &CoreDomainState,
     props: &InteractionProps,
@@ -1590,7 +2093,7 @@ async fn require_monitor_group_monitors(
             g.project_id.eq_ignore_ascii_case(project_id)
                 && may_reach_record(&MONITOR_GROUP, props, read, &g.label_ids)
         })
-        .ok_or_else(|| DomainError::NotFound("Monitor group not found.".to_string()))?;
+        .ok_or_else(|| DomainError::BadData("Monitor group not found.".to_string()))?;
     let mut out = Vec::new();
     for mid in &group.monitor_ids {
         if let Some(m) = state.store.get_monitor(mid).await? {
@@ -1613,14 +2116,39 @@ async fn monitor_group_current_status(
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
-    let status = monitors
-        .first()
-        .map(|m| m.current_monitor_status_id.clone())
-        .unwrap_or_else(|| "operational".to_string());
+    let statuses = state.store.list_monitor_statuses(&project_id).await?;
+    let by_id: HashMap<String, &MonitorStatusRecord> = statuses
+        .iter()
+        .map(|s| (s.id.to_ascii_lowercase(), s))
+        .collect();
+    let operational = statuses
+        .iter()
+        .find(|s| s.is_operational_state)
+        .ok_or_else(|| DomainError::BadData("Operational state not found.".to_string()))?;
+
+    let mut worst = operational;
+    for m in &monitors {
+        // Frozen monitors are excluded from group status roll-up (`MonitorGroupService.getCurrentStatus`).
+        if m.is_archived
+            || m.is_monitoring_off
+            || m.is_disabled_by_manual_incident
+            || m.is_disabled_by_scheduled_maintenance
+        {
+            continue;
+        }
+        if let Some(st) = by_id.get(&m.current_monitor_status_id.to_ascii_lowercase()) {
+            if st.priority > worst.priority {
+                worst = st;
+            }
+        }
+    }
     Ok(Json(json!({
-        "monitorGroupId": gid,
-        "currentStatusId": status,
-        "monitorCount": monitors.len(),
+        "_id": worst.id,
+        "name": worst.name,
+        "color": { "_type": "Color", "value": worst.color },
+        "priority": worst.priority,
+        "isOperationalState": worst.is_operational_state,
+        "isOfflineState": worst.is_offline_state,
     })))
 }
 
@@ -1629,21 +2157,49 @@ async fn monitor_group_timeline(
     Path(group_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
-    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    let payload = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
+    let props = authenticate(
+        &state,
+        &headers,
+        HashMap::new(),
+        qp.clone(),
+        Some(payload.clone()),
+    )
+    .await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
+    let skip = payload
+        .get("skip")
+        .and_then(Value::as_u64)
+        .or_else(|| qp.get("skip").and_then(|s| s.parse::<u64>().ok()))
+        .unwrap_or(0) as usize;
+    let limit = payload
+        .get("limit")
+        .and_then(Value::as_u64)
+        .or_else(|| qp.get("limit").and_then(|s| s.parse::<u64>().ok()))
+        .unwrap_or(100)
+        .min(500) as usize;
     let mut all_rows = Vec::new();
     for m in monitors {
         let mut rows = state.store.list_monitor_timeline(&m.id).await?;
         all_rows.append(&mut rows);
     }
     all_rows.sort_by_key(|r| r.starts_at_ms);
+    let count = all_rows.len();
+    let page: Vec<MonitorStatusTimelineRow> = all_rows.into_iter().skip(skip).take(limit).collect();
     Ok(Json(json!({
-        "monitorGroupId": gid,
-        "timeline": all_rows,
+        "data": page,
+        "count": count,
+        "skip": skip,
+        "limit": limit,
     })))
 }
 
@@ -1659,12 +2215,9 @@ async fn monitor_group_monitoring_summary(
     assert_authenticated_project_principal(&props, &project_id)?;
     let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
     let off_count = monitors.iter().filter(|m| m.is_monitoring_off).count();
-    let on_count = monitors.len().saturating_sub(off_count);
     Ok(Json(json!({
-        "monitorGroupId": gid,
-        "total": monitors.len(),
-        "monitoringOn": on_count,
-        "monitoringOff": off_count,
+        "monitorCount": monitors.len(),
+        "monitoringOffCount": off_count,
     })))
 }
 
@@ -1681,6 +2234,8 @@ async fn monitor_group_switch_monitoring(
     assert_credential_can_write(&props)?;
     assert_authenticated_project_principal(&props, &project_id)?;
     let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
+    let total_count = monitors.len();
+    let initial_off_count = monitors.iter().filter(|m| m.is_monitoring_off).count();
     let now_ms = state.now_ms();
     let mut switched = 0usize;
     // Node switches them with an update made with the caller's props: the
@@ -1734,10 +2289,15 @@ async fn monitor_group_switch_monitoring(
         }
         switched += 1;
     }
+    let monitoring_off_count = if turn_off {
+        initial_off_count.saturating_add(switched)
+    } else {
+        initial_off_count.saturating_sub(switched)
+    };
     Ok(Json(json!({
-        "monitorGroupId": gid,
-        "isMonitoringOff": turn_off,
-        "switchedMonitors": switched,
+        "monitorCount": total_count,
+        "monitoringOffCount": monitoring_off_count,
+        "changedCount": switched,
     })))
 }
 
@@ -1774,7 +2334,7 @@ async fn monitor_group_uptime_summary(
     Path(group_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let gid = parse_uuid(&group_id, "Invalid monitorGroupId.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp.clone(), None).await?;
     let project_id = assert_tenant_scoped(&props)?;
@@ -1784,40 +2344,27 @@ async fn monitor_group_uptime_summary(
         &MONITOR_STATUS_TIMELINE,
         READ_GROUP_HISTORY_REFUSED_MESSAGE,
     )?;
+    let (tz, tz_name) = parse_iana_timezone(qp.get("timezone").map(String::as_str))?;
     let monitors = require_monitor_group_monitors(&state, &props, &project_id, &gid).await?;
-    let now_ms = state.now_ms();
-    let window_end = qp
-        .get("endMs")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(now_ms);
-    let window_start = qp
-        .get("startMs")
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or_else(|| window_end.saturating_sub(30 * 86_400_000));
-
-    let mut total_monitored = 0i64;
-    let mut total_operational = 0i64;
-    let mut total_off = 0i64;
+    let statuses = state.store.list_monitor_statuses(&project_id).await?;
+    let mut timelines = Vec::with_capacity(monitors.len());
     for m in monitors {
-        let rows = state.store.list_monitor_timeline(&m.id).await?;
-        let s =
-            MonitorStatusTimelineEngine::compute_uptime_summary(&rows, window_start, window_end);
-        total_monitored = total_monitored.saturating_add(s.monitored_ms);
-        total_operational = total_operational.saturating_add(s.operational_ms);
-        total_off = total_off.saturating_add(s.monitoring_off_ms);
+        timelines.push(state.store.list_monitor_timeline(&m.id).await?);
     }
-    let uptime_percentage = if total_monitored <= 0 {
-        100.0
-    } else {
-        (total_operational as f64 / total_monitored as f64) * 100.0
-    };
-    Ok(Json(json!({
-        "monitorGroupId": gid,
-        "monitoredMs": total_monitored,
-        "operationalMs": total_operational,
-        "monitoringOffMs": total_off,
-        "uptimePercentage": uptime_percentage,
-    })))
+    let operational_status_ids: HashSet<String> = statuses
+        .iter()
+        .filter(|s| s.is_operational_state)
+        .map(|s| s.id.to_ascii_lowercase())
+        .collect();
+    let summary = build_group_uptime_summary(
+        &gid,
+        tz,
+        &tz_name,
+        state.now_ms(),
+        &timelines,
+        &operational_status_ids,
+    );
+    Ok(no_cache_json(summary))
 }
 
 // ============================================================================

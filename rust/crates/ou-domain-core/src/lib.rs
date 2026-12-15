@@ -9,6 +9,7 @@ pub mod files_settings;
 pub mod github;
 pub mod hooks;
 pub mod infra_jobs;
+pub mod monitors_parity;
 pub mod monitors_probes;
 pub mod network_inventory;
 pub mod not_served;
@@ -40,25 +41,26 @@ pub use reauthentication::{
 pub use server_config::ServerSettings;
 
 pub use state::{
-    AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, ChannelStore,
-    CloudConnectionClient, CloudConnectionRecord, ControllerProber, CoreDomainConfig,
-    CoreDomainState, CoreStore, CustomDomainKind, CustomDomainRecord, CustomFieldCopier,
-    CustomFieldDefinitionEntry, CustomFieldOptionCount, CustomFieldRecordEntry,
-    CustomNotificationChannelRecord, DnsChecker, DnsVerificationOutcome, DomainRecord,
-    DomainVerifier, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
+    AcmeChallengeRecord, AiQueryConverter, ApiKeyRecord, AuditLogEntry, AutoImportRuleRecord,
+    ChannelStore, CloudConnectionClient, CloudConnectionRecord, CloudEndpointSuggestion,
+    ControllerProber, CoreDomainConfig, CoreDomainState, CoreStore, CustomDomainKind,
+    CustomDomainRecord, CustomFieldCopier, CustomFieldDefinitionEntry, CustomFieldOptionCount,
+    CustomFieldRecordEntry, CustomNotificationChannelRecord, DnsChecker, DnsVerificationOutcome,
+    DomainRecord, DomainVerifier, FailedAttemptIncrement, GitHubAppConfig, GitHubClient,
     GitHubCodeRepositoryRecord, GitHubConnectStateRecord, GitHubInstallationRepository,
     GitHubPullRequestTrackUpdate, GitHubUserInstallation, GlobalConfigState, GlobalConfigStore,
     GlobalProbeMove, HostLogSessionRecord, HostRecord, InMemoryAiQueryConverter,
     InMemoryCloudConnectionClient, InMemoryControllerProber, InMemoryCoreStore, InMemoryDnsChecker,
     InMemoryDomainVerifier, InMemoryGitHubClient, InMemoryProbeNotifier, InMemorySslOrderer,
-    MemberOnboardingState, MonitorGroupRecord, MonitorRecord, MonitorStatusRecord,
-    MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord, MonitorTemplateRecord,
-    NetworkDeviceRecord, NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord,
-    NetworkInventoryStore, NetworkSiteRecord, NotificationChannelRecord,
-    NotificationDeletionImpact, OpenStackNoticeRecord, PacketCaptureRecord, PasswordRehash,
-    ProbeNotifier, ProbeRecord, ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord,
-    ProjectRetentionConfig, ProjectStore, ProjectTelemetryLimits, PushDeviceRecord,
-    ResourceAiAgentRecord, ServerAlertDestination, ServerEmailLogEntry, SettingsStore, SslOrderer,
+    MemberOnboardingState, MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord,
+    MonitorStatusRecord, MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
+    MonitorTemplateChangeSettings, MonitorTemplateRecord, NetworkDeviceRecord,
+    NetworkDiscoveredDeviceRecord, NetworkDiscoveryImportRecord, NetworkInventoryStore,
+    NetworkSiteRecord, NotificationChannelRecord, NotificationDeletionImpact,
+    OpenStackNoticeRecord, PacketCaptureRecord, PasswordRehash, ProbeNotifier, ProbeRecord,
+    ProjectInvoice, ProjectNumbering, ProjectPlanLimits, ProjectRecord, ProjectRetentionConfig,
+    ProjectStore, ProjectTelemetryLimits, PushDeviceRecord, ResourceAiAgentRecord,
+    SeriesOpenRecord, ServerAlertDestination, ServerEmailLogEntry, SettingsStore, SslOrderer,
     StoredFileRecord, TeamMemberRecord, TeamRecord, TelegramChannelRecord, TestableChannelRecord,
     UserRecord, UserStore, UserTotpAuthenticator, UserWebAuthnCredential, VerificationChannelKind,
 };

@@ -1411,6 +1411,15 @@ pub struct MonitorRecord {
     /// What it checks and when its status changes (`monitorSteps`).
     #[serde(default)]
     pub monitor_steps: Option<Value>,
+    /// Cron schedule (`monitoringInterval`).
+    #[serde(default)]
+    pub monitoring_interval: Option<String>,
+    /// Minimum probe agreement count (`minimumProbeAgreement`).
+    #[serde(default)]
+    pub minimum_probe_agreement: Option<i32>,
+    /// Custom fields JSON (`customFields`).
+    #[serde(default)]
+    pub custom_fields: Option<Value>,
     /// Linked monitor template ID, if any.
     pub monitor_template_id: Option<String>,
     /// Linked network device ID, if any.
@@ -1478,7 +1487,7 @@ pub struct MonitorStatusRecord {
 }
 
 /// Monitor template record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorTemplateRecord {
     /// Template UUID.
@@ -1487,9 +1496,26 @@ pub struct MonitorTemplateRecord {
     pub project_id: String,
     /// Template name.
     pub name: String,
+    /// Monitor type (`Website`, `API`, `Ping`, `IP`, `Port`, etc.).
+    #[serde(default)]
+    pub monitor_type: String,
+    /// Template monitor steps JSON (`monitorSteps`).
+    #[serde(default)]
+    pub monitor_steps: Option<Value>,
+    /// Template cron schedule (`monitoringInterval`).
+    #[serde(default)]
+    pub monitoring_interval: Option<String>,
+    /// Template minimum probe agreement (`minimumProbeAgreement`).
+    #[serde(default)]
+    pub minimum_probe_agreement: Option<i32>,
+    /// Template custom fields JSON (`customFields`).
+    #[serde(default)]
+    pub custom_fields: Option<Value>,
     /// Linked monitor UUIDs.
+    #[serde(default)]
     pub linked_monitor_ids: Vec<String>,
     /// Last synced epoch ms.
+    #[serde(default)]
     pub last_synced_at_ms: Option<i64>,
     /// The labels it carries (its `labels`), which grants and blocks
     /// limited to labels weigh.
@@ -1497,22 +1523,162 @@ pub struct MonitorTemplateRecord {
     pub label_ids: Vec<String>,
 }
 
+/// Settings JSONB for `MonitorTemplateChange` (`kind` is lowercase `"link"` or `"unlink"`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTemplateChangeSettings {
+    /// `"link"` or `"unlink"`.
+    pub kind: String,
+    /// Whether to apply template settings on link.
+    #[serde(default)]
+    pub apply_template_settings: bool,
+    /// Whether to clear template settings on unlink.
+    #[serde(default)]
+    pub clear_template_settings: bool,
+    /// Whether to delete the template after unlinking completes.
+    #[serde(default)]
+    pub delete_template_when_done: bool,
+}
+
+impl Default for MonitorTemplateChangeSettings {
+    fn default() -> Self {
+        Self {
+            kind: "link".to_string(),
+            apply_template_settings: false,
+            clear_template_settings: false,
+            delete_template_when_done: false,
+        }
+    }
+}
+
 /// Monitor template rollout change job.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorTemplateChangeRecord {
     /// Change job UUID.
     pub id: String,
     /// Project UUID.
     pub project_id: String,
-    /// Template UUID.
+    /// Template UUID (empty string when unlinking without a specific template).
+    #[serde(default)]
     pub monitor_template_id: String,
-    /// Status (`Running`, `Completed`, `Stopped`, `Failed`).
+    /// Template display name snapshot, if known.
+    #[serde(default)]
+    pub monitor_template_name: Option<String>,
+    /// Status (`Queued`, `Running`, `Completed`, `Stopped`, `Failed`).
     pub status: String,
-    /// Monitor IDs updated.
+    /// Rollout settings JSONB (`kind: "link" | "unlink"`, etc.).
+    #[serde(default)]
+    pub settings: MonitorTemplateChangeSettings,
+    /// Monitor IDs targeted.
+    #[serde(default)]
     pub target_monitor_ids: Vec<String>,
-    /// Retry counter.
+    /// Persisted progress JSONB, if computed.
+    #[serde(default)]
+    pub progress: Option<Value>,
+    /// Per-monitor outcome lines JSONB.
+    #[serde(default)]
+    pub results: Vec<Value>,
+    /// Fatal error message, if failed.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Epoch ms when a stop was requested.
+    #[serde(default)]
+    pub stop_requested_at_ms: Option<i64>,
+    /// Whether the template was deleted upon completion.
+    #[serde(default)]
+    pub is_template_deleted: bool,
+    /// Auto-import rule UUID when moving a rule's monitors.
+    #[serde(default)]
+    pub auto_import_rule_id: Option<String>,
+    /// Auto-import rule display name snapshot.
+    #[serde(default)]
+    pub auto_import_rule_name: Option<String>,
+    /// Prior change UUID when this row is a retry.
+    #[serde(default)]
+    pub retry_of_change_id: Option<String>,
+    /// Created timestamp (epoch ms).
+    #[serde(default)]
+    pub created_at_ms: Option<i64>,
+    /// Started timestamp (epoch ms).
+    #[serde(default)]
+    pub started_at_ms: Option<i64>,
+    /// Completed timestamp (epoch ms).
+    #[serde(default)]
+    pub completed_at_ms: Option<i64>,
+    /// Retry counter (for in-memory backwards compatibility).
+    #[serde(default)]
     pub retry_count: u32,
+}
+
+/// Network device auto-import rule summary for `MonitorTemplateChangeAPI`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoImportRuleRecord {
+    /// Rule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Rule name.
+    pub name: String,
+    /// Whether this rule excludes matching devices rather than monitoring them.
+    #[serde(default)]
+    pub is_exclusion: bool,
+    /// Linked monitor template UUID, if any.
+    #[serde(default)]
+    pub monitor_template_id: Option<String>,
+    /// Linked monitor template name, if known.
+    #[serde(default)]
+    pub monitor_template_name: Option<String>,
+    /// Linked monitor template type, if known.
+    #[serde(default)]
+    pub monitor_type: Option<String>,
+    /// Monitor IDs owned by this auto-import rule (in-memory test fixture field).
+    #[serde(default)]
+    pub monitor_ids: Vec<String>,
+}
+
+/// Open Incident or Alert record matching a monitor series fingerprint.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesOpenRecord {
+    /// Incident or Alert UUID.
+    pub id: String,
+    /// Human-readable number (`incidentNumber` / `alertNumber`).
+    pub number: i64,
+    /// Matched series fingerprints on this record.
+    pub fingerprints: Vec<String>,
+}
+
+/// Latest check telemetry per monitor from `MonitorProbe`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorProbeTelemetry {
+    /// Monitor UUID.
+    pub monitor_id: String,
+    /// Latest check timestamp (epoch ms).
+    pub last_checked_at_ms: Option<i64>,
+    /// Response time in ms (None for Synthetic Monitor or when unavailable).
+    pub response_time_in_ms: Option<f64>,
+}
+
+/// Suggested `CloudResource` match for a monitor's destination hostnames.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudEndpointSuggestion {
+    /// CloudResource UUID.
+    pub cloud_resource_id: String,
+    /// Resource display name.
+    pub name: String,
+    /// Resource type (e.g. `aws_alb`, `gcp_compute_instance`).
+    pub resource_type: String,
+    /// Cloud provider (`AWS`, `Azure`, `GCP`, etc.).
+    pub provider: String,
+    /// Matched endpoint string.
+    pub endpoint: String,
+    /// Optional CNAME/DNS alias hop (`via`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
 }
 
 /// Monitor group record.
@@ -2968,6 +3134,88 @@ pub trait MonitorStore: Send + Sync {
         project_id: &str,
         status_id: &str,
     ) -> Result<Option<MonitorStatusRecord>, DomainError>;
+    /// Lists all `MonitorStatus` rows for `project_id`, ordered by `priority ASC`.
+    async fn list_monitor_statuses(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorStatusRecord>, DomainError> {
+        let _ = project_id;
+        Ok(Vec::new())
+    }
+    /// Checks whether `props` can read `MonitorStatusTimeline` rows for `monitor_id`
+    /// under owned-scope permissions (returns `false` when rows exist as root but
+    /// caller-scoped query returns 0, `#13942`).
+    async fn check_caller_can_read_monitor_timeline(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        props: &InteractionProps,
+    ) -> Result<bool, DomainError> {
+        let _ = (project_id, monitor_id, props);
+        Ok(true)
+    }
+    /// Queries open `Incident` or `Alert` rows matching `fingerprints` on `monitor_id`
+    /// under `props` (`POST /monitor/series-open-records`, `#14075`).
+    async fn find_series_open_records(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        kind: &str,
+        fingerprints: &[String],
+        props: &InteractionProps,
+    ) -> Result<Vec<SeriesOpenRecord>, DomainError> {
+        let _ = (project_id, monitor_id, kind, fingerprints, props);
+        Ok(Vec::new())
+    }
+    /// Reads latest `MonitorProbe` check time and response time per monitor (`#14075`).
+    async fn list_monitor_probe_telemetry(
+        &self,
+        project_id: &str,
+        monitor_ids: &[String],
+    ) -> Result<Vec<MonitorProbeTelemetry>, DomainError> {
+        let _ = (project_id, monitor_ids);
+        Ok(Vec::new())
+    }
+    /// Finds unlinked `CloudResource` rows readable by `props` whose `cloudEndpoints`
+    /// match any of `hosts` (`GET /monitor/cloud-resource-suggestions/:monitorId`, `#14075`).
+    async fn suggest_cloud_resources_for_monitor(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        hosts: &[String],
+        props: &InteractionProps,
+    ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
+        let _ = (project_id, monitor_id, hosts, props);
+        Ok(Vec::new())
+    }
+    /// Lists `(alert_policy_names, auto_import_rule_names)` referencing `template_id`,
+    /// blocking `deleteTemplateWhenDone` (`#14075`, `#13942`).
+    async fn list_template_blocking_references(
+        &self,
+        project_id: &str,
+        template_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), DomainError> {
+        let _ = (project_id, template_id);
+        Ok((Vec::new(), Vec::new()))
+    }
+    /// Fetches a `NetworkDeviceAutoImportRule` by ID in `project_id`.
+    async fn get_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Option<AutoImportRuleRecord>, DomainError> {
+        let _ = (project_id, rule_id);
+        Ok(None)
+    }
+    /// Lists monitors belonging to `rule_id` in `project_id`.
+    async fn list_monitors_for_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        let _ = (project_id, rule_id);
+        Ok(Vec::new())
+    }
     /// Lists status timeline rows for a monitor sorted ascending by `starts_at_ms`.
     async fn list_monitor_timeline(
         &self,
@@ -3281,6 +3529,11 @@ struct InMemoryData {
     monitor_templates: HashMap<String, MonitorTemplateRecord>,
     monitor_template_changes: HashMap<String, MonitorTemplateChangeRecord>,
     monitor_groups: HashMap<String, MonitorGroupRecord>,
+    auto_import_rules: HashMap<String, AutoImportRuleRecord>,
+    template_blocking_alert_policies: HashMap<String, Vec<String>>,
+    series_open_records: HashMap<(String, String), Vec<SeriesOpenRecord>>,
+    monitor_probe_telemetry: HashMap<String, MonitorProbeTelemetry>,
+    cloud_endpoint_suggestions: HashMap<String, Vec<CloudEndpointSuggestion>>,
     probes: HashMap<String, ProbeRecord>,
     packet_captures: HashMap<String, PacketCaptureRecord>,
     audit_logs: Vec<AuditLogEntry>,
@@ -3519,6 +3772,55 @@ impl InMemoryCoreStore {
             .write()
             .monitor_groups
             .insert(group.id.to_ascii_lowercase(), group);
+    }
+
+    /// Seeds a network device auto-import rule synchronously.
+    pub fn insert_auto_import_rule(&self, rule: AutoImportRuleRecord) {
+        self.inner
+            .write()
+            .auto_import_rules
+            .insert(rule.id.to_ascii_lowercase(), rule);
+    }
+
+    /// Seeds alert policy names referencing a monitor template synchronously.
+    pub fn set_template_blocking_alert_policies(&self, template_id: &str, names: Vec<String>) {
+        self.inner
+            .write()
+            .template_blocking_alert_policies
+            .insert(template_id.to_ascii_lowercase(), names);
+    }
+
+    /// Seeds open series records (`Incident` or `Alert`) for a monitor synchronously.
+    pub fn set_series_open_records(
+        &self,
+        monitor_id: &str,
+        kind: &str,
+        records: Vec<SeriesOpenRecord>,
+    ) {
+        self.inner
+            .write()
+            .series_open_records
+            .insert((monitor_id.to_ascii_lowercase(), kind.to_string()), records);
+    }
+
+    /// Seeds probe telemetry for a monitor synchronously.
+    pub fn set_monitor_probe_telemetry(&self, telemetry: MonitorProbeTelemetry) {
+        self.inner
+            .write()
+            .monitor_probe_telemetry
+            .insert(telemetry.monitor_id.to_ascii_lowercase(), telemetry);
+    }
+
+    /// Seeds cloud endpoint suggestions for a monitor synchronously.
+    pub fn set_cloud_endpoint_suggestions(
+        &self,
+        monitor_id: &str,
+        suggestions: Vec<CloudEndpointSuggestion>,
+    ) {
+        self.inner
+            .write()
+            .cloud_endpoint_suggestions
+            .insert(monitor_id.to_ascii_lowercase(), suggestions);
     }
 
     /// Seeds a probe synchronously.
@@ -4853,6 +5155,172 @@ impl MonitorStore for InMemoryCoreStore {
             .cloned())
     }
 
+    async fn list_monitor_statuses(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorStatusRecord>, DomainError> {
+        let mut out: Vec<MonitorStatusRecord> = self
+            .inner
+            .read()
+            .monitor_statuses
+            .values()
+            .filter(|s| s.project_id.eq_ignore_ascii_case(project_id))
+            .cloned()
+            .collect();
+        out.sort_by_key(|s| s.priority);
+        Ok(out)
+    }
+
+    async fn find_series_open_records(
+        &self,
+        _project_id: &str,
+        monitor_id: &str,
+        kind: &str,
+        fingerprints: &[String],
+        _props: &InteractionProps,
+    ) -> Result<Vec<SeriesOpenRecord>, DomainError> {
+        let fp_set: HashSet<&str> = fingerprints.iter().map(String::as_str).collect();
+        let guard = self.inner.read();
+        let key = (monitor_id.to_ascii_lowercase(), kind.to_string());
+        let Some(rows) = guard.series_open_records.get(&key) else {
+            return Ok(Vec::new());
+        };
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                let matched: Vec<String> = row
+                    .fingerprints
+                    .iter()
+                    .filter(|fp| fp_set.contains(fp.as_str()))
+                    .cloned()
+                    .collect();
+                if matched.is_empty() {
+                    None
+                } else {
+                    Some(SeriesOpenRecord {
+                        id: row.id.clone(),
+                        number: row.number,
+                        fingerprints: matched,
+                    })
+                }
+            })
+            .collect())
+    }
+
+    async fn list_monitor_probe_telemetry(
+        &self,
+        _project_id: &str,
+        monitor_ids: &[String],
+    ) -> Result<Vec<MonitorProbeTelemetry>, DomainError> {
+        let guard = self.inner.read();
+        Ok(monitor_ids
+            .iter()
+            .map(|id| {
+                guard
+                    .monitor_probe_telemetry
+                    .get(&id.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| MonitorProbeTelemetry {
+                        monitor_id: id.clone(),
+                        last_checked_at_ms: None,
+                        response_time_in_ms: None,
+                    })
+            })
+            .collect())
+    }
+
+    async fn suggest_cloud_resources_for_monitor(
+        &self,
+        _project_id: &str,
+        monitor_id: &str,
+        _hosts: &[String],
+        _props: &InteractionProps,
+    ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
+        let guard = self.inner.read();
+        if let Some(items) = guard
+            .cloud_endpoint_suggestions
+            .get(&monitor_id.to_ascii_lowercase())
+        {
+            return Ok(items.clone());
+        }
+        Ok(guard
+            .monitors
+            .get(&monitor_id.to_ascii_lowercase())
+            .map(|m| {
+                m.suggested_cloud_resources
+                    .iter()
+                    .map(|cid| CloudEndpointSuggestion {
+                        cloud_resource_id: cid.clone(),
+                        name: cid.clone(),
+                        resource_type: "cloud_resource".to_string(),
+                        provider: "AWS".to_string(),
+                        endpoint: String::new(),
+                        via: None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    async fn list_template_blocking_references(
+        &self,
+        project_id: &str,
+        template_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), DomainError> {
+        let guard = self.inner.read();
+        let policies = guard
+            .template_blocking_alert_policies
+            .get(&template_id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default();
+        let rules: Vec<String> = guard
+            .auto_import_rules
+            .values()
+            .filter(|r| {
+                r.project_id.eq_ignore_ascii_case(project_id)
+                    && r.monitor_template_id
+                        .as_deref()
+                        .is_some_and(|tid| tid.eq_ignore_ascii_case(template_id))
+            })
+            .map(|r| r.name.clone())
+            .collect();
+        Ok((policies, rules))
+    }
+
+    async fn get_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Option<AutoImportRuleRecord>, DomainError> {
+        Ok(self
+            .inner
+            .read()
+            .auto_import_rules
+            .get(&rule_id.to_ascii_lowercase())
+            .filter(|r| r.project_id.eq_ignore_ascii_case(project_id))
+            .cloned())
+    }
+
+    async fn list_monitors_for_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        let guard = self.inner.read();
+        let Some(rule) = guard
+            .auto_import_rules
+            .get(&rule_id.to_ascii_lowercase())
+            .filter(|r| r.project_id.eq_ignore_ascii_case(project_id))
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(rule
+            .monitor_ids
+            .iter()
+            .filter_map(|mid| guard.monitors.get(&mid.to_ascii_lowercase()).cloned())
+            .collect())
+    }
+
     async fn list_monitor_timeline(
         &self,
         monitor_id: &str,
@@ -5782,6 +6250,9 @@ impl CoreDomainState {
             } else {
                 not_served.clone()
             };
+        let probe_notifier: Arc<dyn ProbeNotifier> = Arc::new(
+            crate::monitors_parity::StoreMonitorRefresher::new(Arc::clone(&store)),
+        );
         Self {
             config,
             auth,
@@ -5791,7 +6262,7 @@ impl CoreDomainState {
             dns_checker: Arc::new(LiveDnsChecker::new()),
             ssl_orderer: not_served.clone(),
             ai_converter: not_served.clone(),
-            probe_notifier: not_served.clone(),
+            probe_notifier,
             github_client,
             account_mailer: Arc::new(UndeliveredAccountMailer),
             controller_prober: not_served.clone(),

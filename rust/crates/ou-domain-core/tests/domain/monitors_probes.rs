@@ -6,20 +6,21 @@ use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{PlanType, UserPermission};
 use ou_domain_core::monitors_probes::{
-    project_gone_message, NO_PLAN_YET_MESSAGE, PACKET_CAPTURE_FILE_GONE_MESSAGE,
-    PACKET_CAPTURE_NOT_FOUND_MESSAGE, PLAN_ID_INVALID_MESSAGE,
+    project_gone_message, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE,
+    DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE, MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
+    MONITOR_TEMPLATE_UNREACHABLE_MESSAGE, MOVE_AUTO_IMPORT_RULE_REFUSED_MESSAGE,
+    NO_PLAN_YET_MESSAGE, PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
+    PLAN_ID_INVALID_MESSAGE, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE,
 };
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput, TimelineDeleteResult, UptimeSummary,
     MONITOR_CURRENT_STATUS_DELETE_PROTECTED_MESSAGE, MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
 };
-use ou_domain_core::not_served::{
-    AI_QUERY_CONVERSION_NOT_SERVED_MESSAGE, MONITOR_REFRESH_NOT_SERVED_MESSAGE,
-};
+use ou_domain_core::not_served::AI_QUERY_CONVERSION_NOT_SERVED_MESSAGE;
 use ou_domain_core::pg_store::REFERS_TO_NOTHING_MESSAGE;
 use ou_domain_core::{
-    AuditLogEntry, CoreDomainConfig, DomainError, MonitorGroupRecord, MonitorRecord,
-    MonitorStatusRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
+    AuditLogEntry, AutoImportRuleRecord, CoreDomainConfig, DomainError, MonitorGroupRecord,
+    MonitorRecord, MonitorStatusRecord, MonitorStatusTimelineRow, MonitorTemplateChangeRecord,
     MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord, ProjectPlanLimits, ProjectRecord,
     StoredFileRecord,
 };
@@ -217,6 +218,33 @@ fn without_ids(value: impl serde::Serialize) -> Res<Value> {
 /// (so not active) with monitoring off, in `PROJECT`; `FOREIGN_MONITOR` in
 /// `OTHER_PROJECT`.
 fn seed_monitors(fx: &Fixture) {
+    fx.store.insert_monitor_status(MonitorStatusRecord {
+        id: OPERATIONAL.to_string(),
+        project_id: PROJECT.to_string(),
+        name: "Operational".to_string(),
+        color: "#2ecc71".to_string(),
+        is_operational_state: true,
+        is_offline_state: false,
+        priority: 1,
+    });
+    fx.store.insert_monitor_status(MonitorStatusRecord {
+        id: DEGRADED.to_string(),
+        project_id: PROJECT.to_string(),
+        name: "Degraded".to_string(),
+        color: "#f1c40f".to_string(),
+        is_operational_state: false,
+        is_offline_state: false,
+        priority: 2,
+    });
+    fx.store.insert_monitor_status(MonitorStatusRecord {
+        id: OFFLINE.to_string(),
+        project_id: PROJECT.to_string(),
+        name: "Offline".to_string(),
+        color: "#e74c3c".to_string(),
+        is_operational_state: false,
+        is_offline_state: true,
+        priority: 3,
+    });
     fx.store
         .insert_monitor(monitor(MONITOR, PROJECT, "API", "API"));
     fx.store.insert_monitor(MonitorRecord {
@@ -257,6 +285,7 @@ fn template(id: &str, project: &str, name: &str, linked: &[&str]) -> MonitorTemp
         linked_monitor_ids: linked.iter().map(|m| m.to_string()).collect(),
         last_synced_at_ms: None,
         label_ids: Vec::new(),
+        ..MonitorTemplateRecord::default()
     }
 }
 
@@ -300,6 +329,7 @@ fn template_change(
         status: status.to_string(),
         target_monitor_ids: vec![MONITOR.to_string()],
         retry_count: 0,
+        ..MonitorTemplateChangeRecord::default()
     }
 }
 
@@ -377,7 +407,7 @@ async fn assert_names_a_group_of_the_project(fx: &Fixture, verb: Verb, route: &s
             .by_owner()
             .send()
             .await?
-            .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
+            .assert_error(StatusCode::BAD_REQUEST, "Monitor group not found.");
     }
     Ok(())
 }
@@ -1040,24 +1070,53 @@ async fn a_project_principal_converts_a_query_with_ai() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
-/// Not ported from Node yet: a stand-in that counts the project's monitors
-/// and calls every active one covered.
+/// Evaluates recommendation questions against project monitors' types & fingerprints (`#14075`).
 #[tokio::test]
 async fn recommendation_coverage_counts_the_projects_active_monitors() -> TestResult {
     let fx = Fixture::new()?;
     seed_monitors(&fx);
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: Some(json!({
+            "monitorStepsInstanceArray": [
+                { "monitorDestination": { "_type": "URL", "value": "https://api.acme.test/health" } }
+            ]
+        })),
+        ..monitor(MONITOR, PROJECT, "API", "API")
+    });
     let uri = "/api/monitor/recommendation-coverage";
-    let reply = fx.post(uri).by_owner().send().await?;
+    fx.post(uri)
+        .by_owner()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Send questions as a list of the recommendations you are asking about.",
+        );
+    let fp = serde_json::to_string(&json!([
+        "https://api.acme.test/health",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        ""
+    ]))?;
+    let reply = fx
+        .post(uri)
+        .by_owner()
+        .json(json!({
+            "questions": [
+                { "key": "api-health", "monitorType": "API", "fingerprints": [fp] },
+                { "key": "missing-rec", "monitorType": "Website", "fingerprints": ["[\"https://none.test\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"]"] }
+            ]
+        }))
+        .send()
+        .await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "projectId": PROJECT,
-            "totalMonitors": 2,
-            "activeMonitors": 1,
-            "coveredRecommendations": 1,
-        })
-    );
+    assert_eq!(reply.json["covered"]["api-health"], MONITOR);
+    assert!(reply.json["covered"].get("missing-rec").is_none());
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
@@ -1127,8 +1186,7 @@ async fn host_service_monitors_are_the_projects_server_monitors() -> TestResult 
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
-/// Not ported from Node yet: a stand-in that never finds an open incident
-/// or alert.
+/// Queries open incidents or alerts matching requested series fingerprints (`#14075`).
 #[tokio::test]
 async fn a_series_has_no_open_records() -> TestResult {
     let fx = Fixture::new()?;
@@ -1136,45 +1194,58 @@ async fn a_series_has_no_open_records() -> TestResult {
     let reply = fx
         .post(uri)
         .by_member()
-        .json(json!({ "monitorId": MONITOR }))
+        .json(json!({
+            "monitorId": MONITOR,
+            "kind": "Incident",
+            "fingerprints": ["fp-1"],
+        }))
         .send()
         .await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "projectId": PROJECT,
-            "monitorId": MONITOR,
-            "openIncidents": [],
-            "openAlerts": [],
-        })
-    );
-    let reply = fx.post(uri).by_member().send().await?;
-    assert_eq!(reply.json["monitorId"], "");
+    assert_eq!(reply.json, json!({ "records": [] }));
+    fx.post(uri)
+        .by_member()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "The request must name the monitor by its id.",
+        );
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
 }
 
-/// Not ported from Node yet: a stand-in that lists every monitor of the
-/// project with its switches.
+/// Lists latest probe check time and response time for requested monitors (`#14075`).
 #[tokio::test]
 async fn listing_telemetry_lists_the_projects_monitors() -> TestResult {
     let fx = Fixture::new()?;
     seed_monitors(&fx);
     let uri = "/api/monitor/list-telemetry";
-    let reply = fx.post(uri).by_member().send().await?;
+    fx.post(uri)
+        .by_member()
+        .json(json!({}))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Send the monitors to read as monitorIds, a list of monitor IDs.",
+        );
+    let reply = fx
+        .post(uri)
+        .by_member()
+        .json(json!({ "monitorIds": [MONITOR, SECOND_MONITOR] }))
+        .send()
+        .await?;
     reply.assert_ok();
-    let mut items = reply.json["items"].as_array().ok_or("no items")?.clone();
-    items.sort_by_key(|item| item["monitorId"].to_string());
+    let monitors = reply.json["monitors"]
+        .as_array()
+        .ok_or("no monitors")?
+        .clone();
     assert_eq!(
-        items,
+        monitors,
         [
-            json!({ "monitorId": MONITOR, "name": "API", "isActive": true, "isMonitoringOff": false }),
-            json!({
-                "monitorId": SECOND_MONITOR,
-                "name": "Old site",
-                "isActive": false,
-                "isMonitoringOff": true,
-            }),
+            json!({ "monitorId": MONITOR, "lastCheckedAt": null, "responseTimeInMs": null }),
+            json!({ "monitorId": SECOND_MONITOR, "lastCheckedAt": null, "responseTimeInMs": null }),
         ]
     );
     assert_needs_a_project_principal(&fx, Verb::Post, uri).await
@@ -1300,8 +1371,8 @@ async fn the_active_monitor_limit_of_a_plan_that_cannot_be_told_is_refused() -> 
     Ok(())
 }
 
-/// A monitor of the caller's project is refreshed through its probes; any
-/// other id is not found.
+/// A monitor of the caller's project is refreshed; any other id is refused with
+/// Node's project-data authorization message (`#13942`).
 #[tokio::test]
 async fn a_monitor_of_the_project_is_refreshed() -> TestResult {
     let fx = Fixture::new()?;
@@ -1318,7 +1389,7 @@ async fn a_monitor_of_the_project_is_refreshed() -> TestResult {
             .by_owner()
             .send()
             .await?
-            .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_THIS_PROJECTS);
     }
     fx.get("/api/monitor/refresh-status/nope")
         .by_owner()
@@ -1328,9 +1399,9 @@ async fn a_monitor_of_the_project_is_refreshed() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
 }
 
-/// A server with no port of OneUptime AI, or of refreshing a monitor's
-/// current status from its timeline, says so - after the route's own
-/// refusals - and makes nothing up.
+/// A server without OneUptime AI still refuses query conversion, while
+/// `refresh-status` runs live via `StoreMonitorRefresher` and repairs drifted
+/// `currentMonitorStatusId` from open `MonitorStatusTimeline` rows (`#14075`, `#14036`).
 #[tokio::test]
 async fn a_server_says_it_does_not_convert_queries_or_refresh_monitors_yet() -> TestResult {
     let fx = Fixture::on_server()?;
@@ -1356,13 +1427,26 @@ async fn a_server_says_it_does_not_convert_queries_or_refresh_monitors_yet() -> 
             .by_owner()
             .send()
             .await?
-            .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+            .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_THIS_PROJECTS);
     }
-    fx.get(&format!("/api/monitor/refresh-status/{MONITOR}"))
+    // Seed a single open timeline row whose status differs from Monitor.currentMonitorStatusId.
+    let t = fx.now_ms();
+    fx.store
+        .save_monitor_timeline(MONITOR, vec![event("r1", OFFLINE, false, t - MINUTE, None)])
+        .await?;
+    let reply = fx
+        .get(&format!("/api/monitor/refresh-status/{MONITOR}"))
         .by_member()
         .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, MONITOR_REFRESH_NOT_SERVED_MESSAGE);
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({}));
+    assert_eq!(
+        stored_monitor(&fx, MONITOR)
+            .await?
+            .current_monitor_status_id,
+        OFFLINE
+    );
     fx.make_member(&["Viewer"]);
     fx.post(convert)
         .by_member()
@@ -1376,8 +1460,7 @@ async fn a_server_says_it_does_not_convert_queries_or_refresh_monitors_yet() -> 
     Ok(())
 }
 
-/// Uptime over the thirty days to now, or over `startMs`..`endMs`; values
-/// that are not numbers fall back to those defaults.
+/// 90-day bucketed uptime summary in an IANA timezone with 7d/30d/90d windows (`#14075`).
 #[tokio::test]
 async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
     let fx = Fixture::new()?;
@@ -1393,54 +1476,43 @@ async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
         )
         .await?;
     let uri = format!("/api/monitor/uptime-summary/{MONITOR}");
-    let thirty_days = json!({
-        "monitorId": MONITOR,
-        "summary": {
-            "monitoredMs": 30 * DAY,
-            "operationalMs": 15 * DAY,
-            "downtimeMs": 15 * DAY,
-            "monitoringOffMs": 0,
-            "uptimePercentage": 50.0,
-        },
-    });
     let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json, thirty_days);
-    let reply = fx
-        .get(&format!("{uri}?startMs=never&endMs=soon"))
-        .by_member()
-        .send()
-        .await?;
-    assert_eq!(reply.json, thirty_days);
+    assert_eq!(reply.json["monitorId"], MONITOR);
+    assert_eq!(reply.json["timezone"], "UTC");
+    assert_eq!(reply.json["buckets"].as_array().map(Vec::len), Some(90));
+    let windows = reply.json["windows"].as_array().ok_or("no windows")?;
+    assert_eq!(windows.len(), 4);
+    assert_eq!(windows[2]["key"], "30d");
+    assert_eq!(windows[2]["coveredSeconds"], (30 * 86_400) as f64);
+    let durations = windows[2]["statusDurations"]
+        .as_array()
+        .ok_or("no statusDurations")?;
+    assert_eq!(durations.len(), 2);
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
 
-    let reply = fx
-        .get(&format!(
-            "{uri}?startMs={}&endMs={}",
-            t - 18 * DAY,
-            t - 14 * DAY
-        ))
+    fx.get(&format!("{uri}?timezone=Not/A_Zone"))
         .by_owner()
         .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "monitorId": MONITOR,
-            "summary": {
-                "monitoredMs": 4 * DAY,
-                "operationalMs": 3 * DAY,
-                "downtimeMs": DAY,
-                "monitoringOffMs": 0,
-                "uptimePercentage": 75.0,
-            },
-        })
-    );
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "timezone must be an IANA time zone name, for example Europe/London.",
+        );
+    fx.get(&format!("{uri}?timezone=Europe/London"))
+        .by_owner()
+        .send()
+        .await?
+        .assert_ok();
 
     fx.get(&format!("/api/monitor/uptime-summary/{FOREIGN_MONITOR}"))
         .by_owner()
         .send()
         .await?
-        .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_THIS_PROJECTS);
     fx.get("/api/monitor/uptime-summary/nope")
         .by_owner()
         .send()
@@ -1449,8 +1521,8 @@ async fn a_monitors_uptime_is_summed_over_a_window() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
 }
 
-/// Not ported from Node yet: a stand-in that returns the cloud resources
-/// stored on the monitor.
+/// Cloud resource suggestions match endpoints and return empty `{ suggestions: [] }`
+/// for missing, foreign, or label-hidden monitors (`#14075`, `#13942`).
 #[tokio::test]
 async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestResult {
     let fx = Fixture::new()?;
@@ -1463,19 +1535,18 @@ async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestR
     let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
-        reply.json,
-        json!({
-            "monitorId": MONITOR,
-            "suggestions": ["arn:aws:ec2:us-east-1:1:instance/i-1"],
-        })
+        reply.json["suggestions"][0]["cloudResourceId"],
+        "arn:aws:ec2:us-east-1:1:instance/i-1"
     );
-    fx.get(&format!(
-        "/api/monitor/cloud-resource-suggestions/{FOREIGN_MONITOR}"
-    ))
-    .by_owner()
-    .send()
-    .await?
-    .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+    let foreign_reply = fx
+        .get(&format!(
+            "/api/monitor/cloud-resource-suggestions/{FOREIGN_MONITOR}"
+        ))
+        .by_owner()
+        .send()
+        .await?;
+    foreign_reply.assert_ok();
+    assert_eq!(foreign_reply.json, json!({ "suggestions": [] }));
     fx.get("/api/monitor/cloud-resource-suggestions/nope")
         .by_owner()
         .send()
@@ -1488,8 +1559,7 @@ async fn a_monitors_cloud_resource_suggestions_are_those_stored_on_it() -> TestR
 // MonitorTemplateAPI
 // ============================================================================
 
-/// Not ported from Node yet: syncing stamps the template and counts its
-/// linked monitors, and writes nothing to them.
+/// Syncing a template copies requested fields to reachable linked monitors (`#14075`).
 #[tokio::test]
 async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
     let fx = Fixture::new()?;
@@ -1499,7 +1569,7 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "monitorTemplateId": TEMPLATE, "syncedCount": 1 })
+        json!({ "totalLinkedMonitors": 1, "syncedMonitors": 1 })
     );
     assert_eq!(
         stored_template(&fx, TEMPLATE).await?.last_synced_at_ms,
@@ -1519,7 +1589,10 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
         .by_owner()
         .send()
         .await?
-        .assert_error(StatusCode::NOT_FOUND, "Monitor template not found.");
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE,
+        );
     }
     fx.post("/api/monitor-template/nope/sync-to-linked-monitors")
         .by_owner()
@@ -1529,8 +1602,7 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
 }
 
-/// Not ported from Node yet: syncing one monitor checks the template and
-/// the monitor are the project's, and writes nothing.
+/// Syncing one monitor verifies it is linked to the template and returns `{}` (`#14075`).
 #[tokio::test]
 async fn a_template_is_synced_to_one_monitor() -> TestResult {
     let fx = Fixture::new()?;
@@ -1538,10 +1610,7 @@ async fn a_template_is_synced_to_one_monitor() -> TestResult {
     let uri = format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}");
     let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "monitorTemplateId": TEMPLATE, "monitorId": MONITOR, "synced": true })
-    );
+    assert_eq!(reply.json, json!({}));
 
     let cases = [
         (
@@ -1556,13 +1625,18 @@ async fn a_template_is_synced_to_one_monitor() -> TestResult {
         ),
         (
             format!("/api/monitor-template/{FOREIGN_TEMPLATE}/sync-to-monitor/{MONITOR}"),
-            StatusCode::NOT_FOUND,
-            "Monitor template not found.",
+            StatusCode::BAD_REQUEST,
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE,
         ),
         (
             format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{FOREIGN_MONITOR}"),
-            StatusCode::NOT_FOUND,
-            "Monitor not found.",
+            StatusCode::BAD_REQUEST,
+            MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
+        ),
+        (
+            format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{SECOND_MONITOR}"),
+            StatusCode::BAD_REQUEST,
+            "This monitor is not linked to this template.",
         ),
     ];
     for (uri, status, message) in cases {
@@ -1575,18 +1649,22 @@ async fn a_template_is_synced_to_one_monitor() -> TestResult {
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
 }
 
-/// Linking names the template on the monitor and the monitor on the
-/// template, once.
+/// Linking enforces monitorType matching and returns `{ outcome, resolvedIncidentCount, resolvedAlertCount }`.
 #[tokio::test]
 async fn a_monitor_is_linked_to_a_template() -> TestResult {
     let fx = Fixture::new()?;
     seed_templates(&fx);
+    // Align SECOND_MONITOR's type with TEMPLATE (API) so linking succeeds on Postgres too.
+    fx.store.insert_monitor(MonitorRecord {
+        is_monitoring_off: true,
+        ..monitor(SECOND_MONITOR, PROJECT, "Old site", "API")
+    });
     let uri = format!("/api/monitor-template/{TEMPLATE}/link-monitor/{SECOND_MONITOR}");
     let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "linked": true, "monitorTemplateId": TEMPLATE, "monitorId": SECOND_MONITOR })
+        json!({ "outcome": "changed", "resolvedIncidentCount": 0, "resolvedAlertCount": 0 })
     );
     assert_eq!(
         stored_monitor(&fx, SECOND_MONITOR)
@@ -1604,7 +1682,9 @@ async fn a_monitor_is_linked_to_a_template() -> TestResult {
         "/api/monitor-template/{TEMPLATE}/link-monitor/{}",
         MONITOR.to_ascii_uppercase()
     );
-    fx.post(&again).with_api_key().send().await?.assert_ok();
+    let reply = fx.post(&again).with_api_key().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["outcome"], "unchanged");
     assert_eq!(
         stored_template(&fx, TEMPLATE).await?.linked_monitor_ids,
         [MONITOR, SECOND_MONITOR]
@@ -1623,13 +1703,13 @@ async fn a_monitor_is_linked_to_a_template() -> TestResult {
         ),
         (
             format!("/api/monitor-template/{FOREIGN_TEMPLATE}/link-monitor/{MONITOR}"),
-            StatusCode::NOT_FOUND,
-            "Monitor template not found.",
+            StatusCode::BAD_REQUEST,
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE,
         ),
         (
             format!("/api/monitor-template/{TEMPLATE}/link-monitor/{FOREIGN_MONITOR}"),
-            StatusCode::NOT_FOUND,
-            "Monitor not found.",
+            StatusCode::BAD_REQUEST,
+            MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
         ),
     ];
     for (uri, status, message) in cases {
@@ -1642,8 +1722,7 @@ async fn a_monitor_is_linked_to_a_template() -> TestResult {
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
 }
 
-/// Unlinking takes the template off the monitor and the monitor off the
-/// template.
+/// Unlinking takes the template off the monitor and returns Node's outcome envelope.
 #[tokio::test]
 async fn a_monitor_is_unlinked_from_its_template() -> TestResult {
     let fx = Fixture::new()?;
@@ -1653,7 +1732,7 @@ async fn a_monitor_is_unlinked_from_its_template() -> TestResult {
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "unlinked": true, "monitorTemplateId": TEMPLATE, "monitorId": MONITOR })
+        json!({ "outcome": "changed", "resolvedIncidentCount": 0, "resolvedAlertCount": 0 })
     );
     assert_eq!(
         stored_monitor(&fx, MONITOR).await?.monitor_template_id,
@@ -1677,13 +1756,13 @@ async fn a_monitor_is_unlinked_from_its_template() -> TestResult {
         ),
         (
             format!("/api/monitor-template/{FOREIGN_TEMPLATE}/unlink-monitor/{MONITOR}"),
-            StatusCode::NOT_FOUND,
-            "Monitor template not found.",
+            StatusCode::BAD_REQUEST,
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE,
         ),
         (
             format!("/api/monitor-template/{TEMPLATE}/unlink-monitor/{FOREIGN_MONITOR}"),
-            StatusCode::NOT_FOUND,
-            "Monitor not found.",
+            StatusCode::BAD_REQUEST,
+            MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
         ),
     ];
     for (uri, status, message) in cases {
@@ -1736,7 +1815,8 @@ async fn a_monitor_is_unlinked_only_from_the_template_it_is_linked_to() -> TestR
 // MonitorTemplateChangeAPI
 // ============================================================================
 
-/// A change starts running over the template's linked monitors.
+/// A change starts `Queued` with lowercase `settings.kind` over the linked monitors,
+/// and enforces `deleteTemplateWhenDone` and `autoImportRuleId` permissions (`#14075`, `#13942`).
 #[tokio::test]
 async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
     let fx = Fixture::new()?;
@@ -1753,29 +1833,49 @@ async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
         .as_str()
         .ok_or("no change id")?
         .to_string();
-    let expected = json!({
-        "projectId": PROJECT,
-        "monitorTemplateId": TEMPLATE,
-        "status": "Running",
-        "targetMonitorIds": [MONITOR],
-        "retryCount": 0,
-    });
-    assert_eq!(without_ids(&reply.json["change"])?, expected);
-    assert_eq!(
-        without_ids(stored_template_change(&fx, &id).await?)?,
-        expected
-    );
+    assert_eq!(reply.json["change"]["status"], "Queued");
+    assert_eq!(reply.json["change"]["monitorTemplateId"], TEMPLATE);
+    assert_eq!(reply.json["change"]["settings"]["kind"], "link");
+    assert_eq!(reply.json["change"]["progress"]["total"], 1);
+    let stored = stored_template_change(&fx, &id).await?;
+    assert_eq!(stored.status, "Queued");
+    assert_eq!(stored.settings.kind, "link");
+    assert_eq!(stored.target_monitor_ids, vec![MONITOR]);
+
+    // deleteTemplateWhenDone requires Delete on MonitorTemplate (`#13942`).
+    fx.make_member(&["EditProjectMonitor", "ReadMonitorTemplate"]);
+    fx.post(uri)
+        .by_member()
+        .json(json!({
+            "monitorTemplateId": TEMPLATE,
+            "settings": { "kind": "unlink", "deleteTemplateWhenDone": true },
+        }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE,
+        );
+    // Moving an auto-import rule's monitors requires NetworkDeviceAutoImportRule update (`#13942`).
+    fx.post(uri)
+        .by_member()
+        .json(json!({
+            "monitorTemplateId": TEMPLATE,
+            "autoImportRuleId": RULE,
+            "settings": { "kind": "link" },
+        }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            MOVE_AUTO_IMPORT_RULE_REFUSED_MESSAGE,
+        );
 
     for (body, status, message) in [
         (
             json!({}),
             StatusCode::BAD_REQUEST,
-            "monitorTemplateId is required.",
-        ),
-        (
-            json!({ "monitorTemplateId": 7 }),
-            StatusCode::BAD_REQUEST,
-            "monitorTemplateId is required.",
+            "Pick the template to link the monitors to, then try again.",
         ),
         (
             json!({ "monitorTemplateId": "nope" }),
@@ -1784,8 +1884,8 @@ async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
         ),
         (
             json!({ "monitorTemplateId": FOREIGN_TEMPLATE }),
-            StatusCode::NOT_FOUND,
-            "Monitor template not found.",
+            StatusCode::BAD_REQUEST,
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE,
         ),
     ] {
         fx.post(uri)
@@ -1811,29 +1911,23 @@ async fn a_template_change_of_the_project_is_read() -> TestResult {
     let uri = format!("/api/monitor-template-change/change/{CHANGE}");
     let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "change": {
-            "id": CHANGE,
-            "projectId": PROJECT,
-            "monitorTemplateId": TEMPLATE,
-            "status": "Running",
-            "targetMonitorIds": [MONITOR],
-            "retryCount": 0,
-        } })
-    );
+    assert_eq!(reply.json["change"]["id"], CHANGE);
+    assert_eq!(reply.json["change"]["monitorTemplateId"], TEMPLATE);
+    assert_eq!(reply.json["change"]["status"], "Running");
+    assert_eq!(reply.json["change"]["settings"]["kind"], "link");
+    assert_eq!(reply.json["change"]["progress"]["total"], 1);
     for id in [FOREIGN_CHANGE, MISSING] {
         fx.get(&format!("/api/monitor-template-change/change/{id}"))
             .by_owner()
             .send()
             .await?
-            .assert_error(StatusCode::NOT_FOUND, "Template change job not found.");
+            .assert_error(StatusCode::BAD_REQUEST, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE);
     }
     fx.get("/api/monitor-template-change/change/nope")
         .by_owner()
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid changeId.");
+        .assert_error(StatusCode::BAD_REQUEST, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE);
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
 }
 
@@ -1863,64 +1957,95 @@ async fn the_running_template_changes_are_listed() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Get, uri).await
 }
 
-/// Not ported from Node yet: a stand-in that lists every monitor of the
-/// project, whatever the rule.
+/// Auto-import rule move preview returns Node's `{ count, monitorTemplateId, monitorTemplateName, monitorType, isMoveRunning }` (`#14075`).
 #[tokio::test]
 async fn an_auto_import_rules_monitors_are_the_projects_monitors() -> TestResult {
     let fx = Fixture::new()?;
-    seed_monitors(&fx);
+    seed_templates(&fx);
+    fx.store.insert_auto_import_rule(AutoImportRuleRecord {
+        id: RULE.to_string(),
+        project_id: PROJECT.to_string(),
+        name: "Core routers".to_string(),
+        is_exclusion: false,
+        monitor_template_id: Some(TEMPLATE.to_string()),
+        monitor_template_name: Some("HTTP".to_string()),
+        monitor_type: Some("API".to_string()),
+        monitor_ids: vec![MONITOR.to_string()],
+    });
     let uri = format!("/api/monitor-template-change/auto-import-rule/{RULE}/monitors");
     let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json["ruleId"], RULE);
-    let mut monitors = reply.json["monitors"]
-        .as_array()
-        .ok_or("no monitors")?
-        .clone();
-    monitors.sort_by_key(|m| m["id"].to_string());
-    assert_eq!(
-        monitors,
-        [
-            json!({ "id": MONITOR, "name": "API" }),
-            json!({ "id": SECOND_MONITOR, "name": "Old site" }),
-        ]
-    );
+    assert_eq!(reply.json["monitorTemplateId"], TEMPLATE);
+    assert_eq!(reply.json["isMoveRunning"], false);
+    assert!(reply.json["count"].is_u64());
     fx.get("/api/monitor-template-change/auto-import-rule/nope/monitors")
         .by_owner()
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid ruleId.");
+        .assert_error(StatusCode::BAD_REQUEST, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE);
+    fx.get(&format!(
+        "/api/monitor-template-change/auto-import-rule/{MISSING}/monitors"
+    ))
+    .by_owner()
+    .send()
+    .await?
+    .assert_error(StatusCode::BAD_REQUEST, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE);
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
 }
 
-/// Stopping marks a change stopped, and a retry runs it again and counts
-/// the retry.
+/// Stopping a `Queued` change transitions it to `Stopped` with `notReached` lines,
+/// stopping a `Running` change sets `isStopRequested: true`, and retrying a stopped
+/// change creates a new `Queued` row for the retryable monitors (`#14075`).
 #[tokio::test]
 async fn a_template_change_is_stopped_and_retried() -> TestResult {
     let fx = Fixture::new()?;
     seed_template_changes(&fx).await?;
-    let stop = format!("/api/monitor-template-change/change/{CHANGE}/stop");
+    // Stopping a Running change sets isStopRequested without force-ending it.
+    let stop_running = format!("/api/monitor-template-change/change/{CHANGE}/stop");
+    let reply = fx.post(&stop_running).by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(reply.json["change"]["status"], "Running");
+    assert_eq!(reply.json["change"]["isStopRequested"], true);
+    // Retrying an active change is refused.
+    fx.post(&format!(
+        "/api/monitor-template-change/change/{CHANGE}/retry"
+    ))
+    .by_owner()
+    .send()
+    .await?
+    .assert_error(
+        StatusCode::BAD_REQUEST,
+        "This change is still running. Wait for it to finish, or stop it, then retry what it left.",
+    );
+
+    // Stopping a Queued change marks it Stopped with notReached lines, and retry spawns a new Queued row.
+    const QUEUED_CHANGE: &str = "24000000-0000-4000-8000-000000000005";
+    fx.store
+        .upsert_monitor_template_change(template_change(QUEUED_CHANGE, PROJECT, TEMPLATE, "Queued"))
+        .await?;
+    let stop = format!("/api/monitor-template-change/change/{QUEUED_CHANGE}/stop");
     let reply = fx.post(&stop).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json["change"]["status"], "Stopped");
-    assert_eq!(stored_template_change(&fx, CHANGE).await?.status, "Stopped");
+    assert_eq!(reply.json["change"]["retryableCount"], 1);
+    assert_eq!(
+        stored_template_change(&fx, QUEUED_CHANGE).await?.status,
+        "Stopped"
+    );
 
-    let retry = format!("/api/monitor-template-change/change/{CHANGE}/retry");
+    let retry = format!("/api/monitor-template-change/change/{QUEUED_CHANGE}/retry");
     let reply = fx.post(&retry).by_owner().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({ "change": {
-            "id": CHANGE,
-            "projectId": PROJECT,
-            "monitorTemplateId": TEMPLATE,
-            "status": "Running",
-            "targetMonitorIds": [MONITOR],
-            "retryCount": 1,
-        } })
-    );
-    let saved = stored_template_change(&fx, CHANGE).await?;
-    assert_eq!((saved.status.as_str(), saved.retry_count), ("Running", 1));
+    let new_id = reply.json["change"]["id"]
+        .as_str()
+        .ok_or("no retried change id")?
+        .to_string();
+    assert_ne!(new_id, QUEUED_CHANGE);
+    assert_eq!(reply.json["change"]["status"], "Queued");
+    assert_eq!(reply.json["change"]["progress"]["total"], 1);
+    let saved = stored_template_change(&fx, &new_id).await?;
+    assert_eq!(saved.status, "Queued");
+    assert_eq!(saved.retry_of_change_id.as_deref(), Some(QUEUED_CHANGE));
 
     for action in ["stop", "retry"] {
         for id in [FOREIGN_CHANGE, MISSING] {
@@ -1930,7 +2055,7 @@ async fn a_template_change_is_stopped_and_retried() -> TestResult {
             .by_owner()
             .send()
             .await?
-            .assert_error(StatusCode::NOT_FOUND, "Template change job not found.");
+            .assert_error(StatusCode::BAD_REQUEST, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE);
         }
         fx.post(&format!(
             "/api/monitor-template-change/change/nope/{action}"
@@ -1938,7 +2063,7 @@ async fn a_template_change_is_stopped_and_retried() -> TestResult {
         .by_owner()
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid changeId.");
+        .assert_error(StatusCode::BAD_REQUEST, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE);
     }
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &stop).await?;
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &retry).await
@@ -1948,9 +2073,8 @@ async fn a_template_change_is_stopped_and_retried() -> TestResult {
 // MonitorGroupAPI
 // ============================================================================
 
-/// The status of the group's first monitor of the project ("operational"
-/// for a group with none); Node answers the worst status of them all, which
-/// is not ported yet.
+/// A group's current status is the highest-priority status among its active (non-frozen)
+/// monitors, returning the full `MonitorStatus` object directly (`#14075`).
 #[tokio::test]
 async fn a_groups_current_status_is_its_first_monitors() -> TestResult {
     let fx = Fixture::new()?;
@@ -1959,27 +2083,39 @@ async fn a_groups_current_status_is_its_first_monitors() -> TestResult {
         current_monitor_status_id: DEGRADED.to_string(),
         ..monitor(MONITOR, PROJECT, "API", "API")
     });
+    // SECOND_MONITOR has monitoring off (frozen), so its Offline status is excluded.
+    fx.store.insert_monitor(MonitorRecord {
+        current_monitor_status_id: OFFLINE.to_string(),
+        is_monitoring_off: true,
+        ..monitor(SECOND_MONITOR, PROJECT, "Old site", "Manual")
+    });
     let uri = format!("/api/monitor-group/current-status/{GROUP}");
     let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "monitorGroupId": GROUP, "currentStatusId": DEGRADED, "monitorCount": 2 })
+        json!({
+            "_id": DEGRADED,
+            "name": "Degraded",
+            "color": { "_type": "Color", "value": "#f1c40f" },
+            "priority": 2,
+            "isOperationalState": false,
+            "isOfflineState": false,
+        })
     );
     let reply = fx
         .post(&format!("/api/monitor-group/current-status/{EMPTY_GROUP}"))
         .with_api_key()
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "monitorGroupId": EMPTY_GROUP, "currentStatusId": "operational", "monitorCount": 0 })
-    );
+    reply.assert_ok();
+    assert_eq!(reply.json["_id"], OPERATIONAL);
+    assert_eq!(reply.json["isOperationalState"], true);
     assert_names_a_group_of_the_project(&fx, Verb::Post, "current-status").await?;
     assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
 }
 
-/// Every status event of the group's monitors, oldest first.
+/// Every status event of the group's monitors, oldest first, in `{ data, count, skip, limit }` (`#14075`).
 #[tokio::test]
 async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
     let fx = Fixture::new()?;
@@ -2009,13 +2145,14 @@ async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
     let uri = format!("/api/monitor-group/timeline/{GROUP}");
     let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json["monitorGroupId"], GROUP);
+    assert_eq!(reply.json["count"], 3);
+    assert_eq!(reply.json["skip"], 0);
     assert_eq!(
-        ids_of(&reply.json["timeline"])?,
+        ids_of(&reply.json["data"])?,
         [event_id("m1"), event_id("s1"), event_id("m2")]
     );
     assert_eq!(
-        reply.json["timeline"][1],
+        reply.json["data"][1],
         json!({
             "id": event_id("s1"),
             "projectId": PROJECT,
@@ -2034,7 +2171,7 @@ async fn a_groups_timeline_merges_its_monitors_events() -> TestResult {
     assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
 }
 
-/// How many of the group's monitors are checked, and how many are not.
+/// How many of the group's monitors exist and how many have monitoring off (`#14075`).
 #[tokio::test]
 async fn a_groups_monitoring_summary_counts_monitors_on_and_off() -> TestResult {
     let fx = Fixture::new()?;
@@ -2044,14 +2181,13 @@ async fn a_groups_monitoring_summary_counts_monitors_on_and_off() -> TestResult 
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "monitorGroupId": GROUP, "total": 2, "monitoringOn": 1, "monitoringOff": 1 })
+        json!({ "monitorCount": 2, "monitoringOffCount": 1 })
     );
     assert_names_a_group_of_the_project(&fx, Verb::Post, "monitoring-summary").await?;
     assert_needs_a_project_principal(&fx, Verb::Post, &uri).await
 }
 
-/// The group's uptime adds up its monitors' time over the thirty days to
-/// now, or over `startMs`..`endMs`; with nothing monitored it is 100%.
+/// Group 90-day bucketed uptime summary in an IANA timezone (`#14075`).
 #[tokio::test]
 async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
     let fx = Fixture::new()?;
@@ -2079,52 +2215,33 @@ async fn a_groups_uptime_adds_up_its_monitors() -> TestResult {
     let uri = format!("/api/monitor-group/uptime-summary/{GROUP}");
     let reply = fx.get(&uri).by_member().send().await?;
     reply.assert_ok();
-    assert_eq!(
-        reply.json,
-        json!({
-            "monitorGroupId": GROUP,
-            "monitoredMs": 30 * DAY,
-            "operationalMs": 15 * DAY,
-            "monitoringOffMs": 30 * DAY,
-            "uptimePercentage": 50.0,
-        })
-    );
-    let reply = fx
-        .get(&format!(
-            "{uri}?startMs={}&endMs={}",
-            t - 16 * DAY,
-            t - 12 * DAY
-        ))
+    assert_eq!(reply.json["monitorGroupId"], GROUP);
+    assert_eq!(reply.json["timezone"], "UTC");
+    assert_eq!(reply.json["buckets"].as_array().map(Vec::len), Some(90));
+    let covered = reply.json["coveredSeconds"].as_f64().ok_or("no covered")?;
+    let downtime = reply.json["downtimeSeconds"]
+        .as_f64()
+        .ok_or("no downtime")?;
+    assert!(covered > 35.0 * 86_400.0);
+    assert!(downtime > 14.0 * 86_400.0 && downtime < 16.0 * 86_400.0);
+
+    fx.get(&format!("{uri}?timezone=Bad/Zone"))
         .by_owner()
         .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "monitorGroupId": GROUP,
-            "monitoredMs": 4 * DAY,
-            "operationalMs": DAY,
-            "monitoringOffMs": 4 * DAY,
-            "uptimePercentage": 25.0,
-        })
-    );
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "timezone must be an IANA time zone name, for example Europe/London.",
+        );
     let reply = fx
-        .get(&format!(
-            "/api/monitor-group/uptime-summary/{EMPTY_GROUP}?startMs=x&endMs=y"
-        ))
+        .get(&format!("/api/monitor-group/uptime-summary/{EMPTY_GROUP}"))
         .by_member()
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "monitorGroupId": EMPTY_GROUP,
-            "monitoredMs": 0,
-            "operationalMs": 0,
-            "monitoringOffMs": 0,
-            "uptimePercentage": 100.0,
-        })
-    );
+    reply.assert_ok();
+    assert_eq!(reply.json["monitorGroupId"], EMPTY_GROUP);
+    assert_eq!(reply.json["coveredSeconds"], 0.0);
+    assert_eq!(reply.json["downtimeSeconds"], 0.0);
     assert_names_a_group_of_the_project(&fx, Verb::Get, "uptime-summary").await?;
     assert_needs_a_project_principal(&fx, Verb::Get, &uri).await
 }
@@ -2145,7 +2262,7 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "monitorGroupId": GROUP, "isMonitoringOff": true, "switchedMonitors": 1 })
+        json!({ "monitorCount": 2, "monitoringOffCount": 2, "changedCount": 1 })
     );
     assert_eq!(
         without_ids(timeline(&fx, MONITOR).await?)?,
@@ -2168,7 +2285,7 @@ async fn turning_a_groups_monitoring_off_marks_each_monitor_that_was_on() -> Tes
     assert!(timeline(&fx, SECOND_MONITOR).await?.is_empty());
 
     let reply = fx.post(&uri).with_api_key().send().await?;
-    assert_eq!(reply.json["switchedMonitors"], 0);
+    assert_eq!(reply.json["changedCount"], 0);
     assert_eq!(timeline(&fx, MONITOR).await?.len(), 2);
 
     assert_names_a_group_of_the_project(&fx, Verb::Post, "turn-monitoring-off").await?;
@@ -2230,7 +2347,7 @@ async fn switching_a_groups_monitoring_carries_each_monitors_latest_status_on() 
     reply.assert_ok();
     assert_eq!(
         reply.json,
-        json!({ "monitorGroupId": GROUP, "isMonitoringOff": false, "switchedMonitors": 3 })
+        json!({ "monitorCount": 3, "monitoringOffCount": 0, "changedCount": 3 })
     );
     let offline = |is_monitoring_off: bool, starts: i64, ends: Option<i64>, why: Option<&str>| {
         json!({
@@ -3191,7 +3308,7 @@ async fn a_viewer_and_a_viewers_key_may_not_change_monitors() -> TestResult {
     let uri = format!("/api/monitor-template/{OTHER_TEMPLATE}/sync-to-linked-monitors");
     let reply = fx.post(&uri).with_viewer_api_key().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json["syncedCount"], 0);
+    assert_eq!(reply.json["syncedMonitors"], 0);
     let reply = fx
         .post(&format!("/api/monitor-group/current-status/{GROUP}"))
         .with_viewer_api_key()
@@ -3201,7 +3318,7 @@ async fn a_viewer_and_a_viewers_key_may_not_change_monitors() -> TestResult {
     // A group whose monitors are all switched already asks nothing of them.
     let uri = format!("/api/monitor-group/turn-monitoring-off/{EMPTY_GROUP}");
     let reply = fx.post(&uri).by_member().send().await?;
-    assert_eq!(reply.json["switchedMonitors"], 0);
+    assert_eq!(reply.json["changedCount"], 0);
     Ok(())
 }
 
@@ -3265,14 +3382,17 @@ async fn records_the_callers_labels_do_not_reach_are_not_found() -> TestResult {
         .by_member()
         .send()
         .await?
-        .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
+        .assert_error(StatusCode::BAD_REQUEST, "Monitor group not found.");
     fx.post(&format!(
         "/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}"
     ))
     .by_member()
     .send()
     .await?
-    .assert_error(StatusCode::NOT_FOUND, "Monitor template not found.");
+    .assert_error(
+        StatusCode::BAD_REQUEST,
+        MONITOR_TEMPLATE_UNREACHABLE_MESSAGE,
+    );
 
     // Allowed everywhere but blocked on staging: the group is read, and
     // its staging monitor is not switched.
@@ -3284,19 +3404,29 @@ async fn records_the_callers_labels_do_not_reach_are_not_found() -> TestResult {
         .by_member()
         .send()
         .await?
-        .assert_error(StatusCode::NOT_FOUND, "Monitor group not found.");
+        .assert_error(StatusCode::BAD_REQUEST, "Monitor group not found.");
     fx.store
         .insert_monitor_group(group(GROUP, PROJECT, &[MONITOR]));
     let uri = format!("/api/monitor-group/turn-monitoring-off/{GROUP}");
     let reply = fx.post(&uri).by_member().send().await?;
     reply.assert_ok();
-    assert_eq!(reply.json["switchedMonitors"], 0);
+    assert_eq!(reply.json["changedCount"], 0);
     assert!(!stored_monitor(&fx, MONITOR).await?.is_monitoring_off);
     fx.get(&format!("/api/monitor/uptime-summary/{MONITOR}"))
         .by_member()
         .send()
         .await?
-        .assert_error(StatusCode::NOT_FOUND, "Monitor not found.");
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_THIS_PROJECTS);
+    // Cloud resource suggestions return empty list for label-hidden monitor (`#13942`).
+    let reply = fx
+        .get(&format!(
+            "/api/monitor/cloud-resource-suggestions/{MONITOR}"
+        ))
+        .by_member()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({ "suggestions": [] }));
     Ok(())
 }
 
@@ -3385,17 +3515,23 @@ async fn the_monitor_routes_ask_each_models_permission_in_nodes_words() -> TestR
         );
     fx.post("/api/monitor/series-open-records")
         .by_member()
-        .json(json!({ "kind": "Incident" }))
+        .json(json!({ "monitorId": MONITOR, "kind": "Incident", "fingerprints": [] }))
         .send()
         .await?
         .assert_ok();
     // A master admin reads any project's series and telemetry.
-    for uri in [
-        "/api/monitor/series-open-records",
-        "/api/monitor/list-telemetry",
-    ] {
-        fx.post(uri).by_master().send().await?.assert_ok();
-    }
+    fx.post("/api/monitor/series-open-records")
+        .by_master()
+        .json(json!({ "monitorId": MONITOR, "kind": "Incident", "fingerprints": [] }))
+        .send()
+        .await?
+        .assert_ok();
+    fx.post("/api/monitor/list-telemetry")
+        .by_master()
+        .json(json!({ "monitorIds": [] }))
+        .send()
+        .await?
+        .assert_ok();
 
     // A Viewer reads, and may not convert a query into a monitor or change
     // a template's monitors.

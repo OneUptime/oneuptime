@@ -110,6 +110,7 @@ const WRITTEN_TABLES: &[&str] = &[
     "MonitorGroupLabel",
     "MonitorTemplateLabel",
     "MonitorTemplateChange",
+    "NetworkDeviceAutoImportRule",
     "PacketCapture",
     "MonitorGroup",
     "Monitor",

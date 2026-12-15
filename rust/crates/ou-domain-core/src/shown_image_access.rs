@@ -319,7 +319,7 @@ pub(crate) async fn enrich_props_for_project(
 /// Extracts a normalized lowercase UUID string from a JSON value returned by
 /// `PgService::find_by` (either a raw string or an `{ _type: "ObjectID", value }`
 /// wrapper).
-fn extract_row_uuid(value: Option<&Value>) -> Option<String> {
+pub(crate) fn extract_row_uuid(value: Option<&Value>) -> Option<String> {
     let raw = match value? {
         Value::String(s) => s.as_str(),
         Value::Object(obj) => obj.get("value").and_then(Value::as_str)?,
@@ -332,7 +332,7 @@ fn extract_row_uuid(value: Option<&Value>) -> Option<String> {
 /// cause a caller-scoped visibility check to treat the record/table as absent
 /// rather than failing with 500 (matching Node's `err instanceof Exception`
 /// handling in `ShownImageAccess` and 404 masking in `CustomFieldFileAPI`).
-const fn is_access_refusal(err: &DbError) -> bool {
+pub(crate) const fn is_access_refusal(err: &DbError) -> bool {
     !matches!(
         err,
         DbError::Database(_) | DbError::ServiceUnavailable(_) | DbError::QueryTimeout(_)

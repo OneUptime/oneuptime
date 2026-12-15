@@ -23,21 +23,28 @@ use super::{
     at, failed, flag, id_of, ms_of, optional_id, required_id, required_ids, text, unsigned,
     uuid_text, PgCoreStore, SYSTEM_ACTOR,
 };
+use crate::monitors_parity::normalize_cloud_endpoint_host;
 use crate::probe_valkey;
+use crate::shown_image_access::{enrich_props_for_project, extract_row_uuid, is_access_refusal};
 use crate::state::{
-    AuditLogEntry, GlobalProbeMove, MonitorGroupRecord, MonitorRecord, MonitorStatusRecord,
-    MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord, MonitorTemplateRecord,
-    PacketCaptureRecord, ProbeRecord, MANUAL_MONITOR_TYPE,
+    AuditLogEntry, AutoImportRuleRecord, CloudEndpointSuggestion, GlobalProbeMove,
+    MonitorGroupRecord, MonitorProbeTelemetry, MonitorRecord, MonitorStatusRecord,
+    MonitorStatusTimelineRow, MonitorStore, MonitorTemplateChangeRecord,
+    MonitorTemplateChangeSettings, MonitorTemplateRecord, PacketCaptureRecord, ProbeRecord,
+    SeriesOpenRecord, MANUAL_MONITOR_TYPE,
 };
 use crate::DomainError;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use ou_db_pg::AuditEvent;
-use serde_json::{json, Value};
+use ou_db_pg::{
+    find_table, AuditEvent, InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor,
+};
+use serde_json::{json, Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// Who Node records as moving or adding a global probe's monitors
@@ -60,6 +67,7 @@ macro_rules! monitors_where {
                "disableActiveMonitoring", "isArchived",
                "disableActiveMonitoringBecauseOfManualIncident",
                "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "monitorSteps",
+               "monitoringInterval", "minimumProbeAgreement", "customFields",
                "monitorTemplateId", "networkDeviceId"
                FROM "Monitor" WHERE "deletedAt" IS NULL AND "#,
             $where,
@@ -93,9 +101,10 @@ const UPSERT_MONITOR: &str = r#"
       "currentMonitorStatusId", "disableActiveMonitoring", "isArchived",
       "disableActiveMonitoringBecauseOfManualIncident",
       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", "monitorSteps",
+      "monitoringInterval", "minimumProbeAgreement", "customFields",
       "monitorTemplateId", "networkDeviceId", "version", "createdByActorType", "createdAt",
       "updatedAt")
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 1, $14, now(), now())
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, $17, now(), now())
     ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
       "monitorType" = EXCLUDED."monitorType",
       "currentMonitorStatusId" = EXCLUDED."currentMonitorStatusId",
@@ -105,18 +114,24 @@ const UPSERT_MONITOR: &str = r#"
         EXCLUDED."disableActiveMonitoringBecauseOfManualIncident",
       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" =
         EXCLUDED."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
-      "monitorSteps" = EXCLUDED."monitorSteps", "monitorTemplateId" = EXCLUDED."monitorTemplateId",
+      "monitorSteps" = EXCLUDED."monitorSteps",
+      "monitoringInterval" = EXCLUDED."monitoringInterval",
+      "minimumProbeAgreement" = EXCLUDED."minimumProbeAgreement",
+      "customFields" = EXCLUDED."customFields",
+      "monitorTemplateId" = EXCLUDED."monitorTemplateId",
       "networkDeviceId" = EXCLUDED."networkDeviceId", "version" = m."version" + 1,
       "updatedAt" = now()
     WHERE (m."name", m."monitorType", m."currentMonitorStatusId", m."disableActiveMonitoring",
       m."isArchived", m."disableActiveMonitoringBecauseOfManualIncident",
       m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", m."monitorSteps",
+      m."monitoringInterval", m."minimumProbeAgreement", m."customFields",
       m."monitorTemplateId", m."networkDeviceId")
       IS DISTINCT FROM (EXCLUDED."name", EXCLUDED."monitorType",
       EXCLUDED."currentMonitorStatusId", EXCLUDED."disableActiveMonitoring",
       EXCLUDED."isArchived", EXCLUDED."disableActiveMonitoringBecauseOfManualIncident",
       EXCLUDED."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
-      EXCLUDED."monitorSteps", EXCLUDED."monitorTemplateId", EXCLUDED."networkDeviceId")"#;
+      EXCLUDED."monitorSteps", EXCLUDED."monitoringInterval", EXCLUDED."minimumProbeAgreement",
+      EXCLUDED."customFields", EXCLUDED."monitorTemplateId", EXCLUDED."networkDeviceId")"#;
 
 /// Probe `$2` added to monitor `$1` as Node adds one: in the monitor's
 /// project, enabled, due now (`MonitorProbeService`); made after the one
@@ -150,17 +165,33 @@ const UPSERT_TIMELINE_ROW: &str = r#"
 
 /// A template change as Node's runner records one (`start`): its template's
 /// name beside its ID, its settings, results and progress in their shapes.
+const SELECT_TEMPLATE_CHANGE_COLS: &str = r#"SELECT "_id", "projectId", "monitorTemplateId",
+    "monitorTemplateName", "status", "settings", "monitorIds", "results", "progress",
+    "error", "stopRequestedAt", "networkDeviceAutoImportRuleId",
+    "networkDeviceAutoImportRuleName", "retryOfChangeId", "createdAt", "startedAt", "completedAt"
+    FROM "MonitorTemplateChange""#;
+
 const UPSERT_TEMPLATE_CHANGE: &str = r#"
     INSERT INTO "MonitorTemplateChange" AS c ("_id", "projectId", "monitorTemplateId",
       "monitorTemplateName", "status", "settings", "monitorIds", "results", "progress",
+      "error", "stopRequestedAt", "networkDeviceAutoImportRuleId",
+      "networkDeviceAutoImportRuleName", "retryOfChangeId", "startedAt", "completedAt",
       "resumeCount", "version", "createdByActorType", "createdAt", "updatedAt")
-    VALUES ($1, $2, $3, (SELECT "templateName" FROM "MonitorTemplate" WHERE "_id" = $3), $4,
-      $5, $6, $7, $8, 0, 1, $9, now(), now())
+    VALUES ($1, $2, $3,
+      COALESCE($4, (SELECT "templateName" FROM "MonitorTemplate" WHERE "_id" = $3)),
+      $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 0, 1, $17, COALESCE($18, now()), now())
     ON CONFLICT ("_id") DO UPDATE SET "monitorTemplateId" = EXCLUDED."monitorTemplateId",
-      "status" = EXCLUDED."status", "monitorIds" = EXCLUDED."monitorIds",
-      "version" = c."version" + 1, "updatedAt" = now()
-    WHERE (c."monitorTemplateId", c."status", c."monitorIds")
-      IS DISTINCT FROM (EXCLUDED."monitorTemplateId", EXCLUDED."status", EXCLUDED."monitorIds")"#;
+      "monitorTemplateName" = COALESCE(EXCLUDED."monitorTemplateName", c."monitorTemplateName"),
+      "status" = EXCLUDED."status",
+      "settings" = EXCLUDED."settings",
+      "monitorIds" = EXCLUDED."monitorIds",
+      "results" = EXCLUDED."results",
+      "progress" = EXCLUDED."progress",
+      "error" = EXCLUDED."error",
+      "stopRequestedAt" = EXCLUDED."stopRequestedAt",
+      "startedAt" = EXCLUDED."startedAt",
+      "completedAt" = EXCLUDED."completedAt",
+      "version" = c."version" + 1, "updatedAt" = now()"#;
 
 /// A running capture asked to stop, the first time only
 /// (`PacketCaptureService.requestStop`): no row when it is not running.
@@ -300,6 +331,9 @@ fn monitor_from(row: &PgRow) -> Result<MonitorRecord, sqlx::Error> {
             "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent",
         )?,
         monitor_steps: row.try_get("monitorSteps")?,
+        monitoring_interval: row.try_get("monitoringInterval")?,
+        minimum_probe_agreement: row.try_get("minimumProbeAgreement")?,
+        custom_fields: row.try_get("customFields")?,
         monitor_template_id: uuid_text(row, "monitorTemplateId")?,
         network_device_id: uuid_text(row, "networkDeviceId")?,
         probe_ids: Vec::new(),
@@ -326,11 +360,53 @@ fn timeline_row_from(row: &PgRow) -> Result<MonitorStatusTimelineRow, sqlx::Erro
 
 fn change_from(row: &PgRow) -> Result<MonitorTemplateChangeRecord, sqlx::Error> {
     let monitor_ids: Value = row.try_get("monitorIds")?;
+    let settings_val: Option<Value> = row.try_get("settings")?;
+    let settings_obj = settings_val.as_ref().and_then(Value::as_object);
+    let kind = settings_obj
+        .and_then(|o| o.get("kind"))
+        .and_then(Value::as_str)
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| s == "link" || s == "unlink")
+        .unwrap_or_else(|| "link".to_string());
+    let settings = MonitorTemplateChangeSettings {
+        kind,
+        apply_template_settings: settings_obj
+            .and_then(|o| o.get("applyTemplateSettings"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        clear_template_settings: settings_obj
+            .and_then(|o| o.get("clearTemplateSettings"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        delete_template_when_done: settings_obj
+            .and_then(|o| o.get("deleteTemplateWhenDone"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let results_val: Option<Value> = row.try_get("results")?;
+    let (results, is_template_deleted) = match results_val {
+        Some(Value::Object(map)) => {
+            let lines = map
+                .get("lines")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let deleted = map
+                .get("isTemplateDeleted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            (lines, deleted)
+        }
+        Some(Value::Array(arr)) => (arr, false),
+        _ => (Vec::new(), false),
+    };
     Ok(MonitorTemplateChangeRecord {
         id: row.try_get::<Uuid, _>("_id")?.to_string(),
         project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
         monitor_template_id: uuid_text(row, "monitorTemplateId")?.unwrap_or_default(),
+        monitor_template_name: row.try_get("monitorTemplateName")?,
         status: text(row, "status")?,
+        settings,
         target_monitor_ids: monitor_ids
             .as_array()
             .into_iter()
@@ -338,6 +414,17 @@ fn change_from(row: &PgRow) -> Result<MonitorTemplateChangeRecord, sqlx::Error> 
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect(),
+        progress: row.try_get("progress")?,
+        results,
+        error: row.try_get("error")?,
+        stop_requested_at_ms: ms_of(row, "stopRequestedAt")?,
+        is_template_deleted,
+        auto_import_rule_id: uuid_text(row, "networkDeviceAutoImportRuleId")?,
+        auto_import_rule_name: row.try_get("networkDeviceAutoImportRuleName")?,
+        retry_of_change_id: uuid_text(row, "retryOfChangeId")?,
+        created_at_ms: ms_of(row, "createdAt")?,
+        started_at_ms: ms_of(row, "startedAt")?,
+        completed_at_ms: ms_of(row, "completedAt")?,
         retry_count: 0,
     })
 }
@@ -420,6 +507,77 @@ fn capture_from(row: &PgRow) -> Result<PacketCaptureRecord, sqlx::Error> {
         file_id: uuid_text(row, "fileId")?,
         stop_requested_at_ms: ms_of(row, "stopRequestedAt")?,
     })
+}
+
+/// Extracts the latest numeric `responseTimeInMs` from a `MonitorProbe.lastMonitoringLog` JSONB map.
+fn extract_latest_response_time_ms(last_log: Option<&Value>) -> Option<f64> {
+    let map = last_log?.as_object()?;
+    let mut best_ts = i64::MIN;
+    let mut best_rt: Option<f64> = None;
+    for entry in map.values() {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let ts = obj
+            .get("monitoredAt")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(0);
+        let rt = obj
+            .get("responseTimeInMs")
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                obj.get("pingResponse")
+                    .and_then(Value::as_object)
+                    .and_then(|p| p.get("responseTimeInMs"))
+                    .and_then(Value::as_f64)
+            })
+            .or_else(|| {
+                obj.get("websiteResponse")
+                    .and_then(Value::as_object)
+                    .and_then(|w| w.get("responseTimeInMs"))
+                    .and_then(Value::as_f64)
+            })
+            .or_else(|| {
+                obj.get("portResponse")
+                    .and_then(Value::as_object)
+                    .and_then(|p| p.get("responseTimeInMs"))
+                    .and_then(Value::as_f64)
+            });
+        if let Some(ms) = rt {
+            if ts >= best_ts {
+                best_ts = ts;
+                best_rt = Some(ms);
+            }
+        }
+    }
+    best_rt
+}
+
+/// Returns the first `cloudEndpoints` entry matching any normalized hostname in `targets`.
+fn match_cloud_endpoints(endpoints: Option<&Value>, targets: &HashSet<String>) -> Option<String> {
+    let arr = endpoints?.as_array()?;
+    for item in arr {
+        let raw = match item {
+            Value::String(s) => Some(s.as_str()),
+            Value::Object(obj) => obj
+                .get("host")
+                .or_else(|| obj.get("endpoint"))
+                .or_else(|| obj.get("address"))
+                .or_else(|| obj.get("url"))
+                .and_then(Value::as_str),
+            _ => None,
+        };
+        let Some(endpoint) = raw else {
+            continue;
+        };
+        let norm = normalize_cloud_endpoint_host(endpoint);
+        if targets.contains(&norm) {
+            return Some(endpoint.to_string());
+        }
+    }
+    None
 }
 
 /// Writes `row` as an event of `monitor`'s timeline.
@@ -561,6 +719,9 @@ impl MonitorStore for PgCoreStore {
             .bind(monitor.is_disabled_by_manual_incident)
             .bind(monitor.is_disabled_by_scheduled_maintenance)
             .bind(monitor.monitor_steps.clone())
+            .bind(monitor.monitoring_interval.clone())
+            .bind(monitor.minimum_probe_agreement)
+            .bind(monitor.custom_fields.clone())
             .bind(template)
             .bind(device)
             .bind(SYSTEM_ACTOR)
@@ -632,6 +793,640 @@ impl MonitorStore for PgCoreStore {
         })
         .transpose()
         .map_err(failed)
+    }
+
+    async fn list_monitor_statuses(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<MonitorStatusRecord>, DomainError> {
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "name", "color", "isOperationalState",
+               "isOfflineState", "priority" FROM "MonitorStatus"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "priority" ASC, "_id" ASC"#,
+        )
+        .bind(id_of(project_id))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(|row| {
+                Ok(MonitorStatusRecord {
+                    id: row.try_get::<Uuid, _>("_id")?.to_string(),
+                    project_id: row.try_get::<Uuid, _>("projectId")?.to_string(),
+                    name: text(row, "name")?,
+                    color: text(row, "color")?,
+                    is_operational_state: flag(row, "isOperationalState")?,
+                    is_offline_state: flag(row, "isOfflineState")?,
+                    priority: i64::from(row.try_get::<i32, _>("priority")?),
+                })
+            })
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    async fn check_caller_can_read_monitor_timeline(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        props: &InteractionProps,
+    ) -> Result<bool, DomainError> {
+        if props.is_root || props.is_master_admin {
+            return Ok(true);
+        }
+        let (Some(pid), Some(mid)) = (id_of(project_id), id_of(monitor_id)) else {
+            return Ok(true);
+        };
+        let has_rows: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                SELECT 1 FROM "MonitorStatusTimeline"
+                WHERE "projectId" = $1 AND "monitorId" = $2 AND "deletedAt" IS NULL
+            )"#,
+        )
+        .bind(pid)
+        .bind(mid)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(failed)?;
+        if !has_rows {
+            return Ok(true);
+        }
+        let Some(table) = find_table("MonitorStatusTimeline") else {
+            return Ok(true);
+        };
+        let enriched = enrich_props_for_project(&self.pool, props, project_id).await?;
+        let executor = Arc::new(SqlxPgExecutor::new(self.pool.clone(), None));
+        let service = PgService::new(executor, PgServiceConfig::default());
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), Value::String(pid.to_string()));
+        query.insert("monitorId".to_string(), Value::String(mid.to_string()));
+        let mut select = Map::new();
+        select.insert("_id".to_string(), Value::Bool(true));
+        match service
+            .find_by(table, query, Some(&select), None, 0, 1, &enriched, false)
+            .await
+        {
+            Ok(res) => Ok(!res.rows.is_empty()),
+            Err(err) if is_access_refusal(&err) => Ok(false),
+            Err(err) => Err(DomainError::Internal(format!(
+                "checking MonitorStatusTimeline caller read scope: {err}"
+            ))),
+        }
+    }
+
+    async fn find_series_open_records(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        kind: &str,
+        fingerprints: &[String],
+        props: &InteractionProps,
+    ) -> Result<Vec<SeriesOpenRecord>, DomainError> {
+        if fingerprints.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (Some(pid), Some(mid)) = (id_of(project_id), id_of(monitor_id)) else {
+            return Ok(Vec::new());
+        };
+        let fp_set: HashSet<&str> = fingerprints.iter().map(String::as_str).collect();
+        let (table_name, candidate_rows): (&str, Vec<(Uuid, i64, Option<String>, Option<Value>)>) =
+            if kind == "Incident" {
+                let first_resolved: Option<i16> = sqlx::query_scalar(
+                    r#"SELECT "order" FROM "IncidentState"
+                       WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
+                       ORDER BY "order" ASC LIMIT 1"#,
+                )
+                .bind(pid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed)?;
+                let open_states: Vec<Uuid> = if let Some(order) = first_resolved {
+                    sqlx::query_scalar(
+                        r#"SELECT "_id" FROM "IncidentState"
+                           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "order" < $2"#,
+                    )
+                    .bind(pid)
+                    .bind(order)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(failed)?
+                } else {
+                    sqlx::query_scalar(
+                        r#"SELECT "_id" FROM "IncidentState"
+                           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isResolvedState", false) = false"#,
+                    )
+                    .bind(pid)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(failed)?
+                };
+                if open_states.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let rows = sqlx::query(
+                    r#"SELECT i."_id", COALESCE(i."incidentNumber", 0)::bigint AS "num",
+                              i."seriesFingerprint", i."rolledUpSeriesFingerprints"
+                       FROM "Incident" i
+                       INNER JOIN "IncidentMonitor" im ON im."incidentId" = i."_id"
+                       WHERE i."projectId" = $1
+                         AND im."monitorId" = $2
+                         AND i."deletedAt" IS NULL
+                         AND i."currentIncidentStateId" = ANY($3)
+                         AND (
+                           i."seriesFingerprint" = ANY($4)
+                           OR (i."rolledUpSeriesFingerprints" IS NOT NULL
+                               AND jsonb_typeof(i."rolledUpSeriesFingerprints") = 'array'
+                               AND EXISTS (
+                                 SELECT 1 FROM jsonb_array_elements_text(i."rolledUpSeriesFingerprints") elem
+                                 WHERE elem = ANY($4)
+                               ))
+                         )
+                       ORDER BY i."createdAt" DESC, i."_id" ASC
+                       LIMIT 200"#,
+                )
+                .bind(pid)
+                .bind(mid)
+                .bind(&open_states)
+                .bind(fingerprints)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
+                let parsed = rows
+                    .iter()
+                    .map(|r| {
+                        Ok((
+                            r.try_get::<Uuid, _>("_id")?,
+                            r.try_get::<i64, _>("num")?,
+                            r.try_get::<Option<String>, _>("seriesFingerprint")?,
+                            r.try_get::<Option<Value>, _>("rolledUpSeriesFingerprints")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, sqlx::Error>>()
+                    .map_err(failed)?;
+                ("Incident", parsed)
+            } else {
+                let first_resolved: Option<i16> = sqlx::query_scalar(
+                    r#"SELECT "order" FROM "AlertState"
+                       WHERE "projectId" = $1 AND "isResolvedState" = true AND "deletedAt" IS NULL
+                       ORDER BY "order" ASC LIMIT 1"#,
+                )
+                .bind(pid)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(failed)?;
+                let open_states: Vec<Uuid> = if let Some(order) = first_resolved {
+                    sqlx::query_scalar(
+                        r#"SELECT "_id" FROM "AlertState"
+                           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "order" < $2"#,
+                    )
+                    .bind(pid)
+                    .bind(order)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(failed)?
+                } else {
+                    sqlx::query_scalar(
+                        r#"SELECT "_id" FROM "AlertState"
+                           WHERE "projectId" = $1 AND "deletedAt" IS NULL AND COALESCE("isResolvedState", false) = false"#,
+                    )
+                    .bind(pid)
+                    .fetch_all(&self.pool)
+                    .await
+                    .map_err(failed)?
+                };
+                if open_states.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let rows = sqlx::query(
+                    r#"SELECT a."_id", COALESCE(a."alertNumber", 0)::bigint AS "num",
+                              a."seriesFingerprint", a."rolledUpSeriesFingerprints"
+                       FROM "Alert" a
+                       WHERE a."projectId" = $1
+                         AND a."monitorId" = $2
+                         AND a."deletedAt" IS NULL
+                         AND a."currentAlertStateId" = ANY($3)
+                         AND (
+                           a."seriesFingerprint" = ANY($4)
+                           OR (a."rolledUpSeriesFingerprints" IS NOT NULL
+                               AND jsonb_typeof(a."rolledUpSeriesFingerprints") = 'array'
+                               AND EXISTS (
+                                 SELECT 1 FROM jsonb_array_elements_text(a."rolledUpSeriesFingerprints") elem
+                                 WHERE elem = ANY($4)
+                               ))
+                         )
+                       ORDER BY a."createdAt" DESC, a."_id" ASC
+                       LIMIT 200"#,
+                )
+                .bind(pid)
+                .bind(mid)
+                .bind(&open_states)
+                .bind(fingerprints)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(failed)?;
+                let parsed = rows
+                    .iter()
+                    .map(|r| {
+                        Ok((
+                            r.try_get::<Uuid, _>("_id")?,
+                            r.try_get::<i64, _>("num")?,
+                            r.try_get::<Option<String>, _>("seriesFingerprint")?,
+                            r.try_get::<Option<Value>, _>("rolledUpSeriesFingerprints")?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, sqlx::Error>>()
+                    .map_err(failed)?;
+                ("Alert", parsed)
+            };
+
+        if candidate_rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Filter candidate IDs through caller's PgService::find_by so private/label/owned RBAC applies.
+        let readable_ids: HashSet<String> = if props.is_root || props.is_master_admin {
+            candidate_rows
+                .iter()
+                .map(|(id, _, _, _)| id.to_string())
+                .collect()
+        } else if let Some(table) = find_table(table_name) {
+            let enriched = enrich_props_for_project(&self.pool, props, project_id).await?;
+            let executor = Arc::new(SqlxPgExecutor::new(self.pool.clone(), None));
+            let service = PgService::new(executor, PgServiceConfig::default());
+            let id_values: Vec<Value> = candidate_rows
+                .iter()
+                .map(|(id, _, _, _)| Value::String(id.to_string()))
+                .collect();
+            let mut query = Map::new();
+            query.insert("projectId".to_string(), Value::String(pid.to_string()));
+            query.insert(
+                "_id".to_string(),
+                json!({ "_type": "Includes", "value": id_values }),
+            );
+            let mut select = Map::new();
+            select.insert("_id".to_string(), Value::Bool(true));
+            match service
+                .find_by(
+                    table,
+                    query,
+                    Some(&select),
+                    None,
+                    0,
+                    u32::try_from(candidate_rows.len()).unwrap_or(200),
+                    &enriched,
+                    false,
+                )
+                .await
+            {
+                Ok(res) => res
+                    .rows
+                    .iter()
+                    .filter_map(|r| extract_row_uuid(r.get("_id")))
+                    .collect(),
+                Err(err) if is_access_refusal(&err) => HashSet::new(),
+                Err(err) => {
+                    return Err(DomainError::Internal(format!(
+                        "filtering readable {table_name} rows: {err}"
+                    )));
+                }
+            }
+        } else {
+            HashSet::new()
+        };
+
+        let mut out = Vec::new();
+        for (id, number, primary_fp, rolled_up) in candidate_rows {
+            let id_str = id.to_string();
+            if !readable_ids.contains(&id_str) {
+                continue;
+            }
+            let mut matched = Vec::new();
+            if let Some(fp) = primary_fp {
+                if fp_set.contains(fp.as_str()) {
+                    matched.push(fp);
+                }
+            }
+            if let Some(Value::Array(arr)) = rolled_up {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if fp_set.contains(s) && !matched.iter().any(|existing| existing == s) {
+                            matched.push(s.to_string());
+                        }
+                    }
+                }
+            }
+            if !matched.is_empty() {
+                out.push(SeriesOpenRecord {
+                    id: id_str,
+                    number,
+                    fingerprints: matched,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    async fn list_monitor_probe_telemetry(
+        &self,
+        project_id: &str,
+        monitor_ids: &[String],
+    ) -> Result<Vec<MonitorProbeTelemetry>, DomainError> {
+        if monitor_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let Some(pid) = id_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let mids: Vec<Uuid> = monitor_ids.iter().filter_map(|s| id_of(s)).collect();
+        let type_rows = sqlx::query(
+            r#"SELECT "_id", "monitorType" FROM "Monitor"
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(&mids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut monitor_types: HashMap<String, String> = HashMap::new();
+        for row in &type_rows {
+            let id = row.try_get::<Uuid, _>("_id").map_err(failed)?.to_string();
+            let mtype = text(row, "monitorType").map_err(failed)?;
+            monitor_types.insert(id, mtype);
+        }
+
+        let probe_rows = sqlx::query(
+            r#"SELECT "monitorId", "isEnabled", "lastPingAt", "lastCheckTimes", "lastMonitoringLog"
+               FROM "MonitorProbe"
+               WHERE "projectId" = $1 AND "monitorId" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(&mids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        let mut best: HashMap<String, (bool, Option<i64>, Option<f64>)> = HashMap::new();
+        for row in &probe_rows {
+            let mid = row
+                .try_get::<Uuid, _>("monitorId")
+                .map_err(failed)?
+                .to_string();
+            let is_enabled = flag(row, "isEnabled").map_err(failed)?;
+            let last_ping_ms = ms_of(row, "lastPingAt").map_err(failed)?;
+            let last_check_times: Option<Value> = row.try_get("lastCheckTimes").map_err(failed)?;
+            let last_log: Option<Value> = row.try_get("lastMonitoringLog").map_err(failed)?;
+
+            let mut checked_ms = last_ping_ms;
+            if let Some(Value::Object(map)) = &last_check_times {
+                for v in map.values() {
+                    let parsed = v
+                        .as_str()
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|d| d.timestamp_millis())
+                        .or_else(|| v.as_i64());
+                    if let Some(ts) = parsed {
+                        if checked_ms.is_none_or(|cur| ts > cur) {
+                            checked_ms = Some(ts);
+                        }
+                    }
+                }
+            }
+
+            let is_synthetic = monitor_types
+                .get(&mid)
+                .is_some_and(|t| t == "Synthetic Monitor" || t == "SyntheticMonitor");
+            let response_ms = if is_synthetic {
+                None
+            } else {
+                extract_latest_response_time_ms(last_log.as_ref())
+            };
+
+            let replace = match best.get(&mid) {
+                None => true,
+                Some((prev_enabled, prev_ms, _)) => {
+                    if is_enabled != *prev_enabled {
+                        is_enabled
+                    } else {
+                        checked_ms.unwrap_or(i64::MIN) > prev_ms.unwrap_or(i64::MIN)
+                    }
+                }
+            };
+            if replace {
+                best.insert(mid, (is_enabled, checked_ms, response_ms));
+            }
+        }
+
+        Ok(monitor_ids
+            .iter()
+            .map(|id| {
+                let norm = id.to_ascii_lowercase();
+                let (_, last_checked_at_ms, response_time_in_ms) =
+                    best.get(&norm).copied().unwrap_or((false, None, None));
+                MonitorProbeTelemetry {
+                    monitor_id: norm,
+                    last_checked_at_ms,
+                    response_time_in_ms,
+                }
+            })
+            .collect())
+    }
+
+    async fn suggest_cloud_resources_for_monitor(
+        &self,
+        project_id: &str,
+        monitor_id: &str,
+        hosts: &[String],
+        props: &InteractionProps,
+    ) -> Result<Vec<CloudEndpointSuggestion>, DomainError> {
+        if hosts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (Some(pid), Some(mid)) = (id_of(project_id), id_of(monitor_id)) else {
+            return Ok(Vec::new());
+        };
+        let normalized_hosts: HashSet<String> = hosts
+            .iter()
+            .map(|h| normalize_cloud_endpoint_host(h))
+            .filter(|h| !h.is_empty())
+            .collect();
+        if normalized_hosts.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let linked_ids: HashSet<String> = sqlx::query_scalar::<_, Uuid>(
+            r#"SELECT "cloudResourceId" FROM "MonitorCloudResource" WHERE "monitorId" = $1"#,
+        )
+        .bind(mid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(|u| u.to_string())
+        .collect();
+
+        let Some(table) = find_table("CloudResource") else {
+            return Ok(Vec::new());
+        };
+        let enriched = enrich_props_for_project(&self.pool, props, project_id).await?;
+        let executor = Arc::new(SqlxPgExecutor::new(self.pool.clone(), None));
+        let service = PgService::new(executor, PgServiceConfig::default());
+        let mut query = Map::new();
+        query.insert("projectId".to_string(), Value::String(pid.to_string()));
+        query.insert("isArchived".to_string(), Value::Bool(false));
+        let mut select = Map::new();
+        for col in [
+            "_id",
+            "name",
+            "cloudResourceType",
+            "cloudProvider",
+            "cloudEndpoints",
+        ] {
+            select.insert(col.to_string(), Value::Bool(true));
+        }
+        let rows = match service
+            .find_by(table, query, Some(&select), None, 0, 1000, &enriched, false)
+            .await
+        {
+            Ok(res) => res.rows,
+            Err(err) if is_access_refusal(&err) => return Ok(Vec::new()),
+            Err(err) => {
+                return Err(DomainError::Internal(format!(
+                    "reading CloudResource for suggestions: {err}"
+                )));
+            }
+        };
+
+        let mut suggestions = Vec::new();
+        for row in rows {
+            let Some(cid) = extract_row_uuid(row.get("_id")) else {
+                continue;
+            };
+            if linked_ids.contains(&cid) {
+                continue;
+            }
+            let endpoints = row.get("cloudEndpoints");
+            let Some(matched_endpoint) = match_cloud_endpoints(endpoints, &normalized_hosts) else {
+                continue;
+            };
+            suggestions.push(CloudEndpointSuggestion {
+                cloud_resource_id: cid,
+                name: row
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                resource_type: row
+                    .get("cloudResourceType")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                provider: row
+                    .get("cloudProvider")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                endpoint: matched_endpoint,
+                via: None,
+            });
+        }
+        Ok(suggestions)
+    }
+
+    async fn list_template_blocking_references(
+        &self,
+        project_id: &str,
+        template_id: &str,
+    ) -> Result<(Vec<String>, Vec<String>), DomainError> {
+        let (Some(pid), Some(tid)) = (id_of(project_id), id_of(template_id)) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let policies: Vec<String> = sqlx::query_scalar(
+            r#"SELECT COALESCE("name", '')::text FROM "NetworkAlertPolicy"
+               WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL
+               ORDER BY "name" ASC"#,
+        )
+        .bind(pid)
+        .bind(tid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let rules: Vec<String> = sqlx::query_scalar(
+            r#"SELECT COALESCE("name", '')::text FROM "NetworkDeviceAutoImportRule"
+               WHERE "projectId" = $1 AND "monitorTemplateId" = $2 AND "deletedAt" IS NULL
+               ORDER BY "name" ASC"#,
+        )
+        .bind(pid)
+        .bind(tid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok((policies, rules))
+    }
+
+    async fn get_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Option<AutoImportRuleRecord>, DomainError> {
+        let (Some(pid), Some(rid)) = (id_of(project_id), id_of(rule_id)) else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT r."_id", r."projectId", r."name", r."isExclusion", r."monitorTemplateId",
+                      t."templateName", t."monitorType"
+               FROM "NetworkDeviceAutoImportRule" r
+               LEFT JOIN "MonitorTemplate" t ON t."_id" = r."monitorTemplateId" AND t."deletedAt" IS NULL
+               WHERE r."_id" = $1 AND r."projectId" = $2 AND r."deletedAt" IS NULL"#,
+        )
+        .bind(rid)
+        .bind(pid)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(AutoImportRuleRecord {
+            id: row.try_get::<Uuid, _>("_id").map_err(failed)?.to_string(),
+            project_id: row
+                .try_get::<Uuid, _>("projectId")
+                .map_err(failed)?
+                .to_string(),
+            name: text(&row, "name").map_err(failed)?,
+            is_exclusion: flag(&row, "isExclusion").map_err(failed)?,
+            monitor_template_id: uuid_text(&row, "monitorTemplateId").map_err(failed)?,
+            monitor_template_name: row.try_get("templateName").map_err(failed)?,
+            monitor_type: row.try_get("monitorType").map_err(failed)?,
+            monitor_ids: Vec::new(),
+        }))
+    }
+
+    async fn list_monitors_for_auto_import_rule(
+        &self,
+        project_id: &str,
+        rule_id: &str,
+    ) -> Result<Vec<MonitorRecord>, DomainError> {
+        let Some(rule) = self.get_auto_import_rule(project_id, rule_id).await? else {
+            return Ok(Vec::new());
+        };
+        if rule.is_exclusion {
+            return Ok(Vec::new());
+        }
+        let Some(tid) = rule.monitor_template_id.as_deref().and_then(id_of) else {
+            return Ok(Vec::new());
+        };
+        let Some(pid) = id_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(monitors_where!(
+            r#""projectId" = $1 AND "monitorTemplateId" = $2 AND "autoProvisionedNetworkDeviceId" IS NOT NULL AND "networkAlertPolicyId" IS NULL"#
+        ))
+        .bind(pid)
+        .bind(tid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        self.monitors_from(rows).await
     }
 
     async fn list_monitor_timeline(
@@ -741,7 +1536,9 @@ impl MonitorStore for PgCoreStore {
         id: &str,
     ) -> Result<Option<MonitorTemplateRecord>, DomainError> {
         let row = sqlx::query(
-            r#"SELECT "_id", "projectId", "templateName" FROM "MonitorTemplate"
+            r#"SELECT "_id", "projectId", "templateName", "monitorType", "monitorSteps",
+                      "monitoringInterval", "minimumProbeAgreement", "customFields"
+               FROM "MonitorTemplate"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
         .bind(id_of(id))
@@ -759,6 +1556,11 @@ impl MonitorStore for PgCoreStore {
                 .map_err(failed)?
                 .to_string(),
             name: text(&row, "templateName").map_err(failed)?,
+            monitor_type: text(&row, "monitorType").map_err(failed)?,
+            monitor_steps: row.try_get("monitorSteps").map_err(failed)?,
+            monitoring_interval: row.try_get("monitoringInterval").map_err(failed)?,
+            minimum_probe_agreement: row.try_get("minimumProbeAgreement").map_err(failed)?,
+            custom_fields: row.try_get("customFields").map_err(failed)?,
             linked_monitor_ids: self
                 .ids_for(
                     r#"SELECT "_id" FROM "Monitor" WHERE "monitorTemplateId" = $1
@@ -777,9 +1579,6 @@ impl MonitorStore for PgCoreStore {
         }))
     }
 
-    /// A template is made by its create, with the monitor type and steps
-    /// this record does not carry: this writes the name and labels of one
-    /// that exists. Its monitors are those that name it, written with them.
     async fn upsert_monitor_template(
         &self,
         template: MonitorTemplateRecord,
@@ -788,11 +1587,23 @@ impl MonitorStore for PgCoreStore {
         let labels = required_ids(&template.label_ids)?;
         let mut tx = self.pool.begin().await.map_err(failed)?;
         sqlx::query(
-            r#"UPDATE "MonitorTemplate" SET "templateName" = $2, "version" = "version" + 1,
-               "updatedAt" = now() WHERE "_id" = $1 AND "templateName" IS DISTINCT FROM $2"#,
+            r#"UPDATE "MonitorTemplate" SET "templateName" = $2,
+                "monitorSteps" = COALESCE($3, "monitorSteps"),
+                "monitoringInterval" = COALESCE($4, "monitoringInterval"),
+                "minimumProbeAgreement" = COALESCE($5, "minimumProbeAgreement"),
+                "customFields" = COALESCE($6, "customFields"),
+                "version" = "version" + 1, "updatedAt" = now()
+               WHERE "_id" = $1
+                 AND ("templateName", "monitorSteps", "monitoringInterval", "minimumProbeAgreement", "customFields")
+                   IS DISTINCT FROM ($2, COALESCE($3, "monitorSteps"), COALESCE($4, "monitoringInterval"),
+                     COALESCE($5, "minimumProbeAgreement"), COALESCE($6, "customFields"))"#,
         )
         .bind(id)
         .bind(&template.name)
+        .bind(template.monitor_steps.clone())
+        .bind(template.monitoring_interval.clone())
+        .bind(template.minimum_probe_agreement)
+        .bind(template.custom_fields.clone())
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
@@ -821,14 +1632,13 @@ impl MonitorStore for PgCoreStore {
         &self,
         id: &str,
     ) -> Result<Option<MonitorTemplateChangeRecord>, DomainError> {
-        let row = sqlx::query(
-            r#"SELECT "_id", "projectId", "monitorTemplateId", "status", "monitorIds"
-               FROM "MonitorTemplateChange" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id_of(id))
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
+        let query =
+            format!(r#"{SELECT_TEMPLATE_CHANGE_COLS} WHERE "_id" = $1 AND "deletedAt" IS NULL"#);
+        let row = sqlx::query(&query)
+            .bind(id_of(id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(failed)?;
         row.as_ref().map(change_from).transpose().map_err(failed)
     }
 
@@ -836,44 +1646,45 @@ impl MonitorStore for PgCoreStore {
         &self,
         project_id: &str,
     ) -> Result<Vec<MonitorTemplateChangeRecord>, DomainError> {
-        let rows = sqlx::query(
-            r#"SELECT "_id", "projectId", "monitorTemplateId", "status", "monitorIds"
-               FROM "MonitorTemplateChange" WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "createdAt", "_id""#,
-        )
-        .bind(id_of(project_id))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
+        let query = format!(
+            r#"{SELECT_TEMPLATE_CHANGE_COLS} WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC, "_id" DESC"#
+        );
+        let rows = sqlx::query(&query)
+            .bind(id_of(project_id))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
         rows.iter()
             .map(change_from)
             .collect::<Result<_, _>>()
             .map_err(failed)
     }
 
-    /// Settings Node's runner reads as it reads a change asked for with none
-    /// (`readMonitorTemplateChangeSettings`), and nothing done yet.
     async fn upsert_monitor_template_change(
         &self,
         change: MonitorTemplateChangeRecord,
     ) -> Result<(), DomainError> {
         let id = required_id(&change.id)?;
         let project = required_id(&change.project_id)?;
-        let template = optional_id(Some(&change.monitor_template_id))?;
-        sqlx::query(UPSERT_TEMPLATE_CHANGE)
-            .bind(id)
-            .bind(project)
-            .bind(template)
-            .bind(&change.status)
-            .bind(json!({
-                "kind": "Link",
-                "applyTemplateSettings": false,
-                "clearTemplateSettings": false,
-                "deleteTemplateWhenDone": false,
-            }))
-            .bind(Value::from(change.target_monitor_ids.clone()))
-            .bind(json!({ "processedCount": 0, "lines": [] }))
-            .bind(json!({
+        let template = optional_id(
+            (!change.monitor_template_id.is_empty()).then_some(change.monitor_template_id.as_str()),
+        )?;
+        let auto_import_rule_id = optional_id(change.auto_import_rule_id.as_deref())?;
+        let retry_of_change_id = optional_id(change.retry_of_change_id.as_deref())?;
+        let settings_json = json!({
+            "kind": change.settings.kind.to_ascii_lowercase(),
+            "applyTemplateSettings": change.settings.apply_template_settings,
+            "clearTemplateSettings": change.settings.clear_template_settings,
+            "deleteTemplateWhenDone": change.settings.delete_template_when_done,
+        });
+        let results_json = json!({
+            "processedCount": change.results.len(),
+            "lines": change.results,
+            "isTemplateDeleted": change.is_template_deleted,
+        });
+        let progress_json = change.progress.clone().unwrap_or_else(|| {
+            json!({
                 "total": change.target_monitor_ids.len(),
                 "processed": 0,
                 "changed": 0,
@@ -883,8 +1694,27 @@ impl MonitorStore for PgCoreStore {
                 "notReached": 0,
                 "resolvedIncidents": 0,
                 "resolvedAlerts": 0,
-            }))
+            })
+        });
+        sqlx::query(UPSERT_TEMPLATE_CHANGE)
+            .bind(id)
+            .bind(project)
+            .bind(template)
+            .bind(change.monitor_template_name.clone())
+            .bind(&change.status)
+            .bind(settings_json)
+            .bind(Value::from(change.target_monitor_ids.clone()))
+            .bind(results_json)
+            .bind(progress_json)
+            .bind(change.error.clone())
+            .bind(change.stop_requested_at_ms.and_then(at))
+            .bind(auto_import_rule_id)
+            .bind(change.auto_import_rule_name.clone())
+            .bind(retry_of_change_id)
+            .bind(change.started_at_ms.and_then(at))
+            .bind(change.completed_at_ms.and_then(at))
             .bind(SYSTEM_ACTOR)
+            .bind(change.created_at_ms.and_then(at))
             .execute(&self.pool)
             .await
             .map_err(failed)?;

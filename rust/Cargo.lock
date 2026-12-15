@@ -2482,6 +2482,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "chrono-tz",
  "fred",
  "hex",
  "hmac",
