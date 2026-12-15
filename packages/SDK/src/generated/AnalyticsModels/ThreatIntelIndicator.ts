@@ -6,7 +6,8 @@ import type { AnalyticsModelDescriptor, PermissionList } from "../../runtime/Des
  * Threat Intel Indicator: a record of the ClickHouse table `ThreatIntelIndicatorItemV1`, with the API at `/api/threat-intel-indicators`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface ThreatIntelIndicator {
   _id?: string;
@@ -71,21 +72,21 @@ export const ThreatIntelIndicatorDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    confidence: { type: "Number", tsType: "number", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    feedId: { type: "Object ID", tsType: "string", required: true },
-    feedName: { type: "Text", tsType: "string", required: true },
-    indicatorName: { type: "Text", tsType: "string", required: true },
-    indicatorType: { type: "Text", tsType: "string", required: true },
-    indicatorValue: { type: "Text", tsType: "string", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    revoked: { type: "Boolean", tsType: "boolean", required: true },
-    stixId: { type: "Text", tsType: "string", required: true },
-    stixLabels: { type: "Array of Text", tsType: "Array<string>", required: true },
-    validFrom: { type: "DateTime64", tsType: "Date", required: true },
-    validUntil: { type: "DateTime64", tsType: "Date", required: true },
-    version: { type: "UInt64", tsType: "number", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    confidence: { type: "Number", tsType: "number", required: true, access: { read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    feedId: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    feedName: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    indicatorName: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    indicatorType: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    indicatorValue: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { read: TABLE_READ } },
+    retentionDate: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    revoked: { type: "Boolean", tsType: "boolean", required: true, access: { read: TABLE_READ } },
+    stixId: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    stixLabels: { type: "Array of Text", tsType: "Array<string>", required: true, access: { read: TABLE_READ } },
+    validFrom: { type: "DateTime64", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    validUntil: { type: "DateTime64", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    version: { type: "UInt64", tsType: "number", required: true, access: { read: TABLE_READ } },
   },
 };

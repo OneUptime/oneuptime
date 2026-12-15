@@ -104,7 +104,7 @@ export const DataObservabilitySettingDescriptor: DatabaseModelDescriptor<
     waitWhenDatabaseIsBusy: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

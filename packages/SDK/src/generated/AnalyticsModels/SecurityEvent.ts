@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * Security Event: a record of the ClickHouse table `SecurityEventItemV1`, with the API at `/api/security-events`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface SecurityEvent {
   _id?: string;
@@ -39,7 +40,6 @@ export interface SecurityEvent {
   productName?: string;
   projectId?: string;
   requestOutcome?: string;
-  retentionDate?: Date;
   ruleId?: string;
   ruleName?: string;
   sessionId?: string;
@@ -88,7 +88,6 @@ export type SecurityEventColumn =
   | "productName"
   | "projectId"
   | "requestOutcome"
-  | "retentionDate"
   | "ruleId"
   | "ruleName"
   | "sessionId"
@@ -130,50 +129,49 @@ export const SecurityEventDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    activityName: { type: "Text", tsType: "string", required: true },
-    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)" },
-    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    categoryName: { type: "Text", tsType: "string", required: true },
-    categoryUid: { type: "Number", tsType: "number", required: true },
-    className: { type: "Text", tsType: "string", required: true },
-    classUid: { type: "Number", tsType: "number", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    eventUid: { type: "Text", tsType: "string", required: true },
-    message: { type: "Text", tsType: "string", required: true },
-    mitreTactics: { type: "Array of Text", tsType: "Array<string>", required: true },
-    mitreTechniques: { type: "Array of Text", tsType: "Array<string>", required: true },
-    observables: { type: "Array of Text", tsType: "Array<string>", required: true },
-    parentProcessCommandLine: { type: "Text", tsType: "string", required: true },
-    parentProcessName: { type: "Text", tsType: "string", required: true },
-    parentProcessPath: { type: "Text", tsType: "string", required: true },
-    primaryEntityId: { type: "Object ID", tsType: "string", required: true },
-    primaryEntityType: { type: "Text", tsType: "string", nullable: true },
-    principalHost: { type: "Text", tsType: "string", required: true },
-    principalIp: { type: "Text", tsType: "string", required: true },
-    principalProcess: { type: "Text", tsType: "string", required: true },
-    principalUser: { type: "Text", tsType: "string", required: true },
-    processCommandLine: { type: "Text", tsType: "string", required: true },
-    processName: { type: "Text", tsType: "string", required: true },
-    processPath: { type: "Text", tsType: "string", required: true },
-    productName: { type: "Text", tsType: "string", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    requestOutcome: { type: "Text", tsType: "string", required: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    ruleId: { type: "Text", tsType: "string", required: true },
-    ruleName: { type: "Text", tsType: "string", required: true },
-    sessionId: { type: "Text", tsType: "string", required: true },
-    severityId: { type: "Number", tsType: "number", required: true },
-    severityName: { type: "Text", tsType: "string", required: true },
-    spanId: { type: "Text", tsType: "string", required: true },
-    statusName: { type: "Text", tsType: "string", required: true },
-    targetHost: { type: "Text", tsType: "string", required: true },
-    targetIp: { type: "Text", tsType: "string", required: true },
-    targetPort: { type: "Number", tsType: "number", required: true },
-    targetResource: { type: "Text", tsType: "string", required: true },
-    targetUser: { type: "Text", tsType: "string", required: true },
-    time: { type: "DateTime64", tsType: "Date", required: true },
-    traceId: { type: "Text", tsType: "string", required: true },
-    vendorName: { type: "Text", tsType: "string", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    activityName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    categoryName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    categoryUid: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    className: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    classUid: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    eventUid: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    message: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    mitreTactics: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    mitreTechniques: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    observables: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    parentProcessCommandLine: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    parentProcessName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    parentProcessPath: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityId: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityType: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    principalHost: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    principalIp: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    principalProcess: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    principalUser: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    processCommandLine: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    processName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    processPath: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    productName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    requestOutcome: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ruleId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    ruleName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    sessionId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    severityId: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    severityName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    spanId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    statusName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    targetHost: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    targetIp: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    targetPort: { type: "Number", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    targetResource: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    targetUser: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    time: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    traceId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    vendorName: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

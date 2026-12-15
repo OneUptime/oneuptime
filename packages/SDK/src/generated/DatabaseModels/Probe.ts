@@ -173,10 +173,10 @@ export const ProbeDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    iconFile: { type: "many-to-one", target: "File", joinColumn: "iconFileId", nullable: true, onDelete: "SET NULL" },
-    labels: { type: "many-to-many", target: "Label", joinTable: "ProbeLabel", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: ["ProjectOwner"] } },
+    iconFile: { type: "many-to-one", target: "File", joinColumn: "iconFileId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    labels: { type: "many-to-many", target: "Label", joinTable: "ProbeLabel", nullable: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectProbe"], update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: ["ProjectOwner"] } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

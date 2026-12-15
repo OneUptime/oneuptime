@@ -148,10 +148,10 @@ export const WorkflowLogDescriptor: DatabaseModelDescriptor<
     workflowStatus: { type: "Workflow Status", sqlType: "varchar", tsType: "string", required: true, access: { read: TABLE_READ } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    runAsGivenByUser: { type: "many-to-one", target: "User", joinColumn: "runAsGivenByUserId", nullable: true },
-    startedByUser: { type: "many-to-one", target: "User", joinColumn: "startedByUserId", nullable: true },
-    workflow: { type: "many-to-one", target: "Workflow", joinColumn: "workflowId", nullable: true, onDelete: "CASCADE" },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    runAsGivenByUser: { type: "many-to-one", target: "User", joinColumn: "runAsGivenByUserId", nullable: true, access: { read: TABLE_READ } },
+    startedByUser: { type: "many-to-one", target: "User", joinColumn: "startedByUserId", nullable: true, access: { read: TABLE_READ } },
+    workflow: { type: "many-to-one", target: "Workflow", joinColumn: "workflowId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

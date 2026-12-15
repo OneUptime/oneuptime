@@ -131,9 +131,9 @@ export const AlertMeasurementValueDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    alert: { type: "many-to-one", target: "Alert", joinColumn: "alertId", onDelete: "CASCADE" },
-    alertMeasurement: { type: "many-to-one", target: "AlertMeasurement", joinColumn: "alertMeasurementId", onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    alert: { type: "many-to-one", target: "Alert", joinColumn: "alertId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    alertMeasurement: { type: "many-to-one", target: "AlertMeasurement", joinColumn: "alertMeasurementId", onDelete: "CASCADE", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

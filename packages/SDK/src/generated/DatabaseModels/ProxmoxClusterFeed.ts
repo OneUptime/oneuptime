@@ -126,10 +126,10 @@ export const ProxmoxClusterFeedDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    proxmoxCluster: { type: "many-to-one", target: "ProxmoxCluster", joinColumn: "proxmoxClusterId", nullable: true, onDelete: "CASCADE" },
-    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    proxmoxCluster: { type: "many-to-one", target: "ProxmoxCluster", joinColumn: "proxmoxClusterId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    user: { type: "many-to-one", target: "User", joinColumn: "userId", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

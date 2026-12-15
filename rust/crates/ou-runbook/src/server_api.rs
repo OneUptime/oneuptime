@@ -15,6 +15,11 @@ use crate::governance::{
 use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
 use crate::pg_store::PgRunbookStore;
+use crate::variables::{
+    get_runbook_job_variable_references, job_uses_runbook_variables, prepare_job_variables,
+    PreparedJobVariables, RunbookVariableAccess, RunbookVariableScope,
+    REMOVED_CREDENTIAL_COMMAND_REFUSAL, REMOVED_CREDENTIAL_STEP_REFUSAL,
+};
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, FromRequestParts, Path, State},
@@ -130,7 +135,7 @@ impl Default for RunnerCapabilitySet {
 }
 
 /// Registered Runner record on the server.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredRunner {
     /// Runner UUID.
@@ -161,8 +166,30 @@ pub struct RegisteredRunner {
     pub diagnostic_log_lines: Vec<String>,
 }
 
+impl std::fmt::Debug for RegisteredRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredRunner")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("key_set", &!self.key.is_empty())
+            .field("is_global_runner", &self.is_global_runner)
+            .field("is_kubernetes_agent", &self.is_kubernetes_agent)
+            .field("cluster_identifier", &self.cluster_identifier)
+            .field("capabilities", &self.capabilities)
+            .field("version", &self.version)
+            .field("takes_code_fixes", &self.takes_code_fixes)
+            .field("connection_status", &self.connection_status)
+            .field("last_alive", &self.last_alive)
+            .field(
+                "diagnostic_log_line_count",
+                &self.diagnostic_log_lines.len(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 /// Registered Kubernetes AI Agent record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredKubernetesAiAgent {
     /// Agent UUID.
@@ -181,8 +208,22 @@ pub struct RegisteredKubernetesAiAgent {
     pub version: Option<String>,
 }
 
+impl std::fmt::Debug for RegisteredKubernetesAiAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredKubernetesAiAgent")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("cluster_identifier", &self.cluster_identifier)
+            .field("key_set", &!self.key.is_empty())
+            .field("connection_status", &self.connection_status)
+            .field("last_alive", &self.last_alive)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Registered Resource AI Agent record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredResourceAiAgent {
     /// Agent UUID.
@@ -205,8 +246,24 @@ pub struct RegisteredResourceAiAgent {
     pub version: Option<String>,
 }
 
+impl std::fmt::Debug for RegisteredResourceAiAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisteredResourceAiAgent")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("resource_type", &self.resource_type)
+            .field("resource_identifier", &self.resource_identifier)
+            .field("resource_name", &self.resource_name)
+            .field("key_set", &!self.key.is_empty())
+            .field("connection_status", &self.connection_status)
+            .field("last_alive", &self.last_alive)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Server-side `ExternalMcpServer` credential record injected for `McpProxy` jobs.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalMcpServerConfig {
     /// Server UUID.
@@ -221,13 +278,37 @@ pub struct ExternalMcpServerConfig {
     pub headers: HashMap<String, String>,
 }
 
+impl std::fmt::Debug for ExternalMcpServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut header_names: Vec<&str> = self.headers.keys().map(String::as_str).collect();
+        header_names.sort_unstable();
+        f.debug_struct("ExternalMcpServerConfig")
+            .field("id", &self.id)
+            .field("project_id", &self.project_id)
+            .field("endpoint", &self.endpoint)
+            .field("transport", &self.transport)
+            .field("header_count", &self.headers.len())
+            .field("header_names", &header_names)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Telemetry ingestion key mapping to a project for k8s/resource agent registration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TelemetryIngestKeyRecord {
     /// Secret ingestion key.
     pub key: String,
     /// Owning project ID.
     pub project_id: Uuid,
+}
+
+impl std::fmt::Debug for TelemetryIngestKeyRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TelemetryIngestKeyRecord")
+            .field("project_id", &self.project_id)
+            .field("key_set", &!self.key.is_empty())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Due database collection work item returned by `/resource-ai-agent-ingest/data-observability/work`.
@@ -2433,6 +2514,31 @@ async fn handle_runner_claim_next_job(
         return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
     };
 
+    // Node's `RunnerIngressAPI.claimNextJob`: a job that still names a removed runbook
+    // credential (`payload.credentialId`) is failed with what to do, never run.
+    if job
+        .payload
+        .get("credentialId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty())
+    {
+        let refusal = if job.origin.is_ai_origin() {
+            REMOVED_CREDENTIAL_COMMAND_REFUSAL
+        } else {
+            REMOVED_CREDENTIAL_STEP_REFUSAL
+        };
+        fail_claimed_job(
+            &state,
+            &job,
+            runner.id,
+            &runner.key,
+            refusal.to_string(),
+            now,
+        )
+        .await;
+        return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+    }
+
     if let Some(refusal) = needs_newer_runner(&job, &runner, &features) {
         fail_claimed_job(
             &state,
@@ -2446,9 +2552,110 @@ async fn handle_runner_claim_next_job(
         return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
     }
 
-    // Inject `ExternalMcpServer` credentials for `McpProxy` (Project Runners only).
+    // Resolve `RunbookVariable` references (`{{global.variables.X}}`, `{{local.variables.X}}`,
+    // `{{runbookSecrets.X}}`) and build SSH / kubeconfig credentials at claim time (#14102).
+    // NEVER for AI-composed commands or in-cluster kubernetes-agent Runners.
+    let mut script_to_send = resolved.script;
+    let mut payload_to_send = resolved.payload;
     let mut credential_json: Option<Value> = None;
     let mut secret_values = resolved.secret_values;
+
+    if !runner.is_kubernetes_agent
+        && !job.origin.is_ai_origin()
+        && job_uses_runbook_variables(job.step_type, &job.payload)
+    {
+        let references = get_runbook_job_variable_references(&job);
+        let needs_variable_prep = !references.is_empty()
+            || matches!(
+                job.step_type,
+                RunbookStepType::Ssh | RunbookStepType::Kubernetes
+            );
+        if needs_variable_prep {
+            let names_local = references
+                .iter()
+                .any(|r| r.scope == RunbookVariableScope::Local);
+            let runbook_id = if names_local {
+                if let Some(exec_id) = job.runbook_execution_id {
+                    let from_pg = if let Some(ref store) = state.pg_store {
+                        store
+                            .get_execution_runbook_id(exec_id, job.project_id)
+                            .await
+                            .ok()
+                            .flatten()
+                    } else {
+                        None
+                    };
+                    from_pg.or_else(|| {
+                        state
+                            .engine
+                            .get_execution_runbook_id(exec_id, job.project_id)
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            let mut records = if let Some(ref store) = state.pg_store {
+                store
+                    .load_runbook_variables(job.project_id, runbook_id, &references)
+                    .await
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let existing_ids: HashSet<Uuid> = records.iter().map(|r| r.id).collect();
+            for mem_rec in state
+                .engine
+                .get_runbook_variables_for_project(job.project_id)
+            {
+                if !existing_ids.contains(&mem_rec.id) {
+                    records.push(mem_rec);
+                }
+            }
+
+            let access = if runner.is_global_runner {
+                RunbookVariableAccess::GlobalRunner
+            } else {
+                RunbookVariableAccess::ProjectRunner {
+                    runner_id: runner.id,
+                }
+            };
+
+            let mut job_for_prep = job.clone();
+            job_for_prep.script = script_to_send.clone();
+            job_for_prep.payload = payload_to_send.clone();
+
+            match prepare_job_variables(&job_for_prep, job.project_id, runbook_id, access, &records)
+            {
+                PreparedJobVariables::Refused { refusal } => {
+                    fail_claimed_job(&state, &job, runner.id, &runner.key, refusal, now).await;
+                    return (StatusCode::OK, Json(json!({ "job": null }))).into_response();
+                }
+                PreparedJobVariables::Ready {
+                    script,
+                    payload,
+                    credential,
+                    secret_values: var_secrets,
+                } => {
+                    script_to_send = script;
+                    payload_to_send = payload;
+                    credential_json = credential;
+                    for secret in var_secrets {
+                        if !secret.is_empty() && !secret_values.contains(&secret) {
+                            secret_values.push(secret);
+                        }
+                    }
+                    state
+                        .engine
+                        .set_job_resolved_secrets(job.job_id, secret_values.clone());
+                }
+            }
+        }
+    }
+
+    // Inject `ExternalMcpServer` credentials for `McpProxy` (Project Runners only).
     if job.step_type == RunbookStepType::McpProxy {
         if !features.contains("mcp-proxy") || runner.is_global_runner || runner.is_kubernetes_agent
         {
@@ -2481,6 +2688,9 @@ async fn handle_runner_claim_next_job(
                             secret_values.push(val.clone());
                         }
                     }
+                    state
+                        .engine
+                        .set_job_resolved_secrets(job.job_id, secret_values.clone());
                     credential_json = Some(json!({
                         "type": "ExternalMcpServer",
                         "endpoint": cfg.endpoint,
@@ -2501,8 +2711,8 @@ async fn handle_runner_claim_next_job(
                 "origin": job.origin,
                 "stepId": job.step_id,
                 "stepType": job.step_type,
-                "script": resolved.script,
-                "payload": resolved.payload,
+                "script": script_to_send,
+                "payload": payload_to_send,
                 "credential": credential_json,
                 "inputs": job.inputs,
                 "trigger": job.trigger,

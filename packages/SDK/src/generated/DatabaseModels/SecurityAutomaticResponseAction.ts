@@ -171,11 +171,11 @@ export const SecurityAutomaticResponseActionDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    securityAutomaticResponsePolicy: { type: "many-to-one", target: "SecurityAutomaticResponsePolicy", joinColumn: "securityAutomaticResponsePolicyId", nullable: true, onDelete: "CASCADE" },
-    securityBlock: { type: "many-to-one", target: "SecurityBlock", joinColumn: "securityBlockId", nullable: true, onDelete: "SET NULL" },
-    securityCase: { type: "many-to-one", target: "SecurityCase", joinColumn: "securityCaseId", nullable: true, onDelete: "CASCADE" },
-    securityPlaybookRun: { type: "many-to-one", target: "SecurityPlaybookRun", joinColumn: "securityPlaybookRunId", nullable: true, onDelete: "SET NULL" },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    securityAutomaticResponsePolicy: { type: "many-to-one", target: "SecurityAutomaticResponsePolicy", joinColumn: "securityAutomaticResponsePolicyId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    securityBlock: { type: "many-to-one", target: "SecurityBlock", joinColumn: "securityBlockId", nullable: true, onDelete: "SET NULL", access: { read: ["ProjectOwner", "ProjectAdmin"] } },
+    securityCase: { type: "many-to-one", target: "SecurityCase", joinColumn: "securityCaseId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    securityPlaybookRun: { type: "many-to-one", target: "SecurityPlaybookRun", joinColumn: "securityPlaybookRunId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
   },
 };

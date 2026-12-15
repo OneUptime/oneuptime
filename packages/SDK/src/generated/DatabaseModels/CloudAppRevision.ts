@@ -128,9 +128,9 @@ export const CloudAppRevisionDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    cloudApp: { type: "many-to-one", target: "CloudApp", joinColumn: "cloudAppId", nullable: true, onDelete: "CASCADE" },
-    cloudResource: { type: "many-to-one", target: "CloudResource", joinColumn: "cloudResourceId", nullable: true, onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    cloudApp: { type: "many-to-one", target: "CloudApp", joinColumn: "cloudAppId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    cloudResource: { type: "many-to-one", target: "CloudResource", joinColumn: "cloudResourceId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

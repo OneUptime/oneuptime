@@ -444,7 +444,7 @@ pub(crate) async fn execute(
             context,
         )
         .await
-        .map(|result| (result, Some("StreamableHttp"))),
+        .map(|(result, transport)| (result, Some(transport))),
         Target::Stdio(spec) => {
             secrets.extend(
                 spec.env

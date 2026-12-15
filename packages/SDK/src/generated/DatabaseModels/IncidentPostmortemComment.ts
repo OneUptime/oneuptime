@@ -141,11 +141,11 @@ export const IncidentPostmortemCommentDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    incident: { type: "many-to-one", target: "Incident", joinColumn: "incidentId", nullable: true, onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    resolvedByUser: { type: "many-to-one", target: "User", joinColumn: "resolvedByUserId", nullable: true },
-    thread: { type: "many-to-one", target: "IncidentPostmortemComment", joinColumn: "threadId", nullable: true, onDelete: "CASCADE" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    incident: { type: "many-to-one", target: "Incident", joinColumn: "incidentId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    resolvedByUser: { type: "many-to-one", target: "User", joinColumn: "resolvedByUserId", nullable: true, access: { read: TABLE_READ } },
+    thread: { type: "many-to-one", target: "IncidentPostmortemComment", joinColumn: "threadId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

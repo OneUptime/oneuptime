@@ -171,10 +171,10 @@ export const IncidentMeasurementDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    endIncidentState: { type: "many-to-one", target: "IncidentState", joinColumn: "endIncidentStateId", nullable: true, onDelete: "SET NULL" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    startIncidentState: { type: "many-to-one", target: "IncidentState", joinColumn: "startIncidentStateId", nullable: true, onDelete: "SET NULL" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    endIncidentState: { type: "many-to-one", target: "IncidentState", joinColumn: "endIncidentStateId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    startIncidentState: { type: "many-to-one", target: "IncidentState", joinColumn: "startIncidentStateId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };

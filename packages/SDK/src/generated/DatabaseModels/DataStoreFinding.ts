@@ -210,9 +210,9 @@ export const DataStoreFindingDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    dataStore: { type: "many-to-one", target: "DataStore", joinColumn: "dataStoreId", nullable: true, onDelete: "CASCADE" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    lastScan: { type: "many-to-one", target: "DataSecurityScan", joinColumn: "lastScanId", nullable: true, onDelete: "SET NULL" },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    dataStore: { type: "many-to-one", target: "DataStore", joinColumn: "dataStoreId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    lastScan: { type: "many-to-one", target: "DataSecurityScan", joinColumn: "lastScanId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

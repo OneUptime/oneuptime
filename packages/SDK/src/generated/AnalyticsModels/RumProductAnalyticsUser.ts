@@ -6,7 +6,8 @@ import type { AnalyticsModelDescriptor, PermissionList } from "../../runtime/Des
  * Product Analytics User: a record of the ClickHouse table `RumProductAnalyticsUserV1`, with no API of its own.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface RumProductAnalyticsUser {
   countryCode?: unknown;
@@ -57,14 +58,14 @@ export const RumProductAnalyticsUserDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    countryCode: { type: "AggregateFunction", tsType: "unknown", required: true },
-    deviceType: { type: "AggregateFunction", tsType: "unknown", required: true },
-    firstSeen: { type: "DateTime64", tsType: "Date", required: true },
-    lastSeen: { type: "DateTime64", tsType: "Date", required: true },
-    month: { type: "Date", tsType: "Date", required: true },
-    personKey: { type: "Text", tsType: "string", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    rumApplicationId: { type: "Object ID", tsType: "string", required: true },
-    sessions: { type: "AggregateFunction", tsType: "unknown", required: true },
+    countryCode: { type: "AggregateFunction", tsType: "unknown", required: true, access: { read: TABLE_READ } },
+    deviceType: { type: "AggregateFunction", tsType: "unknown", required: true, access: { read: TABLE_READ } },
+    firstSeen: { type: "DateTime64", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    lastSeen: { type: "DateTime64", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    month: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    personKey: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { read: TABLE_READ } },
+    rumApplicationId: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    sessions: { type: "AggregateFunction", tsType: "unknown", required: true, access: { read: TABLE_READ } },
   },
 };

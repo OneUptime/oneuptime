@@ -193,11 +193,11 @@ export const ProxmoxClusterDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true },
-    cephCluster: { type: "many-to-one", target: "CephCluster", joinColumn: "cephClusterId", nullable: true, onDelete: "SET NULL" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    labels: { type: "many-to-many", target: "Label", joinTable: "ProxmoxClusterLabel", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    archivedByUser: { type: "many-to-one", target: "User", joinColumn: "archivedByUserId", nullable: true, access: { read: TABLE_READ } },
+    cephCluster: { type: "many-to-one", target: "CephCluster", joinColumn: "cephClusterId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    labels: { type: "many-to-many", target: "Label", joinTable: "ProxmoxClusterLabel", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

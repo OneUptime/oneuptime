@@ -7,7 +7,8 @@ import type { JSONArray } from "../../runtime/Json";
  * Audit Log: a record of the ClickHouse table `AuditLogV2`, with the API at `/api/audit-log`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface AuditLog {
   _id?: string;
@@ -22,7 +23,6 @@ export interface AuditLog {
   resourceId?: string;
   resourceName?: string | null;
   resourceType?: string;
-  retentionDate?: Date;
   rootResourceId?: string | null;
   rootResourceType?: string | null;
   userEmail?: string | null;
@@ -52,7 +52,6 @@ export type AuditLogColumn =
   | "resourceId"
   | "resourceName"
   | "resourceType"
-  | "retentionDate"
   | "rootResourceId"
   | "rootResourceType"
   | "userEmail"
@@ -92,31 +91,30 @@ export const AuditLogDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    action: { type: "Text", tsType: "string", required: true },
-    apiKeyId: { type: "Object ID", tsType: "string", nullable: true },
-    apiKeyName: { type: "Text", tsType: "string", nullable: true },
-    changes: { type: "JSON Array", tsType: "JSONArray", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    mcpClientName: { type: "Text", tsType: "string", nullable: true },
-    mcpOAuthGrantId: { type: "Object ID", tsType: "string", nullable: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    resourceId: { type: "Object ID", tsType: "string", required: true },
-    resourceName: { type: "Text", tsType: "string", nullable: true },
-    resourceType: { type: "Text", tsType: "string", required: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    rootResourceId: { type: "Object ID", tsType: "string", nullable: true },
-    rootResourceType: { type: "Text", tsType: "string", nullable: true },
-    userEmail: { type: "Text", tsType: "string", nullable: true },
-    userId: { type: "Object ID", tsType: "string", nullable: true },
-    userName: { type: "Text", tsType: "string", nullable: true },
-    userType: { type: "Text", tsType: "string", nullable: true },
-    workflowId: { type: "Object ID", tsType: "string", nullable: true },
-    workflowName: { type: "Text", tsType: "string", nullable: true },
-    workflowRunAs: { type: "Text", tsType: "string", nullable: true },
-    workflowRunAsCustomRoleName: { type: "Text", tsType: "string", nullable: true },
-    workflowRunAsGiverApiKeyId: { type: "Object ID", tsType: "string", nullable: true },
-    workflowRunAsGiverName: { type: "Text", tsType: "string", nullable: true },
-    workflowRunAsGiverUserId: { type: "Object ID", tsType: "string", nullable: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    action: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    apiKeyId: { type: "Object ID", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    apiKeyName: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    changes: { type: "JSON Array", tsType: "JSONArray", required: true, access: { read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    mcpClientName: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    mcpOAuthGrantId: { type: "Object ID", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { read: TABLE_READ } },
+    resourceId: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    resourceName: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    resourceType: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    rootResourceId: { type: "Object ID", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    rootResourceType: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    userEmail: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    userId: { type: "Object ID", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    userName: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    userType: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    workflowId: { type: "Object ID", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    workflowName: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    workflowRunAs: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    workflowRunAsCustomRoleName: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    workflowRunAsGiverApiKeyId: { type: "Object ID", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    workflowRunAsGiverName: { type: "Text", tsType: "string", nullable: true, access: { read: TABLE_READ } },
+    workflowRunAsGiverUserId: { type: "Object ID", tsType: "string", nullable: true, access: { read: TABLE_READ } },
   },
 };

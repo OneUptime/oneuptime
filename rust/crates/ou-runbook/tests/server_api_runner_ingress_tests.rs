@@ -10,8 +10,9 @@ use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_runbook::{
     build_router, AiCommandQuotaKind, InMemoryRunbookQueue, RegisteredRunner,
-    RunbookExecutionEngine, RunbookServerState, RunbookStepType, RunnerCapabilitySet,
-    RunnerConnectionStatus, RunnerJobOrigin, RunnerJobStatus, KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER,
+    RunbookExecutionEngine, RunbookServerState, RunbookStepType, RunbookVariableRecord,
+    RunnerCapabilitySet, RunnerConnectionStatus, RunnerJobOrigin, RunnerJobStatus,
+    KUBECTL_SCRIPT_NEEDS_NEWER_RUNNER, REMOVED_CREDENTIAL_STEP_REFUSAL,
     SSH_HOST_KEY_NEEDS_NEWER_RUNNER,
 };
 use serde_json::{json, Value};
@@ -537,6 +538,19 @@ async fn a_pinned_ssh_step_is_handed_only_to_a_runner_that_checks_host_keys() ->
     let ingress = Ingress::new();
     let old = ingress.runner("old-runner-key", false, caps(true, false, true));
     let new = ingress.runner("new-runner-key", false, caps(true, false, true));
+    ingress
+        .engine
+        .upsert_runbook_variable(RunbookVariableRecord {
+            id: Uuid::new_v4(),
+            project_id: ingress.project_id,
+            runbook_id: None,
+            name: "DB_KEY".to_string(),
+            is_secret: true,
+            value: None,
+            secret_value: Some("ssh-secret-password".to_string()),
+            is_available_to_global_runners: false,
+            runner_ids: vec![old, new],
+        });
     let old_features = json!({ "features": ["kubectl-script", "mcp-proxy"] });
     let new_features = json!({ "features": ["kubectl-script", "ssh-host-key", "mcp-proxy"] });
     let pinned = |host_key: Value| {
@@ -571,7 +585,7 @@ async fn a_pinned_ssh_step_is_handed_only_to_a_runner_that_checks_host_keys() ->
         "This SSH step checks the machine's host key, and this Runner is too old to check one, so it was not run. Update the Runner to your server's version (pull its image again and restart it), then run the runbook again."
     );
 
-    // A Runner that checks host keys is handed the same step.
+    // A Runner that checks host keys is handed the same step with built SSH credential + pinned hostKeys.
     let job = ingress.job_with(
         new,
         RunnerJobOrigin::Runbook,
@@ -582,7 +596,11 @@ async fn a_pinned_ssh_step_is_handed_only_to_a_runner_that_checks_host_keys() ->
         .claim(new, "new-runner-key", new_features.clone())
         .await?;
     assert_eq!(body["job"]["jobId"], json!(job.to_string()));
-    assert_eq!(body["job"]["payload"]["hostKey"], fingerprint);
+    assert_eq!(body["job"]["credential"]["credentialType"], json!("SSH"));
+    assert_eq!(
+        body["job"]["credential"]["hostKeys"][0]["fingerprint"],
+        fingerprint
+    );
 
     // What Node's `hasSshHostKeys(String(hostKey || ""))` reads as pinning
     // keys, and what it does not.
@@ -621,19 +639,35 @@ async fn a_pinned_ssh_step_is_handed_only_to_a_runner_that_checks_host_keys() ->
         }
     }
 
-    // Not a runbook's step that takes variables: not gated.
+    // Not a runbook's step that takes variables: AI remediation is not gated, and a step with
+    // a removed runbook credential fails with REMOVED_CREDENTIAL_STEP_REFUSAL instead of the host-key gate.
+    let job = ingress.job_with(
+        old,
+        RunnerJobOrigin::AiRemediation,
+        RunbookStepType::Ssh,
+        pinned(fingerprint.clone()),
+    )?;
+    let (_, body) = ingress
+        .claim(old, "old-runner-key", old_features.clone())
+        .await?;
+    assert_eq!(body["job"]["jobId"], json!(job.to_string()));
+
     let mut with_credential = pinned(fingerprint.clone());
     with_credential["credentialId"] = json!("4c7f0a52-0000-4000-8000-000000000000");
-    for (origin, payload) in [
-        (RunnerJobOrigin::AiRemediation, pinned(fingerprint.clone())),
-        (RunnerJobOrigin::Runbook, with_credential),
-    ] {
-        let job = ingress.job_with(old, origin, RunbookStepType::Ssh, payload)?;
-        let (_, body) = ingress
-            .claim(old, "old-runner-key", old_features.clone())
-            .await?;
-        assert_eq!(body["job"]["jobId"], json!(job.to_string()), "{origin:?}");
-    }
+    let job = ingress.job_with(
+        old,
+        RunnerJobOrigin::Runbook,
+        RunbookStepType::Ssh,
+        with_credential,
+    )?;
+    let (_, body) = ingress
+        .claim(old, "old-runner-key", old_features.clone())
+        .await?;
+    assert_eq!(body, json!({ "job": null }));
+    assert_eq!(
+        ingress.failure(job).as_deref(),
+        Some(REMOVED_CREDENTIAL_STEP_REFUSAL)
+    );
     // A credential id that is not text is no runbook credential to Node's
     // `jobUsesRunbookVariables`: gated.
     let mut numbered = pinned(fingerprint);

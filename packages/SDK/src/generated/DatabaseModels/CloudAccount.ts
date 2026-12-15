@@ -173,10 +173,10 @@ export const CloudAccountDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    cloudConnection: { type: "many-to-one", target: "CloudConnection", joinColumn: "cloudConnectionId", nullable: true, onDelete: "SET NULL" },
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    labels: { type: "many-to-many", target: "Label", joinTable: "CloudAccountLabel", nullable: true },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
+    cloudConnection: { type: "many-to-one", target: "CloudConnection", joinColumn: "cloudConnectionId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ } },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    labels: { type: "many-to-many", target: "Label", joinTable: "CloudAccountLabel", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

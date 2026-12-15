@@ -110,8 +110,8 @@ export const ServerlessFunctionInstanceDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    serverlessFunction: { type: "many-to-one", target: "ServerlessFunction", joinColumn: "serverlessFunctionId", nullable: true, onDelete: "CASCADE" },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    serverlessFunction: { type: "many-to-one", target: "ServerlessFunction", joinColumn: "serverlessFunctionId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

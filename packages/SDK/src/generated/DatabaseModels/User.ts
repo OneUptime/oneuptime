@@ -183,6 +183,6 @@ export const UserDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    profilePictureFile: { type: "many-to-one", target: "File", joinColumn: "profilePictureId", nullable: true, onDelete: "SET NULL" },
+    profilePictureFile: { type: "many-to-one", target: "File", joinColumn: "profilePictureId", nullable: true, onDelete: "SET NULL", access: { read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };

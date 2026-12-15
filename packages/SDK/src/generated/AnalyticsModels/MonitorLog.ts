@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * Monitor Log: a record of the ClickHouse table `MonitorLogV4`, with the API at `/api/monitor-log`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface MonitorLog {
   _id?: string;
@@ -15,7 +16,6 @@ export interface MonitorLog {
   logBody?: JSONObject;
   monitorId?: string;
   projectId?: string;
-  retentionDate?: Date;
   time?: Date;
 }
 
@@ -26,7 +26,6 @@ export type MonitorLogColumn =
   | "logBody"
   | "monitorId"
   | "projectId"
-  | "retentionDate"
   | "time";
 
 const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "MonitorAdmin", "MonitorMember", "CreateProjectMonitor"];
@@ -54,12 +53,11 @@ export const MonitorLogDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    logBody: { type: "JSON", tsType: "JSONObject", required: true },
-    monitorId: { type: "Object ID", tsType: "string", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    time: { type: "DateTime64", tsType: "Date", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    logBody: { type: "JSON", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    monitorId: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    time: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

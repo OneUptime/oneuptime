@@ -1,10 +1,10 @@
 # The infrastructure agent in package managers
 
 Every release puts the OneUptime infrastructure agent
-(`agents/InfrastructureAgent`, the agent of Server / VM monitors) in the
-package managers that fleet tools such as Ansible, Intune and SCCM install
-from. It is also on each GitHub release and behind the install script, as
-before.
+(`rust/bins/oneuptime-agent`, the unified Rust agent for Server / VM monitors)
+in the package managers that fleet tools such as Ansible, Intune and SCCM
+install from. It is also on each GitHub release and behind the install script,
+as before.
 
 | Package manager | Where | How people install it |
 | --- | --- | --- |
@@ -15,9 +15,9 @@ before.
 
 Windows fleets managed with Intune, Configuration Manager or Group Policy
 deploy the MSI on each GitHub release instead
-(`agents/InfrastructureAgent/windows/oneuptime-infrastructure-agent.wxs`):
-it installs per machine and a newer MSI upgrades the agent in place. The
-"Infrastructure Agent MSI Test" workflow installs and upgrades it on Windows.
+(`Scripts/PackageManagers/windows/oneuptime-infrastructure-agent.wxs`, built by
+`Scripts/PackageManagers/BuildMsi.sh`): it installs per machine and a newer MSI
+upgrades the agent in place.
 
 The install commands people follow are on the
 [Server / VM Monitor](../../packages/App/FeatureSet/Docs/Content/en/monitor/server-monitor.md)
@@ -27,7 +27,8 @@ docs page.
 
 ```mermaid
 flowchart TB
-    build["infrastructure-agent-build<br/>GoReleaser --snapshot"] -->|".deb, .rpm, archives"| packages["release-infrastructure-agent<br/>artifact"]
+    compile["oneuptime-agent-build<br/>cargo build --release --locked (6 targets)"] --> build["infrastructure-agent-build<br/>PackageRustAgentRelease.sh + BuildMsi.sh"]
+    build -->|".deb, .rpm, .msi, archives, SBOMs"| packages["release-infrastructure-agent<br/>artifact"]
     build -->|"cask, winget manifests"| manifests["infrastructure-agent-package-manifests<br/>artifact"]
     packages --> finalize["finalize-github-release<br/>publishes the GitHub release"]
     finalize --> aptyum["publish-infrastructure-agent-apt-yum"]
@@ -41,17 +42,18 @@ flowchart TB
     winget -->|"pull request"| pkgs["microsoft/winget-pkgs"]
 ```
 
-- `agents/InfrastructureAgent/.goreleaser.yaml` builds the `.deb` and `.rpm`
-  packages (with the nfpm GoReleaser is built with) and writes the Homebrew
-  cask (`homebrew_casks`) and the winget manifests (`winget`). GoReleaser runs
-  with `--snapshot`, so it publishes none of them. GoReleaser OSS cannot
-  publish from an earlier run, and nothing can be published before the release
-  it downloads from exists.
-- The packages, archives and checksums each of these record are the same
-  bytes whenever the same commit is built again (#11466), with Go, GoReleaser
-  and syft at the versions `.github/actions/setup-release-toolchain` pins
-  (#11464). A published release's files are never uploaded again: see
-  [agents/InfrastructureAgent/RELEASING.md](../../agents/InfrastructureAgent/RELEASING.md#7-a-release-built-again-is-the-same-bytes).
+- `oneuptime-agent-build` compiles the native Rust `oneuptime-agent` binary
+  (`rust/bins/oneuptime-agent`) for all six host targets (`linux`, `darwin`,
+  and `windows` on `amd64` and `arm64`). `infrastructure-agent-build` then runs
+  `Scripts/PackageManagers/PackageRustAgentRelease.sh` and
+  `Scripts/PackageManagers/BuildMsi.sh` to package the archives, `.deb`,
+  `.rpm`, Windows `.msi` installers, CycloneDX 1.6 SBOMs, checksums file,
+  Homebrew cask, and winget manifests. Nothing is published before the GitHub
+  release they download from exists.
+- The packages, archives, MSIs, SBOMs, and checksums are deterministic for a
+  given commit timestamp (`SOURCE_DATE_EPOCH`, #11466, #11504), with syft
+  pinned by `.github/actions/setup-release-toolchain` (#11464). A published
+  release's files are never overwritten (`--when-published verify-checksums`).
 - The three `publish-infrastructure-agent-*` jobs in
   `.github/workflows/release.yml` run after `finalize-github-release`, so only
   for a release that passed its e2e jobs and was published. Each skips a
@@ -150,11 +152,8 @@ same tree to S3 behind CloudFront and keep the domain: only
 
 ## Checking a release
 
-[agents/InfrastructureAgent/RELEASING.md](../../agents/InfrastructureAgent/RELEASING.md)
-is the runbook for a release: what each state means, and what to do when a
-release has not reached a package manager. The "Infrastructure Agent Release
-Status" workflow (`.github/workflows/infrastructure-agent-release-status.yml`)
-checks each one after every release and every day, with:
+This README is the runbook for package-manager releases. Use these scripts to
+verify a release end to end:
 
 - `ReleaseStatus.sh [<version>]`: where a release has got to in each place,
   checked against the release itself. It verifies the apt and yum signatures
@@ -177,14 +176,12 @@ winget show --id OneUptime.InfrastructureAgent --versions
 
 ## Tests
 
-- `Tests/Ops/InfrastructureAgentPackageManagers.test.js` (in `npm test` of
-  `Tests/Ops`) reads the GoReleaser config and the jobs, runs
-  `PublishHomebrewCask.sh` against a local git repository and
-  `PublishWingetManifests.sh` against a fake `gh`, with a stand-in for
-  Microsoft's CLA bot and a `sleep` that does not wait.
-- `Tests/Ops/InfrastructureAgentReleaseStatus.test.js` runs
-  `ReleaseStatus.sh` against a fake `gh` and a signed site it writes, and the
-  two install checks against a fake `docker` and `brew`.
+- `Tests/Ops/AgentReleasePackaging.test.js` (in `npm test` of `Tests/Ops`)
+  verifies the native Rust `oneuptime-agent` release jobs in `release.yml`,
+  runs `PackageRustAgentRelease.sh` end to end (including deterministic
+  reproducibility across repeated runs), verifies the WiX MSI descriptor and
+  `BuildMsi.sh`, and exercises `PublishHomebrewCask.sh` against a local git
+  repository and `PublishWingetManifests.sh` against a fake `gh`.
 - `Tests/Ops/package-repository-e2e.sh` (Docker) publishes two releases with
   `PublishPackageRepository.sh` and runs the docs page's apt and dnf commands
   against the result on Ubuntu and Rocky Linux 8. The "Ops Config Test"

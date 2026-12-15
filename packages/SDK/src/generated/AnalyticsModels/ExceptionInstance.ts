@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * Exception Instance: a record of the ClickHouse table `ExceptionItemV3`, with the API at `/api/exceptions`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface ExceptionInstance {
   _id?: string;
@@ -31,7 +32,6 @@ export interface ExceptionInstance {
   primaryEntityType?: string | null;
   projectId?: string;
   release?: string | null;
-  retentionDate?: Date;
   serviceEntityKey?: string;
   sessionId?: string;
   spanId?: string | null;
@@ -67,7 +67,6 @@ export type ExceptionInstanceColumn =
   | "primaryEntityType"
   | "projectId"
   | "release"
-  | "retentionDate"
   | "serviceEntityKey"
   | "sessionId"
   | "spanId"
@@ -104,37 +103,36 @@ export const ExceptionInstanceDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: true,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)" },
-    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    containerEntityKey: { type: "Text", tsType: "string", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    duplicateOf: { type: "Text", tsType: "string", required: true },
-    entityKeys: { type: "Array of Text", tsType: "Array<string>", required: true },
-    environment: { type: "Text", tsType: "string", nullable: true },
-    escaped: { type: "Boolean", tsType: "boolean", nullable: true },
-    exceptionType: { type: "Text", tsType: "string", nullable: true },
-    fingerprint: { type: "Text", tsType: "string", required: true },
-    hostEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sNodeEntityKey: { type: "Text", tsType: "string", required: true },
-    k8sPodEntityKey: { type: "Text", tsType: "string", required: true },
-    message: { type: "Text", tsType: "string", nullable: true },
-    parsedFrames: { type: "Text", tsType: "string", nullable: true },
-    primaryEntityId: { type: "Object ID", tsType: "string", required: true },
-    primaryEntityType: { type: "Text", tsType: "string", nullable: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    release: { type: "Text", tsType: "string", nullable: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    serviceEntityKey: { type: "Text", tsType: "string", required: true },
-    sessionId: { type: "Text", tsType: "string", required: true },
-    spanId: { type: "Text", tsType: "string", nullable: true },
-    spanName: { type: "Text", tsType: "string", nullable: true },
-    spanStatusCode: { type: "Number", tsType: "number", nullable: true },
-    stackTrace: { type: "Text", tsType: "string", nullable: true },
-    time: { type: "DateTime64", tsType: "Date", required: true },
-    timeUnixNano: { type: "UInt64", tsType: "number", required: true },
-    traceId: { type: "Text", tsType: "string", nullable: true },
-    userId: { type: "Text", tsType: "string", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    containerEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    duplicateOf: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    entityKeys: { type: "Array of Text", tsType: "Array<string>", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    environment: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    escaped: { type: "Boolean", tsType: "boolean", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    exceptionType: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    fingerprint: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    hostEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sClusterEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sNodeEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    k8sPodEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    message: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    parsedFrames: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityId: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityType: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    release: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    serviceEntityKey: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    sessionId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    spanId: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    spanName: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    spanStatusCode: { type: "Number", tsType: "number", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    stackTrace: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    time: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    timeUnixNano: { type: "UInt64", tsType: "number", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    traceId: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    userId: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

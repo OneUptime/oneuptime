@@ -171,10 +171,10 @@ export const ScheduledMaintenanceMeasurementDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true },
-    endScheduledMaintenanceState: { type: "many-to-one", target: "ScheduledMaintenanceState", joinColumn: "endScheduledMaintenanceStateId", nullable: true, onDelete: "SET NULL" },
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    startScheduledMaintenanceState: { type: "many-to-one", target: "ScheduledMaintenanceState", joinColumn: "startScheduledMaintenanceStateId", nullable: true, onDelete: "SET NULL" },
+    createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
+    endScheduledMaintenanceState: { type: "many-to-one", target: "ScheduledMaintenanceState", joinColumn: "endScheduledMaintenanceStateId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    startScheduledMaintenanceState: { type: "many-to-one", target: "ScheduledMaintenanceState", joinColumn: "startScheduledMaintenanceStateId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };

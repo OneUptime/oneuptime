@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * Change Event: a record of the ClickHouse table `ChangeEventV1`, with the API at `/api/change-events`.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface ChangeEvent {
   _id?: string;
@@ -19,7 +20,6 @@ export interface ChangeEvent {
   primaryEntityId?: string | null;
   primaryEntityType?: string | null;
   projectId?: string;
-  retentionDate?: Date;
   time?: Date;
   title?: string;
 }
@@ -35,7 +35,6 @@ export type ChangeEventColumn =
   | "primaryEntityId"
   | "primaryEntityType"
   | "projectId"
-  | "retentionDate"
   | "time"
   | "title";
 
@@ -64,17 +63,16 @@ export const ChangeEventDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: true,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    _id: { type: "Object ID", tsType: "string", required: true },
-    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)" },
-    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    createdAt: { type: "Date", tsType: "Date", required: true },
-    description: { type: "Text", tsType: "string", nullable: true },
-    eventType: { type: "Text", tsType: "string", required: true },
-    primaryEntityId: { type: "Object ID", tsType: "string", nullable: true },
-    primaryEntityType: { type: "Text", tsType: "string", nullable: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    retentionDate: { type: "Date", tsType: "Date", required: true },
-    time: { type: "DateTime64", tsType: "Date", required: true },
-    title: { type: "Text", tsType: "string", required: true },
+    _id: { type: "Object ID", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    attributeKeys: { type: "Array of Text", tsType: "Array<string>", required: true, defaultExpression: "mapKeys(attributes)", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    attributes: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    createdAt: { type: "Date", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    description: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    eventType: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityId: { type: "Object ID", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    primaryEntityType: { type: "Text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    time: { type: "DateTime64", tsType: "Date", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
+    title: { type: "Text", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
   },
 };

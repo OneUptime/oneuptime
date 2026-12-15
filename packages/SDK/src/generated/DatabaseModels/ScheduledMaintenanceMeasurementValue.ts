@@ -131,9 +131,9 @@ export const ScheduledMaintenanceMeasurementValueDescriptor: DatabaseModelDescri
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
-    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE" },
-    scheduledMaintenance: { type: "many-to-one", target: "ScheduledMaintenance", joinColumn: "scheduledMaintenanceId", nullable: true, onDelete: "CASCADE" },
-    scheduledMaintenanceMeasurement: { type: "many-to-one", target: "ScheduledMaintenanceMeasurement", joinColumn: "scheduledMaintenanceMeasurementId", nullable: true, onDelete: "CASCADE" },
+    lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    scheduledMaintenance: { type: "many-to-one", target: "ScheduledMaintenance", joinColumn: "scheduledMaintenanceId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
+    scheduledMaintenanceMeasurement: { type: "many-to-one", target: "ScheduledMaintenanceMeasurement", joinColumn: "scheduledMaintenanceMeasurementId", nullable: true, onDelete: "CASCADE", access: { read: TABLE_READ } },
   },
 };

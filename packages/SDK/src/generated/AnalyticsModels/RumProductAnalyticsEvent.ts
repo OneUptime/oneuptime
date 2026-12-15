@@ -7,7 +7,8 @@ import type { JSONObject } from "../../runtime/Json";
  * Product Analytics Event: a record of the ClickHouse table `RumProductAnalyticsEventV1`, with no API of its own.
  *
  * Every field is optional: a read returns the fields it selected. A field that can hold
- * null says so.
+ * null says so. A column no permission may set, read or change is not here: only OneUptime
+ * uses it.
  */
 export interface RumProductAnalyticsEvent {
   appVersion?: string;
@@ -72,21 +73,21 @@ export const RumProductAnalyticsEventDescriptor: AnalyticsModelDescriptor<
   isOperationalResource: false,
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
-    appVersion: { type: "Text", tsType: "string", required: true },
-    browserName: { type: "Text", tsType: "string", required: true },
-    countryCode: { type: "Text", tsType: "string", required: true },
-    deviceType: { type: "Text", tsType: "string", required: true },
-    identifiedUserKey: { type: "Text", tsType: "string", required: true },
-    kind: { type: "Text", tsType: "string", required: true },
-    name: { type: "Text", tsType: "string", required: true },
-    osName: { type: "Text", tsType: "string", required: true },
-    page: { type: "Text", tsType: "string", required: true },
-    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true },
-    properties: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    rumApplicationId: { type: "Object ID", tsType: "string", required: true },
-    sessionId: { type: "Text", tsType: "string", required: true },
-    time: { type: "DateTime64", tsType: "Date", required: true },
-    userProperties: { type: "Map(String, String)", tsType: "JSONObject", required: true },
-    visitorId: { type: "Text", tsType: "string", required: true },
+    appVersion: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    browserName: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    countryCode: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    deviceType: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    identifiedUserKey: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    kind: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    name: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    osName: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    page: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    projectId: { type: "Object ID", tsType: "string", required: true, tenantId: true, access: { read: TABLE_READ } },
+    properties: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { read: TABLE_READ } },
+    rumApplicationId: { type: "Object ID", tsType: "string", required: true, access: { read: TABLE_READ } },
+    sessionId: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
+    time: { type: "DateTime64", tsType: "Date", required: true, access: { read: TABLE_READ } },
+    userProperties: { type: "Map(String, String)", tsType: "JSONObject", required: true, access: { read: TABLE_READ } },
+    visitorId: { type: "Text", tsType: "string", required: true, access: { read: TABLE_READ } },
   },
 };
