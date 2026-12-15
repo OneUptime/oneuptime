@@ -734,28 +734,29 @@ async fn list_user_projects(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
+    let skip: usize = qp
+        .get("skip")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let limit: usize = qp
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(50)
+        .min(1000);
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let uid = assert_authenticated_user(&props)?;
-    let memberships = state.store.list_team_members_for_user(&uid).await?;
-    let mut project_ids = HashSet::new();
-    for m in memberships {
-        if m.has_accepted_invitation {
-            project_ids.insert(m.project_id.to_ascii_lowercase());
-        }
-    }
-    let mut projects = Vec::new();
-    for pid in project_ids {
-        if let Some(p) = state.store.get_project(&pid).await? {
-            projects.push(json!({
-                "id": p.id,
-                "name": p.name,
-                "plan": p.plan.as_str(),
-            }));
-        }
-    }
+    let include_customer_support = state.config.billing_enabled && props.is_master_admin;
+    let all_projects = state
+        .store
+        .list_user_projects_wire(&uid, include_customer_support)
+        .await?;
+    let count = all_projects.len();
+    let page: Vec<Value> = all_projects.into_iter().skip(skip).take(limit).collect();
     Ok(Json(json!({
-        "data": projects,
-        "count": projects.len(),
+        "data": page,
+        "count": count,
+        "skip": skip,
+        "limit": limit,
     })))
 }
 

@@ -1231,4 +1231,187 @@ impl ProjectStore for PgCoreStore {
             .map_err(failed)?;
         Ok(used.into_iter().map(|k| (k, true)).collect())
     }
+
+    async fn list_user_projects_wire(
+        &self,
+        user_id: &str,
+        include_customer_support: bool,
+    ) -> Result<Vec<Value>, DomainError> {
+        let Some(uid) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"
+            SELECT DISTINCT ON (p."_id")
+                p."_id",
+                p."name",
+                p."trialEndsAt",
+                p."paymentProviderPlanId",
+                p."resellerId",
+                p."billingMarketplace",
+                p."isFeatureFlagMonitorGroupsEnabled",
+                p."enableAi",
+                p."defaultTableColumns",
+                p."productSettings",
+                p."paymentProviderMeteredSubscriptionStatus",
+                p."paymentProviderSubscriptionStatus",
+                p."isBlocked",
+                p."createdByUserId",
+                r."_id" AS "reseller__id",
+                r."enableTelemetryFeatures" AS "reseller_enableTelemetryFeatures",
+                r."name" AS "reseller_name",
+                r."description" AS "reseller_description",
+                r."changePlanLink" AS "reseller_changePlanLink"
+            FROM "Project" p
+            LEFT JOIN "Reseller" r
+                ON r."_id" = p."resellerId" AND r."deletedAt" IS NULL
+            WHERE p."deletedAt" IS NULL
+              AND (
+                EXISTS (
+                    SELECT 1
+                    FROM "TeamMember" tm
+                    WHERE tm."projectId" = p."_id"
+                      AND tm."userId" = $1
+                      AND tm."hasAcceptedInvitation" = TRUE
+                      AND tm."deletedAt" IS NULL
+                )
+                OR ($2 AND COALESCE(p."letCustomerSupportAccessProject", FALSE) = TRUE)
+              )
+            ORDER BY p."_id" ASC
+            "#,
+        )
+        .bind(uid)
+        .bind(include_customer_support)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let pid: Uuid = row.try_get("_id").map_err(failed)?;
+            let name: Option<String> = row.try_get("name").map_err(failed)?;
+            let trial_ends_at: Option<DateTime<Utc>> =
+                row.try_get("trialEndsAt").map_err(failed)?;
+            let plan_id: Option<String> = row.try_get("paymentProviderPlanId").map_err(failed)?;
+            let reseller_id: Option<Uuid> = row.try_get("resellerId").map_err(failed)?;
+            let billing_marketplace: Option<String> =
+                row.try_get("billingMarketplace").map_err(failed)?;
+            let monitor_groups: Option<bool> = row
+                .try_get("isFeatureFlagMonitorGroupsEnabled")
+                .map_err(failed)?;
+            let enable_ai: Option<bool> = row.try_get("enableAi").map_err(failed)?;
+            let default_table_columns: Option<Value> =
+                row.try_get("defaultTableColumns").map_err(failed)?;
+            let product_settings: Option<Value> = row.try_get("productSettings").map_err(failed)?;
+            let metered_status: Option<String> = row
+                .try_get("paymentProviderMeteredSubscriptionStatus")
+                .map_err(failed)?;
+            let sub_status: Option<String> = row
+                .try_get("paymentProviderSubscriptionStatus")
+                .map_err(failed)?;
+            let is_blocked: Option<bool> = row.try_get("isBlocked").map_err(failed)?;
+            let created_by_user_id: Option<Uuid> =
+                row.try_get("createdByUserId").map_err(failed)?;
+
+            let mut obj = serde_json::Map::new();
+            obj.insert("_id".to_string(), Value::String(pid.to_string()));
+            if let Some(v) = name {
+                obj.insert("name".to_string(), Value::String(v));
+            }
+            if let Some(dt) = trial_ends_at {
+                obj.insert(
+                    "trialEndsAt".to_string(),
+                    json!({
+                        "_type": "DateTime",
+                        "value": dt.to_rfc3339_opts(SecondsFormat::Millis, true),
+                    }),
+                );
+            }
+            if let Some(v) = plan_id {
+                obj.insert("paymentProviderPlanId".to_string(), Value::String(v));
+            }
+            if let Some(rid) = reseller_id {
+                obj.insert(
+                    "resellerId".to_string(),
+                    json!({ "_type": "ObjectID", "value": rid.to_string() }),
+                );
+            }
+            if let Some(v) = billing_marketplace {
+                obj.insert("billingMarketplace".to_string(), Value::String(v));
+            }
+            if let Some(v) = monitor_groups {
+                obj.insert(
+                    "isFeatureFlagMonitorGroupsEnabled".to_string(),
+                    Value::Bool(v),
+                );
+            }
+            if let Some(v) = enable_ai {
+                obj.insert("enableAi".to_string(), Value::Bool(v));
+            }
+            if let Some(v) = default_table_columns {
+                obj.insert("defaultTableColumns".to_string(), v);
+            }
+            if let Some(v) = product_settings {
+                obj.insert("productSettings".to_string(), v);
+            }
+            if let Some(v) = metered_status {
+                obj.insert(
+                    "paymentProviderMeteredSubscriptionStatus".to_string(),
+                    Value::String(v),
+                );
+            }
+            if let Some(v) = sub_status {
+                obj.insert(
+                    "paymentProviderSubscriptionStatus".to_string(),
+                    Value::String(v),
+                );
+            }
+            if let Some(v) = is_blocked {
+                obj.insert("isBlocked".to_string(), Value::Bool(v));
+            }
+            if let Some(cb) = created_by_user_id {
+                obj.insert(
+                    "createdByUserId".to_string(),
+                    json!({ "_type": "ObjectID", "value": cb.to_string() }),
+                );
+            }
+            if let Some(rid) = row
+                .try_get::<Option<Uuid>, _>("reseller__id")
+                .map_err(failed)?
+            {
+                let mut res_obj = serde_json::Map::new();
+                res_obj.insert("_id".to_string(), Value::String(rid.to_string()));
+                if let Some(v) = row
+                    .try_get::<Option<bool>, _>("reseller_enableTelemetryFeatures")
+                    .map_err(failed)?
+                {
+                    res_obj.insert("enableTelemetryFeatures".to_string(), Value::Bool(v));
+                }
+                if let Some(v) = row
+                    .try_get::<Option<String>, _>("reseller_name")
+                    .map_err(failed)?
+                {
+                    res_obj.insert("name".to_string(), Value::String(v));
+                }
+                if let Some(v) = row
+                    .try_get::<Option<String>, _>("reseller_description")
+                    .map_err(failed)?
+                {
+                    res_obj.insert("description".to_string(), Value::String(v));
+                }
+                if let Some(v) = row
+                    .try_get::<Option<String>, _>("reseller_changePlanLink")
+                    .map_err(failed)?
+                {
+                    res_obj.insert(
+                        "changePlanLink".to_string(),
+                        json!({ "_type": "URL", "value": v }),
+                    );
+                }
+                obj.insert("reseller".to_string(), Value::Object(res_obj));
+            }
+            out.push(Value::Object(obj));
+        }
+        Ok(out)
+    }
 }

@@ -1711,8 +1711,15 @@ fn runbook(context: &Context<'_>, builder: &mut Builder) {
         trusted_proxy_hops: ClientIpResolver::from_env(context.env).trusted_proxy_hops,
         ..ServerSecurityConfig::default()
     };
-    let pg_runbook = PgRunbookServerState::with_options(
-        context.datastores.postgres.clone(),
+    let runbook_store = Arc::new(
+        ou_runbook::PgRunbookStore::new(context.datastores.postgres.clone())
+            .with_encryption_secrets(
+                crate::keys::encryption_secret(context.env),
+                context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+            ),
+    );
+    let pg_runbook = PgRunbookServerState::with_store(
+        runbook_store,
         Arc::new(DefaultWorkerStepExecutor::default()),
         security,
         Some(context.auth.clone()),

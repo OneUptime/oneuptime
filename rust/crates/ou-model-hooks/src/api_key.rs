@@ -1,9 +1,10 @@
 //! Hooks for `ApiKey` (Node's `ApiKeyService`).
 //!
-//! - Generates a random 32-byte key on create (unless `is_root` supplies a pre-hashed digest),
-//!   stores its lowercase SHA-256 hex digest in `apiKey` and its last 4 characters in `apiKeyHint`
-//!   (stamped in `on_create_permitted` so non-root creates pass column ACLs), and returns the raw
-//!   key once on `on_create_success`.
+//! - Generates a random UUIDv4 key on create (`HashedApiKey.generate`, unless `is_root` supplies a
+//!   pre-hashed digest), stores its keyed SHA-256 hex digest (`legacy_hash_bare(normalized,
+//!   ENCRYPTION_SECRET)`) in `apiKey` and its last 4 characters in `apiKeyHint` (stamped in
+//!   `on_create_permitted` so non-root creates pass column ACLs), and returns the raw UUIDv4 key
+//!   once on `on_create_success`.
 //! - Strips `apiKey` from `select` and returned rows for non-root callers.
 //! - Rejects non-root direct writes to `apiKey` and `apiKeyHint` (`NotAuthorized`), and validates
 //!   root writes to `apiKey`/`apiKeyHint` (`BadData`).
@@ -12,13 +13,12 @@
 use crate::cache_generations::{bump_cache_generation, DEFAULT_GENERATION_TTL};
 use crate::deps::HookCache;
 use async_trait::async_trait;
+use ou_crypto::legacy_hash_bare;
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, FindBy, HookContext, ModelHooks, OnCreate, OnDelete,
     OnFind, OnUpdate, PgRow, UpdateBy,
 };
-use rand::RngCore;
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -99,16 +99,12 @@ struct ApiKeyAffectedRows {
     rows: Vec<(String, Option<String>)>,
 }
 
-fn sha256_hex(raw: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(raw.as_bytes());
-    hex::encode(hasher.finalize())
+fn hash_api_key(raw: &str, encryption_secret: &str) -> String {
+    legacy_hash_bare(&raw.trim().to_ascii_lowercase(), encryption_secret)
 }
 
 fn generate_raw_key() -> String {
-    let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
-    hex::encode(bytes)
+    Uuid::new_v4().to_string()
 }
 
 fn is_sha256_hex(value: &str) -> bool {
@@ -172,9 +168,10 @@ fn collect_row_ids_and_hashes(rows: &[PgRow]) -> Vec<(String, Option<String>)> {
 impl ModelHooks for ApiKeyHooks {
     async fn on_before_create(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        let encryption_secret = ctx.service.encryption_secret();
         let supplied_key = create_by.data.get("apiKey").and_then(extract_api_key_input);
         let supplied_hint = create_by
             .data
@@ -208,7 +205,7 @@ impl ModelHooks for ApiKeyHooks {
                     }
                 }
                 Some((raw, _)) => {
-                    let digest = sha256_hex(&raw);
+                    let digest = hash_api_key(&raw, encryption_secret);
                     let hint = hint_from_raw(&raw);
                     ApiKeyCreateCarry {
                         digest,
@@ -218,7 +215,7 @@ impl ModelHooks for ApiKeyHooks {
                 }
                 None => {
                     let raw = generate_raw_key();
-                    let digest = sha256_hex(&raw);
+                    let digest = hash_api_key(&raw, encryption_secret);
                     let hint = hint_from_raw(&raw);
                     ApiKeyCreateCarry {
                         digest,
@@ -233,7 +230,7 @@ impl ModelHooks for ApiKeyHooks {
             create_by.data.remove("apiKey");
             create_by.data.remove("apiKeyHint");
             let raw = generate_raw_key();
-            let digest = sha256_hex(&raw);
+            let digest = hash_api_key(&raw, encryption_secret);
             let hint = hint_from_raw(&raw);
             ApiKeyCreateCarry {
                 digest,
@@ -338,7 +335,7 @@ impl ModelHooks for ApiKeyHooks {
                                     .to_string(),
                             ));
                         }
-                        let digest = sha256_hex(&raw);
+                        let digest = hash_api_key(&raw, ctx.service.encryption_secret());
                         let hint = hint_from_raw(&raw);
                         update_by
                             .data
