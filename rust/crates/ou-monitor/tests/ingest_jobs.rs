@@ -494,8 +494,10 @@ async fn reports_node_refuses_are_dropped_and_completed() -> TestResult {
         assert_eq!(job_state(&pool, id).await?, ("completed".to_string(), 1));
     }
 
-    // A check this port cannot judge (JavaScript Expression sandbox filter) is dropped cleanly.
+    // A JavaScript Expression filter is now evaluated via `ou-sandbox` instead of dropped.
     let second = seed(&pool, 1).await?;
+    let (_, _, second_record) = domain(second.monitor_id);
+    store.upsert_monitor(second_record).await?;
     let mut js_steps: Value =
         sqlx::query_scalar(r#"SELECT "monitorSteps" FROM "Monitor" WHERE "_id" = $1"#)
             .bind(second.monitor_id)
@@ -512,16 +514,20 @@ async fn reports_node_refuses_are_dropped_and_completed() -> TestResult {
         .bind(js_steps)
         .execute(&pool)
         .await?;
-    let mut unjudged = check.clone();
-    unjudged["monitorId"] = json!(second.monitor_id.to_string());
+    let mut js_check = check.clone();
+    js_check["monitorId"] = json!(second.monitor_id.to_string());
     let data = json!({
         "probeId": second.probes[0].to_string(),
-        "probeMonitorResponse": unjudged,
+        "probeMonitorResponse": js_check,
     });
-    let Err(IngestError::Dropped(reason)) = job.apply(&data).await else {
-        return Err("the check dropped".into());
-    };
-    assert!(reason.contains("JavaScript expression"), "{reason}");
+    let evaluated = job
+        .apply(&data)
+        .await?
+        .ok_or("JavaScript expression check should evaluate")?;
+    assert!(
+        evaluated.criteria_met_id.is_some(),
+        "expected JS expression `true` to match criteria"
+    );
     // A job queued with nothing in it is refused the same way.
     let id = PgJobQueue::new(pool.clone())
         .enqueue(&ou_jobs::EnqueueJob::new(

@@ -187,6 +187,8 @@ pub struct MonitorOfKey {
     pub monitor_id: Uuid,
     pub project_id: Uuid,
     pub monitor_type: Option<String>,
+    /// Whether `Monitor.keepResponseContent` allows storing request/response bodies and headers.
+    pub keep_response_content: bool,
     /// Why the monitor is not being checked, when it is not.
     pub pause_reason: Option<PauseReason>,
 }
@@ -214,7 +216,7 @@ pub fn pause_reason_of(row: &PgRow) -> Result<Option<PauseReason>, sqlx::Error> 
 }
 
 /// The columns read of a monitor found by its key.
-const MONITOR_OF_KEY_COLUMNS: &str = r#""_id", "projectId", "monitorType", "isArchived", "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident", "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent""#;
+const MONITOR_OF_KEY_COLUMNS: &str = r#""_id", "projectId", "monitorType", COALESCE("keepResponseContent", true) AS "keepResponseContent", "isArchived", "disableActiveMonitoring", "disableActiveMonitoringBecauseOfManualIncident", "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent""#;
 
 /// Finds monitors by the keys presented for them.
 #[derive(Clone)]
@@ -303,6 +305,7 @@ impl MonitorKeys {
             monitor_id: row.try_get("_id")?,
             project_id: row.try_get("projectId")?,
             monitor_type: row.try_get("monitorType")?,
+            keep_response_content: row.try_get("keepResponseContent")?,
             pause_reason: pause_reason_of(&row)?,
         }))
     }

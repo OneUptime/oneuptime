@@ -5,6 +5,7 @@
 //! the monitor is judged on (`IncomingMonitorRequest`), stored as Postgres
 //! takes JSON (`toStorableJson`).
 
+use crate::evidence_redaction::to_stored_latest_request;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -208,10 +209,12 @@ impl IncomingMonitorRequest {
     }
 }
 
-/// The copy of a stored request the monitor's readers see, with what was
-/// sent kept out of it: Node's `MonitorRecordEvidence.toStoredLatestRequest`
-/// for a monitor that keeps no response content. Its redaction of what a
-/// monitor keeps is not ported, so nothing sent is shown until it is.
+/// The copy of a stored request the monitor's readers see when the monitor
+/// keeps no response content (`keepResponseContent = false`): omits
+/// `requestHeaders` and `requestBody` and marks `isResponseContentOmitted`.
+///
+/// For monitors governed by `Monitor.keepResponseContent`, call
+/// [`readers_copy_for`] instead.
 pub fn readers_copy(stored: &Value) -> Value {
     let Some(fields) = stored.as_object() else {
         return stored.clone();
@@ -229,6 +232,18 @@ pub fn readers_copy(stored: &Value) -> Value {
         copy.insert("isResponseContentOmitted".to_string(), Value::Bool(true));
     }
     Value::Object(copy)
+}
+
+/// The copy of an incoming request that readers see (`Monitor.incomingMonitorRequest`,
+/// matching `MonitorRecordEvidence.toStoredLatestRequest`), governed by
+/// `keep_response_content`:
+/// - `true`: retains `requestHeaders` and `requestBody` with credentials/PII
+///   redacted (while preserving genuine Amazon SNS / Azure Event Grid
+///   subscription confirmation fields) and without `isResponseContentOmitted`.
+/// - `false`: omits `requestHeaders` and `requestBody` and sets
+///   `isResponseContentOmitted: true`.
+pub fn readers_copy_for(stored: &Value, keep_response_content: bool) -> Value {
+    to_stored_latest_request(stored, keep_response_content)
 }
 
 /// A text as Postgres keeps it (`toStorableText`): `NUL`, which it cannot
