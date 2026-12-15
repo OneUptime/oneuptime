@@ -542,11 +542,11 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
 
     // Holiday cuts AFTER restriction trimming and STILL advances rotation (Jun 1 holiday -> Jun 2 is USER_B).
     let mut l1_hol = l1.clone();
-    l1_hol.holidays.push(HolidayDates {
-        name: Some("Holiday".to_string()),
-        starts_at: base_start,
-        ends_at: day2,
-    });
+    l1_hol.holidays.push(HolidayDates::new(
+        Some("Holiday".to_string()),
+        "2026-06-01",
+        "2026-06-01",
+    ));
     assert!(
         ScheduleResolution::current_on_call_user(&[l1_hol.clone()], &[], None, at_11).is_none()
     );
@@ -595,9 +595,6 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
             name: "Primary".to_string(),
             repeat_policy_if_no_one_acknowledges: true,
             repeat_policy_if_no_one_acknowledges_no_of_times: 1,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -818,9 +815,6 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
             name: "SRE Escalation".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: vec![TEAM_1.to_string()],
         })
         .await?;
@@ -934,17 +928,11 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     dispatcher.set_holiday_refresh(
         CAL_1,
         Ok((
-            vec![HolidayDates {
-                name: Some("Juneteenth".to_string()),
-                starts_at: Utc
-                    .with_ymd_and_hms(2026, 6, 19, 0, 0, 0)
-                    .single()
-                    .ok_or("dt")?,
-                ends_at: Utc
-                    .with_ymd_and_hms(2026, 6, 20, 0, 0, 0)
-                    .single()
-                    .ok_or("dt")?,
-            }],
+            vec![HolidayDates::new(
+                Some("Juneteenth".to_string()),
+                "2026-06-19",
+                "2026-06-19",
+            )],
             200,
         )),
     );

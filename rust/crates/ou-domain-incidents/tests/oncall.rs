@@ -27,10 +27,11 @@ use ou_domain_incidents::schedule_math::{
 };
 use ou_domain_incidents::state::{
     schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
-    IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
-    OnCallTimeLogRecord, ReadinessMethodRecord, RecordingNotificationDispatcher,
-    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    UserReadinessProfile, PAGE_NOT_WRITTEN_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
+    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
+    ReadinessMethodRecord, RecordingNotificationDispatcher, StoredScheduleLayer,
+    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, UserReadinessProfile,
+    PAGE_NOT_WRITTEN_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use ou_domain_incidents::state::{
     DomainClock, DomainError, FireDrillRecord, NotificationDispatcher, PagingLadderStep,
@@ -344,9 +345,6 @@ impl World {
                 name: "Primary".to_string(),
                 repeat_policy_if_no_one_acknowledges: repeat_times > 0,
                 repeat_policy_if_no_one_acknowledges_no_of_times: repeat_times,
-                working_hours: None,
-                working_hours_timezone: None,
-                working_hours_holiday_calendar_id: None,
                 owner_team_ids: Vec::new(),
             })
             .await?;
@@ -362,9 +360,6 @@ impl World {
                 name: "Theirs".to_string(),
                 repeat_policy_if_no_one_acknowledges: false,
                 repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-                working_hours: None,
-                working_hours_timezone: None,
-                working_hours_holiday_calendar_id: None,
                 owner_team_ids: Vec::new(),
             })
             .await?;
@@ -1931,9 +1926,6 @@ async fn passing_on_answers_for_each_run_of_the_record() -> TestResult {
             name: "Second".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -2513,9 +2505,6 @@ async fn a_fire_drill_s_pages_never_merge() -> TestResult {
             name: "Second".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -2748,10 +2737,12 @@ async fn layers_are_saved_on_the_version_they_were_read_at() -> TestResult {
     Ok(())
 }
 
-// In memory only: Node keeps working hours on its on-call rules, not on a policy.
-#[tokio::test]
+/// Working hours live on on-call rules (`IncidentOnCallRule`, `AlertOnCallRule`, etc.)
+/// together with `workingHoursTimezone` and `workingHoursHolidayCalendarId`, and hours that
+/// never begin hold nothing (#14086).
 async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
     let w = world().await?;
+    w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
     let hours = |from: u32, to: u32| RestrictionTimes {
         restriction_type: RestrictionType::Daily,
@@ -2761,27 +2752,53 @@ async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
         }),
         weekly_restriction_times: Vec::new(),
     };
-    let policy = |working_hours: RestrictionTimes| OnCallPolicyRecord {
-        id: POLICY.to_string(),
-        project_id: PROJ.to_string(),
-        name: "Checkout".to_string(),
-        repeat_policy_if_no_one_acknowledges: false,
-        repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-        working_hours: Some(working_hours),
-        working_hours_timezone: Some("UTC".to_string()),
-        working_hours_holiday_calendar_id: None,
-        owner_team_ids: Vec::new(),
+    let on_call_rule_id = "88888888-8888-4888-8888-888888888801";
+    let make_rule = |working_hours: RestrictionTimes, holiday_calendar_id: Option<String>| {
+        OnCallRuleRecord {
+            id: on_call_rule_id.to_string(),
+            project_id: PROJ.to_string(),
+            kind: OnCallRuleKind::Incident,
+            name: "Business hours rule".to_string(),
+            is_enabled: true,
+            when_to_page: OnCallRuleWhenToPage::WorkingHours,
+            working_hours: Some(working_hours),
+            working_hours_timezone: Some("UTC".to_string()),
+            working_hours_holiday_calendar_id: holiday_calendar_id,
+            ai_hold_time_in_minutes: None,
+            on_call_duty_policy_ids: vec![POLICY.to_string()],
+        }
     };
 
-    // Outside its hours, a run waits for them to begin.
-    w.store.upsert_policy(policy(hours(11, 17))).await?;
+    // Outside the rule's working hours, a run waits for them to begin (11:00Z).
+    w.store.upsert_on_call_rule(make_rule(hours(11, 17), None)).await?;
     let held = w.start(INCIDENT).await?;
     assert_eq!(held.status, OnCallDutyPolicyStatus::Waiting);
     assert_eq!(held.wait_until, Some(t0() + Duration::hours(1)));
     assert!(w.dispatcher.sent().is_empty());
 
+    // When today (2026-06-01) is a holiday on the rule's holiday calendar, working hours skip
+    // onto tomorrow 11:00Z (2026-06-02 11:00Z).
+    w.calendar(None).await?;
+    let mut cal = w
+        .store
+        .get_holiday_calendar(CALENDAR)
+        .await?
+        .ok_or("no calendar")?;
+    cal.holidays = vec![HolidayDates::new(
+        Some("Day Off".to_string()),
+        "2026-06-01",
+        "2026-06-01",
+    )];
+    w.store.upsert_holiday_calendar(cal).await?;
+    w.store
+        .upsert_on_call_rule(make_rule(hours(11, 17), Some(CALENDAR.to_string())))
+        .await?;
+    let held_holiday = w.start(INCIDENT).await?;
+    assert_eq!(held_holiday.status, OnCallDutyPolicyStatus::Waiting);
+    assert_eq!(held_holiday.wait_until, Some(t0() + Duration::hours(25)));
+
     // A window that ends where it starts never opens: the run pages right away.
-    w.store.upsert_policy(policy(hours(9, 9))).await?;
+    w.store.upsert_on_call_rule(make_rule(hours(9, 9), None)).await?;
     let run = w.start(INCIDENT).await?;
     assert_eq!(run.status, OnCallDutyPolicyStatus::Executing);
     assert!(run.wait_until.is_none());
@@ -3055,12 +3072,8 @@ async fn a_holiday_calendar_is_read_now_as_the_refresher_reads_it() -> TestResul
     // A read answers the calendar's status, and keeps what it found.
     w.calendar(Some("https://calendar.example.com/holidays.ics"))
         .await?;
-    // A holiday is a whole day, as Node keeps it.
-    let juneteenth = HolidayDates {
-        name: Some("Juneteenth".to_string()),
-        starts_at: t0() + Duration::days(18) - Duration::hours(10),
-        ends_at: t0() + Duration::days(19) - Duration::hours(10),
-    };
+    // A holiday is a whole calendar day (`YYYY-MM-DD`), as Node keeps it.
+    let juneteenth = HolidayDates::new(Some("Juneteenth".to_string()), "2026-06-19", "2026-06-19");
     w.dispatcher
         .set_holiday_refresh(CALENDAR, Ok((vec![juneteenth.clone()], 200)));
     let (status, body) = w.post(&uri, Who::Admin, json!({})).await?;
@@ -3293,8 +3306,7 @@ async fn a_run_waits_for_the_first_schedule_to_begin_its_hours() -> TestResult {
     Ok(())
 }
 
-// In memory only: Node keeps a holiday as whole days, never hours of one.
-#[tokio::test]
+/// Holidays are whole calendar days evaluated on the layer/schedule timezone clock (#14086).
 async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestResult {
     let w = world().await?;
     w.calendar(None).await?;
@@ -3303,16 +3315,16 @@ async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestR
         .get_holiday_calendar(CALENDAR)
         .await?
         .ok_or("no calendar")?;
-    calendar.holidays = vec![HolidayDates {
-        name: Some("Afternoon off".to_string()),
-        starts_at: t0() + Duration::hours(5),
-        ends_at: t0() + Duration::hours(7),
-    }];
+    calendar.holidays = vec![HolidayDates::new(
+        Some("Company Day".to_string()),
+        "2026-06-01",
+        "2026-06-01",
+    )];
     w.store.upsert_holiday_calendar(calendar).await?;
     let mut schedule = w.schedule(&[MEMBER]).await?;
     schedule.timezone = Some("America/New_York".to_string());
     for layer in &mut schedule.layers {
-        // The layer names no zone of its own: its 09:00 to 17:00 is New York's.
+        // The layer names no zone of its own: its 09:00 to 17:00 and its 2026-06-01 holiday are New York's.
         layer.config.timezone = None;
         layer.config.restriction_times = RestrictionTimes {
             restriction_type: RestrictionType::Daily,
@@ -3330,8 +3342,8 @@ async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestR
         .get(
             &format!(
                 "/on-call-schedule-timeline?scheduleId={SCHEDULE}&startsAt={}&endsAt={}",
-                (t0()).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                (t0() + Duration::hours(24)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                t0().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                (t0() + Duration::hours(48)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             ),
             Who::Member,
         )
@@ -3349,21 +3361,15 @@ async fn a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone() -> TestR
             )
         })
         .collect();
-    // 13:00 to 21:00 UTC, but for the holiday from 15:00 to 17:00.
+    // June 1 (04:00Z..June 2 04:00Z in America/New_York EDT) is a full holiday, so only June 2's
+    // 09:00-17:00 EDT (13:00Z-21:00Z) appears.
     assert_eq!(
         shifts,
-        [
-            (
-                MEMBER.to_string(),
-                json!(t0() + Duration::hours(3)),
-                json!(t0() + Duration::hours(5))
-            ),
-            (
-                MEMBER.to_string(),
-                json!(t0() + Duration::hours(7)),
-                json!(t0() + Duration::hours(11))
-            ),
-        ]
+        [(
+            MEMBER.to_string(),
+            json!(t0() + Duration::hours(27)),
+            json!(t0() + Duration::hours(35))
+        )]
     );
     Ok(())
 }
@@ -3706,6 +3712,26 @@ impl OnCallStore for RacedStore {
             .set_user_paging_ladder(project_id, user_id, steps)
             .await
     }
+    async fn upsert_on_call_rule(&self, rule: OnCallRuleRecord) -> Result<(), DomainError> {
+        self.inner.upsert_on_call_rule(rule).await
+    }
+    async fn list_on_call_rules(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        self.inner.list_on_call_rules(project_id, kind).await
+    }
+    async fn list_on_call_rules_for_policy(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+        policy_id: &str,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        self.inner
+            .list_on_call_rules_for_policy(project_id, kind, policy_id)
+            .await
+    }
     async fn get_holiday_calendar(
         &self,
         calendar_id: &str,
@@ -3850,9 +3876,6 @@ async fn a_run_another_worker_moved_on_is_left_to_it() -> TestResult {
             name: "Checkout".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -3915,9 +3938,6 @@ async fn on_duty_lists_only_the_policies_that_page_the_caller() -> TestResult {
             name: "Nights".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -4079,9 +4099,6 @@ async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
             name: "Empty".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -4975,11 +4992,11 @@ async fn a_layer_keeps_no_holidays_of_another_project() -> TestResult {
             name: "Holidays".to_string(),
             calendar_url: None,
             calendar_host: None,
-            holidays: vec![HolidayDates {
-                name: Some("Their day off".to_string()),
-                starts_at: t0() - Duration::hours(10),
-                ends_at: t0() + Duration::hours(14),
-            }],
+            holidays: vec![HolidayDates::new(
+                Some("Their day off".to_string()),
+                "2026-06-01",
+                "2026-06-01",
+            )],
             last_read_at: None,
             last_read_attempt_at: None,
             last_read_error: None,
@@ -5202,4 +5219,6 @@ ou_domain_incidents::twin_tests!(
     a_setup_reminder_goes_to_a_person_with_a_profile_once_its_wait_is_over,
     a_setup_reminder_that_cannot_be_sent_says_so_in_nodes_words,
     previews_read_who_a_page_or_drill_would_reach,
+    working_hours_that_never_begin_hold_nothing,
+    a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone,
 );

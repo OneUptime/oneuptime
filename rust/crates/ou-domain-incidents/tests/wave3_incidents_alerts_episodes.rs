@@ -872,6 +872,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             transcript: None,
             transcript_source: None,
             call_summary_status: CallSummaryStatus::NotStarted,
+            call_summary: None,
             call_summary_text: None,
             suggested_root_cause: None,
             root_cause_suggestion_status: None,

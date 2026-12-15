@@ -655,9 +655,13 @@ fn root_cause_status_of(text: Option<&str>) -> Option<RootCauseSuggestionStatus>
     }
 }
 
-/// A call's summary as Node keeps it (`CallSummary`, version 1): the cause it suggests under
-/// `rootCause`, and the summary's text as its one finding.
+/// A call's summary as Node keeps it (`CallSummary`, version 1): prefers the structured
+/// transcript-cited `call.call_summary` JSON when present; falls back to legacy fields only
+/// when `call.call_summary` was not provided.
 fn call_summary_json(call: &IncidentVideoCallRecord, generated_at: DateTime<Utc>) -> Option<Value> {
+    if let Some(ref structured) = call.call_summary {
+        return Some(structured.clone());
+    }
     if call.call_summary_text.is_none() && call.suggested_root_cause.is_none() {
         return None;
     }
@@ -784,6 +788,7 @@ impl From<VideoCallRow> for IncidentVideoCallRecord {
             .and_then(Value::as_str)
             .map(str::to_string);
         let suggested_root_cause = summary
+            .filter(|s| s.pointer("/rootCause/outcome").and_then(Value::as_str) == Some("Suggested"))
             .and_then(|s| s.pointer("/rootCause/summary"))
             .and_then(Value::as_str)
             .map(str::to_string);
@@ -798,6 +803,7 @@ impl From<VideoCallRow> for IncidentVideoCallRecord {
             transcript: row.transcript,
             transcript_source: row.transcript_source,
             call_summary_status: call_summary_status_of(row.call_summary_status.as_deref()),
+            call_summary: row.call_summary,
             call_summary_text,
             suggested_root_cause,
             root_cause_suggestion_status: root_cause_status_of(

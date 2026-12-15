@@ -681,6 +681,7 @@ fn video_call(id: &str) -> IncidentVideoCallRecord {
         transcript: None,
         transcript_source: None,
         call_summary_status: CallSummaryStatus::NotStarted,
+        call_summary: None,
         call_summary_text: None,
         suggested_root_cause: None,
         root_cause_suggestion_status: None,
@@ -761,14 +762,24 @@ async fn the_reference_ai_drafts_name_their_subject() -> TestResult {
             .await?,
         "AI public note (Default) for Checkout down."
     );
-    let (summary, cause) = ai
+    let out = ai
         .summarize_call_transcript(PROJ, "call", "\n  \nAll quiet here.")
         .await?;
-    assert_eq!(summary, "Call summary based on transcript: All quiet here.");
-    assert_eq!(cause, None);
-    let (empty, none) = ai.summarize_call_transcript(PROJ, "call", "").await?;
-    assert_eq!(empty, "Call summary based on transcript: No dialogue");
-    assert_eq!(none, None);
+    assert_eq!(
+        out.summary_text,
+        "Call summary based on transcript: All quiet here."
+    );
+    assert_eq!(out.suggested_root_cause, None);
+    assert_eq!(out.summary["linesRead"], serde_json::json!(1));
+    assert_eq!(out.summary["partsRead"], serde_json::json!(1));
+    assert_eq!(
+        out.summary["rootCause"]["outcome"],
+        serde_json::json!("NotEnoughDiscussion")
+    );
+    let empty = ai.summarize_call_transcript(PROJ, "call", "").await?;
+    assert_eq!(empty.suggested_root_cause, None);
+    assert_eq!(empty.summary["linesRead"], serde_json::json!(0));
+    assert_eq!(empty.summary["partsRead"], serde_json::json!(0));
     Ok(())
 }
 
@@ -1075,9 +1086,6 @@ fn policy(id: &str, name: &str) -> OnCallPolicyRecord {
         name: name.to_string(),
         repeat_policy_if_no_one_acknowledges: false,
         repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-        working_hours: None,
-        working_hours_timezone: None,
-        working_hours_holiday_calendar_id: None,
         owner_team_ids: Vec::new(),
     }
 }

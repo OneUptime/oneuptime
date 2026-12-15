@@ -1010,30 +1010,16 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     let loopback_dispatcher = strict_dispatcher.with_calendar_ssrf_policy(allow_loopback);
     let (holidays, status) = loopback_dispatcher.refresh_holiday_calendar(&cal).await?;
     assert_eq!(status, 200);
-    let ymd =
-        |y: i32, m: u32, d: u32| -> Result<chrono::DateTime<Utc>, Box<dyn std::error::Error>> {
-            Utc.with_ymd_and_hms(y, m, d, 0, 0, 0)
-                .single()
-                .ok_or_else(|| "invalid date".into())
-        };
     assert_eq!(
         holidays,
         vec![
-            HolidayDates {
-                name: Some("New Year's Day".to_string()),
-                starts_at: ymd(2026, 1, 1)?,
-                ends_at: ymd(2026, 1, 2)?,
-            },
-            HolidayDates {
-                name: Some("Independence Day".to_string()),
-                starts_at: ymd(2026, 7, 4)?,
-                ends_at: ymd(2026, 7, 5)?,
-            },
-            HolidayDates {
-                name: Some("Winter Break".to_string()),
-                starts_at: ymd(2026, 12, 24)?,
-                ends_at: ymd(2026, 12, 27)?,
-            },
+            HolidayDates::new(Some("New Year's Day".to_string()), "2026-01-01", "2026-01-01"),
+            HolidayDates::new(
+                Some("Independence Day".to_string()),
+                "2026-07-04",
+                "2026-07-04"
+            ),
+            HolidayDates::new(Some("Winter Break".to_string()), "2026-12-24", "2026-12-26"),
         ]
     );
 
@@ -1122,7 +1108,26 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         .generate_note(PROJ, "API Outage", "internal", Some("## Next Steps"))
         .await?;
 
-    // 3. summarize_call_transcript (with video call in PG so incident_id is attached)
+    // 3. summarize_call_transcript (with video call in PG so incident_id is attached):
+    // LLM returns structured CallSummary JSON referencing transcript line L1; model name MUST NOT
+    // leak into suggested_root_cause (#14087).
+    *llm.reply_text.lock() = json!({
+        "rootCause": {
+            "outcome": "suggested",
+            "summary": "Database connection pool reached 100% capacity.",
+            "basis": "stated_on_call",
+            "lines": ["L1"]
+        },
+        "findings": [
+            { "text": "DB pool hit 100%.", "kind": "confirmed", "lines": ["L1"] },
+            { "text": "Uncited guess is downgraded.", "kind": "confirmed", "lines": [] }
+        ],
+        "stepsTried": [{ "text": "Checked DB pool metrics.", "lines": ["L1"] }],
+        "decisions": [{ "text": "Increase pool max size.", "lines": ["L1"] }],
+        "actions": [{ "text": "Raise pool limit in Terraform.", "owner": "Alice", "lines": ["L1"] }],
+        "openQuestions": [{ "text": "Why did connections spike?", "lines": ["L1"] }]
+    })
+    .to_string();
     let call_id = Uuid::new_v4();
     sqlx::raw_sql(&format!(
         r#"INSERT INTO "IncidentVideoCall" ("_id", "projectId", "incidentId", "provider", "joinUrl", "version", "createdAt", "updatedAt")
@@ -1130,16 +1135,61 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     ))
     .execute(&pool)
     .await?;
-    let (summary, model) = provider
+    let out = provider
         .summarize_call_transcript(PROJ, &call_id.to_string(), "Alice: DB pool hit 100%.")
         .await?;
-    assert_eq!(summary, "Generated draft");
-    assert_eq!(model.as_deref(), Some("claude-3-7-sonnet"));
+    assert_eq!(
+        out.suggested_root_cause.as_deref(),
+        Some("Database connection pool reached 100% capacity.")
+    );
+    assert_ne!(
+        out.suggested_root_cause.as_deref(),
+        Some("claude-3-7-sonnet")
+    );
+    assert_eq!(out.summary["version"], json!(1));
+    assert_eq!(out.summary["linesRead"], json!(1));
+    assert_eq!(out.summary["partsRead"], json!(1));
+    assert_eq!(out.summary["rootCause"]["outcome"], json!("Suggested"));
+    assert_eq!(out.summary["rootCause"]["basis"], json!("StatedOnCall"));
+    assert_eq!(out.summary["rootCause"]["citations"][0]["line"], json!(1));
+    assert_eq!(
+        out.summary["rootCause"]["citations"][0]["speaker"],
+        json!("Alice")
+    );
+    assert_eq!(
+        out.summary["rootCause"]["citations"][0]["text"],
+        json!("DB pool hit 100%.")
+    );
+    assert_eq!(out.summary["findings"][0]["kind"], json!("Confirmed"));
+    assert_eq!(out.summary["findings"][1]["kind"], json!("Hypothesis"));
+    assert_eq!(out.summary["actions"][0]["owner"], json!("Alice"));
+
+    // Verify uncited root cause is downgraded to NotEnoughDiscussion with suggested_root_cause = None.
+    *llm.reply_text.lock() = json!({
+        "rootCause": {
+            "outcome": "suggested",
+            "summary": "Unsubstantiated guess",
+            "basis": "stated_on_call",
+            "lines": []
+        },
+        "findings": []
+    })
+    .to_string();
+    let uncited = provider
+        .summarize_call_transcript(PROJ, &call_id.to_string(), "Alice: Still looking into it.")
+        .await?;
+    assert_eq!(uncited.suggested_root_cause, None);
+    assert_eq!(
+        uncited.summary["rootCause"]["outcome"],
+        json!("NotEnoughDiscussion")
+    );
+    assert_eq!(uncited.summary["rootCause"]["citations"], json!([]));
+    *llm.reply_text.lock() = "Generated draft".to_string();
 
     // Verify exact AiLogRequest parameters across all 4 calls.
     {
         let reqs = llm.requests.lock();
-        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs.len(), 5);
         assert_eq!(reqs[0].feature, AI_INCIDENT_POSTMORTEM_FEATURE);
         assert_eq!(reqs[0].max_tokens, Some(8192));
         assert_eq!(reqs[0].temperature, Some(0.2));
@@ -1443,9 +1493,6 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
             name: "Primary".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -1774,6 +1821,7 @@ async fn pg_transcript_provider_fetches_zoom_and_handles_missing_credentials() -
         transcript: None,
         transcript_source: None,
         call_summary_status: CallSummaryStatus::NotStarted,
+        call_summary: None,
         call_summary_text: None,
         suggested_root_cause: None,
         root_cause_suggestion_status: None,

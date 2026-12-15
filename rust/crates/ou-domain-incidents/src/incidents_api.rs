@@ -2416,16 +2416,19 @@ async fn read_call_transcript(
         .summarize_call_transcript(project_id, &call.id, transcript)
         .await
     {
-        Ok((summary, suggested_rc)) => {
+        Ok(out) => {
             call.call_summary_status = CallSummaryStatus::Ready;
-            call.call_summary_text = Some(summary);
-            call.root_cause_suggestion_status = suggested_rc
+            call.call_summary = Some(out.summary);
+            call.call_summary_text = Some(out.summary_text);
+            call.root_cause_suggestion_status = out
+                .suggested_root_cause
                 .as_ref()
                 .map(|_| RootCauseSuggestionStatus::Suggested);
-            call.suggested_root_cause = suggested_rc;
+            call.suggested_root_cause = out.suggested_root_cause;
         }
         Err(_) => {
             call.call_summary_status = CallSummaryStatus::Failed;
+            call.call_summary = None;
             call.call_summary_text = None;
             call.suggested_root_cause = None;
             call.root_cause_suggestion_status = None;
@@ -2510,6 +2513,7 @@ async fn remove_video_call_transcript(
     call.transcript = None;
     call.transcript_source = None;
     call.call_summary_status = CallSummaryStatus::NotStarted;
+    call.call_summary = None;
     call.call_summary_text = None;
     call.suggested_root_cause = None;
     call.root_cause_suggestion_status = None;

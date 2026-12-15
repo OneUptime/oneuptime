@@ -1078,6 +1078,10 @@ pub struct IncidentVideoCallRecord {
     pub transcript_source: Option<String>,
     /// AI summary status.
     pub call_summary_status: CallSummaryStatus,
+    /// Structured `CallSummary` v1 JSON with transcript-line citations
+    /// (`packages/Common/Types/VideoCall/CallSummary.ts`).
+    #[serde(default)]
+    pub call_summary: Option<serde_json::Value>,
     /// AI summary text.
     pub call_summary_text: Option<String>,
     /// Suggested root cause text from AI summary.
@@ -1219,14 +1223,79 @@ pub struct OnCallPolicyRecord {
     pub repeat_policy_if_no_one_acknowledges: bool,
     /// Number of additional passes when repeating.
     pub repeat_policy_if_no_one_acknowledges_no_of_times: u32,
-    /// Optional working hours restriction for the policy itself.
-    pub working_hours: Option<RestrictionTimes>,
-    /// Optional working hours timezone.
-    pub working_hours_timezone: Option<String>,
-    /// Optional working hours holiday calendar ID.
-    pub working_hours_holiday_calendar_id: Option<String>,
     /// Owner team IDs.
     pub owner_team_ids: Vec<String>,
+}
+
+/// Which on-call rule table holds the rule (`IncidentOnCallRule`, `AlertOnCallRule`,
+/// `IncidentEpisodeOnCallRule`, `AlertEpisodeOnCallRule`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OnCallRuleKind {
+    /// `IncidentOnCallRule`
+    Incident,
+    /// `AlertOnCallRule`
+    Alert,
+    /// `IncidentEpisodeOnCallRule`
+    IncidentEpisode,
+    /// `AlertEpisodeOnCallRule`
+    AlertEpisode,
+}
+
+impl OnCallRuleKind {
+    /// Maps a triggered record kind to its on-call rule kind (`None` for test pages).
+    pub const fn from_record_kind(kind: crate::escalation::TriggeredRecordKind) -> Option<Self> {
+        match kind {
+            crate::escalation::TriggeredRecordKind::Incident => Some(Self::Incident),
+            crate::escalation::TriggeredRecordKind::Alert => Some(Self::Alert),
+            crate::escalation::TriggeredRecordKind::IncidentEpisode => Some(Self::IncidentEpisode),
+            crate::escalation::TriggeredRecordKind::AlertEpisode => Some(Self::AlertEpisode),
+            crate::escalation::TriggeredRecordKind::TestPage => None,
+        }
+    }
+}
+
+/// When an on-call rule pages (`OnCallRuleWhenToPage` on `OnCallRuleBaseModel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnCallRuleWhenToPage {
+    /// Page as soon as a record matches the rule.
+    #[serde(rename = "Right Away")]
+    RightAway,
+    /// Hold until the rule's working hours (skipping holidays in its holiday calendar).
+    #[serde(rename = "Working Hours")]
+    WorkingHours,
+    /// Hold while OneUptime AI investigates.
+    #[serde(rename = "After OneUptime AI")]
+    AfterOneUptimeAi,
+}
+
+/// One on-call rule (`IncidentOnCallRule`, `AlertOnCallRule`, `IncidentEpisodeOnCallRule`,
+/// `AlertEpisodeOnCallRule`), where Node keeps working hours, working-hours timezone, and
+/// working-hours holiday calendar (#14086).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallRuleRecord {
+    /// Rule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Which rule table this row belongs to.
+    pub kind: OnCallRuleKind,
+    /// Rule display name.
+    pub name: String,
+    /// Whether the rule is enabled.
+    pub is_enabled: bool,
+    /// When the rule pages (`Right Away`, `Working Hours`, `After OneUptime AI`).
+    pub when_to_page: OnCallRuleWhenToPage,
+    /// Working hours restriction (when `when_to_page == WorkingHours`).
+    pub working_hours: Option<RestrictionTimes>,
+    /// Working hours IANA timezone (when `when_to_page == WorkingHours`).
+    pub working_hours_timezone: Option<String>,
+    /// Optional holiday calendar ID whose holidays are excluded from working hours.
+    pub working_hours_holiday_calendar_id: Option<String>,
+    /// Optional AI hold duration in minutes (when `when_to_page == AfterOneUptimeAi`).
+    pub ai_hold_time_in_minutes: Option<u32>,
+    /// On-call duty policy IDs executed by this rule.
+    pub on_call_duty_policy_ids: Vec<String>,
 }
 
 /// One escalation rule (level) belonging to an on-call duty policy.
@@ -1477,6 +1546,18 @@ pub struct FireDrillRecord {
 // Provider Traits (AI, Transcripts, Notifications)
 // ============================================================================
 
+/// Structured output of summarizing a video call transcript (`IncidentCallSummary`, #14087).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallSummaryOutput {
+    /// Structured `CallSummary` v1 JSON with verbatim transcript-line citations.
+    pub summary: serde_json::Value,
+    /// Short summary text (first finding or root cause).
+    pub summary_text: String,
+    /// Suggested root cause text ONLY when `rootCause.outcome == "Suggested"` with citations.
+    pub suggested_root_cause: Option<String>,
+}
+
 /// Pluggable AI generation provider (postmortem drafts, notes, call summaries, code tasks).
 #[async_trait]
 pub trait AiDraftProvider: Send + Sync + fmt::Debug {
@@ -1497,13 +1578,14 @@ pub trait AiDraftProvider: Send + Sync + fmt::Debug {
         template: Option<&str>,
     ) -> Result<String, DomainError>;
 
-    /// Summarizes a video call transcript, optionally suggesting a root cause.
+    /// Summarizes a video call transcript into structured cited `CallSummary` v1 JSON,
+    /// optionally suggesting a root cause only when supported by transcript citations.
     async fn summarize_call_transcript(
         &self,
         project_id: &str,
         call_id: &str,
         transcript: &str,
-    ) -> Result<(String, Option<String>), DomainError>;
+    ) -> Result<CallSummaryOutput, DomainError>;
 
     /// Starts an AI code task (`PullRequest` or `Test`) for a postmortem action item.
     async fn start_code_task(
@@ -1550,23 +1632,10 @@ impl AiDraftProvider for ReferenceAiDraftProvider {
     async fn summarize_call_transcript(
         &self,
         _project_id: &str,
-        _call_id: &str,
+        call_id: &str,
         transcript: &str,
-    ) -> Result<(String, Option<String>), DomainError> {
-        let first_line = transcript
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("No dialogue");
-        let summary = format!("Call summary based on transcript: {first_line}");
-        let suggested_rc = if transcript.to_lowercase().contains("root cause")
-            || transcript.to_lowercase().contains("database")
-            || transcript.to_lowercase().contains("timeout")
-        {
-            Some(format!("Identified from call: {first_line}"))
-        } else {
-            None
-        };
-        Ok((summary, suggested_rc))
+    ) -> Result<CallSummaryOutput, DomainError> {
+        crate::live_ai::reference_call_summary(call_id, transcript)
     }
 
     async fn start_code_task(
@@ -1621,7 +1690,7 @@ impl AiDraftProvider for UnconfiguredAiDraftProvider {
         _project_id: &str,
         _call_id: &str,
         _transcript: &str,
-    ) -> Result<(String, Option<String>), DomainError> {
+    ) -> Result<CallSummaryOutput, DomainError> {
         Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
     }
 
@@ -2971,6 +3040,23 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         steps: Vec<PagingLadderStep>,
     ) -> Result<(), DomainError>;
 
+    /// Upserts an on-call rule (`IncidentOnCallRule`, `AlertOnCallRule`,
+    /// `IncidentEpisodeOnCallRule`, or `AlertEpisodeOnCallRule`).
+    async fn upsert_on_call_rule(&self, rule: OnCallRuleRecord) -> Result<(), DomainError>;
+    /// Lists all on-call rules of `kind` for `project_id`.
+    async fn list_on_call_rules(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError>;
+    /// Lists enabled on-call rules of `kind` in `project_id` that target `policy_id`.
+    async fn list_on_call_rules_for_policy(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+        policy_id: &str,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError>;
+
     /// Gets a holiday calendar by UUID.
     async fn get_holiday_calendar(
         &self,
@@ -3090,6 +3176,7 @@ pub struct InMemoryOnCallStore {
     default_ladders: RwLock<HashMap<String, Vec<PagingLadderStep>>>,
     user_ladders: RwLock<HashMap<(String, String), Vec<PagingLadderStep>>>,
     holiday_calendars: RwLock<HashMap<String, HolidayCalendarRecord>>,
+    on_call_rules: RwLock<HashMap<(OnCallRuleKind, String), OnCallRuleRecord>>,
     fire_drills: RwLock<Vec<FireDrillRecord>>,
     execution_logs: RwLock<HashMap<String, crate::escalation::ExecutionLogRecord>>,
     execution_timelines: RwLock<Vec<crate::escalation::ExecutionLogTimelineRecord>>,
@@ -3473,6 +3560,66 @@ impl OnCallStore for InMemoryOnCallStore {
             .write()
             .insert((project_id.to_lowercase(), user_id.to_lowercase()), steps);
         Ok(())
+    }
+
+    async fn upsert_on_call_rule(&self, mut rule: OnCallRuleRecord) -> Result<(), DomainError> {
+        rule.id = rule.id.to_lowercase();
+        rule.project_id = rule.project_id.to_lowercase();
+        rule.working_hours_holiday_calendar_id = rule
+            .working_hours_holiday_calendar_id
+            .map(|id| id.to_lowercase());
+        rule.on_call_duty_policy_ids = rule
+            .on_call_duty_policy_ids
+            .into_iter()
+            .map(|id| id.to_lowercase())
+            .collect();
+        self.on_call_rules
+            .write()
+            .insert((rule.kind, rule.id.clone()), rule);
+        Ok(())
+    }
+
+    async fn list_on_call_rules(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<OnCallRuleRecord> = self
+            .on_call_rules
+            .read()
+            .values()
+            .filter(|r| r.kind == kind && r.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn list_on_call_rules_for_policy(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+        policy_id: &str,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let pol = policy_id.to_lowercase();
+        let mut out: Vec<OnCallRuleRecord> = self
+            .on_call_rules
+            .read()
+            .values()
+            .filter(|r| {
+                r.kind == kind
+                    && r.project_id == pid
+                    && r.is_enabled
+                    && r.on_call_duty_policy_ids
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&pol))
+            })
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(out)
     }
 
     async fn get_holiday_calendar(

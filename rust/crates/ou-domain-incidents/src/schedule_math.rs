@@ -260,16 +260,56 @@ impl<'de> Deserialize<'de> for RestrictionTimes {
     }
 }
 
-/// Holiday date interval excluded after restriction trimming (still advances rotation).
+/// Holiday date range (inclusive `YYYY-MM-DD` calendar days) excluded after restriction
+/// trimming (still advances rotation).
+///
+/// Matches Node's `Holiday` / `HolidayDates` (`startsOn`, `endsOn`): a holiday is whole calendar
+/// days evaluated on the layer/schedule or working-hours timezone clock (midnight to midnight in
+/// that timezone, including DST transition days).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HolidayDates {
     /// Optional holiday display name.
     pub name: Option<String>,
-    /// Inclusive start timestamp (UTC).
-    pub starts_at: DateTime<Utc>,
-    /// Exclusive end timestamp (UTC).
-    pub ends_at: DateTime<Utc>,
+    /// Inclusive first calendar day (`YYYY-MM-DD`).
+    pub starts_on: String,
+    /// Inclusive last calendar day (`YYYY-MM-DD`).
+    pub ends_on: String,
+}
+
+impl HolidayDates {
+    /// Constructs a holiday covering `starts_on..=ends_on` (`YYYY-MM-DD`, inclusive).
+    pub fn new(
+        name: Option<String>,
+        starts_on: impl Into<String>,
+        ends_on: impl Into<String>,
+    ) -> Self {
+        Self {
+            name,
+            starts_on: starts_on.into(),
+            ends_on: ends_on.into(),
+        }
+    }
+
+    /// Resolves this calendar-day holiday to `[starts_at, ends_at)` in `tz` (from midnight on
+    /// `starts_on` up to midnight on `ends_on + 1 day` on `tz`'s clock), matching Node's
+    /// `HolidayCalendarUtil.getPeriods`. Returns `None` if `starts_on` is invalid or
+    /// `ends_on < starts_on`.
+    pub fn to_period(&self, tz: Tz) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        let start_day = NaiveDate::parse_from_str(self.starts_on.trim(), "%Y-%m-%d").ok()?;
+        let end_day = if self.ends_on.trim().is_empty() {
+            start_day
+        } else {
+            NaiveDate::parse_from_str(self.ends_on.trim(), "%Y-%m-%d").ok()?
+        };
+        if end_day < start_day {
+            return None;
+        }
+        let next_day = end_day.succ_opt()?;
+        let starts_at = resolve_local_in_tz(tz, NaiveDateTime::new(start_day, NaiveTime::MIN));
+        let ends_at = resolve_local_in_tz(tz, NaiveDateTime::new(next_day, NaiveTime::MIN));
+        (ends_at > starts_at).then_some((starts_at, ends_at))
+    }
 }
 
 /// Rotation & restriction configuration for one schedule layer.
@@ -1037,11 +1077,13 @@ fn overnight_turn(
     pieces
 }
 
-/// Subtracts `holidays` from `intervals`. Holidays are cut *after* restriction trimming
-/// and do NOT suppress rotation advancement.
+/// Subtracts `holidays` (evaluated as whole calendar days midnight-to-midnight in `tz`) from
+/// `intervals`. Holidays are cut *after* restriction trimming and do NOT suppress rotation
+/// advancement.
 pub fn subtract_holidays(
     intervals: Vec<(DateTime<Utc>, DateTime<Utc>)>,
     holidays: &[HolidayDates],
+    tz: Tz,
 ) -> Vec<(DateTime<Utc>, DateTime<Utc>)> {
     if holidays.is_empty() || intervals.is_empty() {
         return intervals;
@@ -1049,10 +1091,12 @@ pub fn subtract_holidays(
     let merged_holidays = merge_intervals(
         holidays
             .iter()
-            .filter(|h| h.ends_at > h.starts_at)
-            .map(|h| (h.starts_at, h.ends_at))
+            .filter_map(|h| h.to_period(tz))
             .collect(),
     );
+    if merged_holidays.is_empty() {
+        return intervals;
+    }
     let mut out = Vec::new();
     for (mut cur_s, cur_e) in intervals {
         for &(hs, he) in &merged_holidays {
@@ -1075,6 +1119,78 @@ pub fn subtract_holidays(
         }
     }
     out
+}
+
+/// Returns whether `hours` defines at least one non-empty working-hours window
+/// (matching Node's `WorkingHours.getWindows` non-empty check).
+fn has_valid_working_hours_windows(hours: &RestrictionTimes) -> bool {
+    match hours.restriction_type {
+        RestrictionType::None => false,
+        RestrictionType::Daily => {
+            let Some(ref d) = hours.day_restriction_times else {
+                return false;
+            };
+            (d.start_time.hour, d.start_time.minute) != (d.end_time.hour, d.end_time.minute)
+        }
+        RestrictionType::Weekly => hours.weekly_restriction_times.iter().any(|w| {
+            let same_day = w.start_day == w.end_day;
+            !(same_day
+                && (w.start_time.hour, w.start_time.minute)
+                    == (w.end_time.hour, w.end_time.minute))
+        }),
+    }
+}
+
+/// The first moment from `at` onwards that is inside `hours` on `timezone`'s clock and NOT on
+/// any of `holidays` (`WorkingHours.getNextStart`).
+///
+/// Returns `Some(at)` when `at` is already inside working hours and not on a holiday.
+/// Returns `None` when the timezone is missing/unknown or `hours` never open (caller pages right
+/// away rather than holding forever).
+pub fn working_hours_next_start(
+    hours: &RestrictionTimes,
+    timezone: Option<&str>,
+    holidays: &[HolidayDates],
+    at: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let tz: Tz = timezone?.trim().parse::<Tz>().ok()?;
+    if !has_valid_working_hours_windows(hours) {
+        return None;
+    }
+
+    let holiday_periods = merge_intervals(
+        holidays
+            .iter()
+            .filter_map(|h| h.to_period(tz))
+            .filter(|&(_, end)| end > at)
+            .collect(),
+    );
+
+    let mut from = at;
+    for _ in 0..=holiday_periods.len() {
+        let windows = apply_restrictions(from, from + Duration::days(8), hours, tz);
+        let start = windows.first().map(|(s, _)| *s)?;
+        if let Some(&(_, holiday_end)) = holiday_periods
+            .iter()
+            .find(|&&(hs, he)| start >= hs && start < he)
+        {
+            from = holiday_end;
+            continue;
+        }
+        return Some(start);
+    }
+    None
+}
+
+/// Whether `at` is inside `hours` on `timezone`'s clock and not on any holiday
+/// (`WorkingHours.isWithin`).
+pub fn is_within_working_hours(
+    hours: &RestrictionTimes,
+    timezone: Option<&str>,
+    holidays: &[HolidayDates],
+    at: DateTime<Utc>,
+) -> bool {
+    working_hours_next_start(hours, timezone, holidays, at) == Some(at)
 }
 
 /// Layer expansion and priority-merging utilities (`LayerUtil`).
@@ -1140,7 +1256,7 @@ impl LayerUtil {
 
                 let seg_s = period_start.max(effective_start);
                 let seg_e = period_end.min(window_end);
-                let slices = subtract_holidays(vec![(seg_s, seg_e)], &layer.holidays);
+                let slices = subtract_holidays(vec![(seg_s, seg_e)], &layer.holidays, tz);
                 for (s, e) in slices.into_iter().filter(|(s, e)| e > s) {
                     events.push(ScheduleEvent {
                         user_id: layer.users[turn_idx].clone(),
@@ -1204,7 +1320,7 @@ impl LayerUtil {
                             (ce > cs).then_some((cs, ce))
                         })
                         .collect();
-                    let after_holidays = subtract_holidays(clamped, &layer.holidays);
+                    let after_holidays = subtract_holidays(clamped, &layer.holidays, tz);
                     for (s, e) in after_holidays {
                         events.push(ScheduleEvent {
                             user_id: layer.users[turn_idx].clone(),

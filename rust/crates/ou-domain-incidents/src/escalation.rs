@@ -19,11 +19,11 @@
 //! - Observer `seen` records acknowledgement-free viewing (NEVER acknowledges the record).
 
 use crate::schedule_math::{
-    apply_restrictions, parse_timezone, LayerInput, ScheduleResolution, UserOverrideRecord,
+    working_hours_next_start, LayerInput, ScheduleResolution, UserOverrideRecord,
 };
 use crate::state::{
     DomainClock, DomainError, EscalationRuleRecord, NotificationDispatcher, OnCallPolicyRecord,
-    OnCallScheduleRecord, OnCallStore,
+    OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -676,9 +676,93 @@ impl EscalationEngine {
         Ok((targets, earliest_off_hours_end))
     }
 
+    /// Evaluates one on-call rule's working-hours hold at `now` (`OnCallRulePagingHoldUtil.getHold`).
+    ///
+    /// Returns `Ok(Some(paging_starts_at))` when `rule.when_to_page == WorkingHours` and `now` is
+    /// outside the rule's working hours (or on a holiday in its `working_hours_holiday_calendar_id`),
+    /// and `Ok(None)` when the rule pages right away (inside working hours, `RightAway`, or hours
+    /// that never open).
+    pub async fn compute_rule_paging_hold(
+        &self,
+        rule: &OnCallRuleRecord,
+        now: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, DomainError> {
+        if rule.when_to_page != OnCallRuleWhenToPage::WorkingHours {
+            return Ok(None);
+        }
+        let Some(ref wh) = rule.working_hours else {
+            tracing::warn!(
+                rule_id = %rule.id,
+                "On-call rule pages only during working hours, but has no working hours set. Paging right away."
+            );
+            return Ok(None);
+        };
+        let holidays = match rule.working_hours_holiday_calendar_id.as_deref() {
+            Some(cal_id) => self
+                .oncall_store
+                .get_holiday_calendar(cal_id)
+                .await?
+                .map(|c| c.holidays)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let Some(next_start) =
+            working_hours_next_start(wh, rule.working_hours_timezone.as_deref(), &holidays, now)
+        else {
+            tracing::warn!(
+                rule_id = %rule.id,
+                "On-call rule pages only during working hours, but its working hours never begin. Paging right away."
+            );
+            return Ok(None);
+        };
+        if next_start <= now {
+            return Ok(None);
+        }
+        Ok(Some(next_start))
+    }
+
+    /// Combines holds across all enabled on-call rules of `record_kind` in `project_id` that
+    /// target `policy_id` (`OnCallRulePagingHoldUtil`): `Right Away` wins over any hold, and
+    /// among held rules the earliest `paging_starts_at` wins. Returns `Ok(None)` if no enabled
+    /// rule targets the policy or if any targeting rule pages right away.
+    pub async fn compute_policy_rule_paging_hold(
+        &self,
+        project_id: &str,
+        record_kind: TriggeredRecordKind,
+        policy_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, DomainError> {
+        let Some(rule_kind) = OnCallRuleKind::from_record_kind(record_kind) else {
+            return Ok(None);
+        };
+        let rules = self
+            .oncall_store
+            .list_on_call_rules_for_policy(project_id, rule_kind, policy_id)
+            .await?;
+        if rules.is_empty() {
+            return Ok(None);
+        }
+        let mut earliest_hold: Option<DateTime<Utc>> = None;
+        for rule in &rules {
+            match self.compute_rule_paging_hold(rule, now).await? {
+                None => return Ok(None),
+                Some(hold_until) => {
+                    earliest_hold = Some(match earliest_hold {
+                        Some(prev) => prev.min(hold_until),
+                        None => hold_until,
+                    });
+                }
+            }
+        }
+        Ok(earliest_hold)
+    }
+
     /// Starts a new policy execution run:
-    /// - Checks policy working hours: outside them, holds in `Waiting` until they begin.
-    ///   Hours that never begin hold nothing - the run pages right away, as
+    /// - Evaluates working-hours holds from the record kind's on-call rules
+    ///   (`IncidentOnCallRule`, `AlertOnCallRule`, `IncidentEpisodeOnCallRule`,
+    ///   `AlertEpisodeOnCallRule`) including each rule's `workingHoursHolidayCalendarId`:
+    ///   outside working hours (or on a holiday), holds in `Waiting` until working hours begin.
+    ///   Hours that never begin hold nothing — the run pages right away, as
     ///   `OnCallRulePagingHold.getHold` does: a page held for hours that never come is lost.
     /// - Otherwise transitions `Scheduled -> Started -> Executing` and executes the first
     ///   reachable level immediately.
@@ -693,16 +777,12 @@ impl EscalationEngine {
             .await?
             .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
 
-        // Check policy-level working hours restriction.
-        if let Some(ref wh) = policy.working_hours {
-            let tz = parse_timezone(policy.working_hours_timezone.as_deref());
-            let active_now = apply_restrictions(now, now + Duration::seconds(1), wh, tz);
-            let next_windows = apply_restrictions(now, now + Duration::days(14), wh, tz);
-            let hold_until = next_windows.first().map(|(s, _)| *s);
-            if hold_until.is_none() {
-                tracing::warn!(policy_id = %policy.id, "On-call policy pages only during working hours, but its working hours never begin. Paging right away.");
-            }
-            if let Some(hold_until) = hold_until.filter(|_| active_now.is_empty()) {
+        // Check on-call rule working hours restriction (never holds test pages).
+        if !req.is_test_page {
+            if let Some(hold_until) = self
+                .compute_policy_rule_paging_hold(&req.project_id, req.record_kind, &policy.id, now)
+                .await?
+            {
                 let log = ExecutionLogRecord {
                     id: Uuid::new_v4().to_string(),
                     project_id: req.project_id.to_lowercase(),
@@ -711,7 +791,7 @@ impl EscalationEngine {
                     record_id: req.record_id.to_lowercase(),
                     trigger_title: req.trigger_title,
                     status: OnCallDutyPolicyStatus::Waiting,
-                    status_message: "Held until policy working hours start.".to_string(),
+                    status_message: "Held until working hours start.".to_string(),
                     last_executed_escalation_rule_order: 0,
                     last_executed_escalation_rule_id: None,
                     last_escalation_rule_executed_at: None,

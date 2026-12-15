@@ -18,15 +18,14 @@ use crate::schedule_math::{
 };
 use crate::state::{
     schedule_layers_state_of, DomainError, EscalationRuleRecord, FireDrillRecord,
-    HolidayCalendarRecord, OnCallPolicyRecord, OnCallScheduleRecord, OnCallStore,
-    OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord, ReadinessMethodRecord,
-    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
+    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
+    PagingLadderStep, ReadinessCoverageCellRecord, ReadinessMethodRecord, StoredScheduleLayer,
+    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, UserReadinessProfile,
+    SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use async_trait::async_trait;
-use chrono::{
-    DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Offset, TimeZone, Timelike, Utc,
-};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Offset, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use ou_db_pg::Slug;
 use parking_lot::RwLock;
@@ -313,8 +312,6 @@ impl PgOnCallStore {
                    'repeatPolicyIfNoOneAcknowledges', p."repeatPolicyIfNoOneAcknowledges",
                    'repeatPolicyIfNoOneAcknowledgesNoOfTimes',
                        GREATEST(p."repeatPolicyIfNoOneAcknowledgesNoOfTimes", 0),
-                   'workingHours', NULL, 'workingHoursTimezone', NULL,
-                   'workingHoursHolidayCalendarId', NULL,
                    'ownerTeamIds', COALESCE((SELECT jsonb_agg(o."teamId" ORDER BY o."createdAt", o."_id")
                        FROM "OnCallDutyPolicyOwnerTeam" o WHERE o."onCallDutyPolicyId" = p."_id"
                        AND o."deletedAt" IS NULL), '[]'::jsonb))
@@ -958,30 +955,120 @@ struct CalendarRow {
     holidays: Vec<HolidayRow>,
 }
 
-/// A holiday's days (`Holiday.startsOn`, `endsOn`, inclusive) as the moments this crate reads
-/// them on: from the first day's midnight to the midnight after the last, in UTC.
+/// A holiday's calendar days (`Holiday.startsOn`, `endsOn`, inclusive `YYYY-MM-DD`), kept as
+/// whole calendar days so they are evaluated in the layer/schedule or working-hours timezone
+/// (#14086).
 fn holiday_of(row: HolidayRow) -> Option<HolidayDates> {
     let starts = NaiveDate::parse_from_str(row.starts_on.trim(), "%Y-%m-%d").ok()?;
     let ends = NaiveDate::parse_from_str(row.ends_on.trim(), "%Y-%m-%d").unwrap_or(starts);
-    let midnight = |day: NaiveDate| NaiveDateTime::from(day).and_utc();
+    if ends < starts {
+        return None;
+    }
     Some(HolidayDates {
         name: Some(row.name).filter(|name| !name.is_empty()),
-        starts_at: midnight(starts),
-        ends_at: midnight(ends) + Duration::days(1),
+        starts_on: starts.format("%Y-%m-%d").to_string(),
+        ends_on: ends.format("%Y-%m-%d").to_string(),
     })
 }
 
-/// The days a holiday covers, as Node keeps them: its first, and its last (the day before
-/// the midnight it ends at, or its first).
+/// The calendar days a holiday covers (`startsOn`, `endsOn`, inclusive `YYYY-MM-DD`).
 fn holiday_days(holiday: &HolidayDates) -> (String, String) {
-    let starts = holiday.starts_at.date_naive();
-    let last = (holiday.ends_at - Duration::nanoseconds(1))
-        .date_naive()
-        .max(starts);
-    (
-        starts.format("%Y-%m-%d").to_string(),
-        last.format("%Y-%m-%d").to_string(),
-    )
+    let starts = holiday.starts_on.trim().to_string();
+    let ends = if holiday.ends_on.trim().is_empty() {
+        starts.clone()
+    } else {
+        holiday.ends_on.trim().to_string()
+    };
+    (starts, ends)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OnCallRuleRow {
+    id: String,
+    project_id: String,
+    name: String,
+    is_enabled: bool,
+    when_to_page: String,
+    working_hours: Option<Value>,
+    working_hours_timezone: Option<String>,
+    working_hours_holiday_calendar_id: Option<String>,
+    ai_hold_time_in_minutes: Option<i32>,
+    on_call_duty_policy_ids: Vec<String>,
+}
+
+fn on_call_rule_tables(kind: OnCallRuleKind) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        OnCallRuleKind::Incident => (
+            "IncidentOnCallRule",
+            "IncidentOnCallRuleOnCallDutyPolicy",
+            "incidentOnCallRuleId",
+        ),
+        OnCallRuleKind::Alert => (
+            "AlertOnCallRule",
+            "AlertOnCallRuleOnCallDutyPolicy",
+            "alertOnCallRuleId",
+        ),
+        OnCallRuleKind::IncidentEpisode => (
+            "IncidentEpisodeOnCallRule",
+            "IncidentEpisodeOnCallRuleOnCallDutyPolicy",
+            "incidentEpisodeOnCallRuleId",
+        ),
+        OnCallRuleKind::AlertEpisode => (
+            "AlertEpisodeOnCallRule",
+            "AlertEpisodeOnCallRuleOnCallDutyPolicy",
+            "alertEpisodeOnCallRuleId",
+        ),
+    }
+}
+
+fn when_to_page_str(when: OnCallRuleWhenToPage) -> &'static str {
+    match when {
+        OnCallRuleWhenToPage::RightAway => "Right Away",
+        OnCallRuleWhenToPage::WorkingHours => "Working Hours",
+        OnCallRuleWhenToPage::AfterOneUptimeAi => "After OneUptime AI",
+    }
+}
+
+fn when_to_page_of(raw: &str) -> OnCallRuleWhenToPage {
+    match raw {
+        "Working Hours" => OnCallRuleWhenToPage::WorkingHours,
+        "After OneUptime AI" => OnCallRuleWhenToPage::AfterOneUptimeAi,
+        _ => OnCallRuleWhenToPage::RightAway,
+    }
+}
+
+fn on_call_rule_of(kind: OnCallRuleKind, row: OnCallRuleRow) -> OnCallRuleRecord {
+    let tz: Tz = row
+        .working_hours_timezone
+        .as_deref()
+        .and_then(|z| z.trim().parse::<Tz>().ok())
+        .unwrap_or(chrono_tz::UTC);
+    let working_hours = row
+        .working_hours
+        .as_ref()
+        .map(|val| restriction_of(Some(val), tz));
+    OnCallRuleRecord {
+        id: row.id.to_lowercase(),
+        project_id: row.project_id.to_lowercase(),
+        kind,
+        name: row.name,
+        is_enabled: row.is_enabled,
+        when_to_page: when_to_page_of(&row.when_to_page),
+        working_hours,
+        working_hours_timezone: row.working_hours_timezone,
+        working_hours_holiday_calendar_id: row
+            .working_hours_holiday_calendar_id
+            .map(|id| id.to_lowercase()),
+        ai_hold_time_in_minutes: row
+            .ai_hold_time_in_minutes
+            .and_then(|v| u32::try_from(v).ok()),
+        on_call_duty_policy_ids: row
+            .on_call_duty_policy_ids
+            .into_iter()
+            .map(|id| id.to_lowercase())
+            .collect(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2095,6 +2182,168 @@ impl OnCallStore for PgOnCallStore {
             }
         }
         tx.commit().await.map_err(failed)
+    }
+
+    async fn upsert_on_call_rule(&self, rule: OnCallRuleRecord) -> Result<(), DomainError> {
+        let (rule_table, join_table, fk_col) = on_call_rule_tables(rule.kind);
+        let id = id_to_write(&rule.id)?;
+        let project_id = id_to_write(&rule.project_id)?;
+        let cal_id = optional_id(rule.working_hours_holiday_calendar_id.as_deref())?;
+        let policy_ids = ids_to_write(&rule.on_call_duty_policy_ids)?;
+        let tz: Tz = rule
+            .working_hours_timezone
+            .as_deref()
+            .and_then(|z| z.trim().parse::<Tz>().ok())
+            .unwrap_or(chrono_tz::UTC);
+        let working_hours_val = rule
+            .working_hours
+            .as_ref()
+            .map(|rt| restriction_json(rt, tz));
+        let ai_hold = rule
+            .ai_hold_time_in_minutes
+            .and_then(|v| i32::try_from(v).ok());
+
+        let mut tx = self.begin().await?;
+        sqlx::query(&format!(
+            r#"INSERT INTO "{rule_table}" (
+                   "_id", "projectId", "name", "isEnabled", "whenToPage", "pageAs",
+                   "workingHours", "workingHoursTimezone", "workingHoursHolidayCalendarId",
+                   "aiHoldTimeInMinutes", "version", "createdByActorType", "createdAt", "updatedAt"
+               ) VALUES ($1, $2, $3, $4, $5, 'Responder', $6, $7, $8, $9, 1, '{SYSTEM_ACTOR}', now(), now())
+               ON CONFLICT ("_id") DO UPDATE SET
+                   "name" = EXCLUDED."name",
+                   "isEnabled" = EXCLUDED."isEnabled",
+                   "whenToPage" = EXCLUDED."whenToPage",
+                   "workingHours" = EXCLUDED."workingHours",
+                   "workingHoursTimezone" = EXCLUDED."workingHoursTimezone",
+                   "workingHoursHolidayCalendarId" = EXCLUDED."workingHoursHolidayCalendarId",
+                   "aiHoldTimeInMinutes" = EXCLUDED."aiHoldTimeInMinutes",
+                   "version" = "{rule_table}"."version" + 1,
+                   "updatedAt" = now()"#
+        ))
+        .bind(id)
+        .bind(project_id)
+        .bind(fit(&rule.name, 100))
+        .bind(rule.is_enabled)
+        .bind(when_to_page_str(rule.when_to_page))
+        .bind(working_hours_val)
+        .bind(&rule.working_hours_timezone)
+        .bind(cal_id)
+        .bind(ai_hold)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+
+        sqlx::query(&format!(
+            r#"DELETE FROM "{join_table}" WHERE "{fk_col}" = $1"#
+        ))
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+
+        for pid in policy_ids {
+            sqlx::query(&format!(
+                r#"INSERT INTO "{join_table}" ("{fk_col}", "onCallDutyPolicyId")
+                   VALUES ($1, $2) ON CONFLICT DO NOTHING"#
+            ))
+            .bind(id)
+            .bind(pid)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+
+        tx.commit().await.map_err(failed)?;
+        Ok(())
+    }
+
+    async fn list_on_call_rules(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        let Some(project_uuid) = uuid_of(project_id) else {
+            return Ok(Vec::new());
+        };
+        let (rule_table, join_table, fk_col) = on_call_rule_tables(kind);
+        let sql = format!(
+            r#"SELECT jsonb_build_object(
+                   'id', r."_id",
+                   'projectId', r."projectId",
+                   'name', r."name",
+                   'isEnabled', r."isEnabled",
+                   'whenToPage', r."whenToPage",
+                   'workingHours', r."workingHours",
+                   'workingHoursTimezone', r."workingHoursTimezone",
+                   'workingHoursHolidayCalendarId', r."workingHoursHolidayCalendarId",
+                   'aiHoldTimeInMinutes', r."aiHoldTimeInMinutes",
+                   'onCallDutyPolicyIds', COALESCE((
+                       SELECT jsonb_agg(j."onCallDutyPolicyId" ORDER BY j."onCallDutyPolicyId")
+                       FROM "{join_table}" j
+                       WHERE j."{fk_col}" = r."_id"
+                   ), '[]'::jsonb)
+               )
+               FROM "{rule_table}" r
+               WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
+               ORDER BY r."name", r."_id""#
+        );
+        let rows: Vec<OnCallRuleRow> = decode_all(self.all(&sql, project_uuid).await?)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| on_call_rule_of(kind, row))
+            .collect())
+    }
+
+    async fn list_on_call_rules_for_policy(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+        policy_id: &str,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        let (Some(project_uuid), Some(policy_uuid)) = (uuid_of(project_id), uuid_of(policy_id))
+        else {
+            return Ok(Vec::new());
+        };
+        let (rule_table, join_table, fk_col) = on_call_rule_tables(kind);
+        let sql = format!(
+            r#"SELECT jsonb_build_object(
+                   'id', r."_id",
+                   'projectId', r."projectId",
+                   'name', r."name",
+                   'isEnabled', r."isEnabled",
+                   'whenToPage', r."whenToPage",
+                   'workingHours', r."workingHours",
+                   'workingHoursTimezone', r."workingHoursTimezone",
+                   'workingHoursHolidayCalendarId', r."workingHoursHolidayCalendarId",
+                   'aiHoldTimeInMinutes', r."aiHoldTimeInMinutes",
+                   'onCallDutyPolicyIds', COALESCE((
+                       SELECT jsonb_agg(j."onCallDutyPolicyId" ORDER BY j."onCallDutyPolicyId")
+                       FROM "{join_table}" j
+                       WHERE j."{fk_col}" = r."_id"
+                   ), '[]'::jsonb)
+               )
+               FROM "{rule_table}" r
+               WHERE r."projectId" = $1
+                 AND r."deletedAt" IS NULL
+                 AND r."isEnabled" = TRUE
+                 AND EXISTS (
+                     SELECT 1 FROM "{join_table}" j
+                     WHERE j."{fk_col}" = r."_id" AND j."onCallDutyPolicyId" = $2
+                 )
+               ORDER BY r."name", r."_id""#
+        );
+        let raw: Vec<Value> = sqlx::query_scalar(&sql)
+            .bind(project_uuid)
+            .bind(policy_uuid)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(failed)?;
+        let rows: Vec<OnCallRuleRow> = decode_all(raw)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| on_call_rule_of(kind, row))
+            .collect())
     }
 
     async fn get_holiday_calendar(

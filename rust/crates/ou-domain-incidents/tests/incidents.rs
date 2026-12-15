@@ -228,6 +228,7 @@ fn video_call(id: &str, incident_id: &str) -> IncidentVideoCallRecord {
         transcript: None,
         transcript_source: None,
         call_summary_status: CallSummaryStatus::NotStarted,
+        call_summary: None,
         call_summary_text: None,
         suggested_root_cause: None,
         root_cause_suggestion_status: None,
@@ -3786,9 +3787,6 @@ async fn policy(w: &World, id: &str, project_id: &str, levels: usize) -> TestRes
             name: format!("Policy {}", &id[..2]),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
