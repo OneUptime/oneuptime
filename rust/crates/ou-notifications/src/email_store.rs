@@ -47,7 +47,46 @@ pub trait EmailStore: NotificationRecords {
     /// Writes a row of the server's own email log (`ServerEmailLogService.create`, as
     /// root): `row` is [`crate::email_log::server_email_log_row`]'s.
     async fn create_server_email_log(&self, row: PgRow) -> Result<(), DbError>;
+
+    /// Reads one `ProjectSMTPConfig` row by ID (decrypted as root), returning `None`
+    /// when not found or when the store does not hold project SMTP configs.
+    async fn project_smtp_config(&self, _id: &str) -> Result<Option<PgRow>, DbError> {
+        Ok(None)
+    }
 }
+
+/// The `ProjectSMTPConfig` columns read when constructing a project's [`crate::email_settings::EmailServer`].
+const PROJECT_SMTP_CONFIG_COLUMNS: [&str; 26] = [
+    "_id",
+    "projectId",
+    "name",
+    "username",
+    "password",
+    "hostname",
+    "port",
+    "fromEmail",
+    "fromName",
+    "secure",
+    "transportType",
+    "authType",
+    "clientId",
+    "clientSecret",
+    "tokenUrl",
+    "scope",
+    "oauthProviderType",
+    "amazonSesAccessKeyId",
+    "amazonSesSecretAccessKey",
+    "amazonSesRegion",
+    "amazonSesAuthenticationType",
+    "amazonSesRoleArn",
+    "sendgridApiKey",
+    "mailgunApiKey",
+    "mailgunDomain",
+    "mailgunRegion",
+];
+
+/// Additional HTTP API credential columns on `ProjectSMTPConfig`.
+const PROJECT_SMTP_CONFIG_EXTRA_COLUMNS: [&str; 2] = ["postmarkServerToken", "resendApiKey"];
 
 /// The `GlobalConfig` columns the email settings are read from.
 const SETTINGS_COLUMNS: [&str; 35] = [
@@ -181,6 +220,21 @@ impl EmailStore for PgEmailStore {
             )
             .await
             .map(|_| ())
+    }
+
+    async fn project_smtp_config(&self, id: &str) -> Result<Option<PgRow>, DbError> {
+        let mut columns = select(&PROJECT_SMTP_CONFIG_COLUMNS);
+        for extra in PROJECT_SMTP_CONFIG_EXTRA_COLUMNS {
+            columns.insert(extra.to_string(), Value::Bool(true));
+        }
+        self.service
+            .find_one_by_id(
+                find_table("ProjectSMTPConfig").ok_or(missing_table("ProjectSMTPConfig"))?,
+                object_id(id)?,
+                Some(&columns),
+                &InteractionProps::root(),
+            )
+            .await
     }
 }
 

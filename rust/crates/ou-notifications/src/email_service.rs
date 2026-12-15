@@ -49,10 +49,11 @@ use crate::email_providers::{
     SENDGRID_ORIGIN,
 };
 use crate::email_settings::{
-    email_server_type, global_email_provider_server, global_smtp_config, sendgrid_config,
-    EmailServer, EmailServerType, MailTransportType, SendGridConfig, ServerEmailEnvironmentReading,
-    ServerEmailSettingsRead, AMAZON_SES_SERVER_IAM_ROLE, OAUTH_JWT_BEARER,
-    SERVER_EMAIL_NOT_SET_UP_MESSAGE, SMTP_AUTH_OAUTH, SMTP_AUTH_USERNAME_AND_PASSWORD,
+    email_server_type, global_email_provider_server, global_smtp_config,
+    project_smtp_config_to_email_server, sendgrid_config, EmailServer, EmailServerType,
+    MailTransportType, SendGridConfig, ServerEmailEnvironmentReading, ServerEmailSettingsRead,
+    AMAZON_SES_SERVER_IAM_ROLE, OAUTH_JWT_BEARER, SERVER_EMAIL_NOT_SET_UP_MESSAGE, SMTP_AUTH_OAUTH,
+    SMTP_AUTH_USERNAME_AND_PASSWORD,
 };
 use crate::email_settings::{js_text, js_truthy, posted_email_server, posts_email_server};
 use crate::email_store::EmailStore;
@@ -653,6 +654,26 @@ impl MailService {
         template: &str,
         vars: Map<String, Value>,
     ) -> Result<(), EmailSendError> {
+        self.send_template_with_options(
+            recipient,
+            subject,
+            template,
+            vars,
+            &EmailSendOptions::default(),
+        )
+        .await
+    }
+
+    /// Sends a Handlebars template email with caller-provided [`EmailSendOptions`]
+    /// (such as project context and a project's custom [`EmailServer`]).
+    pub async fn send_template_with_options(
+        &self,
+        recipient: &str,
+        subject: &str,
+        template: &str,
+        vars: Map<String, Value>,
+        options: &EmailSendOptions,
+    ) -> Result<(), EmailSendError> {
         let email = OutgoingEmail {
             to_email: to_email(recipient).map_err(EmailSendError::BadData)?,
             envelope: EmailEnvelope {
@@ -663,7 +684,55 @@ impl MailService {
             },
             ..OutgoingEmail::default()
         };
-        self.send(&email, &EmailSendOptions::default()).await
+        self.send(&email, options).await
+    }
+
+    /// Whether the server's own email delivery settings (from `GLOBAL_EMAIL_*` or
+    /// `GlobalConfig`) are complete enough to send email.
+    pub async fn is_server_email_configured(&self) -> Result<bool, DbError> {
+        let saved = if self.environment.is_set {
+            None
+        } else {
+            self.store.saved_server_email_settings().await?
+        };
+        let read = ServerEmailSettingsRead::new(&self.environment, saved);
+        let admin = self.admin_dashboard_url.as_str();
+        let configured = match email_server_type(&read) {
+            Some(EmailServerType::Sendgrid) => sendgrid_config(&read).is_some_and(|config| {
+                !config.api_key.is_empty()
+                    && !config.from_email.is_empty()
+                    && !config.from_name.is_empty()
+            }),
+            Some(other) => match other.provider_transport() {
+                Some(transport) => global_email_provider_server(&read, transport, admin).is_ok(),
+                None => global_smtp_config(&read, admin).ok().flatten().is_some(),
+            },
+            None => false,
+        };
+        Ok(configured)
+    }
+
+    /// Reads and validates a saved `ProjectSMTPConfig` row from the backing
+    /// [`EmailStore`], converting it to an [`EmailServer`].
+    pub async fn project_smtp_config_server(
+        &self,
+        smtp_config_id: &str,
+    ) -> Result<Option<EmailServer>, EmailSendError> {
+        let Some(row) = self.store.project_smtp_config(smtp_config_id).await? else {
+            return Ok(None);
+        };
+        project_smtp_config_to_email_server(&row)
+            .map(Some)
+            .map_err(|err| EmailSendError::BadData(err.0))
+    }
+
+    /// Reads a raw saved `ProjectSMTPConfig` row (including its `projectId` for
+    /// authorization checks in HTTP handlers).
+    pub async fn project_smtp_config_row(
+        &self,
+        smtp_config_id: &str,
+    ) -> Result<Option<ou_db_pg::PgRow>, DbError> {
+        self.store.project_smtp_config(smtp_config_id).await
     }
 
     /// The `try` of `sendInternal`: renders, sends, and keeps what was sent.
