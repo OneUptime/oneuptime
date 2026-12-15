@@ -22,6 +22,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { spawnSync } = require("child_process");
 
 const {
   cleanPostgresSchema,
@@ -122,5 +123,36 @@ describe("the Rust database baseline", () => {
     expect(committed).not.toMatch(/^\\restrict /m);
     expect(committed).not.toMatch(/^SET /m);
     expect(committed).not.toMatch(/^-- Dumped (from|by) /m);
+  });
+
+  test("is frozen post-cutover: dead Node generator removed, migrate.rs wires rust_schema_migrations, and migration docs target Rust (#13843)", () => {
+    const rootPkg = JSON.parse(read("package.json"));
+    expect(rootPkg.scripts["generate-rust-baseline"]).toBeUndefined();
+
+    const script = read("Scripts/RustCodegen/GenerateDatabaseBaseline.js");
+    expect(script).not.toContain("Migrate.ts");
+    expect(script).not.toContain("runNodeMigrate");
+
+    const run = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, "Scripts/RustCodegen/GenerateDatabaseBaseline.js")],
+      { encoding: "utf8" },
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("frozen");
+    expect(run.stderr).toContain("ou_schema_migrations");
+
+    const migrateRs = read("rust/bins/oneuptime/src/migrate.rs");
+    expect(migrateRs).toContain("pub fn rust_schema_migrations()");
+    expect(migrateRs).toContain("run_migrate_with(env, options, &migrations)");
+
+    const docs = read("Docs/migrations/README.md");
+    expect(docs).toContain("ou_schema_migrations");
+    expect(docs).toContain("rust_schema_migrations");
+    expect(docs).toContain("## Frozen baseline and Rust SQL migrations");
+    expect(docs).toContain("### The release before keeps working");
+    expect(docs).not.toContain("npm run generate-postgres-migration");
+    expect(docs).not.toContain("npm run check-postgres-schema-drift");
+    expect(docs).not.toContain("npm run generate-rust-baseline");
   });
 });

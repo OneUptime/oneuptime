@@ -96,11 +96,21 @@ struct Run<'a> {
     schema_migrations: &'a [SqlMigration],
 }
 
+/// Ordered registry of PostgreSQL schema migrations owned by the Rust server
+/// and applied after the frozen baseline (`rust/crates/ou-db-pg/baseline/`).
+///
+/// Each migration is recorded in `ou_schema_migrations`, checked against
+/// `ou_db_pg::validate_online_ddl`, and applied under the PostgreSQL schema
+/// migration advisory lock. Append new migrations here in ascending
+/// millisecond-timestamp order; see `Docs/migrations/README.md`.
+pub fn rust_schema_migrations() -> Vec<SqlMigration> {
+    Vec::new()
+}
+
 /// Runs `oneuptime migrate` with the settings in `env`; the report, as JSON.
 pub async fn run_migrate(env: &EnvSource, options: MigrateOptions) -> Result<String, String> {
-    // This release has no schema migration of its own yet: the Node
-    // baseline is the schema.
-    run_migrate_with(env, options, &[]).await
+    let migrations = rust_schema_migrations();
+    run_migrate_with(env, options, &migrations).await
 }
 
 /// [`run_migrate`], with `schema_migrations` as this release's own.
@@ -1548,5 +1558,36 @@ mod tests {
         );
         pool.close().await;
         Ok(())
+    }
+
+    #[test]
+    fn rust_schema_migrations_are_ordered_unique_and_online_ddl_safe() {
+        let migrations = rust_schema_migrations();
+        let mut seen = BTreeSet::new();
+        let mut last_ts = i64::MIN;
+        for migration in &migrations {
+            assert!(
+                !migration.name.trim().is_empty(),
+                "migration name must not be empty"
+            );
+            assert!(
+                seen.insert(migration.name.as_str()),
+                "duplicate Rust schema migration name: {}",
+                migration.name
+            );
+            assert!(
+                migration.timestamp >= last_ts,
+                "Rust schema migration {} ({}) is out of timestamp order (previous {last_ts})",
+                migration.name,
+                migration.timestamp
+            );
+            last_ts = migration.timestamp;
+            let violations = ou_db_pg::validate_online_ddl(&migration.sql);
+            assert!(
+                violations.is_empty(),
+                "Rust schema migration {} violates OnlineDdl rules: {violations:?}",
+                migration.name
+            );
+        }
     }
 }
