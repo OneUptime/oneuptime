@@ -297,7 +297,10 @@ async fn checked_target(url: &Url, ctx: &ComponentRunContext<'_>) -> Result<Vec<
         .unwrap_or_default()
         .trim_start_matches('[')
         .trim_end_matches(']');
-    let host_allowlisted = policy.allowlist.iter().any(|entry| entry.matches_host(host));
+    let host_allowlisted = policy
+        .allowlist
+        .iter()
+        .any(|entry| entry.matches_host(host));
     let literal = match url.host() {
         Some(Host::Ipv4(address)) => Some(IpAddr::V4(address)),
         Some(Host::Ipv6(address)) => Some(IpAddr::V6(address)),

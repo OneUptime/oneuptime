@@ -694,18 +694,15 @@ impl WorkflowStore for PgWorkflowStore {
         let Ok(id) = Uuid::parse_str(workflow_id) else {
             return Ok(WorkflowWebhookState::default());
         };
-        let row: Option<(
-            Option<DateTime<Utc>>,
-            Option<String>,
-            Option<DateTime<Utc>>,
-        )> = sqlx::query_as(
-            "SELECT \"lastWebhookRequestAt\", \"lastWebhookError\", \"lastWebhookErrorAt\" \
+        let row: Option<(Option<DateTime<Utc>>, Option<String>, Option<DateTime<Utc>>)> =
+            sqlx::query_as(
+                "SELECT \"lastWebhookRequestAt\", \"lastWebhookError\", \"lastWebhookErrorAt\" \
              FROM \"Workflow\" WHERE \"_id\" = $1 AND \"deletedAt\" IS NULL",
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(stored)?;
+            )
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(stored)?;
         Ok(match row {
             Some((req_at, err, err_at)) => WorkflowWebhookState {
                 last_webhook_request_at: req_at,

@@ -517,9 +517,10 @@ impl LiveIntegrationBackend {
         // Connected Slack workspace channel: credentials MUST be loaded server-side from
         // `WorkspaceProjectAuthToken` for `project_id`, NEVER from caller-supplied `bot-token`
         // (matching Node's `Slack/SendMessageToChannel.ts` and Wave 2 handoff `#13926`).
-        if let Some(channel_target) =
-            optional_str(args, &["channel-name", "channelName", "channel-id", "channelId"])
-        {
+        if let Some(channel_target) = optional_str(
+            args,
+            &["channel-name", "channelName", "channel-id", "channelId"],
+        ) {
             let channel = channel_target.trim_start_matches('#').trim().to_owned();
             if channel.is_empty() {
                 return Err(WorkflowError::BadData(

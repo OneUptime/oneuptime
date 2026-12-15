@@ -550,7 +550,10 @@ impl BaseModelStore for InMemoryBaseModelStore {
         let id = Uuid::new_v4().to_string();
         let mut rec = Map::new();
         rec.insert("_id".to_string(), Value::String(id.clone()));
-        rec.insert("projectId".to_string(), Value::String(project_id.to_string()));
+        rec.insert(
+            "projectId".to_string(),
+            Value::String(project_id.to_string()),
+        );
         rec.insert("name".to_string(), Value::String(trimmed.to_string()));
         rec.insert(
             "color".to_string(),

@@ -389,7 +389,10 @@ impl BaseModelStore for PgBaseModelStore {
 
         let label_table = table_of("Label")?;
         let mut data = Map::new();
-        data.insert("projectId".to_string(), Value::String(project_uuid.to_string()));
+        data.insert(
+            "projectId".to_string(),
+            Value::String(project_uuid.to_string()),
+        );
         data.insert("name".to_string(), Value::String(trimmed.to_string()));
         data.insert(
             "color".to_string(),

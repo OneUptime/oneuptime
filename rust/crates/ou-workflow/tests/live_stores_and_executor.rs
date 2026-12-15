@@ -35,10 +35,10 @@ use ou_workers::queues::QueueName;
 use ou_workers::{PgQueueBackend, WorkerConfig, WorkerQueueBackend, WorkerRuntime};
 use ou_workflow::{
     build_router, BaseModelStore, InMemoryBaseModelStore, InMemoryWorkflowQueue,
-    InMemoryWorkflowStore, IntegrationBackend, LiveIntegrationBackend, PgBaseModelStore, PgRunQueue,
-    PgWorkflowStore, QueuedRun, RunRequest, WorkflowDefinition, WorkflowEdge, WorkflowEngine,
-    WorkflowGraph, WorkflowJobExecutor, WorkflowNode, WorkflowQueue, WorkflowRunAs, WorkflowState,
-    WorkflowStatus, WorkflowStore, WORKFLOW_QUEUE_NAME,
+    InMemoryWorkflowStore, IntegrationBackend, LiveIntegrationBackend, PgBaseModelStore,
+    PgRunQueue, PgWorkflowStore, QueuedRun, RunRequest, WorkflowDefinition, WorkflowEdge,
+    WorkflowEngine, WorkflowGraph, WorkflowJobExecutor, WorkflowNode, WorkflowQueue, WorkflowRunAs,
+    WorkflowState, WorkflowStatus, WorkflowStore, WORKFLOW_QUEUE_NAME,
 };
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -727,8 +727,8 @@ async fn live_integration_backend_enforces_13926_credential_loading_and_ssrf_pin
 }
 
 #[tokio::test]
-async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_resolves_db_fields()
--> TestResult {
+async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_resolves_db_fields(
+) -> TestResult {
     let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
         return Ok(());
     };
@@ -798,10 +798,7 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
         "enc-secret",
         None,
     ));
-    let model_store = Arc::new(PgBaseModelStore::new(
-        pool.clone(),
-        Arc::clone(&pg_service),
-    ));
+    let model_store = Arc::new(PgBaseModelStore::new(pool.clone(), Arc::clone(&pg_service)));
     let queue = Arc::new(InMemoryWorkflowQueue::default());
     let mut engine = WorkflowEngine::in_memory(
         Arc::clone(&wf_store) as Arc<dyn WorkflowStore>,
@@ -862,22 +859,23 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
     assert_eq!(updated_before, updated_after_err);
 
     // Helper to sign Svix / Standard Webhooks request
-    let sign_req = |msg_id: &str, body: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
-        let ts = Utc::now().timestamp().to_string();
-        let raw_secret = base64::engine::general_purpose::STANDARD
-            .decode(signing_secret.strip_prefix("whsec_").unwrap_or(""))?;
-        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&raw_secret)?;
-        mac.update(format!("{msg_id}.{ts}.{body}").as_bytes());
-        let sig = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
-        Ok(Request::builder()
-            .method("POST")
-            .uri(format!("/workflow/huntress/{secret_key}"))
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("svix-id", msg_id)
-            .header("svix-timestamp", ts)
-            .header("svix-signature", format!("v1,{sig}"))
-            .body(Body::from(body.to_string()))?)
-    };
+    let sign_req =
+        |msg_id: &str, body: &str| -> Result<Request<Body>, Box<dyn std::error::Error>> {
+            let ts = Utc::now().timestamp().to_string();
+            let raw_secret = base64::engine::general_purpose::STANDARD
+                .decode(signing_secret.strip_prefix("whsec_").unwrap_or(""))?;
+            let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&raw_secret)?;
+            mac.update(format!("{msg_id}.{ts}.{body}").as_bytes());
+            let sig = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+            Ok(Request::builder()
+                .method("POST")
+                .uri(format!("/workflow/huntress/{secret_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("svix-id", msg_id)
+                .header("svix-timestamp", ts)
+                .header("svix-signature", format!("v1,{sig}"))
+                .body(Body::from(body.to_string()))?)
+        };
 
     // 2. Blocked project -> 403 Forbidden and forgets delivery (so retry succeeds after unblock).
     sqlx::query(r#"UPDATE "Project" SET "isBlocked" = true WHERE _id = $1"#)
@@ -907,19 +905,21 @@ async fn huntress_webhook_records_state_in_pg_handles_blocked_project_403_and_re
     assert_eq!(executed.workflow_status, WorkflowStatus::Success);
     assert_eq!(executed.step_trace.len(), 1);
     let rv = &executed.step_trace[0].return_values;
-    assert_eq!(rv["incident-title"], "Huntress: Incident on SRV-09 (Contoso MSP)");
+    assert_eq!(
+        rv["incident-title"],
+        "Huntress: Incident on SRV-09 (Contoso MSP)"
+    );
     assert_eq!(rv["incident-severity-id"], sev_crit.to_string());
     let created_label_id = rv["organization-label-id"]
         .as_str()
         .ok_or("expected organization-label-id")?;
     assert!(!created_label_id.is_empty());
-    let db_label_name: String = sqlx::query_scalar(
-        r#"SELECT name FROM "Label" WHERE _id = $1::uuid AND "projectId" = $2"#,
-    )
-    .bind(created_label_id)
-    .bind(project_id)
-    .fetch_one(&pool)
-    .await?;
+    let db_label_name: String =
+        sqlx::query_scalar(r#"SELECT name FROM "Label" WHERE _id = $1::uuid AND "projectId" = $2"#)
+            .bind(created_label_id)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
     assert_eq!(db_label_name, "Contoso MSP");
 
     Ok(())

@@ -459,7 +459,10 @@ fn build_huntress_trigger_values(parsed: &ParsedRunEvent) -> Map<String, Value> 
     let event = &parsed.event;
     let mut map = Map::new();
     map.insert("event".to_string(), Value::from(parsed.trigger_event));
-    map.insert("report-id".to_string(), Value::from(event.report_id.as_str()));
+    map.insert(
+        "report-id".to_string(),
+        Value::from(event.report_id.as_str()),
+    );
     map.insert("severity".to_string(), Value::from(parsed.severity));
     map.insert(
         "status".to_string(),
@@ -697,25 +700,26 @@ fn get_affected_name(event: &IncidentReport) -> Option<String> {
     let after_marker = subject.get(start_byte + SUBJECT_HOST_MARKER.len()..)?;
     let mut rest = js_trim(after_marker);
 
-    let stripped = if let Some(org_name) = event.organization_name.as_deref().filter(|s| !s.is_empty()) {
-        let suffix_lower = format!(" ({})", org_name.to_lowercase());
-        let rest_lower = rest.to_lowercase();
-        if rest_lower.ends_with(&suffix_lower) {
-            let keep_chars = rest_lower[..rest_lower.len() - suffix_lower.len()]
-                .chars()
-                .count();
-            let end_byte = rest
-                .char_indices()
-                .nth(keep_chars)
-                .map(|(i, _)| i)
-                .unwrap_or(rest.len());
-            Some(js_trim(&rest[..end_byte]))
+    let stripped =
+        if let Some(org_name) = event.organization_name.as_deref().filter(|s| !s.is_empty()) {
+            let suffix_lower = format!(" ({})", org_name.to_lowercase());
+            let rest_lower = rest.to_lowercase();
+            if rest_lower.ends_with(&suffix_lower) {
+                let keep_chars = rest_lower[..rest_lower.len() - suffix_lower.len()]
+                    .chars()
+                    .count();
+                let end_byte = rest
+                    .char_indices()
+                    .nth(keep_chars)
+                    .map(|(i, _)| i)
+                    .unwrap_or(rest.len());
+                Some(js_trim(&rest[..end_byte]))
+            } else {
+                None
+            }
         } else {
             None
-        }
-    } else {
-        None
-    };
+        };
 
     if let Some(s) = stripped {
         rest = s;
@@ -800,7 +804,10 @@ fn placed_in_title(before: &str, name: &str, after: &str) -> String {
 
 fn get_incident_description(event: &IncidentReport, severity: &str) -> String {
     let mut facts: Vec<String> = Vec::new();
-    facts.push(format!("**Severity in Huntress:** {}", severity_title(severity)));
+    facts.push(format!(
+        "**Severity in Huntress:** {}",
+        severity_title(severity)
+    ));
 
     if let Some(org) = event.organization_name.as_deref().filter(|s| !s.is_empty()) {
         facts.push(format!("**Organization:** {}", reported_value(org)));
@@ -856,7 +863,10 @@ fn get_incident_description(event: &IncidentReport, severity: &str) -> String {
 fn get_event_note(event: &IncidentReport, trigger_event: &str) -> String {
     if trigger_event == "comment-added" {
         if let Some(comment) = event.comment.as_deref().filter(|s| !s.is_empty()) {
-            return format!("**Comment added in Huntress**\n\n{}", reported_value(comment));
+            return format!(
+                "**Comment added in Huntress**\n\n{}",
+                reported_value(comment)
+            );
         }
     }
     if trigger_event == "closed" {
@@ -1020,7 +1030,10 @@ mod tests {
             .unwrap_or_default()
             .to_string();
         assert!(!org_label_id.is_empty());
-        assert_eq!(harness.logs, vec!["Huntress incident report 1234: created."]);
+        assert_eq!(
+            harness.logs,
+            vec!["Huntress incident report 1234: created."]
+        );
 
         // Re-running with different case reuses the exact same organization label ID,
         // and explicit archived severity setting is honoured as configured.
@@ -1076,8 +1089,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn huntress_trigger_validates_event_and_report_id_and_neutralizes_untrusted_text()
-    -> TestResult {
+    async fn huntress_trigger_validates_event_and_report_id_and_neutralizes_untrusted_text(
+    ) -> TestResult {
         let mut harness = StepHarness::new();
         let bad_event = json!({ "event": "escalated", "report-id": "1234" })
             .as_object()
@@ -1116,7 +1129,10 @@ mod tests {
         assert!(title.contains(&format!("!{WORD_JOINER_STR}[")));
         assert!(title.contains(&format!("]{WORD_JOINER_STR}(")));
         assert!(title.contains(&format!("<{WORD_JOINER_STR}b>")));
-        assert!(harness.logs.iter().any(|l| l.contains("has no incident severities")));
+        assert!(harness
+            .logs
+            .iter()
+            .any(|l| l.contains("has no incident severities")));
         Ok(())
     }
 }
