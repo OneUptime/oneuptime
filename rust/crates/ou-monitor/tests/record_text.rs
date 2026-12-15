@@ -39,12 +39,6 @@ fn titles_read_the_check_as_node_reads_it() -> TestResult {
             let node = case["title"].as_str().ok_or("a title")?;
             let rendered = render_title(template, &map);
             let label = format!("{} {template:?}", run["type"]);
-            if template.contains("{{#each") {
-                // Not ported: written as the author wrote it.
-                assert!(rendered.as_written, "{label}");
-                assert_eq!(rendered.text, template, "{label}");
-                continue;
-            }
             assert!(!rendered.as_written, "{label}");
             if template == "{{responseHeaders}}" && rendered.text != node {
                 // The headers reach the job through PostgreSQL's jsonb, which
@@ -73,23 +67,16 @@ fn descriptions_read_the_check_as_node_reads_them() -> TestResult {
             assert_eq!(case["notes"], case["description"]);
             let rendered = render_markdown(Some(template), &map);
             let label = format!("{} {template:?}", run["type"]);
-            // Node neutralizes Markdown in what the check reports (a word
-            // joiner after `<` and between `]` and `(`), which is not
-            // ported: that template is written as its author wrote it.
-            let neutralized = node.contains('\u{2060}');
-            assert_eq!(rendered.as_written, neutralized, "{label}");
-            if neutralized {
-                assert_eq!(rendered.text, template, "{label}");
-            } else {
-                assert_eq!(rendered.text, node, "{label}");
-            }
+            assert!(!rendered.as_written, "{label}");
+            assert_eq!(rendered.text, node, "{label}");
         }
     }
     let map = Json::Object(Vec::new());
     let none = render_markdown(None, &map);
     assert_eq!((none.text.as_str(), none.as_written), ("", false));
     let looped = render_markdown(Some("{{#each list}}x{{/each}}"), &map);
-    assert!(looped.as_written);
+    assert!(!looped.as_written);
+    assert_eq!(looped.text, "");
     assert_eq!(render_text(None, &map).text, "");
     Ok(())
 }
