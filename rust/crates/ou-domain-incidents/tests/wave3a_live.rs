@@ -38,15 +38,15 @@ use ou_domain_incidents::live_notifications::{LiveNotificationDispatcher, SETUP_
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::schedule_math::HolidayDates;
 use ou_domain_incidents::state::{
-    AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, AlertRecord, DomainError,
-    HolidayCalendarRecord, IncidentRecord, IncidentsDomainState, IncidentsStore, ManualClock,
-    NotificationDispatcher, OnCallPolicyRecord, OnCallStore, PostmortemActionItemRecord,
-    PrivacyScope, ProjectRecord, ReadinessMethodRecord, ReferenceTranscriptProvider,
-    StateDefinition, StateTimelineRecordKind, StoredUserOverride, UserReadinessProfile,
-    WhoWasToldEntry,
+    AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, AlertRecord, CallSummaryStatus,
+    DomainError, HolidayCalendarRecord, IncidentRecord, IncidentVideoCallRecord,
+    IncidentsDomainState, IncidentsStore, ManualClock, NotificationDispatcher, OnCallPolicyRecord,
+    OnCallStore, PostmortemActionItemRecord, PrivacyScope, ProjectRecord, ProviderTranscriptResult,
+    ReadinessMethodRecord, ReferenceTranscriptProvider, StateDefinition, StateTimelineRecordKind,
+    StoredUserOverride, TranscriptProvider, UserReadinessProfile, WhoWasToldEntry,
 };
 use ou_domain_incidents::twilio::InMemoryTwilioAccounts;
-use ou_domain_incidents::{build_router, LiveAiDraftProvider};
+use ou_domain_incidents::{build_router, LiveAiDraftProvider, PgTranscriptProvider};
 use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
 use ou_notifications::email::{EmailError, EmailMessage, MailTransport};
 use ou_notifications::email_service::{EmailSendError, MailService, MailTransports};
@@ -173,6 +173,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
                 kind: kind.to_string(),
                 name: name.to_string(),
                 subtitle: subtitle.map(str::to_string),
+                ..AffectedResourceEntry::default()
             })
             .await?;
         ids.insert(name.to_string(), id);
@@ -187,6 +188,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
             kind: "networkDevice".to_string(),
             name: "edge-fw-02".to_string(),
             subtitle: Some("EDGE-FW-02".to_string()),
+            ..AffectedResourceEntry::default()
         })
         .await?;
 
@@ -199,6 +201,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
             kind: "host".to_string(),
             name: "retired-host".to_string(),
             subtitle: None,
+            ..AffectedResourceEntry::default()
         })
         .await?;
     sqlx::query(r#"UPDATE "Host" SET "isArchived" = true WHERE "_id" = $1"#)
@@ -214,6 +217,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
             kind: "NetworkSite".to_string(),
             name: "deleted-dc".to_string(),
             subtitle: None,
+            ..AffectedResourceEntry::default()
         })
         .await?;
     sqlx::query(r#"UPDATE "NetworkSite" SET "deletedAt" = now() WHERE "_id" = $1"#)
@@ -229,6 +233,7 @@ async fn pg_affected_resources_across_all_18_tables_and_subtitles() -> TestResul
             kind: "printer".to_string(),
             name: "Office Printer".to_string(),
             subtitle: None,
+            ..AffectedResourceEntry::default()
         })
         .await;
     assert!(matches!(err, Err(DomainError::BadData(_))), "{err:?}");
@@ -382,6 +387,7 @@ async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResul
             status: "Pending".to_string(),
             sent_at: base_time,
             restricted: false,
+            ..WhoWasToldEntry::default()
         })
         .await?;
     // Upsert updates status in place.
@@ -396,6 +402,7 @@ async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResul
             status: "Success".to_string(),
             sent_at: base_time,
             restricted: false,
+            ..WhoWasToldEntry::default()
         })
         .await?;
     store
@@ -409,6 +416,7 @@ async fn pg_who_was_told_across_all_eight_notification_log_tables() -> TestResul
             status: "Success".to_string(),
             sent_at: base_time + Duration::minutes(1),
             restricted: false,
+            ..WhoWasToldEntry::default()
         })
         .await?;
 
@@ -519,6 +527,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
             model: "Restart Rule".to_string(),
             summary: "Scaled pods".to_string(),
             created_at: t,
+            ..AiActivityLogEntry::default()
         })
         .await?;
     store
@@ -532,6 +541,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
             model: "gpt-4o".to_string(),
             summary: "uptime".to_string(),
             created_at: t + Duration::seconds(10),
+            ..AiActivityLogEntry::default()
         })
         .await?;
 
@@ -541,6 +551,140 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
     assert_eq!(all[0].kind, "Command");
     assert_eq!(all[1].id, new_fix_id);
     assert_eq!(all[1].kind, "Fix");
+
+    // End-to-end HTTP verification of Dashboard contracts for Logs, Insights, Outcomes, and Records (#14083).
+    let policy_id = Uuid::new_v4();
+    let held_run_id = Uuid::new_v4();
+    let ai_insight_id = Uuid::new_v4();
+    sqlx::raw_sql(&format!(
+        r#"UPDATE "Incident" SET "aiInvestigationDecision" = '{{"code":"monitor_cooldown"}}'::jsonb WHERE "_id" = '{INC_1}';
+           INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{policy_id}', '{PROJ}', 'AI Held Policy', 'ai-held-policy', 1, '2026-06-10T09:00:00Z', '2026-06-10T09:00:00Z');
+           INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "aiHoldOutcome", "version", "createdAt", "updatedAt")
+           VALUES ('{held_run_id}', '{PROJ}', '{policy_id}', '{INC_1}', 'Executed', 'Resolved while held', 'Incident Created', 'Resolved by AI', 1, '2026-06-10T10:06:00Z', '2026-06-10T10:06:00Z');
+           INSERT INTO "AIInsight" ("_id", "projectId", "fingerprint", "title", "detailMarkdown", "insightType", "severity", "status", "occurrenceCount", "firstSeenAt", "lastSeenAt", "version", "createdAt", "updatedAt")
+           VALUES ('{ai_insight_id}', '{PROJ}', 'fp-checkout-latency', 'Latency drift on checkout', 'p99 rose 3x', 'LatencyRegression', 'High', 'Open', 4, '2026-06-09T10:00:00Z', '2026-06-10T10:00:00Z', 1, '2026-06-10T10:00:00Z', '2026-06-10T10:00:00Z');"#
+    ))
+    .execute(&pool)
+    .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new("ai-activity-jwt-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: PROJ.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_global_permissions(
+        ADA,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJ.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        ADA,
+        PROJ,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectOwner"),
+                UserPermission::allow("ProjectAdmin"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        vec![TEAM_1.to_string()],
+    );
+    let session = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: ADA.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+    })?;
+    let oncall_store = Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None));
+    let clock = Arc::new(ManualClock::new(
+        Utc.with_ymd_and_hms(2026, 6, 11, 12, 0, 0)
+            .single()
+            .ok_or("invalid time")?,
+    ));
+    let state = IncidentsDomainState::new(
+        auth,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        oncall_store.clone(),
+        Arc::new(ou_domain_incidents::state::ReferenceAiDraftProvider),
+        Arc::new(ReferenceTranscriptProvider::default()),
+        Arc::new(
+            ou_domain_incidents::state::RecordingNotificationDispatcher::paging_through(
+                oncall_store,
+            ),
+        ),
+        "test-secret",
+        clock,
+    );
+    let app = build_router(state);
+
+    let post_json = |app: Router, path: &str, body: Value| {
+        let session = session.clone();
+        let path = path.to_string();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(&path)
+                .header(HEADER_PROJECT_ID, PROJ)
+                .header("authorization", format!("Bearer {session}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?;
+            let resp = app.oneshot(req).await?;
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let val: Value = serde_json::from_slice(&bytes)?;
+            Ok::<_, Box<dyn std::error::Error>>((status, val))
+        }
+    };
+
+    let (st, logs_body) = post_json(app.clone(), "/ai-activity/incident/logs", json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{logs_body}");
+    assert_eq!(logs_body["subjectKind"], "incident");
+    assert_eq!(logs_body["hiddenKinds"], json!([]));
+    assert!(logs_body["entries"]
+        .as_array()
+        .is_some_and(|e| e.len() >= 3));
+    assert!(logs_body["entries"].as_array().is_some_and(|arr| {
+        arr.iter()
+            .any(|e| e["kind"] == "FixTask" && e["production"]["status"] == "verified")
+    }));
+
+    let (st, ins_body) =
+        post_json(app.clone(), "/ai-activity/incident/insights", json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{ins_body}");
+    assert_eq!(ins_body["subjectKind"], "incident");
+    assert_eq!(ins_body["fixesHidden"], false);
+    assert_eq!(ins_body["totals"]["investigations"], 1);
+    assert_eq!(ins_body["totals"]["fixTasks"], 1);
+    assert_eq!(ins_body["fixTaskOutcomes"]["pullRequestsOpened"], 1);
+    assert_eq!(ins_body["trend"].as_array().map(Vec::len), Some(30));
+    assert_eq!(
+        ins_body["preventiveInsights"][0]["title"],
+        "Latency drift on checkout"
+    );
+
+    let (st, out_body) = post_json(app.clone(), "/ai-activity/outcomes", json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{out_body}");
+    assert_eq!(out_body["pages"]["resolvedByAi"], 1);
+    assert_eq!(out_body["pullRequestFixes"]["verified"], 1);
+    assert_eq!(out_body["rootCauses"]["confirmed"], 1);
+    assert_eq!(out_body["weeks"].as_array().map(Vec::len), Some(12));
+
+    let (st, rec_body) = post_json(
+        app,
+        "/ai-activity/outcomes/records",
+        json!({ "part": "pages", "outcome": "resolvedByAi" }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{rec_body}");
+    assert_eq!(rec_body["total"], 1);
+    assert_eq!(rec_body["records"][0]["id"], held_run_id.to_string());
+    assert_eq!(rec_body["nextSkip"], Value::Null);
 
     Ok(())
 }
@@ -1010,30 +1154,20 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     let loopback_dispatcher = strict_dispatcher.with_calendar_ssrf_policy(allow_loopback);
     let (holidays, status) = loopback_dispatcher.refresh_holiday_calendar(&cal).await?;
     assert_eq!(status, 200);
-    let ymd =
-        |y: i32, m: u32, d: u32| -> Result<chrono::DateTime<Utc>, Box<dyn std::error::Error>> {
-            Utc.with_ymd_and_hms(y, m, d, 0, 0, 0)
-                .single()
-                .ok_or_else(|| "invalid date".into())
-        };
     assert_eq!(
         holidays,
         vec![
-            HolidayDates {
-                name: Some("New Year's Day".to_string()),
-                starts_at: ymd(2026, 1, 1)?,
-                ends_at: ymd(2026, 1, 2)?,
-            },
-            HolidayDates {
-                name: Some("Independence Day".to_string()),
-                starts_at: ymd(2026, 7, 4)?,
-                ends_at: ymd(2026, 7, 5)?,
-            },
-            HolidayDates {
-                name: Some("Winter Break".to_string()),
-                starts_at: ymd(2026, 12, 24)?,
-                ends_at: ymd(2026, 12, 27)?,
-            },
+            HolidayDates::new(
+                Some("New Year's Day".to_string()),
+                "2026-01-01",
+                "2026-01-01"
+            ),
+            HolidayDates::new(
+                Some("Independence Day".to_string()),
+                "2026-07-04",
+                "2026-07-04"
+            ),
+            HolidayDates::new(Some("Winter Break".to_string()), "2026-12-24", "2026-12-26"),
         ]
     );
 
@@ -1122,7 +1256,26 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
         .generate_note(PROJ, "API Outage", "internal", Some("## Next Steps"))
         .await?;
 
-    // 3. summarize_call_transcript (with video call in PG so incident_id is attached)
+    // 3. summarize_call_transcript (with video call in PG so incident_id is attached):
+    // LLM returns structured CallSummary JSON referencing transcript line L1; model name MUST NOT
+    // leak into suggested_root_cause (#14087).
+    *llm.reply_text.lock() = json!({
+        "rootCause": {
+            "outcome": "suggested",
+            "summary": "Database connection pool reached 100% capacity.",
+            "basis": "stated_on_call",
+            "lines": ["L1"]
+        },
+        "findings": [
+            { "text": "DB pool hit 100%.", "kind": "confirmed", "lines": ["L1"] },
+            { "text": "Uncited guess is downgraded.", "kind": "confirmed", "lines": [] }
+        ],
+        "stepsTried": [{ "text": "Checked DB pool metrics.", "lines": ["L1"] }],
+        "decisions": [{ "text": "Increase pool max size.", "lines": ["L1"] }],
+        "actions": [{ "text": "Raise pool limit in Terraform.", "owner": "Alice", "lines": ["L1"] }],
+        "openQuestions": [{ "text": "Why did connections spike?", "lines": ["L1"] }]
+    })
+    .to_string();
     let call_id = Uuid::new_v4();
     sqlx::raw_sql(&format!(
         r#"INSERT INTO "IncidentVideoCall" ("_id", "projectId", "incidentId", "provider", "joinUrl", "version", "createdAt", "updatedAt")
@@ -1130,16 +1283,61 @@ async fn live_ai_draft_provider_calls_llm_and_queues_code_task_in_pg() -> TestRe
     ))
     .execute(&pool)
     .await?;
-    let (summary, model) = provider
+    let out = provider
         .summarize_call_transcript(PROJ, &call_id.to_string(), "Alice: DB pool hit 100%.")
         .await?;
-    assert_eq!(summary, "Generated draft");
-    assert_eq!(model.as_deref(), Some("claude-3-7-sonnet"));
+    assert_eq!(
+        out.suggested_root_cause.as_deref(),
+        Some("Database connection pool reached 100% capacity.")
+    );
+    assert_ne!(
+        out.suggested_root_cause.as_deref(),
+        Some("claude-3-7-sonnet")
+    );
+    assert_eq!(out.summary["version"], json!(1));
+    assert_eq!(out.summary["linesRead"], json!(1));
+    assert_eq!(out.summary["partsRead"], json!(1));
+    assert_eq!(out.summary["rootCause"]["outcome"], json!("Suggested"));
+    assert_eq!(out.summary["rootCause"]["basis"], json!("StatedOnCall"));
+    assert_eq!(out.summary["rootCause"]["citations"][0]["line"], json!(1));
+    assert_eq!(
+        out.summary["rootCause"]["citations"][0]["speaker"],
+        json!("Alice")
+    );
+    assert_eq!(
+        out.summary["rootCause"]["citations"][0]["text"],
+        json!("DB pool hit 100%.")
+    );
+    assert_eq!(out.summary["findings"][0]["kind"], json!("Confirmed"));
+    assert_eq!(out.summary["findings"][1]["kind"], json!("Hypothesis"));
+    assert_eq!(out.summary["actions"][0]["owner"], json!("Alice"));
+
+    // Verify uncited root cause is downgraded to NotEnoughDiscussion with suggested_root_cause = None.
+    *llm.reply_text.lock() = json!({
+        "rootCause": {
+            "outcome": "suggested",
+            "summary": "Unsubstantiated guess",
+            "basis": "stated_on_call",
+            "lines": []
+        },
+        "findings": []
+    })
+    .to_string();
+    let uncited = provider
+        .summarize_call_transcript(PROJ, &call_id.to_string(), "Alice: Still looking into it.")
+        .await?;
+    assert_eq!(uncited.suggested_root_cause, None);
+    assert_eq!(
+        uncited.summary["rootCause"]["outcome"],
+        json!("NotEnoughDiscussion")
+    );
+    assert_eq!(uncited.summary["rootCause"]["citations"], json!([]));
+    *llm.reply_text.lock() = "Generated draft".to_string();
 
     // Verify exact AiLogRequest parameters across all 4 calls.
     {
         let reqs = llm.requests.lock();
-        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs.len(), 5);
         assert_eq!(reqs[0].feature, AI_INCIDENT_POSTMORTEM_FEATURE);
         assert_eq!(reqs[0].max_tokens, Some(8192));
         assert_eq!(reqs[0].temperature, Some(0.2));
@@ -1443,9 +1641,6 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
             name: "Primary".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -1500,6 +1695,8 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
             passed_on_user_ids: Vec::new(),
             is_test_page: false,
             started_by_user_id: Some(ADA.to_string()),
+            walks_escalation: false,
+            is_observer_page: false,
         })
         .await?;
     oncall_store
@@ -1541,6 +1738,7 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
             project_id: PROJ.to_string(),
             user_name: "Ada Lovelace".to_string(),
             user_email: "ada@example.com".to_string(),
+            user_profile_picture_id: None,
             timezone: Some("UTC".to_string()),
             methods: vec![ReadinessMethodRecord {
                 method_id: Uuid::new_v4().to_string(),
@@ -1679,11 +1877,6 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
 
 #[tokio::test]
 async fn pg_transcript_provider_fetches_zoom_and_handles_missing_credentials() -> TestResult {
-    use ou_domain_incidents::state::{
-        CallSummaryStatus, IncidentVideoCallRecord, ProviderTranscriptResult, TranscriptProvider,
-    };
-    use ou_domain_incidents::PgTranscriptProvider;
-
     let (_db, pool) = ou_testkit::or_skip!(fresh_db().await?);
     seed_base_project(&pool).await?;
 
@@ -1774,6 +1967,7 @@ async fn pg_transcript_provider_fetches_zoom_and_handles_missing_credentials() -
         transcript: None,
         transcript_source: None,
         call_summary_status: CallSummaryStatus::NotStarted,
+        call_summary: None,
         call_summary_text: None,
         suggested_root_cause: None,
         root_cause_suggestion_status: None,

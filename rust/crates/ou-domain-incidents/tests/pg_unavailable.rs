@@ -71,6 +71,7 @@ async fn a_store_whose_database_is_gone_says_to_try_again_later() -> TestResult 
                     status: "Sent".to_string(),
                     sent_at: now,
                     restricted: false,
+                    ..WhoWasToldEntry::default()
                 })
                 .await
         ),
@@ -93,6 +94,7 @@ async fn a_store_whose_database_is_gone_says_to_try_again_later() -> TestResult 
                     model: "model".to_string(),
                     summary: "Summary".to_string(),
                     created_at: now,
+                    ..AiActivityLogEntry::default()
                 })
                 .await
         ),
@@ -111,6 +113,7 @@ async fn a_store_whose_database_is_gone_says_to_try_again_later() -> TestResult 
                     kind: "Host".to_string(),
                     name: "web-1".to_string(),
                     subtitle: None,
+                    ..AffectedResourceEntry::default()
                 })
                 .await
         ),
@@ -133,6 +136,7 @@ async fn a_store_whose_database_is_gone_says_to_try_again_later() -> TestResult 
                     project_id: PROJECT.to_string(),
                     user_name: "Ada".to_string(),
                     user_email: "ada@example.com".to_string(),
+                    user_profile_picture_id: None,
                     timezone: None,
                     methods: Vec::new(),
                     coverage: Vec::new(),

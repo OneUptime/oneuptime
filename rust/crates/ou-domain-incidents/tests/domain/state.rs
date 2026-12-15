@@ -24,9 +24,9 @@ use ou_domain_incidents::state::{
     assert_authenticated_user, assert_credential_can_write, assert_credentials_present,
     assert_tenant_scoped, get_openable_project_ids, has_project_access, holds_any_permission,
     is_acknowledged_among, is_resolved_among, json_no_cache, parse_uuid, schedule_layers_state_of,
-    AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus, DomainClock, DomainError,
-    EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState, ManualClock,
-    MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
+    AffectedResourceEntry, AiActivityLogEntry, AiDraftProvider, CallSummaryStatus, DomainClock,
+    DomainError, EpisodeKind, EscalationRuleRecord, IncidentVideoCallRecord, IncidentsDomainState,
+    ManualClock, MonitorSummary, NotificationDispatcher, OnCallPolicyRecord, OnCallScheduleRecord,
     PagingLadderStep, PostmortemActionItemRecord, ProjectRecord, ProviderTranscriptResult,
     RecordingNotificationDispatcher, ReferenceAiDraftProvider, ReferenceTranscriptProvider,
     StateTimelineRecordKind as Kind, StateTimelineRow, StoredUserOverride, SystemClock, TeamRecord,
@@ -681,6 +681,7 @@ fn video_call(id: &str) -> IncidentVideoCallRecord {
         transcript: None,
         transcript_source: None,
         call_summary_status: CallSummaryStatus::NotStarted,
+        call_summary: None,
         call_summary_text: None,
         suggested_root_cause: None,
         root_cause_suggestion_status: None,
@@ -754,21 +755,30 @@ async fn the_recording_dispatcher_can_fail_pages_and_reminders_per_person() -> T
 
 #[tokio::test]
 async fn the_reference_ai_drafts_name_their_subject() -> TestResult {
-    use ou_domain_incidents::state::AiDraftProvider;
     let ai = ReferenceAiDraftProvider;
     assert_eq!(
         ai.generate_note(PROJ, "Checkout down", "public", None)
             .await?,
         "AI public note (Default) for Checkout down."
     );
-    let (summary, cause) = ai
+    let out = ai
         .summarize_call_transcript(PROJ, "call", "\n  \nAll quiet here.")
         .await?;
-    assert_eq!(summary, "Call summary based on transcript: All quiet here.");
-    assert_eq!(cause, None);
-    let (empty, none) = ai.summarize_call_transcript(PROJ, "call", "").await?;
-    assert_eq!(empty, "Call summary based on transcript: No dialogue");
-    assert_eq!(none, None);
+    assert_eq!(
+        out.summary_text,
+        "Call summary based on transcript: All quiet here."
+    );
+    assert_eq!(out.suggested_root_cause, None);
+    assert_eq!(out.summary["linesRead"], serde_json::json!(1));
+    assert_eq!(out.summary["partsRead"], serde_json::json!(1));
+    assert_eq!(
+        out.summary["rootCause"]["outcome"],
+        serde_json::json!("NotEnoughDiscussion")
+    );
+    let empty = ai.summarize_call_transcript(PROJ, "call", "").await?;
+    assert_eq!(empty.suggested_root_cause, None);
+    assert_eq!(empty.summary["linesRead"], serde_json::json!(0));
+    assert_eq!(empty.summary["partsRead"], serde_json::json!(0));
     Ok(())
 }
 
@@ -983,6 +993,7 @@ async fn the_incidents_store_keeps_one_of_each_and_lists_in_a_stable_order() -> 
         on_call_policy_ids: Vec::new(),
         default_severity_id: None,
         monitor_group_ids: Vec::new(),
+        monitor_steps: None,
     };
     store
         .upsert_monitor(monitor("81111111-1111-4111-8111-111111111111", PROJ))
@@ -1014,6 +1025,7 @@ async fn affected_resources_and_ai_activity_are_kept_one_of_each_in_a_stable_ord
         kind: "host".to_string(),
         name: name.to_string(),
         subtitle: None,
+        ..AffectedResourceEntry::default()
     };
     store.upsert_affected_resource(resource("web-1")).await?;
     store.upsert_affected_resource(resource("web-1b")).await?;
@@ -1044,6 +1056,7 @@ async fn affected_resources_and_ai_activity_are_kept_one_of_each_in_a_stable_ord
                 model: "m".to_string(),
                 summary: "s".to_string(),
                 created_at: t0 + Duration::minutes(minutes),
+                ..AiActivityLogEntry::default()
             })
             .await?;
     }
@@ -1075,9 +1088,6 @@ fn policy(id: &str, name: &str) -> OnCallPolicyRecord {
         name: name.to_string(),
         repeat_policy_if_no_one_acknowledges: false,
         repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-        working_hours: None,
-        working_hours_timezone: None,
-        working_hours_holiday_calendar_id: None,
         owner_team_ids: Vec::new(),
     }
 }
@@ -1092,6 +1102,7 @@ fn schedule(id: &str, name: &str) -> OnCallScheduleRecord {
         owner_team_ids: Vec::new(),
         covers_only_active_hours: false,
         roster_off_hours_until: None,
+        ..OnCallScheduleRecord::default()
     }
 }
 
@@ -1186,6 +1197,8 @@ fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRec
         is_test_page: false,
         started_by_user_id: None,
         execute_next_escalation_rule_in_minutes: 0,
+        walks_escalation: false,
+        is_observer_page: false,
     }
 }
 

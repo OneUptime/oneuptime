@@ -4,6 +4,11 @@
 //! `IncidentPostmortemActionItemAPI`, `IncidentVideoCallAPI`, `AffectedResourceSearchAPI`,
 //! `WhoIsToldAPI`, `WhoWasToldAPI`, and `IncidentAlertAiActivityAPI`.
 
+use crate::ai_activity::{
+    build_insights_response, build_logs_response, build_outcomes_records_response,
+    build_outcomes_response, AiActivityAccess, ReadableSubject, AI_INSIGHTS_WINDOW_DAYS,
+};
+use crate::escalation::{OnCallDutyPolicyStatus, TriggeredRecordKind};
 use crate::postmortem::{
     find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT, PUBLIC_NOTE_DECIDER_NOT_A_PERSON,
 };
@@ -11,9 +16,10 @@ use crate::state::{
     apply_no_cache_headers, assert_authenticated_project_member,
     assert_authenticated_project_principal, assert_authenticated_user, assert_credential_can_write,
     assert_credentials_present, assert_tenant_scoped, authenticate_http, holds_any_permission,
-    json_no_cache, parse_uuid, AiActivityLogEntry, CallSummaryStatus, DomainError, EpisodeKind,
-    EpisodeMemberRecord, IncidentsDomainState, NoteKind, PostmortemActionItemRecord, PrivacyScope,
-    ProviderTranscriptResult, RootCauseSuggestionStatus, StateTimelineRecordKind,
+    json_no_cache, parse_uuid, AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus,
+    DomainError, EpisodeKind, EpisodeMemberRecord, IncidentsDomainState, NoteKind,
+    PostmortemActionItemRecord, PrivacyScope, ProviderTranscriptResult, RootCauseSuggestionStatus,
+    StateTimelineRecordKind, WhoWasToldEntry,
 };
 use crate::state_timeline::can_access_related_record;
 use axum::extract::{Path, Query, State};
@@ -22,9 +28,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration, Utc};
-use ou_db_pg::InteractionProps;
+use ou_db_pg::rbac::RbacEngine;
+use ou_db_pg::table_permission::{missing_permission_refusal, ModelPermissions, TitledPermission};
+use ou_db_pg::{DatabaseRequestType, InteractionProps};
+use ou_schema_ir::{table_permissions as ir_table_permissions, TablePermissionsDescriptor};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -416,21 +425,67 @@ fn parse_uuid_list(
     Ok(out)
 }
 
-/// One table's permissions for one operation, as the Node model's `TableAccessControl`
-/// lists them, each with the title `PermissionHelper` gives it.
-#[derive(Debug)]
+/// One table's permissions for one operation, derived from the canonical Schema IR
+/// (`ou_schema_ir::table_permissions` / `ou_db_pg::table_permission::ModelPermissions::from_ir`).
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct TableAccess {
-    /// The records as a refusal names them (`PermissionRefusalUtil.getRecordsInSentence`).
-    pub(crate) records: &'static str,
-    /// `(Permission, title)` pairs, any one of which allows the operation.
-    pub(crate) permissions: &'static [(&'static str, &'static str)],
+    /// The model's Schema IR permissions.
+    pub(crate) model: ModelPermissions,
+    /// The operation (`Create`, `Read`, `Update`, `Delete`).
+    pub(crate) op: DatabaseRequestType,
 }
 
 impl TableAccess {
-    /// Whether the caller holds one of the permissions in `project_id`.
+    /// Builds a `TableAccess` from a compile-time `ou_schema_ir::table_permissions` descriptor.
+    pub(crate) const fn from_ir(ir: TablePermissionsDescriptor, op: DatabaseRequestType) -> Self {
+        Self {
+            model: ModelPermissions::from_ir(ir),
+            op,
+        }
+    }
+
+    /// The records as a refusal names them (`PermissionRefusalUtil.getRecordsInSentence`).
+    pub(crate) const fn records(&self) -> &'static str {
+        self.model.records
+    }
+
+    /// `(Permission, title)` pairs, any one of which allows the operation.
+    pub(crate) const fn permissions(&self) -> &'static [TitledPermission] {
+        self.model.permissions(self.op)
+    }
+
+    /// Permission names for this operation (without the operational-resource wildcard).
+    pub(crate) fn names(&self) -> Vec<&'static str> {
+        self.model.names(self.op)
+    }
+
+    /// Whether the caller holds one of the permissions in `project_id` (or the model's
+    /// `*AllOperationalResources` wildcard when applicable and unblocked).
     pub(crate) fn is_held(&self, props: &InteractionProps, project_id: &str) -> bool {
-        let names: Vec<&str> = self.permissions.iter().map(|(name, _)| *name).collect();
-        holds_any_permission(props, project_id, &names)
+        if props.is_root || props.is_master_admin {
+            return true;
+        }
+        let names = self.names();
+        // A table-level unlabelled block on any of the model's own permissions refuses all.
+        let tenant = props
+            .user_tenant_access_permission
+            .iter()
+            .find_map(|(k, p)| k.eq_ignore_ascii_case(project_id).then_some(p));
+        let rows = tenant.map_or(&[][..], |p| p.permissions.as_slice());
+        if rows.iter().any(|r| {
+            r.is_block_permission
+                && r.label_ids.is_empty()
+                && names.contains(&r.permission.as_str())
+        }) {
+            return false;
+        }
+        if holds_any_permission(props, project_id, &names) {
+            return true;
+        }
+        if let Some(wildcard) = self.model.wildcard(self.op) {
+            return holds_any_permission(props, project_id, &[wildcard]);
+        }
+        false
     }
 
     /// Refuses a caller who holds none of the permissions, as Node's database layer
@@ -445,72 +500,32 @@ impl TableAccess {
         if self.is_held(props, project_id) {
             return Ok(());
         }
-        let titles: Vec<&str> = self.permissions.iter().map(|(_, title)| *title).collect();
-        Err(DomainError::NotAuthorized(format!(
-            "You do not have permission to {operation} {}. Ask a Project Owner or Project Admin to give you one of these permissions: {}.",
-            self.records,
-            titles.join(", ")
+        Err(DomainError::NotAuthorized(missing_permission_refusal(
+            operation,
+            self.records(),
+            self.permissions(),
+            None,
         )))
     }
 }
 
 /// `Incident` read permissions.
-pub(crate) const INCIDENT_READ: TableAccess = TableAccess {
-    records: "incidents",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadProjectIncident", "Read Incident"),
-    ],
-};
+pub(crate) const INCIDENT_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::INCIDENT, DatabaseRequestType::Read);
 
 /// `IncidentVideoCall` read permissions.
-pub(crate) const INCIDENT_VIDEO_CALL_READ: TableAccess = TableAccess {
-    records: "incident video calls",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadIncidentVideoCall", "Read Incident Video Call"),
-    ],
-};
+pub(crate) const INCIDENT_VIDEO_CALL_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_VIDEO_CALL,
+    DatabaseRequestType::Read,
+);
 
 /// `Monitor` read permissions.
-pub(crate) const MONITOR_READ: TableAccess = TableAccess {
-    records: "monitors",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadProjectMonitor", "Read Monitor"),
-    ],
-};
+pub(crate) const MONITOR_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::MONITOR, DatabaseRequestType::Read);
 
 /// `Monitor` create permissions.
-pub(crate) const MONITOR_CREATE: TableAccess = TableAccess {
-    records: "monitors",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("CreateProjectMonitor", "Create Monitor"),
-    ],
-};
+pub(crate) const MONITOR_CREATE: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::MONITOR, DatabaseRequestType::Create);
 
 /// `MonitorType`'s values: the kinds of monitor there are.
 const MONITOR_TYPES: &[&str] = &[
@@ -557,160 +572,62 @@ const MONITOR_TYPES: &[&str] = &[
 ];
 
 /// `MonitorGroup` read permissions.
-pub(crate) const MONITOR_GROUP_READ: TableAccess = TableAccess {
-    records: "monitor groups",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("MonitorAdmin", "Monitor Admin"),
-        ("MonitorMember", "Monitor Member"),
-        ("MonitorViewer", "Monitor Viewer"),
-        ("ReadMonitorGroup", "Read Monitor Group"),
-    ],
-};
+pub(crate) const MONITOR_GROUP_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::MONITOR_GROUP,
+    DatabaseRequestType::Read,
+);
 
 /// `Alert` read permissions.
-pub(crate) const ALERT_READ: TableAccess = TableAccess {
-    records: "alerts",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("AlertAdmin", "Alert Admin"),
-        ("AlertMember", "Alert Member"),
-        ("AlertViewer", "Alert Viewer"),
-        ("ReadAlert", "Read Alert"),
-    ],
-};
+pub(crate) const ALERT_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::ALERT, DatabaseRequestType::Read);
 
 /// `IncidentPublicNote` read permissions.
-pub(crate) const INCIDENT_PUBLIC_NOTE_READ: TableAccess = TableAccess {
-    records: "incident public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadIncidentPublicNote", "Read Incident Status Page Note"),
-    ],
-};
+pub(crate) const INCIDENT_PUBLIC_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_PUBLIC_NOTE,
+    DatabaseRequestType::Read,
+);
 
 /// `IncidentInternalNote` read permissions.
-pub(crate) const INCIDENT_INTERNAL_NOTE_READ: TableAccess = TableAccess {
-    records: "incident internal notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadIncidentInternalNote", "Read Incident Internal Note"),
-    ],
-};
+pub(crate) const INCIDENT_INTERNAL_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_INTERNAL_NOTE,
+    DatabaseRequestType::Read,
+);
 
 /// `IncidentEpisodePublicNote` read permissions.
-pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_READ: TableAccess = TableAccess {
-    records: "incident episode public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        (
-            "ReadIncidentEpisodePublicNote",
-            "Read Incident Episode Public Note",
-        ),
-    ],
-};
+pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_EPISODE_PUBLIC_NOTE,
+    DatabaseRequestType::Read,
+);
 
 /// `ScheduledMaintenancePublicNote` read permissions.
-pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ: TableAccess = TableAccess {
-    records: "maintenance event public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("ScheduledMaintenanceAdmin", "Scheduled Maintenance Admin"),
-        ("ScheduledMaintenanceMember", "Scheduled Maintenance Member"),
-        ("ScheduledMaintenanceViewer", "Scheduled Maintenance Viewer"),
-        (
-            "ReadScheduledMaintenancePublicNote",
-            "Read Scheduled Maintenance Status Page Note",
-        ),
-    ],
-};
+pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::SCHEDULED_MAINTENANCE_PUBLIC_NOTE,
+    DatabaseRequestType::Read,
+);
 
 /// `IncidentPublicNote` update permissions.
-pub(crate) const INCIDENT_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
-    records: "incident public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("EditIncidentPublicNote", "Edit Incident Status Page Note"),
-    ],
-};
+pub(crate) const INCIDENT_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_PUBLIC_NOTE,
+    DatabaseRequestType::Update,
+);
 
 /// `IncidentEpisodePublicNote` update permissions.
-pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
-    records: "incident episode public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        (
-            "EditIncidentEpisodePublicNote",
-            "Edit Incident Episode Public Note",
-        ),
-    ],
-};
+pub(crate) const INCIDENT_EPISODE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_EPISODE_PUBLIC_NOTE,
+    DatabaseRequestType::Update,
+);
 
 /// `ScheduledMaintenancePublicNote` update permissions.
-pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess {
-    records: "maintenance event public notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("ScheduledMaintenanceAdmin", "Scheduled Maintenance Admin"),
-        ("ScheduledMaintenanceMember", "Scheduled Maintenance Member"),
-        (
-            "EditScheduledMaintenancePublicNote",
-            "Edit Scheduled Maintenance Status Page Note",
-        ),
-    ],
-};
+pub(crate) const SCHEDULED_MAINTENANCE_PUBLIC_NOTE_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::SCHEDULED_MAINTENANCE_PUBLIC_NOTE,
+    DatabaseRequestType::Update,
+);
 
 /// `AlertInternalNote` read permissions.
-pub(crate) const ALERT_INTERNAL_NOTE_READ: TableAccess = TableAccess {
-    records: "alert internal notes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("AlertAdmin", "Alert Admin"),
-        ("AlertMember", "Alert Member"),
-        ("AlertViewer", "Alert Viewer"),
-        ("ReadAlertInternalNote", "Read Alert Internal Note"),
-    ],
-};
+pub(crate) const ALERT_INTERNAL_NOTE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ALERT_INTERNAL_NOTE,
+    DatabaseRequestType::Read,
+);
 
 fn file_response(file: crate::state::FileRecord) -> Response {
     let mut resp = (StatusCode::OK, file.bytes).into_response();
@@ -768,19 +685,10 @@ async fn require_credentials_while_on(
 }
 
 /// `IncidentEpisode` read permissions.
-pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess {
-    records: "incident episodes",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        ("ReadIncidentEpisode", "Read Incident Episode"),
-    ],
-};
+pub(crate) const INCIDENT_EPISODE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_EPISODE,
+    DatabaseRequestType::Read,
+);
 
 // ============================================================================
 // IncidentAPI Handlers
@@ -1579,20 +1487,10 @@ const INCIDENT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
     ids_key: "incidentIds",
     singular: "incident",
     plural: "incidents",
-    create_access: TableAccess {
-        records: "incident episode members",
-        permissions: &[
-            ("ProjectOwner", "Project Owner"),
-            ("ProjectAdmin", "Project Admin"),
-            ("ProjectMember", "Project Member"),
-            ("IncidentAdmin", "Incident Admin"),
-            ("IncidentMember", "Incident Member"),
-            (
-                "CreateIncidentEpisodeMember",
-                "Create Incident Episode Member",
-            ),
-        ],
-    },
+    create_access: TableAccess::from_ir(
+        ir_table_permissions::INCIDENT_EPISODE_MEMBER,
+        DatabaseRequestType::Create,
+    ),
     not_found_reason:
         "This incident does not exist in this project, or you do not have access to it.",
     in_another_episode_reason:
@@ -1605,17 +1503,10 @@ const ALERT_EPISODE_MEMBERS: EpisodeMembers = EpisodeMembers {
     ids_key: "alertIds",
     singular: "alert",
     plural: "alerts",
-    create_access: TableAccess {
-        records: "alert episode members",
-        permissions: &[
-            ("ProjectOwner", "Project Owner"),
-            ("ProjectAdmin", "Project Admin"),
-            ("ProjectMember", "Project Member"),
-            ("AlertAdmin", "Alert Admin"),
-            ("AlertMember", "Alert Member"),
-            ("CreateAlertEpisodeMember", "Create Alert Episode Member"),
-        ],
-    },
+    create_access: TableAccess::from_ir(
+        ir_table_permissions::ALERT_EPISODE_MEMBER,
+        DatabaseRequestType::Create,
+    ),
     not_found_reason: "This alert does not exist in this project, or you do not have access to it.",
     in_another_episode_reason:
         "Already in another episode. An alert can be in only one episode in this project.",
@@ -2172,48 +2063,22 @@ async fn handle_public_note_approval_policy(
 const SIGNED_IN_USER_REQUIRED: &str = "A logged-in user session is required.";
 
 /// `IncidentPostmortemActionItem` create permissions.
-const ACTION_ITEM_CREATE: TableAccess = TableAccess {
-    records: "postmortem action items",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        (
-            "CreateIncidentPostmortemActionItem",
-            "Create Postmortem Action Item",
-        ),
-    ],
-};
+const ACTION_ITEM_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_POSTMORTEM_ACTION_ITEM,
+    DatabaseRequestType::Create,
+);
 
 /// `IncidentPostmortemActionItem` read permissions.
-const ACTION_ITEM_READ: TableAccess = TableAccess {
-    records: "postmortem action items",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("Viewer", "Viewer"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("IncidentViewer", "Incident Viewer"),
-        (
-            "ReadIncidentPostmortemActionItem",
-            "Read Postmortem Action Item",
-        ),
-    ],
-};
+const ACTION_ITEM_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_POSTMORTEM_ACTION_ITEM,
+    DatabaseRequestType::Read,
+);
 
-/// Who may change an action item (`POSTMORTEM_ACTION_ITEM_UPDATE_PERMISSIONS`).
-const ACTION_ITEM_UPDATE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "IncidentAdmin",
-    "IncidentMember",
-    "EditIncidentPostmortemActionItem",
-];
+/// `IncidentPostmortemActionItem` update permissions.
+const ACTION_ITEM_UPDATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_POSTMORTEM_ACTION_ITEM,
+    DatabaseRequestType::Update,
+);
 
 /// Most characters of what a caller adds for OneUptime AI
 /// (`MAX_ACTION_ITEM_INSTRUCTIONS_LENGTH`).
@@ -2384,7 +2249,7 @@ async fn start_action_item_code_task(
             )
         })?;
 
-    if !holds_any_permission(&props, &project_id, ACTION_ITEM_UPDATE_PERMISSIONS) {
+    if !ACTION_ITEM_UPDATE.is_held(&props, &project_id) {
         return Err(DomainError::NotAuthorized(
             "Asking OneUptime AI to write an action item's pull request takes permission to edit the action item. Ask a Project Admin for the Edit Postmortem Action Item permission."
                 .to_string(),
@@ -2426,28 +2291,15 @@ async fn start_action_item_code_task(
 // IncidentVideoCallAPI
 // ============================================================================
 
-/// Who may start an incident's calls (`IncidentVideoCall` create permissions).
-const INCIDENT_VIDEO_CALL_CREATE_PERMISSIONS: &[&str] = &[
-    "ProjectOwner",
-    "ProjectAdmin",
-    "ProjectMember",
-    "IncidentAdmin",
-    "IncidentMember",
-    "CreateIncidentVideoCall",
-];
+/// `IncidentVideoCall` create permissions.
+const INCIDENT_VIDEO_CALL_CREATE: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::INCIDENT_VIDEO_CALL,
+    DatabaseRequestType::Create,
+);
 
 /// `Incident` update permissions: accepting a call's root cause edits the incident.
-const INCIDENT_UPDATE: TableAccess = TableAccess {
-    records: "incidents",
-    permissions: &[
-        ("ProjectOwner", "Project Owner"),
-        ("ProjectAdmin", "Project Admin"),
-        ("ProjectMember", "Project Member"),
-        ("IncidentAdmin", "Incident Admin"),
-        ("IncidentMember", "Incident Member"),
-        ("EditProjectIncident", "Edit Incident"),
-    ],
-};
+const INCIDENT_UPDATE: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::INCIDENT, DatabaseRequestType::Update);
 
 /// `MAX_ACCEPTED_ROOT_CAUSE_LENGTH` as `TranscriptText.formatCount` writes it.
 const MAX_ACCEPTED_ROOT_CAUSE_LENGTH_TEXT: &str = "50,000";
@@ -2457,7 +2309,7 @@ const MAX_ACCEPTED_ROOT_CAUSE_LENGTH_TEXT: &str = "50,000";
 /// the incident's calls, never with a read-only credential.
 fn assert_may_work_on_calls(props: &InteractionProps, project_id: &str) -> Result<(), DomainError> {
     assert_credential_can_write(props)?;
-    if holds_any_permission(props, project_id, INCIDENT_VIDEO_CALL_CREATE_PERMISSIONS) {
+    if INCIDENT_VIDEO_CALL_CREATE.is_held(props, project_id) {
         return Ok(());
     }
     Err(DomainError::NotAuthorized(
@@ -2571,16 +2423,19 @@ async fn read_call_transcript(
         .summarize_call_transcript(project_id, &call.id, transcript)
         .await
     {
-        Ok((summary, suggested_rc)) => {
+        Ok(out) => {
             call.call_summary_status = CallSummaryStatus::Ready;
-            call.call_summary_text = Some(summary);
-            call.root_cause_suggestion_status = suggested_rc
+            call.call_summary = Some(out.summary);
+            call.call_summary_text = Some(out.summary_text);
+            call.root_cause_suggestion_status = out
+                .suggested_root_cause
                 .as_ref()
                 .map(|_| RootCauseSuggestionStatus::Suggested);
-            call.suggested_root_cause = suggested_rc;
+            call.suggested_root_cause = out.suggested_root_cause;
         }
         Err(_) => {
             call.call_summary_status = CallSummaryStatus::Failed;
+            call.call_summary = None;
             call.call_summary_text = None;
             call.suggested_root_cause = None;
             call.root_cause_suggestion_status = None;
@@ -2665,6 +2520,7 @@ async fn remove_video_call_transcript(
     call.transcript = None;
     call.transcript_source = None;
     call.call_summary_status = CallSummaryStatus::NotStarted;
+    call.call_summary = None;
     call.call_summary_text = None;
     call.suggested_root_cause = None;
     call.root_cause_suggestion_status = None;
@@ -2807,46 +2663,345 @@ async fn review_root_cause_suggestion(
 // AffectedResourceSearchAPI, WhoIsToldAPI, WhoWasToldAPI, AI Activity API
 // ============================================================================
 
-/// Whether the caller may read affected resources of `kind`, by the read permissions of the
-/// model Node reads that kind from (`Host`, `NetworkDevice`, `KubernetesCluster`,
-/// `DatabaseServer`, `CloudResource`, `Service`, `Monitor`). A kind the store names but Node
-/// has no model for is read by nobody.
-fn may_read_affected_resources(kind: &str, props: &InteractionProps, project_id: &str) -> bool {
-    const SETTINGS_READERS: [&str; 7] = [
-        "ProjectOwner",
-        "ProjectAdmin",
-        "ProjectMember",
-        "Viewer",
-        "SettingsAdmin",
-        "SettingsMember",
-        "SettingsViewer",
-    ];
-    let own_permission = match kind {
-        "host" => "ReadHost",
-        "networkDevice" => "ReadNetworkDevice",
-        "kubernetesCluster" => "ReadKubernetesCluster",
-        "databaseServer" => "ReadDatabaseServer",
-        "cloudResource" => "ReadCloudResource",
-        "service" => "ReadService",
-        "monitor" => return MONITOR_READ.is_held(props, project_id),
-        _ => return false,
-    };
-    let mut permissions = SETTINGS_READERS.to_vec();
-    permissions.push(own_permission);
-    holds_any_permission(props, project_id, &permissions)
+/// Default items listed per kind in `POST /affected-resources/search`
+/// (`AFFECTED_RESOURCE_SEARCH_DEFAULT_LIMIT`).
+const AFFECTED_RESOURCE_SEARCH_DEFAULT_LIMIT: usize = 15;
+/// Maximum items listed per kind (`AFFECTED_RESOURCE_SEARCH_MAX_LIMIT`).
+const AFFECTED_RESOURCE_SEARCH_MAX_LIMIT: usize = 50;
+/// Maximum search text length (`AFFECTED_RESOURCE_SEARCH_MAX_TEXT_LENGTH`).
+const AFFECTED_RESOURCE_SEARCH_MAX_TEXT_LENGTH: usize = 200;
+
+/// Metadata for one of the 18 `AffectedResourceKind` models (`AffectedResourceSearch.ts`).
+struct AffectedResourceKindMeta {
+    /// PascalCase `AffectedResourceKind` wire name (e.g. `"Monitor"`, `"VMwareVCenter"`).
+    kind: &'static str,
+    /// camelCase internal store kind (e.g. `"monitor"`, `"vmwareVCenter"`).
+    camel_kind: &'static str,
+    /// Read permissions from canonical Schema IR.
+    read: TableAccess,
 }
 
-/// `POST /affected-resources/search`, for a principal of the project. Each kind is read as
-/// `AffectedResourceSearch` reads it, with the caller's props: a kind they may not read is
-/// answered as unreadable, with nothing of it listed. The request and the answer are the
-/// store's own, not yet Node's (`search`, `kinds` named as `AffectedResourceKind` and
-/// required, `countKinds`, 15 a kind by default; `kinds`, `counts` and `unreadableKinds`).
+/// All 18 `AffectedResourceKind` models in enum order (`AFFECTED_RESOURCE_KINDS`).
+const AFFECTED_RESOURCE_KINDS_META: [AffectedResourceKindMeta; 18] = [
+    AffectedResourceKindMeta {
+        kind: "Monitor",
+        camel_kind: "monitor",
+        read: TableAccess::from_ir(ir_table_permissions::MONITOR, DatabaseRequestType::Read),
+    },
+    AffectedResourceKindMeta {
+        kind: "Host",
+        camel_kind: "host",
+        read: TableAccess::from_ir(ir_table_permissions::HOST, DatabaseRequestType::Read),
+    },
+    AffectedResourceKindMeta {
+        kind: "NetworkDevice",
+        camel_kind: "networkDevice",
+        read: TableAccess::from_ir(
+            ir_table_permissions::NETWORK_DEVICE,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "KubernetesCluster",
+        camel_kind: "kubernetesCluster",
+        read: TableAccess::from_ir(
+            ir_table_permissions::KUBERNETES_CLUSTER,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "DockerHost",
+        camel_kind: "dockerHost",
+        read: TableAccess::from_ir(ir_table_permissions::DOCKER_HOST, DatabaseRequestType::Read),
+    },
+    AffectedResourceKindMeta {
+        kind: "PodmanHost",
+        camel_kind: "podmanHost",
+        read: TableAccess::from_ir(ir_table_permissions::PODMAN_HOST, DatabaseRequestType::Read),
+    },
+    AffectedResourceKindMeta {
+        kind: "ProxmoxCluster",
+        camel_kind: "proxmoxCluster",
+        read: TableAccess::from_ir(
+            ir_table_permissions::PROXMOX_CLUSTER,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "OpenStackCloud",
+        camel_kind: "openStackCloud",
+        read: TableAccess::from_ir(
+            ir_table_permissions::OPEN_STACK_CLOUD,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "VMwareVCenter",
+        camel_kind: "vmwareVCenter",
+        read: TableAccess::from_ir(
+            ir_table_permissions::V_MWARE_V_CENTER,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "XcpNgPool",
+        camel_kind: "xcpNgPool",
+        read: TableAccess::from_ir(ir_table_permissions::XCP_NG_POOL, DatabaseRequestType::Read),
+    },
+    AffectedResourceKindMeta {
+        kind: "CephCluster",
+        camel_kind: "cephCluster",
+        read: TableAccess::from_ir(
+            ir_table_permissions::CEPH_CLUSTER,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "StorageArray",
+        camel_kind: "storageArray",
+        read: TableAccess::from_ir(
+            ir_table_permissions::STORAGE_ARRAY,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "DockerSwarmCluster",
+        camel_kind: "dockerSwarmCluster",
+        read: TableAccess::from_ir(
+            ir_table_permissions::DOCKER_SWARM_CLUSTER,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "IoTFleet",
+        camel_kind: "iotFleet",
+        read: TableAccess::from_ir(ir_table_permissions::IO_T_FLEET, DatabaseRequestType::Read),
+    },
+    AffectedResourceKindMeta {
+        kind: "DatabaseServer",
+        camel_kind: "databaseServer",
+        read: TableAccess::from_ir(
+            ir_table_permissions::DATABASE_SERVER,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "CloudResource",
+        camel_kind: "cloudResource",
+        read: TableAccess::from_ir(
+            ir_table_permissions::CLOUD_RESOURCE,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "NetworkSite",
+        camel_kind: "networkSite",
+        read: TableAccess::from_ir(
+            ir_table_permissions::NETWORK_SITE,
+            DatabaseRequestType::Read,
+        ),
+    },
+    AffectedResourceKindMeta {
+        kind: "Service",
+        camel_kind: "service",
+        read: TableAccess::from_ir(ir_table_permissions::SERVICE, DatabaseRequestType::Read),
+    },
+];
+
+fn find_affected_resource_kind_meta(raw: &str) -> Option<&'static AffectedResourceKindMeta> {
+    AFFECTED_RESOURCE_KINDS_META.iter().find(|m| m.kind == raw)
+}
+
+fn valid_affected_resource_kinds_list() -> String {
+    AFFECTED_RESOURCE_KINDS_META
+        .iter()
+        .map(|m| m.kind)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn parse_affected_resource_kinds(
+    value: Option<&Value>,
+    field_name: &str,
+) -> Result<Vec<&'static AffectedResourceKindMeta>, DomainError> {
+    let Some(val) = value else {
+        return Ok(Vec::new());
+    };
+    if val.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(arr) = val.as_array() else {
+        return Err(DomainError::BadData(format!(
+            "{field_name} must be a list of resource kinds."
+        )));
+    };
+    let mut out: Vec<&'static AffectedResourceKindMeta> = Vec::new();
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    for item in arr {
+        let Some(name) = item.as_str() else {
+            let preview: String = item.to_string().chars().take(60).collect();
+            return Err(DomainError::BadData(format!(
+                "{field_name} lists {preview}, which is not a kind of resource. Use one of: {}.",
+                valid_affected_resource_kinds_list()
+            )));
+        };
+        let Some(meta) = find_affected_resource_kind_meta(name) else {
+            let preview: String = serde_json::to_string(name)
+                .unwrap_or_else(|_| "\"\"".to_string())
+                .chars()
+                .take(60)
+                .collect();
+            return Err(DomainError::BadData(format!(
+                "{field_name} lists {preview}, which is not a kind of resource. Use one of: {}.",
+                valid_affected_resource_kinds_list()
+            )));
+        };
+        if seen.insert(meta.kind) {
+            out.push(meta);
+        }
+    }
+    Ok(out)
+}
+
+/// Evaluates per-record label & owned-scope read access for one affected resource
+/// (`AffectedResourceSearch` reads each kind with the caller's own props).
+fn may_reach_affected_resource(
+    meta: &AffectedResourceKindMeta,
+    props: &InteractionProps,
+    project_id: &str,
+    caller_team_ids: &[String],
+    entry: &AffectedResourceEntry,
+) -> bool {
+    if props.is_root || props.is_master_admin {
+        return true;
+    }
+    let held = RbacEngine::held_permissions_for(props, Some(project_id));
+    let names = meta.read.names();
+    let wildcard = meta.read.model.wildcard(DatabaseRequestType::Read);
+    let carries_any = |target: &[String]| {
+        target.iter().any(|l| {
+            entry
+                .label_ids
+                .iter()
+                .any(|own| own.trim().eq_ignore_ascii_case(l.trim()))
+        })
+    };
+    // Any labelled block matching a label on this resource hides it.
+    let mut blocking = names.clone();
+    if let Some(wc) = wildcard {
+        let wc_granting = held.allowed.contains(wc) && !held.blocked.contains(wc);
+        let own_project_wide = names.iter().any(|n| held.allowed_project_wide.contains(*n));
+        if wc_granting && !own_project_wide {
+            blocking.push(wc);
+        }
+    }
+    if meta.read.model.has_labels
+        && held.rows.iter().any(|row| {
+            row.is_block_row()
+                && blocking.contains(&row.permission.as_str())
+                && carries_any(&row.label_ids)
+        })
+    {
+        return false;
+    }
+
+    let grants = held.matching_allow_rows(&names, wildcard);
+    if grants.iter().any(|r| r.is_project_wide()) {
+        return true;
+    }
+    // Global permission (unless SSO sign-in is awaited for this tenant).
+    let sso_awaited = props
+        .user_tenant_access_permission
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(project_id))
+        .is_some_and(|(_, p)| p.is_sso_sign_in_awaited);
+    if !sso_awaited {
+        if let Some(ref g) = props.user_global_access_permission {
+            if g.global_permissions
+                .iter()
+                .any(|p| names.contains(&p.as_str()) || wildcard == Some(p.as_str()))
+            {
+                return true;
+            }
+        }
+    }
+    if meta.read.model.has_labels
+        && grants
+            .iter()
+            .filter(|r| r.is_limited_to_labels())
+            .any(|r| carries_any(&r.label_ids))
+    {
+        return true;
+    }
+    if grants.iter().any(|r| r.is_owned_scoped()) {
+        let user_owns = props.user_id.as_deref().is_some_and(|uid| {
+            entry
+                .owner_user_ids
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case(uid))
+        });
+        let team_owns = caller_team_ids.iter().any(|tid| {
+            entry
+                .owner_team_ids
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case(tid))
+        });
+        if user_owns || team_owns {
+            return true;
+        }
+    }
+    false
+}
+
+fn affected_resource_match_rank(entry: &AffectedResourceEntry, search_lower: &str) -> Option<u8> {
+    if search_lower.is_empty() {
+        return Some(0);
+    }
+    let name_lower = entry.name.to_lowercase();
+    if name_lower == search_lower {
+        return Some(0);
+    }
+    if name_lower.starts_with(search_lower) {
+        return Some(1);
+    }
+    if name_lower.contains(search_lower) {
+        return Some(2);
+    }
+    let extra_matches = entry
+        .detail
+        .as_deref()
+        .is_some_and(|d| d.to_lowercase().contains(search_lower))
+        || entry
+            .subtitle
+            .as_deref()
+            .is_some_and(|s| s.to_lowercase().contains(search_lower))
+        || entry
+            .search_text
+            .as_deref()
+            .is_some_and(|t| t.to_lowercase().contains(search_lower));
+    extra_matches.then_some(3)
+}
+
+/// `POST /affected-resources/search` (`AffectedResourceSearchAPI`, #14084).
+///
+/// Accepts `AffectedResourceSearchRequest` (`search`, required PascalCase `kinds` across all 18
+/// `AffectedResourceKind` tables, optional `countKinds`, optional `limitPerKind` defaulting to 15),
+/// enforces per-table read permissions and label/owned scope, matches name/description/detail,
+/// and returns `AffectedResourceSearchResult` (`{ kinds, counts, unreadableKinds }`).
 async fn search_affected_resources(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
-    let body_map = parse_body_obj(body);
+    let raw_body = body.map(|Json(v)| v);
+    let body_map = match raw_body {
+        Some(Value::Object(map)) => map,
+        _ => {
+            return Err(DomainError::BadData(
+                "The search must be a JSON object with search and kinds.".to_string(),
+            ));
+        }
+    };
     let props = authenticate_http(
         state.auth_resolver.as_ref(),
         &headers,
@@ -2857,66 +3012,154 @@ async fn search_affected_resources(
     .await?;
     let project_id = assert_authenticated_project_principal(&props)?;
 
-    let query_text = body_map
-        .get("query")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    let requested_kinds: Vec<String> = body_map
-        .get("kinds")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            vec![
-                "host".to_string(),
-                "networkDevice".to_string(),
-                "kubernetesCluster".to_string(),
-                "databaseServer".to_string(),
-                "cloudResource".to_string(),
-                "service".to_string(),
-                "monitor".to_string(),
-            ]
-        });
-    let limit_per_kind = body_map
-        .get("limitPerKind")
-        .and_then(Value::as_u64)
-        .unwrap_or(10)
-        .clamp(1, 50) as usize;
+    let search = match body_map.get("search") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            let capped: String = trimmed
+                .chars()
+                .take(AFFECTED_RESOURCE_SEARCH_MAX_TEXT_LENGTH)
+                .collect();
+            capped.trim().to_string()
+        }
+        Some(_) => {
+            return Err(DomainError::BadData("search must be text.".to_string()));
+        }
+    };
+    let search_lower = search.to_lowercase();
+
+    let requested_kinds = parse_affected_resource_kinds(body_map.get("kinds"), "kinds")?;
+    if requested_kinds.is_empty() {
+        return Err(DomainError::BadData(
+            "kinds must name at least one kind of resource to search.".to_string(),
+        ));
+    }
+    let listed_set: HashSet<&'static str> = requested_kinds.iter().map(|m| m.kind).collect();
+    let count_kinds: Vec<&'static AffectedResourceKindMeta> =
+        parse_affected_resource_kinds(body_map.get("countKinds"), "countKinds")?
+            .into_iter()
+            .filter(|m| !listed_set.contains(m.kind))
+            .collect();
+
+    let limit_per_kind = match body_map.get("limitPerKind") {
+        None | Some(Value::Null) => AFFECTED_RESOURCE_SEARCH_DEFAULT_LIMIT,
+        Some(Value::Number(n)) => {
+            let Some(f) = n.as_f64().filter(|v| v.is_finite()) else {
+                return Err(DomainError::BadData(
+                    "limitPerKind must be a number.".to_string(),
+                ));
+            };
+            (f.floor() as i64).clamp(1, AFFECTED_RESOURCE_SEARCH_MAX_LIMIT as i64) as usize
+        }
+        Some(Value::String(s)) => {
+            let parsed = s
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| {
+                    DomainError::BadData("limitPerKind must be a number.".to_string())
+                })?;
+            (parsed.floor() as i64).clamp(1, AFFECTED_RESOURCE_SEARCH_MAX_LIMIT as i64) as usize
+        }
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "limitPerKind must be a number.".to_string(),
+            ));
+        }
+    };
 
     let all = state
         .incidents_store
         .list_affected_resources(&project_id)
         .await?;
+    let teams = caller_teams(&state, &props, &project_id).await;
 
-    let mut groups = Vec::new();
-    for kind in requested_kinds {
-        let readable = may_read_affected_resources(&kind, &props, &project_id);
-        let mut matched: Vec<_> = all
+    let mut kinds_out = Vec::new();
+    let mut counts_out = Vec::new();
+    let mut unreadable_kinds: Vec<&'static str> = Vec::new();
+
+    for meta in requested_kinds {
+        if !meta.read.is_held(&props, &project_id) {
+            unreadable_kinds.push(meta.kind);
+            continue;
+        }
+        let mut matched: Vec<(u8, &AffectedResourceEntry)> = all
             .iter()
             .filter(|r| {
-                readable
-                    && r.kind.eq_ignore_ascii_case(&kind)
-                    && (query_text.is_empty() || r.name.to_lowercase().contains(&query_text))
+                (r.kind.eq_ignore_ascii_case(meta.kind)
+                    || r.kind.eq_ignore_ascii_case(meta.camel_kind))
+                    && may_reach_affected_resource(meta, &props, &project_id, &teams, r)
             })
-            .cloned()
+            .filter_map(|r| affected_resource_match_rank(r, &search_lower).map(|rank| (rank, r)))
             .collect();
-        matched.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        matched.sort_by(|(ra, a), (rb, b)| {
+            ra.cmp(rb)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         let total = matched.len();
-        matched.truncate(limit_per_kind);
-        groups.push(json!({
-            "kind": kind,
-            "totalCount": total,
-            "readable": readable,
-            "items": matched,
+        let matches: Vec<Value> = matched
+            .into_iter()
+            .take(limit_per_kind)
+            .map(|(_, r)| {
+                let mut obj = Map::new();
+                obj.insert("_id".to_string(), json!(r.id));
+                obj.insert("name".to_string(), json!(r.name));
+                let detail = r
+                    .detail
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .or_else(|| {
+                        (meta.kind == "NetworkDevice")
+                            .then(|| {
+                                r.subtitle
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .flatten()
+                    });
+                if let Some(detail) = detail {
+                    obj.insert("detail".to_string(), json!(detail));
+                }
+                Value::Object(obj)
+            })
+            .collect();
+        kinds_out.push(json!({
+            "kind": meta.kind,
+            "count": total,
+            "matches": matches,
         }));
     }
 
-    Ok(json_no_cache(&json!({ "groups": groups })))
+    for meta in count_kinds {
+        if !meta.read.is_held(&props, &project_id) {
+            unreadable_kinds.push(meta.kind);
+            continue;
+        }
+        let total = all
+            .iter()
+            .filter(|r| {
+                (r.kind.eq_ignore_ascii_case(meta.kind)
+                    || r.kind.eq_ignore_ascii_case(meta.camel_kind))
+                    && may_reach_affected_resource(meta, &props, &project_id, &teams, r)
+                    && affected_resource_match_rank(r, &search_lower).is_some()
+            })
+            .count();
+        counts_out.push(json!({
+            "kind": meta.kind,
+            "count": total,
+        }));
+    }
+
+    Ok(json_no_cache(&json!({
+        "kinds": kinds_out,
+        "counts": counts_out,
+        "unreadableKinds": unreadable_kinds,
+    })))
 }
 
 async fn who_is_told_draft(
@@ -3171,6 +3414,190 @@ async fn who_was_told_alert(
     who_was_told_response(&state, &props, &project_id, "alert", &alert_id).await
 }
 
+const EMAIL_LOG_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::EMAIL_LOG, DatabaseRequestType::Read);
+const SMS_LOG_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::SMS_LOG, DatabaseRequestType::Read);
+const CALL_LOG_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::CALL_LOG, DatabaseRequestType::Read);
+const PUSH_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::PUSH_NOTIFICATION_LOG,
+    DatabaseRequestType::Read,
+);
+const WHATSAPP_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::WHATS_APP_LOG,
+    DatabaseRequestType::Read,
+);
+const TELEGRAM_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::TELEGRAM_LOG,
+    DatabaseRequestType::Read,
+);
+const WEBHOOK_LOG_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::WEBHOOK_LOG, DatabaseRequestType::Read);
+const WORKSPACE_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::WORKSPACE_NOTIFICATION_LOG,
+    DatabaseRequestType::Read,
+);
+const ONCALL_EXECUTION_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY_EXECUTION_LOG,
+    DatabaseRequestType::Read,
+);
+
+/// Maps a notification entry's channel to `(WhoWasToldLogKind, OnCallPageChannel, Option<WorkspaceType>, TableAccess)`.
+fn who_was_told_log_meta(
+    entry: &WhoWasToldEntry,
+) -> (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static TableAccess,
+) {
+    let ch = entry.channel.trim();
+    match ch.to_ascii_lowercase().as_str() {
+        "email" => ("Email", "Email", None, &EMAIL_LOG_READ),
+        "sms" => ("SMS", "SMS", None, &SMS_LOG_READ),
+        "call" => ("Call", "Call", None, &CALL_LOG_READ),
+        "push" => ("Push", "Push", None, &PUSH_LOG_READ),
+        "whatsapp" => ("WhatsApp", "WhatsApp", None, &WHATSAPP_LOG_READ),
+        "telegram" => ("Telegram", "Telegram", None, &TELEGRAM_LOG_READ),
+        "webhook" => ("Webhook", "Webhook", None, &WEBHOOK_LOG_READ),
+        "slack" => ("Workspace", "Slack", Some("Slack"), &WORKSPACE_LOG_READ),
+        "microsoftteams" | "microsoft teams" => (
+            "Workspace",
+            "MicrosoftTeams",
+            Some("MicrosoftTeams"),
+            &WORKSPACE_LOG_READ,
+        ),
+        "mattermost" => (
+            "Workspace",
+            "Mattermost",
+            Some("Mattermost"),
+            &WORKSPACE_LOG_READ,
+        ),
+        "matrix" => ("Workspace", "Matrix", Some("Matrix"), &WORKSPACE_LOG_READ),
+        _ => ("Workspace", "Slack", Some("Slack"), &WORKSPACE_LOG_READ),
+    }
+}
+
+/// Maps a notification log's raw status string to `OnCallTestPageDeliveryStatus`
+/// (`Delivered`, `Sent`, `Sending`, `Failed`, `NotAnswered`).
+fn who_was_told_delivery_status(kind: &str, raw_status: &str) -> &'static str {
+    let lower = raw_status.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "delivered" => "Delivered",
+        "success" | "sent" | "acknowledged" => "Sent",
+        "error" | "failed" | "undelivered" => "Failed",
+        "no-answer" | "no answer" | "busy" | "canceled" | "cancelled" | "notanswered"
+            if kind == "Call" =>
+        {
+            "NotAnswered"
+        }
+        "queued" | "sending" | "calling" | "ringing" | "scheduled" | "pending" | "initiated" => {
+            "Sending"
+        }
+        _ => "Sent",
+    }
+}
+
+fn is_delivery_out(delivery_status: &str) -> bool {
+    matches!(delivery_status, "Delivered" | "Sent" | "NotAnswered")
+}
+
+fn who_was_told_step_status(raw_status: &str) -> &'static str {
+    match raw_status {
+        "Successfully Acknowledged" | "Acknowledged" => "Acknowledged",
+        "Skipped" => "Skipped",
+        "Error" | "Failed" => "Failed",
+        _ => "Paged",
+    }
+}
+
+fn execution_log_status_str(status: OnCallDutyPolicyStatus) -> &'static str {
+    match status {
+        OnCallDutyPolicyStatus::Waiting => "Waiting",
+        OnCallDutyPolicyStatus::Scheduled => "Scheduled",
+        OnCallDutyPolicyStatus::Started => "Started",
+        OnCallDutyPolicyStatus::Executing => "Executing",
+        OnCallDutyPolicyStatus::ExecutionCompleted => "Executed",
+        OnCallDutyPolicyStatus::ExecutionCompletedNoOneNotified => "Executed",
+        OnCallDutyPolicyStatus::Error => "Error",
+    }
+}
+
+fn aggregate_person_status(
+    pages: &[Value],
+    notifications: &[Value],
+    pages_under_way: usize,
+) -> &'static str {
+    if pages
+        .iter()
+        .any(|p| p.get("status").and_then(Value::as_str) == Some("Acknowledged"))
+    {
+        return "Acknowledged";
+    }
+    let any_out = notifications.iter().any(|n| {
+        n.get("status")
+            .and_then(Value::as_str)
+            .is_some_and(is_delivery_out)
+    }) || pages.iter().any(|p| {
+        p.get("status").and_then(Value::as_str) == Some("Paged")
+            && p.get("channels")
+                .and_then(Value::as_array)
+                .is_some_and(|c| !c.is_empty())
+    });
+    if any_out {
+        return "Told";
+    }
+    let any_sending = pages_under_way > 0
+        || notifications
+            .iter()
+            .any(|n| n.get("status").and_then(Value::as_str) == Some("Sending"));
+    if any_sending {
+        return "Sending";
+    }
+    let any_failed = notifications
+        .iter()
+        .any(|n| n.get("status").and_then(Value::as_str) == Some("Failed"))
+        || pages
+            .iter()
+            .any(|p| p.get("status").and_then(Value::as_str) == Some("Failed"));
+    if any_failed {
+        return "Failed";
+    }
+    if !pages.is_empty()
+        && pages
+            .iter()
+            .all(|p| p.get("status").and_then(Value::as_str) == Some("Skipped"))
+    {
+        return "Skipped";
+    }
+    if !pages.is_empty() {
+        "Told"
+    } else {
+        "Sending"
+    }
+}
+
+fn map_notification_method_to_channel(method: &str) -> Option<&'static str> {
+    match method.trim().to_ascii_lowercase().as_str() {
+        "email" => Some("Email"),
+        "sms" => Some("SMS"),
+        "call" => Some("Call"),
+        "push" | "pushnotification" => Some("Push"),
+        "whatsapp" => Some("WhatsApp"),
+        "telegram" => Some("Telegram"),
+        "slack" => Some("Slack"),
+        "microsoftteams" | "microsoft teams" => Some("MicrosoftTeams"),
+        "mattermost" => Some("Mattermost"),
+        "matrix" => Some("Matrix"),
+        _ => None,
+    }
+}
+
+/// Builds Node's full `WhoWasToldResult` (`packages/Common/Types/Notification/WhoWasTold.ts` &
+/// `WhoWasToldApi.ts`, #14082) combining all 8 notification log tables with
+/// `OnCallDutyPolicyExecutionLog` / `ExecutionLogTimeline` / `UserOnCallLog` /
+/// `UserOnCallLogTimeline`.
 async fn who_was_told_response(
     state: &IncidentsDomainState,
     props: &InteractionProps,
@@ -3178,6 +3605,14 @@ async fn who_was_told_response(
     record_kind: &str,
     record_id: &str,
 ) -> Result<Response, DomainError> {
+    let is_incident = record_kind.eq_ignore_ascii_case("incident");
+    let wire_record_kind = if is_incident { "Incident" } else { "Alert" };
+    let target_exec_kind = if is_incident {
+        TriggeredRecordKind::Incident
+    } else {
+        TriggeredRecordKind::Alert
+    };
+
     let entries = state
         .incidents_store
         .list_who_was_told(project_id, record_kind, record_id)
@@ -3185,22 +3620,506 @@ async fn who_was_told_response(
     let can_read_restricted =
         holds_any_permission(props, project_id, &["ProjectOwner", "ProjectAdmin"]);
 
-    let mut visible = Vec::new();
-    let mut hidden_count = 0usize;
+    let mut hidden_notification_count = 0usize;
+    let mut visible_logs: Vec<WhoWasToldEntry> = Vec::new();
     for entry in entries {
-        if entry.restricted && !can_read_restricted {
-            hidden_count += 1;
+        let (_, _, _, table_access) = who_was_told_log_meta(&entry);
+        let table_readable = table_access.is_held(props, project_id);
+        let restricted_blocked = entry.restricted && !can_read_restricted;
+        if !table_readable || restricted_blocked {
+            hidden_notification_count += 1;
         } else {
-            visible.push(entry);
+            visible_logs.push(entry);
         }
     }
 
+    // Read on-call execution logs, timelines, and user on-call logs for this record.
+    let all_runs = state.oncall_store.list_execution_logs(project_id).await?;
+    let matching_runs: Vec<_> = all_runs
+        .into_iter()
+        .filter(|r| {
+            r.record_kind == target_exec_kind && r.record_id.eq_ignore_ascii_case(record_id)
+        })
+        .collect();
+
+    let can_read_runs = ONCALL_EXECUTION_LOG_READ.is_held(props, project_id);
+    let mut hidden_run_count = 0usize;
+    let mut runs_out: Vec<Value> = Vec::new();
+    let mut not_paged_out: Vec<Value> = Vec::new();
+
+    struct PersonDraft {
+        user_id: String,
+        name: String,
+        pages: Vec<(DateTime<Utc>, Value)>,
+        notifications: Vec<(DateTime<Utc>, Value)>,
+        acknowledged_times: Vec<DateTime<Utc>>,
+        pages_under_way: usize,
+        failed_count: usize,
+    }
+    struct ChannelDraft {
+        key: String,
+        channel: String,
+        name: String,
+        workspace_type: Option<String>,
+        notifications: Vec<(DateTime<Utc>, Value)>,
+        failed_count: usize,
+    }
+
+    let mut people_map: HashMap<String, PersonDraft> = HashMap::new();
+    let mut channels_map: HashMap<String, ChannelDraft> = HashMap::new();
+
+    if !can_read_runs {
+        hidden_run_count = matching_runs.len();
+    } else if !matching_runs.is_empty() {
+        let user_logs = state
+            .oncall_store
+            .list_user_on_call_logs(project_id)
+            .await?;
+        let user_timelines = state
+            .oncall_store
+            .list_user_on_call_log_timelines(project_id)
+            .await?;
+
+        let mut policy_names: HashMap<String, String> = HashMap::new();
+        let mut rule_info: HashMap<String, (i32, String)> = HashMap::new();
+        for run in &matching_runs {
+            let pid = run.on_call_duty_policy_id.to_lowercase();
+            if !pid.is_empty() && !policy_names.contains_key(&pid) {
+                if let Some(pol) = state.oncall_store.get_policy(&pid).await? {
+                    policy_names.insert(pid.clone(), pol.name);
+                }
+                for rule in state.oncall_store.list_escalation_rules(&pid).await? {
+                    rule_info.insert(rule.id.to_lowercase(), (rule.order, rule.name));
+                }
+            }
+        }
+
+        let mut sorted_runs = matching_runs;
+        sorted_runs.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+
+        for run in sorted_runs {
+            let pid = run.on_call_duty_policy_id.to_lowercase();
+            let is_direct_page = pid.is_empty();
+            let policy_name = policy_names.get(&pid).cloned().unwrap_or_default();
+
+            let mut run_obj = Map::new();
+            run_obj.insert("id".to_string(), json!(run.id));
+            if !is_direct_page {
+                run_obj.insert("policyId".to_string(), json!(run.on_call_duty_policy_id));
+            }
+            run_obj.insert("policyName".to_string(), json!(policy_name));
+            run_obj.insert("isDirectPage".to_string(), json!(is_direct_page));
+            run_obj.insert(
+                "status".to_string(),
+                json!(execution_log_status_str(run.status)),
+            );
+            run_obj.insert("statusMessage".to_string(), json!(run.status_message));
+            run_obj.insert("startedAt".to_string(), json!(run.created_at.to_rfc3339()));
+            if let Some(ack_at) = run.acknowledged_at {
+                run_obj.insert("acknowledgedAt".to_string(), json!(ack_at.to_rfc3339()));
+            }
+            runs_out.push(Value::Object(run_obj));
+
+            let steps = state
+                .oncall_store
+                .list_execution_log_timelines(&run.id)
+                .await?;
+            let mut seen_run_users: HashSet<String> = HashSet::new();
+
+            for step in steps {
+                let rule_meta = step
+                    .escalation_rule_id
+                    .as_deref()
+                    .and_then(|id| rule_info.get(&id.to_lowercase()));
+                if let Some(ref uid) = step.alerted_user_id {
+                    let uid_key = uid.to_lowercase();
+                    seen_run_users.insert(uid_key.clone());
+
+                    let matching_user_log = user_logs.iter().find(|ul| {
+                        ul.execution_log_id.eq_ignore_ascii_case(&run.id)
+                            && ul.user_id.eq_ignore_ascii_case(uid)
+                    });
+                    let mut channels: Vec<String> = Vec::new();
+                    let mut user_ack_at = matching_user_log.and_then(|ul| ul.acknowledged_at);
+                    for ut in user_timelines.iter().filter(|ut| {
+                        ut.execution_log_id.eq_ignore_ascii_case(&run.id)
+                            && ut.user_id.eq_ignore_ascii_case(uid)
+                    }) {
+                        if let Some(ch) = map_notification_method_to_channel(&ut.channel) {
+                            if !channels.iter().any(|c| c == ch) {
+                                channels.push(ch.to_string());
+                            }
+                        }
+                        if user_ack_at.is_none() {
+                            user_ack_at = ut.acknowledged_at;
+                        }
+                    }
+                    let is_ack = user_ack_at.is_some()
+                        || step.status == "Successfully Acknowledged"
+                        || step.status == "Acknowledged";
+                    let page_status = if is_ack {
+                        "Acknowledged"
+                    } else {
+                        who_was_told_step_status(&step.status)
+                    };
+                    let under_way = matches!(step.status.as_str(), "Started" | "Executing");
+
+                    let mut page_obj = Map::new();
+                    page_obj.insert("id".to_string(), json!(step.id));
+                    page_obj.insert("runId".to_string(), json!(run.id));
+                    page_obj.insert("policyName".to_string(), json!(policy_name));
+                    page_obj.insert("isDirectPage".to_string(), json!(is_direct_page));
+                    if let Some((order, name)) = rule_meta {
+                        page_obj.insert("levelOrder".to_string(), json!(order));
+                        if !name.is_empty() {
+                            page_obj.insert("levelName".to_string(), json!(name));
+                        }
+                    }
+                    page_obj.insert("status".to_string(), json!(page_status));
+                    page_obj.insert("statusMessage".to_string(), json!(step.status_message));
+                    page_obj.insert("channels".to_string(), json!(channels));
+                    page_obj.insert("pagedAt".to_string(), json!(step.created_at.to_rfc3339()));
+                    if let Some(ack_at) = user_ack_at {
+                        page_obj.insert("acknowledgedAt".to_string(), json!(ack_at.to_rfc3339()));
+                    }
+
+                    let draft = people_map.entry(uid_key).or_insert_with(|| PersonDraft {
+                        user_id: uid.to_lowercase(),
+                        name: String::new(),
+                        pages: Vec::new(),
+                        notifications: Vec::new(),
+                        acknowledged_times: Vec::new(),
+                        pages_under_way: 0,
+                        failed_count: 0,
+                    });
+                    if under_way {
+                        draft.pages_under_way += 1;
+                    }
+                    if let Some(ack_at) = user_ack_at {
+                        draft.acknowledged_times.push(ack_at);
+                    }
+                    draft.pages.push((step.created_at, Value::Object(page_obj)));
+                } else {
+                    let mut target_obj = Map::new();
+                    target_obj.insert("id".to_string(), json!(step.id));
+                    target_obj.insert("runId".to_string(), json!(run.id));
+                    target_obj.insert("policyName".to_string(), json!(policy_name));
+                    target_obj.insert("isDirectPage".to_string(), json!(is_direct_page));
+                    if let Some((order, name)) = rule_meta {
+                        target_obj.insert("levelOrder".to_string(), json!(order));
+                        if !name.is_empty() {
+                            target_obj.insert("levelName".to_string(), json!(name));
+                        }
+                    }
+                    target_obj.insert("statusMessage".to_string(), json!(step.status_message));
+                    target_obj.insert("at".to_string(), json!(step.created_at.to_rfc3339()));
+                    not_paged_out.push(Value::Object(target_obj));
+                }
+            }
+
+            // Include any UserOnCallLog rows for this run whose user had no ExecutionLogTimeline row.
+            for ul in user_logs
+                .iter()
+                .filter(|ul| ul.execution_log_id.eq_ignore_ascii_case(&run.id))
+            {
+                let uid_key = ul.user_id.to_lowercase();
+                if !seen_run_users.insert(uid_key.clone()) {
+                    continue;
+                }
+                let mut channels: Vec<String> = Vec::new();
+                for ut in user_timelines.iter().filter(|ut| {
+                    ut.execution_log_id.eq_ignore_ascii_case(&run.id)
+                        && ut.user_id.eq_ignore_ascii_case(&ul.user_id)
+                }) {
+                    if let Some(ch) = map_notification_method_to_channel(&ut.channel) {
+                        if !channels.iter().any(|c| c == ch) {
+                            channels.push(ch.to_string());
+                        }
+                    }
+                }
+                let page_status = if ul.acknowledged_at.is_some() {
+                    "Acknowledged"
+                } else {
+                    "Paged"
+                };
+                let mut page_obj = Map::new();
+                page_obj.insert("id".to_string(), json!(ul.id));
+                page_obj.insert("runId".to_string(), json!(run.id));
+                page_obj.insert("policyName".to_string(), json!(policy_name));
+                page_obj.insert("isDirectPage".to_string(), json!(is_direct_page));
+                page_obj.insert("status".to_string(), json!(page_status));
+                page_obj.insert("statusMessage".to_string(), json!(ul.status_message));
+                page_obj.insert("channels".to_string(), json!(channels));
+                page_obj.insert("pagedAt".to_string(), json!(ul.created_at.to_rfc3339()));
+                if let Some(ack_at) = ul.acknowledged_at {
+                    page_obj.insert("acknowledgedAt".to_string(), json!(ack_at.to_rfc3339()));
+                }
+                let draft = people_map.entry(uid_key).or_insert_with(|| PersonDraft {
+                    user_id: ul.user_id.to_lowercase(),
+                    name: String::new(),
+                    pages: Vec::new(),
+                    notifications: Vec::new(),
+                    acknowledged_times: Vec::new(),
+                    pages_under_way: 0,
+                    failed_count: 0,
+                });
+                if let Some(ack_at) = ul.acknowledged_at {
+                    draft.acknowledged_times.push(ack_at);
+                }
+                draft.pages.push((ul.created_at, Value::Object(page_obj)));
+            }
+        }
+    }
+
+    // Group visible notification logs into `people` (when targeting a userId) or `channels`.
+    for entry in visible_logs {
+        let (kind, channel, ws_type, _) = who_was_told_log_meta(&entry);
+        let delivery_status = who_was_told_delivery_status(kind, &entry.status);
+        let is_failed = delivery_status == "Failed";
+        let workspace_type = entry
+            .workspace_type
+            .clone()
+            .or_else(|| ws_type.map(str::to_string));
+
+        let mut notif = Map::new();
+        notif.insert("id".to_string(), json!(entry.id));
+        notif.insert("kind".to_string(), json!(kind));
+        notif.insert("channel".to_string(), json!(channel));
+        notif.insert("status".to_string(), json!(delivery_status));
+        notif.insert(
+            "logStatus".to_string(),
+            json!({ "kind": kind, "status": entry.status }),
+        );
+        notif.insert("sentAt".to_string(), json!(entry.sent_at.to_rfc3339()));
+        notif.insert("isOnCallPage".to_string(), json!(entry.is_on_call_page));
+        if matches!(delivery_status, "Failed" | "NotAnswered") {
+            if let Some(ref msg) = entry.status_message {
+                if !msg.trim().is_empty() {
+                    notif.insert("statusMessage".to_string(), json!(msg));
+                }
+            }
+            if let Some(ref code) = entry.error_code {
+                if !code.trim().is_empty() {
+                    notif.insert("errorCode".to_string(), json!(code.trim()));
+                }
+            }
+        }
+        if let Some(ref ws) = workspace_type {
+            notif.insert("workspaceType".to_string(), json!(ws));
+        }
+
+        if let Some(uid) = entry.user_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let uid_key = uid.to_lowercase();
+            let display_name = entry
+                .user_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(entry.recipient_label.trim());
+            let draft = people_map.entry(uid_key).or_insert_with(|| PersonDraft {
+                user_id: uid.to_lowercase(),
+                name: display_name.to_string(),
+                pages: Vec::new(),
+                notifications: Vec::new(),
+                acknowledged_times: Vec::new(),
+                pages_under_way: 0,
+                failed_count: 0,
+            });
+            if draft.name.is_empty() && !display_name.is_empty() {
+                draft.name = display_name.to_string();
+            }
+            if is_failed {
+                draft.failed_count += 1;
+            }
+            draft
+                .notifications
+                .push((entry.sent_at, Value::Object(notif)));
+        } else {
+            let target_name = if kind == "Workspace" {
+                entry
+                    .channel_name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| entry.channel_id.as_deref().filter(|s| !s.trim().is_empty()))
+                    .unwrap_or(entry.recipient_label.trim())
+            } else {
+                entry
+                    .address
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(entry.recipient_label.trim())
+            };
+            let key_part = if kind == "Workspace" {
+                entry
+                    .channel_id
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(target_name)
+            } else {
+                target_name
+            };
+            let key = format!("{channel}|{}", key_part.to_lowercase());
+            let draft = channels_map
+                .entry(key.clone())
+                .or_insert_with(|| ChannelDraft {
+                    key,
+                    channel: channel.to_string(),
+                    name: target_name.to_string(),
+                    workspace_type: workspace_type.clone(),
+                    notifications: Vec::new(),
+                    failed_count: 0,
+                });
+            if draft.name.is_empty() && !target_name.is_empty() {
+                draft.name = target_name.to_string();
+            }
+            if is_failed {
+                draft.failed_count += 1;
+            }
+            draft
+                .notifications
+                .push((entry.sent_at, Value::Object(notif)));
+        }
+    }
+
+    let mut people_with_sort: Vec<(Option<DateTime<Utc>>, String, Value)> = Vec::new();
+    for (_, mut draft) in people_map {
+        draft.pages.sort_by_key(|(at, _)| *at);
+        draft.notifications.sort_by_key(|(at, _)| *at);
+        let first_at = draft
+            .pages
+            .iter()
+            .map(|(at, _)| *at)
+            .chain(draft.notifications.iter().map(|(at, _)| *at))
+            .min();
+        let last_at = draft
+            .pages
+            .iter()
+            .map(|(at, _)| *at)
+            .chain(draft.notifications.iter().map(|(at, _)| *at))
+            .max();
+        let pages_vals: Vec<Value> = draft.pages.into_iter().map(|(_, v)| v).collect();
+        let notifs_vals: Vec<Value> = draft.notifications.into_iter().map(|(_, v)| v).collect();
+        let status = aggregate_person_status(&pages_vals, &notifs_vals, draft.pages_under_way);
+        let mut obj = Map::new();
+        obj.insert("userId".to_string(), json!(draft.user_id));
+        obj.insert("name".to_string(), json!(draft.name));
+        obj.insert("status".to_string(), json!(status));
+        obj.insert(
+            "firstAt".to_string(),
+            json!(first_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
+        );
+        obj.insert(
+            "lastAt".to_string(),
+            json!(last_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
+        );
+        if let Some(ack_at) = draft.acknowledged_times.into_iter().min() {
+            obj.insert("acknowledgedAt".to_string(), json!(ack_at.to_rfc3339()));
+        }
+        obj.insert("pages".to_string(), Value::Array(pages_vals));
+        obj.insert("notifications".to_string(), Value::Array(notifs_vals));
+        obj.insert("failedCount".to_string(), json!(draft.failed_count));
+        let tie_key = format!("{}\u{0}{}", draft.name, draft.user_id);
+        people_with_sort.push((first_at, tie_key, Value::Object(obj)));
+    }
+    people_with_sort.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let people_out: Vec<Value> = people_with_sort.into_iter().map(|(_, _, v)| v).collect();
+
+    let mut channels_with_sort: Vec<(Option<DateTime<Utc>>, String, Value)> = Vec::new();
+    for (_, mut draft) in channels_map {
+        draft.notifications.sort_by_key(|(at, _)| *at);
+        let first_at = draft.notifications.iter().map(|(at, _)| *at).min();
+        let last_at = draft.notifications.iter().map(|(at, _)| *at).max();
+        let notifs_vals: Vec<Value> = draft.notifications.into_iter().map(|(_, v)| v).collect();
+        let status = aggregate_person_status(&[], &notifs_vals, 0);
+        let mut obj = Map::new();
+        obj.insert("key".to_string(), json!(draft.key));
+        obj.insert("channel".to_string(), json!(draft.channel));
+        obj.insert("name".to_string(), json!(draft.name));
+        if let Some(ws) = draft.workspace_type {
+            obj.insert("workspaceType".to_string(), json!(ws));
+        }
+        obj.insert("status".to_string(), json!(status));
+        obj.insert(
+            "firstAt".to_string(),
+            json!(first_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
+        );
+        obj.insert(
+            "lastAt".to_string(),
+            json!(last_at.map(|t| t.to_rfc3339()).unwrap_or_default()),
+        );
+        obj.insert("notifications".to_string(), Value::Array(notifs_vals));
+        obj.insert("failedCount".to_string(), json!(draft.failed_count));
+        channels_with_sort.push((first_at, draft.key, Value::Object(obj)));
+    }
+    channels_with_sort.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let channels_out: Vec<Value> = channels_with_sort.into_iter().map(|(_, _, v)| v).collect();
+
     Ok(json_no_cache(&json!({
-        "recordKind": record_kind,
+        "recordKind": wire_record_kind,
         "recordId": record_id,
-        "entries": visible,
-        "hiddenCount": hidden_count,
+        "checkedAt": state.clock.now().to_rfc3339(),
+        "people": people_out,
+        "channels": channels_out,
+        "notPaged": not_paged_out,
+        "runs": runs_out,
+        "hiddenNotificationCount": hidden_notification_count,
+        "hiddenRunCount": hidden_run_count,
+        "isTruncated": false,
     })))
+}
+
+const AUTO_REMEDIATION_SUGGESTION_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::AUTO_REMEDIATION_SUGGESTION,
+    DatabaseRequestType::Read,
+);
+const RUNNER_JOB_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::RUNNER_JOB, DatabaseRequestType::Read);
+const AI_AGENT_TASK_PULL_REQUEST_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::AI_AGENT_TASK_PULL_REQUEST,
+    DatabaseRequestType::Read,
+);
+const LLM_LOG_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::LLM_LOG, DatabaseRequestType::Read);
+const AI_INSIGHT_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::AI_INSIGHT, DatabaseRequestType::Read);
+const DATA_SECURITY_AI_PROPOSAL_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::DATA_SECURITY_AI_PROPOSAL,
+    DatabaseRequestType::Read,
+);
+const DATA_SECURITY_AI_DECISION_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::DATA_SECURITY_AI_DECISION,
+    DatabaseRequestType::Read,
+);
+const DATA_SECURITY_ISSUE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::DATA_SECURITY_ISSUE,
+    DatabaseRequestType::Read,
+);
+const CODE_REPOSITORY_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::CODE_REPOSITORY,
+    DatabaseRequestType::Read,
+);
+
+const SERVICE_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::SERVICE, DatabaseRequestType::Read);
+
+/// Computes the caller's read permissions across all tables consulted by AI Activity readers.
+fn ai_activity_access_for(props: &InteractionProps, project_id: &str) -> AiActivityAccess {
+    AiActivityAccess {
+        can_read_incidents: INCIDENT_READ.is_held(props, project_id),
+        can_read_alerts: ALERT_READ.is_held(props, project_id),
+        can_read_fixes: AUTO_REMEDIATION_SUGGESTION_READ.is_held(props, project_id),
+        can_read_commands: RUNNER_JOB_READ.is_held(props, project_id),
+        can_read_pages: ONCALL_EXECUTION_LOG_READ.is_held(props, project_id),
+        can_read_pull_requests: AI_AGENT_TASK_PULL_REQUEST_READ.is_held(props, project_id),
+        can_read_models: LLM_LOG_READ.is_held(props, project_id),
+        can_read_preventive_insights: AI_INSIGHT_READ.is_held(props, project_id),
+        can_read_monitors: MONITOR_READ.is_held(props, project_id),
+        can_read_services: SERVICE_READ.is_held(props, project_id),
+        can_read_data_security_proposals: DATA_SECURITY_AI_PROPOSAL_READ.is_held(props, project_id),
+        can_read_data_security_decisions: DATA_SECURITY_AI_DECISION_READ.is_held(props, project_id),
+        can_read_data_security_issues: DATA_SECURITY_ISSUE_READ.is_held(props, project_id),
+        can_read_code_repositories: CODE_REPOSITORY_READ.is_held(props, project_id),
+    }
 }
 
 /// The read permissions of an AI log's subject kind (`"incident"` or `"alert"`).
@@ -3212,47 +4131,54 @@ fn ai_subject_read_access(subject_kind: &str) -> &'static TableAccess {
     }
 }
 
-/// The project's AI log entries the caller may read: Node's readers
-/// (`IncidentAlertAiLogsReader`, `IncidentAlertAiInsightsReader`, `AiOutcomesReader`) read
-/// every row with the caller's props, so each entry is about an incident or alert of the
-/// project that the caller may read, a private one included only for its owners.
-async fn readable_ai_logs(
+/// Builds the map of incidents and alerts in `project_id` that the caller may read (respecting
+/// table permissions and private-record ownership).
+async fn readable_ai_subjects(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
-) -> Result<Vec<AiActivityLogEntry>, DomainError> {
+    access: AiActivityAccess,
+) -> Result<HashMap<(String, String), ReadableSubject>, DomainError> {
     let teams = caller_teams(state, props, project_id).await;
-    let mut readable = Vec::new();
-    for log in state
+    let mut subjects: HashMap<(String, String), ReadableSubject> = HashMap::new();
+    if access.can_read_incidents {
+        for inc in state.incidents_store.list_incidents(project_id).await? {
+            if can_access_related_record(&inc.privacy, project_id, props, &teams) {
+                let s = ReadableSubject::from_incident(&inc);
+                subjects.insert(("incident".to_string(), s.id.clone()), s);
+            }
+        }
+    }
+    if access.can_read_alerts {
+        for alert in state.incidents_store.list_alerts(project_id).await? {
+            if can_access_related_record(&alert.privacy, project_id, props, &teams) {
+                let s = ReadableSubject::from_alert(&alert);
+                subjects.insert(("alert".to_string(), s.id.clone()), s);
+            }
+        }
+    }
+    Ok(subjects)
+}
+
+/// The project's AI log entries whose incident/alert subject is in `subjects`.
+async fn readable_ai_logs(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    subjects: &HashMap<(String, String), ReadableSubject>,
+) -> Result<Vec<AiActivityLogEntry>, DomainError> {
+    let logs = state
         .incidents_store
         .list_ai_activity_logs(project_id)
         .await?
-    {
-        if !ai_subject_read_access(&log.subject_kind).is_held(props, project_id) {
-            continue;
-        }
-        let privacy = if log.subject_kind == "incident" {
-            state
-                .incidents_store
-                .get_incident(&log.subject_id)
-                .await?
-                .filter(|i| i.project_id.eq_ignore_ascii_case(project_id))
-                .map(|i| i.privacy)
-        } else {
-            state
-                .incidents_store
-                .get_alert(&log.subject_id)
-                .await?
-                .filter(|a| a.project_id.eq_ignore_ascii_case(project_id))
-                .map(|a| a.privacy)
-        };
-        if privacy
-            .is_some_and(|privacy| can_access_related_record(&privacy, project_id, props, &teams))
-        {
-            readable.push(log);
-        }
-    }
-    Ok(readable)
+        .into_iter()
+        .filter(|log| {
+            subjects.contains_key(&(
+                log.subject_kind.to_lowercase(),
+                log.subject_id.to_lowercase(),
+            ))
+        })
+        .collect();
+    Ok(logs)
 }
 
 async fn ai_activity_incident_logs(
@@ -3290,9 +4216,6 @@ async fn ai_activity_logs(
     // `IncidentAlertAiLogsReader.assertCanReadSubjects`.
     ai_subject_read_access(subject_kind).assert_held(&props, &project_id, "read")?;
 
-    // `parseLogsRequest` reads it with JavaScript's `new Date(text)`; it is read here as
-    // RFC 3339 (what `Date.toISOString` writes), so a form only JavaScript reads - a date
-    // alone, a date in words - is refused.
     let before: Option<DateTime<Utc>> = match body_map.get("before") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,
@@ -3331,20 +4254,18 @@ async fn ai_activity_logs(
         }
     };
 
-    let logs: Vec<_> = readable_ai_logs(&state, &props, &project_id)
-        .await?
-        .into_iter()
-        .filter(|l| {
-            l.subject_kind == subject_kind
-                && before.is_none_or(|b| l.created_at < b)
-                && kinds.as_ref().is_none_or(|ks| ks.contains(&l.kind))
-        })
-        .collect();
-
-    Ok(json_no_cache(&json!({
-        "subjectKind": subject_kind,
-        "logs": logs,
-    })))
+    let access = ai_activity_access_for(&props, &project_id);
+    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
+    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let body_out = build_logs_response(
+        subject_kind,
+        &logs,
+        &subjects,
+        access,
+        before,
+        kinds.as_deref(),
+    );
+    Ok(json_no_cache(&body_out))
 }
 
 async fn ai_activity_incident_insights(
@@ -3378,24 +4299,61 @@ async fn ai_activity_insights(
     // `IncidentAlertAiInsightsReader` asks `assertCanReadSubjects` too.
     ai_subject_read_access(subject_kind).assert_held(&props, &project_id, "read")?;
 
-    let cutoff = state.clock.now() - Duration::days(30);
-    let logs: Vec<_> = readable_ai_logs(&state, &props, &project_id)
-        .await?
-        .into_iter()
-        .filter(|l| l.subject_kind == subject_kind && l.created_at >= cutoff)
+    let now = state.clock.now();
+    let window_start = now - Duration::days(AI_INSIGHTS_WINDOW_DAYS);
+    let access = ai_activity_access_for(&props, &project_id);
+    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
+    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let extras = state
+        .incidents_store
+        .list_ai_activity_extras(&project_id)
+        .await?;
+
+    let window_subjects: Vec<ReadableSubject> = subjects
+        .values()
+        .filter(|s| s.kind == subject_kind && s.created_at >= window_start)
+        .cloned()
         .collect();
 
-    let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
-    for log in &logs {
-        *by_kind.entry(log.kind.clone()).or_insert(0) += 1;
+    let mut monitor_names: HashMap<String, String> = HashMap::new();
+    let mut service_names: HashMap<String, String> = HashMap::new();
+    if access.can_read_monitors || access.can_read_services {
+        for m in state.incidents_store.list_monitors(&project_id).await? {
+            if access.can_read_monitors {
+                monitor_names.insert(m.id.to_lowercase(), m.name);
+            }
+        }
+        for res in state
+            .incidents_store
+            .list_affected_resources(&project_id)
+            .await?
+        {
+            if res.kind.eq_ignore_ascii_case("monitor") && access.can_read_monitors {
+                monitor_names
+                    .entry(res.id.to_lowercase())
+                    .or_insert(res.name);
+            } else if res.kind.eq_ignore_ascii_case("service") && access.can_read_services {
+                service_names
+                    .entry(res.id.to_lowercase())
+                    .or_insert(res.name);
+            }
+        }
     }
 
-    Ok(json_no_cache(&json!({
-        "subjectKind": subject_kind,
-        "windowDays": 30,
-        "totalCount": logs.len(),
-        "countsByKind": by_kind,
-    })))
+    let caller_uid = props.user_id.as_deref();
+    let body_out = build_insights_response(
+        subject_kind,
+        now,
+        &window_subjects,
+        &logs,
+        &subjects,
+        &monitor_names,
+        &service_names,
+        &extras,
+        access,
+        caller_uid,
+    );
+    Ok(json_no_cache(&body_out))
 }
 
 async fn ai_activity_outcomes(
@@ -3411,20 +4369,17 @@ async fn ai_activity_outcomes(
     )
     .await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
-    let logs = readable_ai_logs(&state, &props, &project_id).await?;
+    let now = state.clock.now();
+    let access = ai_activity_access_for(&props, &project_id);
+    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
+    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let extras = state
+        .incidents_store
+        .list_ai_activity_extras(&project_id)
+        .await?;
 
-    let mut by_outcome: BTreeMap<String, usize> = BTreeMap::new();
-    let mut by_model: BTreeMap<String, usize> = BTreeMap::new();
-    for log in &logs {
-        *by_outcome.entry(log.outcome.clone()).or_insert(0) += 1;
-        *by_model.entry(log.model.clone()).or_insert(0) += 1;
-    }
-
-    Ok(json_no_cache(&json!({
-        "totalCount": logs.len(),
-        "byOutcome": by_outcome,
-        "byModel": by_model,
-    })))
+    let body_out = build_outcomes_response(now, &logs, &subjects, &extras, access);
+    Ok(json_no_cache(&body_out))
 }
 
 async fn ai_activity_outcomes_records(
@@ -3469,18 +4424,14 @@ async fn ai_activity_outcomes_records(
             ))
         })?;
 
-    // Read as RFC 3339, where `parseRecordsRequest` reads JavaScript's `new Date(text)` (see
-    // `before` in `ai_activity_logs`).
-    let window_end: Option<DateTime<Utc>> = match body_map.get("windowEnd") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.is_empty() => None,
-        Some(Value::String(s)) => Some(
-            DateTime::parse_from_rfc3339(s)
-                .map(|dt| dt.with_timezone(&Utc))
-                .map_err(|_| {
-                    DomainError::BadData("The windowEnd field must be an ISO date.".to_string())
-                })?,
-        ),
+    let window_end: DateTime<Utc> = match body_map.get("windowEnd") {
+        None | Some(Value::Null) => state.clock.now(),
+        Some(Value::String(s)) if s.is_empty() => state.clock.now(),
+        Some(Value::String(s)) => DateTime::parse_from_rfc3339(s)
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|_| {
+                DomainError::BadData("The windowEnd field must be an ISO date.".to_string())
+            })?,
         Some(_) => {
             return Err(DomainError::BadData(
                 "The windowEnd field must be an ISO date.".to_string(),
@@ -3504,17 +4455,16 @@ async fn ai_activity_outcomes_records(
         }
     };
 
-    let records: Vec<_> = readable_ai_logs(&state, &props, &project_id)
-        .await?
-        .into_iter()
-        .filter(|l| l.outcome == outcome && window_end.is_none_or(|we| l.created_at <= we))
-        .skip(skip)
-        .take(50)
-        .collect();
+    let access = ai_activity_access_for(&props, &project_id);
+    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
+    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let extras = state
+        .incidents_store
+        .list_ai_activity_extras(&project_id)
+        .await?;
 
-    Ok(json_no_cache(&json!({
-        "part": part,
-        "outcome": outcome,
-        "records": records,
-    })))
+    let body_out = build_outcomes_records_response(
+        part, outcome, window_end, skip, &logs, &subjects, &extras, access,
+    );
+    Ok(json_no_cache(&body_out))
 }

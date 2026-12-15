@@ -12,7 +12,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
+use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::service::{AuditEmitter, AuditEvent};
 use ou_db_pg::{validate_uuid, DbError, InteractionProps, UserType};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::RwLock;
@@ -1078,6 +1080,10 @@ pub struct IncidentVideoCallRecord {
     pub transcript_source: Option<String>,
     /// AI summary status.
     pub call_summary_status: CallSummaryStatus,
+    /// Structured `CallSummary` v1 JSON with transcript-line citations
+    /// (`packages/Common/Types/VideoCall/CallSummary.ts`).
+    #[serde(default)]
+    pub call_summary: Option<serde_json::Value>,
     /// AI summary text.
     pub call_summary_text: Option<String>,
     /// Suggested root cause text from AI summary.
@@ -1095,20 +1101,36 @@ pub struct IncidentVideoCallRecord {
 }
 
 /// Affected resource catalog entry for `POST /affected-resources/search`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AffectedResourceEntry {
     /// Resource UUID.
     pub id: String,
     /// Project UUID.
     pub project_id: String,
-    /// Kind (`"host"`, `"networkDevice"`, `"kubernetesCluster"`, `"databaseServer"`,
-    /// `"cloudResource"`, `"service"`, `"monitor"`).
+    /// Kind (camelCase or PascalCase `AffectedResourceKind`, e.g. `"Monitor"`, `"Host"`,
+    /// `"NetworkDevice"`, `"KubernetesCluster"`, `"DockerHost"`, etc.).
     pub kind: String,
     /// Display name.
     pub name: String,
-    /// Optional subtitle/identifier.
+    /// Optional subtitle/description.
     pub subtitle: Option<String>,
+    /// Optional disambiguating detail shown on the picker match (e.g. `NetworkDevice.hostname`).
+    #[serde(default)]
+    pub detail: Option<String>,
+    /// Optional concatenated extra searchable fields (`hostIdentifier`, `hostIpAddresses`,
+    /// `hostname`, `dnsName`, `description`).
+    #[serde(default)]
+    pub search_text: Option<String>,
+    /// Label UUIDs attached to this resource (for label-scoped read access).
+    #[serde(default)]
+    pub label_ids: Vec<String>,
+    /// User owner UUIDs (for owned-scoped read access).
+    #[serde(default)]
+    pub owner_user_ids: Vec<String>,
+    /// Team owner UUIDs (for owned-scoped read access).
+    #[serde(default)]
+    pub owner_team_ids: Vec<String>,
 }
 
 /// Monitor definition (subset needed by `WhoIsTold`, `SubscriberAudience`, and `FireDrill`).
@@ -1131,6 +1153,10 @@ pub struct MonitorSummary {
     pub default_severity_id: Option<String>,
     /// Monitor group IDs containing this monitor.
     pub monitor_group_ids: Vec<String>,
+    /// Raw Node `MonitorSteps` JSONB (criteria, incidents, alerts, severities, and on-call policies,
+    /// used by monitor-driven Fire Drill in `#13876`).
+    #[serde(default)]
+    pub monitor_steps: Option<Value>,
 }
 
 /// Status page subscriber summary (for `subscriber-audience` and `public-note-reach`).
@@ -1154,7 +1180,7 @@ pub struct StatusPageSummary {
 }
 
 /// Notification delivery audit row for `GET /who-was-told/{incident,alert}/:id`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WhoWasToldEntry {
     /// Entry UUID.
@@ -1165,20 +1191,48 @@ pub struct WhoWasToldEntry {
     pub record_kind: String,
     /// Record UUID.
     pub record_id: String,
-    /// Channel (`"Email"`, `"SMS"`, `"Call"`, `"Push"`, `"Slack"`, `"MicrosoftTeams"`).
+    /// Channel (`"Email"`, `"SMS"`, `"Call"`, `"Push"`, `"WhatsApp"`, `"Telegram"`, `"Webhook"`,
+    /// `"Slack"`, `"MicrosoftTeams"`, `"Mattermost"`, `"Matrix"`).
     pub channel: String,
-    /// Recipient display name or masked address.
+    /// Recipient display name or destination address/channel.
     pub recipient_label: String,
-    /// Status (`"Sent"`, `"Acknowledged"`, `"Failed"`).
+    /// Status (`"Sent"`, `"Success"`, `"Delivered"`, `"Error"`, `"Failed"`, etc.).
     pub status: String,
     /// Sent timestamp.
     pub sent_at: DateTime<Utc>,
-    /// Whether caller needs restricted read permission to see recipient name.
+    /// Whether caller needs restricted read permission to see this entry.
     pub restricted: bool,
+    /// Target user UUID when the notification went to a project user.
+    #[serde(default)]
+    pub user_id: Option<String>,
+    /// Target user display name when known.
+    #[serde(default)]
+    pub user_name: Option<String>,
+    /// Provider or server status message (shown only when failed / not answered).
+    #[serde(default)]
+    pub status_message: Option<String>,
+    /// Optional error code (e.g. Twilio SMS/Call error code).
+    #[serde(default)]
+    pub error_code: Option<String>,
+    /// Workspace type when posted to a workspace (`"Slack"`, `"MicrosoftTeams"`, etc.).
+    #[serde(default)]
+    pub workspace_type: Option<String>,
+    /// Workspace channel ID when posted to a workspace.
+    #[serde(default)]
+    pub channel_id: Option<String>,
+    /// Workspace channel name when posted to a workspace.
+    #[serde(default)]
+    pub channel_name: Option<String>,
+    /// Destination address / webhook host when not sent to a user.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// Whether the notification was sent as part of an on-call duty policy page.
+    #[serde(default)]
+    pub is_on_call_page: bool,
 }
 
 /// AI activity log entry for `IncidentAlertAiActivityAPI`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiActivityLogEntry {
     /// Log UUID.
@@ -1189,9 +1243,9 @@ pub struct AiActivityLogEntry {
     pub subject_kind: String,
     /// Subject record UUID.
     pub subject_id: String,
-    /// Activity kind (`"investigation"`, `"fix"`, `"pullRequest"`, `"command"`).
+    /// Activity kind (`"Investigation"`, `"Fix"`, `"FixTask"`, `"Command"`).
     pub kind: String,
-    /// Outcome (`"heldPage"`, `"verifiedFix"`, `"confirmedRootCause"`, `"dismissed"`).
+    /// Outcome (`"Confirmed"`, `"Rejected"`, `"Verified"`, `"Failed"`, etc.).
     pub outcome: String,
     /// Model identifier.
     pub model: String,
@@ -1199,6 +1253,154 @@ pub struct AiActivityLogEntry {
     pub summary: String,
     /// Created timestamp.
     pub created_at: DateTime<Utc>,
+    /// Row-native status (`AIRunStatus`, `AutoRemediationSuggestionStatus`, `RunnerJobStatus`).
+    #[serde(default)]
+    pub status: Option<String>,
+    /// When an investigation, fix task, or command completed.
+    #[serde(default)]
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Report summary fallback when `analysisTldr` is empty.
+    #[serde(default)]
+    pub report_summary: Option<String>,
+    /// Human verdict on an investigation (`Confirmed`, `Rejected`).
+    #[serde(default)]
+    pub human_verdict: Option<String>,
+    /// Automatic grade on an investigation (`Match`, `Partial`, `Mismatch`).
+    #[serde(default)]
+    pub auto_grade: Option<String>,
+    /// Auto-remediation suggestion type (`Runbook`, `CommandPlan`, etc.).
+    #[serde(default)]
+    pub suggestion_type: Option<String>,
+    /// Auto-remediation execution mode (`ManualApproval`, `FullAuto`, etc.).
+    #[serde(default)]
+    pub execution_mode: Option<String>,
+    /// Auto-remediation verification status (`Pending`, `Verified`, `Failed`, `Skipped`).
+    #[serde(default)]
+    pub verification_status: Option<String>,
+    /// Where an approved fix was approved (`Dashboard`, `Slack`, `MicrosoftTeams`).
+    #[serde(default)]
+    pub approved_from: Option<String>,
+    /// User who gave the first approval (two-person approval).
+    #[serde(default)]
+    pub first_approved_by_user_id: Option<String>,
+    /// Runbook name snapshot for a remediation fix.
+    #[serde(default)]
+    pub runbook_name: Option<String>,
+    /// Rule name snapshot for a remediation fix.
+    #[serde(default)]
+    pub rule_name: Option<String>,
+    /// Code task number (`AIRun.taskNumber`).
+    #[serde(default)]
+    pub task_number: Option<i64>,
+    /// Code fix recipe (`AIRun.codeFixTaskType`).
+    #[serde(default)]
+    pub code_fix_task_type: Option<String>,
+    /// Linked pull request number (for `FixTask`).
+    #[serde(default)]
+    pub pull_request_number: Option<i64>,
+    /// Linked pull request title (for `FixTask`).
+    #[serde(default)]
+    pub pull_request_title: Option<String>,
+    /// Linked pull request URL (for `FixTask`).
+    #[serde(default)]
+    pub pull_request_url: Option<String>,
+    /// Production check kind (`Exception`, `Performance`, `Recurrence`, `Telemetry`).
+    #[serde(default)]
+    pub production_check: Option<String>,
+    /// Production verification status (`AwaitingDeploy`, `Watching`, `Verified`, `Regressed`, `Unverifiable`).
+    #[serde(default)]
+    pub production_status: Option<String>,
+    /// Production verification summary sentence.
+    #[serde(default)]
+    pub production_summary: Option<String>,
+    /// Production verification status timestamp.
+    #[serde(default)]
+    pub production_status_at: Option<DateTime<Utc>>,
+    /// Runner job origin (`AiInvestigation`, `AiRemediation`).
+    #[serde(default)]
+    pub command_origin: Option<String>,
+    /// Runner job exit code.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// Runner job error message.
+    #[serde(default)]
+    pub error_message: Option<String>,
+}
+
+/// A held on-call execution row counted by `AiOutcomes.pages`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiHeldPageRow {
+    /// Execution log UUID.
+    pub id: String,
+    /// Subject kind (`"incident"` or `"alert"`), if linked.
+    pub subject_kind: Option<String>,
+    /// Subject UUID, if linked.
+    pub subject_id: Option<String>,
+    /// `OnCallDutyPolicyExecutionLog.aiHoldOutcome`.
+    pub outcome: String,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// A merged fix pull request row counted by `AiOutcomes.pullRequestFixes`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPullRequestFixRow {
+    /// `AIAgentTaskPullRequest._id`.
+    pub id: String,
+    /// Subject kind (`"incident"` or `"alert"`), if linked via `AIRun`.
+    pub subject_kind: Option<String>,
+    /// Subject UUID, if linked via `AIRun`.
+    pub subject_id: Option<String>,
+    /// `productionStatus` (`AwaitingDeploy`, `Watching`, `Verified`, `Regressed`, `Unverifiable`).
+    pub production_status: String,
+    /// `productionCheck` (`Exception`, `Performance`, `Recurrence`, `Telemetry`, etc.).
+    pub production_check: Option<String>,
+    /// Pull request number.
+    pub pull_request_number: Option<i64>,
+    /// Pull request title.
+    pub pull_request_title: Option<String>,
+    /// Pull request URL.
+    pub pull_request_url: Option<String>,
+    /// Creation timestamp of the pull request.
+    pub created_at: DateTime<Utc>,
+    /// When the fix task (`AIRun`) started, if known.
+    pub fix_started_at: Option<DateTime<Utc>>,
+}
+
+/// An open preventive `AIInsight` row shown on `IncidentAlertAiInsights`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPreventiveInsightRow {
+    /// `AIInsight._id`.
+    pub id: String,
+    /// Finding title.
+    pub title: String,
+    /// `AIInsightType`.
+    pub insight_type: String,
+    /// `AIInsightSeverity`.
+    pub severity: String,
+    /// `AIInsightStatus`.
+    pub status: String,
+    /// Last seen timestamp.
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Occurrence count.
+    pub occurrence_count: Option<i64>,
+}
+
+/// Supplementary AI activity rows read from PostgreSQL for insights and outcomes (#14083).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiActivityStoreExtras {
+    /// Recorded `aiInvestigationDecision.code` per `(subject_kind, subject_id_lower)`.
+    pub not_started_codes: HashMap<(String, String), String>,
+    /// On-call execution runs with non-null `aiHoldOutcome`.
+    pub held_pages: Vec<AiHeldPageRow>,
+    /// Fix pull requests with non-null `productionStatus`.
+    pub pull_request_fixes: Vec<AiPullRequestFixRow>,
+    /// Open preventive `AIInsight` rows.
+    pub preventive_insights: Vec<AiPreventiveInsightRow>,
 }
 
 // ============================================================================
@@ -1219,14 +1421,79 @@ pub struct OnCallPolicyRecord {
     pub repeat_policy_if_no_one_acknowledges: bool,
     /// Number of additional passes when repeating.
     pub repeat_policy_if_no_one_acknowledges_no_of_times: u32,
-    /// Optional working hours restriction for the policy itself.
-    pub working_hours: Option<RestrictionTimes>,
-    /// Optional working hours timezone.
-    pub working_hours_timezone: Option<String>,
-    /// Optional working hours holiday calendar ID.
-    pub working_hours_holiday_calendar_id: Option<String>,
     /// Owner team IDs.
     pub owner_team_ids: Vec<String>,
+}
+
+/// Which on-call rule table holds the rule (`IncidentOnCallRule`, `AlertOnCallRule`,
+/// `IncidentEpisodeOnCallRule`, `AlertEpisodeOnCallRule`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OnCallRuleKind {
+    /// `IncidentOnCallRule`
+    Incident,
+    /// `AlertOnCallRule`
+    Alert,
+    /// `IncidentEpisodeOnCallRule`
+    IncidentEpisode,
+    /// `AlertEpisodeOnCallRule`
+    AlertEpisode,
+}
+
+impl OnCallRuleKind {
+    /// Maps a triggered record kind to its on-call rule kind (`None` for test pages).
+    pub const fn from_record_kind(kind: crate::escalation::TriggeredRecordKind) -> Option<Self> {
+        match kind {
+            crate::escalation::TriggeredRecordKind::Incident => Some(Self::Incident),
+            crate::escalation::TriggeredRecordKind::Alert => Some(Self::Alert),
+            crate::escalation::TriggeredRecordKind::IncidentEpisode => Some(Self::IncidentEpisode),
+            crate::escalation::TriggeredRecordKind::AlertEpisode => Some(Self::AlertEpisode),
+            crate::escalation::TriggeredRecordKind::TestPage => None,
+        }
+    }
+}
+
+/// When an on-call rule pages (`OnCallRuleWhenToPage` on `OnCallRuleBaseModel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OnCallRuleWhenToPage {
+    /// Page as soon as a record matches the rule.
+    #[serde(rename = "Right Away")]
+    RightAway,
+    /// Hold until the rule's working hours (skipping holidays in its holiday calendar).
+    #[serde(rename = "Working Hours")]
+    WorkingHours,
+    /// Hold while OneUptime AI investigates.
+    #[serde(rename = "After OneUptime AI")]
+    AfterOneUptimeAi,
+}
+
+/// One on-call rule (`IncidentOnCallRule`, `AlertOnCallRule`, `IncidentEpisodeOnCallRule`,
+/// `AlertEpisodeOnCallRule`), where Node keeps working hours, working-hours timezone, and
+/// working-hours holiday calendar (#14086).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnCallRuleRecord {
+    /// Rule UUID.
+    pub id: String,
+    /// Project UUID.
+    pub project_id: String,
+    /// Which rule table this row belongs to.
+    pub kind: OnCallRuleKind,
+    /// Rule display name.
+    pub name: String,
+    /// Whether the rule is enabled.
+    pub is_enabled: bool,
+    /// When the rule pages (`Right Away`, `Working Hours`, `After OneUptime AI`).
+    pub when_to_page: OnCallRuleWhenToPage,
+    /// Working hours restriction (when `when_to_page == WorkingHours`).
+    pub working_hours: Option<RestrictionTimes>,
+    /// Working hours IANA timezone (when `when_to_page == WorkingHours`).
+    pub working_hours_timezone: Option<String>,
+    /// Optional holiday calendar ID whose holidays are excluded from working hours.
+    pub working_hours_holiday_calendar_id: Option<String>,
+    /// Optional AI hold duration in minutes (when `when_to_page == AfterOneUptimeAi`).
+    pub ai_hold_time_in_minutes: Option<u32>,
+    /// On-call duty policy IDs executed by this rule.
+    pub on_call_duty_policy_ids: Vec<String>,
 }
 
 /// One escalation rule (level) belonging to an on-call duty policy.
@@ -1255,8 +1522,8 @@ pub struct EscalationRuleRecord {
     pub next_in_rotation_schedule_ids: Vec<String>,
 }
 
-/// On-call schedule record with layers and owner teams.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// On-call schedule record with layers, owners, labels, and cached roster fields.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnCallScheduleRecord {
     /// Schedule UUID.
@@ -1269,12 +1536,27 @@ pub struct OnCallScheduleRecord {
     pub timezone: Option<String>,
     /// Layers (in priority order; `order` ascending, lower wins).
     pub layers: Vec<StoredScheduleLayer>,
-    /// Owner team UUIDs.
+    /// Owner team UUIDs (`OnCallDutyPolicyScheduleOwnerTeam`).
     pub owner_team_ids: Vec<String>,
+    /// Owner user UUIDs (`OnCallDutyPolicyScheduleOwnerUser`).
+    #[serde(default)]
+    pub owner_user_ids: Vec<String>,
+    /// Attached label UUIDs (`OnCallDutyPolicyScheduleLabel`).
+    #[serde(default)]
+    pub label_ids: Vec<String>,
     /// Whether schedule covers only its layers' active hours (off-hours wait).
     pub covers_only_active_hours: bool,
     /// Cached off-hours end timestamp if currently in off hours.
     pub roster_off_hours_until: Option<DateTime<Utc>>,
+    /// Cached user currently on call (`OnCallDutyPolicySchedule.currentUserIdOnRoster`).
+    #[serde(default)]
+    pub current_user_id_on_roster: Option<String>,
+    /// Cached next user on call (`OnCallDutyPolicySchedule.nextUserIdOnRoster`).
+    #[serde(default)]
+    pub next_user_id_on_roster: Option<String>,
+    /// Monotonically incremented on shift config changes (`shiftConfigVersion`).
+    #[serde(default)]
+    pub shift_config_version: i64,
 }
 
 /// One stored schedule layer plus its `layerUser` rows.
@@ -1374,7 +1656,7 @@ pub struct ReadinessCoverageCellRecord {
 }
 
 /// Stored user profile & readiness metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserReadinessProfile {
     /// User UUID.
@@ -1385,6 +1667,9 @@ pub struct UserReadinessProfile {
     pub user_name: String,
     /// User login email.
     pub user_email: String,
+    /// User profile picture file UUID (`User.profilePictureId`).
+    #[serde(default)]
+    pub user_profile_picture_id: Option<String>,
     /// User preferred IANA timezone.
     pub timezone: Option<String>,
     /// Notification methods (already masked).
@@ -1395,6 +1680,27 @@ pub struct UserReadinessProfile {
     pub team_ids: Vec<String>,
     /// Last time a setup reminder was sent to this user (for throttling).
     pub last_setup_reminder_sent_at: Option<DateTime<Utc>>,
+}
+
+/// Project-level flags that shape On-Call Readiness answers (`Project`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectReadinessSettings {
+    /// Whether pages with no matching rule fall back to verified methods
+    /// (`NOT Project.disableOnCallNotificationFallback`).
+    pub is_fallback_enabled: bool,
+    /// Whether the project asks on-call responders for a verified phone method
+    /// (`Project.requirePhoneMethodForOnCall`).
+    pub require_phone_method_for_on_call: bool,
+}
+
+impl Default for ProjectReadinessSettings {
+    fn default() -> Self {
+        Self {
+            is_fallback_enabled: true,
+            require_phone_method_for_on_call: false,
+        }
+    }
 }
 
 /// Stored team metadata.
@@ -1477,6 +1783,18 @@ pub struct FireDrillRecord {
 // Provider Traits (AI, Transcripts, Notifications)
 // ============================================================================
 
+/// Structured output of summarizing a video call transcript (`IncidentCallSummary`, #14087).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallSummaryOutput {
+    /// Structured `CallSummary` v1 JSON with verbatim transcript-line citations.
+    pub summary: serde_json::Value,
+    /// Short summary text (first finding or root cause).
+    pub summary_text: String,
+    /// Suggested root cause text ONLY when `rootCause.outcome == "Suggested"` with citations.
+    pub suggested_root_cause: Option<String>,
+}
+
 /// Pluggable AI generation provider (postmortem drafts, notes, call summaries, code tasks).
 #[async_trait]
 pub trait AiDraftProvider: Send + Sync + fmt::Debug {
@@ -1497,13 +1815,14 @@ pub trait AiDraftProvider: Send + Sync + fmt::Debug {
         template: Option<&str>,
     ) -> Result<String, DomainError>;
 
-    /// Summarizes a video call transcript, optionally suggesting a root cause.
+    /// Summarizes a video call transcript into structured cited `CallSummary` v1 JSON,
+    /// optionally suggesting a root cause only when supported by transcript citations.
     async fn summarize_call_transcript(
         &self,
         project_id: &str,
         call_id: &str,
         transcript: &str,
-    ) -> Result<(String, Option<String>), DomainError>;
+    ) -> Result<CallSummaryOutput, DomainError>;
 
     /// Starts an AI code task (`PullRequest` or `Test`) for a postmortem action item.
     async fn start_code_task(
@@ -1550,23 +1869,10 @@ impl AiDraftProvider for ReferenceAiDraftProvider {
     async fn summarize_call_transcript(
         &self,
         _project_id: &str,
-        _call_id: &str,
+        call_id: &str,
         transcript: &str,
-    ) -> Result<(String, Option<String>), DomainError> {
-        let first_line = transcript
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("No dialogue");
-        let summary = format!("Call summary based on transcript: {first_line}");
-        let suggested_rc = if transcript.to_lowercase().contains("root cause")
-            || transcript.to_lowercase().contains("database")
-            || transcript.to_lowercase().contains("timeout")
-        {
-            Some(format!("Identified from call: {first_line}"))
-        } else {
-            None
-        };
-        Ok((summary, suggested_rc))
+    ) -> Result<CallSummaryOutput, DomainError> {
+        crate::live_ai::reference_call_summary(call_id, transcript)
     }
 
     async fn start_code_task(
@@ -1621,7 +1927,7 @@ impl AiDraftProvider for UnconfiguredAiDraftProvider {
         _project_id: &str,
         _call_id: &str,
         _transcript: &str,
-    ) -> Result<(String, Option<String>), DomainError> {
+    ) -> Result<CallSummaryOutput, DomainError> {
         Err(DomainError::BadData(NO_LLM_PROVIDER_MESSAGE.to_string()))
     }
 
@@ -2176,6 +2482,14 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     async fn list_monitors(&self, project_id: &str) -> Result<Vec<MonitorSummary>, DomainError>;
     /// Upserts a monitor summary.
     async fn upsert_monitor(&self, monitor: MonitorSummary) -> Result<(), DomainError>;
+    /// Lists `(id, name)` pairs for the project's incident severities and alert severities
+    /// (ordered by `order`, used by monitor-driven Fire Drill `#13876`).
+    async fn list_project_severities(
+        &self,
+        _project_id: &str,
+    ) -> Result<(Vec<(String, String)>, Vec<(String, String)>), DomainError> {
+        Ok((Vec::new(), Vec::new()))
+    }
 
     /// Lists status pages in a project.
     async fn list_status_pages(
@@ -2202,6 +2516,14 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     ) -> Result<Vec<AiActivityLogEntry>, DomainError>;
     /// Appends an AI activity log entry.
     async fn add_ai_activity_log(&self, entry: AiActivityLogEntry) -> Result<(), DomainError>;
+    /// Supplementary AI insights/outcomes rows (not-started reasons, held pages, PR fixes,
+    /// preventive insights) for a project (#14083).
+    async fn list_ai_activity_extras(
+        &self,
+        _project_id: &str,
+    ) -> Result<AiActivityStoreExtras, DomainError> {
+        Ok(AiActivityStoreExtras::default())
+    }
 }
 
 /// Complete thread-safe in-memory reference implementation of `IncidentsStore`.
@@ -2226,6 +2548,16 @@ pub struct InMemoryIncidentsStore {
     status_pages: RwLock<HashMap<String, StatusPageSummary>>,
     who_was_told: RwLock<Vec<WhoWasToldEntry>>,
     ai_logs: RwLock<Vec<AiActivityLogEntry>>,
+    ai_extras: RwLock<HashMap<String, AiActivityStoreExtras>>,
+}
+
+impl InMemoryIncidentsStore {
+    /// Stores supplementary AI activity rows for a project (used in tests).
+    pub fn set_ai_activity_extras(&self, project_id: &str, extras: AiActivityStoreExtras) {
+        self.ai_extras
+            .write()
+            .insert(project_id.to_lowercase(), extras);
+    }
 }
 
 impl InMemoryIncidentsStore {
@@ -2841,6 +3173,18 @@ impl IncidentsStore for InMemoryIncidentsStore {
         self.ai_logs.write().push(entry);
         Ok(())
     }
+
+    async fn list_ai_activity_extras(
+        &self,
+        project_id: &str,
+    ) -> Result<AiActivityStoreExtras, DomainError> {
+        Ok(self
+            .ai_extras
+            .read()
+            .get(&project_id.to_lowercase())
+            .cloned()
+            .unwrap_or_default())
+    }
 }
 
 // ============================================================================
@@ -2892,6 +3236,36 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         expected_version: &str,
         new_layers: Vec<StoredScheduleLayer>,
     ) -> Result<ScheduleLayersState, DomainError>;
+    /// Updates cached roster fields (`currentUserIdOnRoster`, `nextUserIdOnRoster`, handoff times)
+    /// and bumps `shiftConfigVersion` after a schedule layer save (`#13928`).
+    async fn refresh_schedule_roster_and_bump_version(
+        &self,
+        schedule_id: &str,
+        current_user_id: Option<String>,
+        next_user_id: Option<String>,
+        roster_start_at: Option<DateTime<Utc>>,
+        roster_handoff_at: Option<DateTime<Utc>>,
+        roster_off_hours_until: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError> {
+        let _ = (
+            schedule_id,
+            current_user_id,
+            next_user_id,
+            roster_start_at,
+            roster_handoff_at,
+            roster_off_hours_until,
+        );
+        Ok(())
+    }
+    /// Resolves human-readable label names for `label_ids` in `project_id` (used for create-scope
+    /// label refusal wording, `#13928`).
+    async fn resolve_label_names(
+        &self,
+        _project_id: &str,
+        _label_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        Ok(HashMap::new())
+    }
 
     /// The users among `user_ids` who are members of `project_id`, lower-cased
     /// (`ProjectScopedReferenceValidator.findProjectMemberIds`): a membership in any of its
@@ -2945,6 +3319,13 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
     /// Upserts a user readiness profile.
     async fn upsert_user_readiness(&self, profile: UserReadinessProfile)
         -> Result<(), DomainError>;
+    /// Reads project-level readiness flags (`isFallbackEnabled`, `requirePhoneMethodForOnCall`).
+    async fn get_project_readiness_settings(
+        &self,
+        _project_id: &str,
+    ) -> Result<ProjectReadinessSettings, DomainError> {
+        Ok(ProjectReadinessSettings::default())
+    }
 
     /// Gets a project's default paging ladder.
     async fn get_default_paging_ladder(
@@ -2970,6 +3351,23 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         user_id: &str,
         steps: Vec<PagingLadderStep>,
     ) -> Result<(), DomainError>;
+
+    /// Upserts an on-call rule (`IncidentOnCallRule`, `AlertOnCallRule`,
+    /// `IncidentEpisodeOnCallRule`, or `AlertEpisodeOnCallRule`).
+    async fn upsert_on_call_rule(&self, rule: OnCallRuleRecord) -> Result<(), DomainError>;
+    /// Lists all on-call rules of `kind` for `project_id`.
+    async fn list_on_call_rules(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError>;
+    /// Lists enabled on-call rules of `kind` in `project_id` that target `policy_id`.
+    async fn list_on_call_rules_for_policy(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+        policy_id: &str,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError>;
 
     /// Gets a holiday calendar by UUID.
     async fn get_holiday_calendar(
@@ -3073,6 +3471,41 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         &self,
         row: crate::escalation::UserOnCallLogTimelineRecord,
     ) -> Result<(), DomainError>;
+    /// Atomically transitions a `UserOnCallLogTimeline` row from one of `from_statuses` to
+    /// `"Acknowledged"` (`#13929`). Returns `Ok(true)` iff THIS call won the compare-and-set.
+    async fn claim_user_on_call_log_timeline_acknowledge(
+        &self,
+        id: &str,
+        from_statuses: &[&str],
+        acknowledged_at: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError>;
+    /// Atomically transitions all `UserOnCallLogTimeline` rows of `user_on_call_log_id` currently
+    /// in `from_statuses` to `to_status` (e.g. `"Passed On"` on escalation, `#13929`).
+    async fn transition_user_on_call_log_timelines_status(
+        &self,
+        user_on_call_log_id: &str,
+        from_statuses: &[&str],
+        to_status: &str,
+        status_message: &str,
+    ) -> Result<u64, DomainError> {
+        let _ = (
+            user_on_call_log_id,
+            from_statuses,
+            to_status,
+            status_message,
+        );
+        Ok(0)
+    }
+    /// Resolves human-readable display names (`name`, else `email`) for `user_ids` in `project_id`
+    /// (used for spoken pass-on answers & link pages, `#13929` / `#13876`).
+    async fn resolve_user_display_names(
+        &self,
+        _project_id: &str,
+        _user_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        Ok(HashMap::new())
+    }
 }
 
 /// Complete thread-safe in-memory reference implementation of `OnCallStore`.
@@ -3090,7 +3523,9 @@ pub struct InMemoryOnCallStore {
     default_ladders: RwLock<HashMap<String, Vec<PagingLadderStep>>>,
     user_ladders: RwLock<HashMap<(String, String), Vec<PagingLadderStep>>>,
     holiday_calendars: RwLock<HashMap<String, HolidayCalendarRecord>>,
+    on_call_rules: RwLock<HashMap<(OnCallRuleKind, String), OnCallRuleRecord>>,
     fire_drills: RwLock<Vec<FireDrillRecord>>,
+    label_names: RwLock<HashMap<(String, String), String>>,
     execution_logs: RwLock<HashMap<String, crate::escalation::ExecutionLogRecord>>,
     execution_timelines: RwLock<Vec<crate::escalation::ExecutionLogTimelineRecord>>,
     user_on_call_logs: RwLock<HashMap<String, crate::escalation::UserOnCallLogRecord>>,
@@ -3103,6 +3538,14 @@ impl InMemoryOnCallStore {
     /// Creates an empty in-memory on-call store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Registers a label's display name for `resolve_label_names` in tests.
+    pub fn set_label_name(&self, project_id: &str, label_id: &str, name: impl Into<String>) {
+        self.label_names.write().insert(
+            (project_id.to_lowercase(), label_id.to_lowercase()),
+            name.into(),
+        );
     }
 
     /// Makes `user_id` a member of `project_id`, as a membership of one of its teams does.
@@ -3270,6 +3713,41 @@ impl OnCallStore for InMemoryOnCallStore {
         }
         sched.layers = new_layers;
         Ok(schedule_layers_state_of(sched))
+    }
+
+    async fn refresh_schedule_roster_and_bump_version(
+        &self,
+        schedule_id: &str,
+        current_user_id: Option<String>,
+        next_user_id: Option<String>,
+        _roster_start_at: Option<DateTime<Utc>>,
+        _roster_handoff_at: Option<DateTime<Utc>>,
+        roster_off_hours_until: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError> {
+        if let Some(sched) = self.schedules.write().get_mut(&schedule_id.to_lowercase()) {
+            sched.current_user_id_on_roster = current_user_id.map(|s| s.to_lowercase());
+            sched.next_user_id_on_roster = next_user_id.map(|s| s.to_lowercase());
+            sched.roster_off_hours_until = roster_off_hours_until;
+            sched.shift_config_version += 1;
+        }
+        Ok(())
+    }
+
+    async fn resolve_label_names(
+        &self,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let names = self.label_names.read();
+        let mut out = HashMap::new();
+        for lid in label_ids {
+            let key = lid.to_lowercase();
+            if let Some(name) = names.get(&(pid.clone(), key.clone())) {
+                out.insert(key, name.clone());
+            }
+        }
+        Ok(out)
     }
 
     async fn find_project_member_ids(
@@ -3473,6 +3951,66 @@ impl OnCallStore for InMemoryOnCallStore {
             .write()
             .insert((project_id.to_lowercase(), user_id.to_lowercase()), steps);
         Ok(())
+    }
+
+    async fn upsert_on_call_rule(&self, mut rule: OnCallRuleRecord) -> Result<(), DomainError> {
+        rule.id = rule.id.to_lowercase();
+        rule.project_id = rule.project_id.to_lowercase();
+        rule.working_hours_holiday_calendar_id = rule
+            .working_hours_holiday_calendar_id
+            .map(|id| id.to_lowercase());
+        rule.on_call_duty_policy_ids = rule
+            .on_call_duty_policy_ids
+            .into_iter()
+            .map(|id| id.to_lowercase())
+            .collect();
+        self.on_call_rules
+            .write()
+            .insert((rule.kind, rule.id.clone()), rule);
+        Ok(())
+    }
+
+    async fn list_on_call_rules(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let mut out: Vec<OnCallRuleRecord> = self
+            .on_call_rules
+            .read()
+            .values()
+            .filter(|r| r.kind == kind && r.project_id == pid)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(out)
+    }
+
+    async fn list_on_call_rules_for_policy(
+        &self,
+        project_id: &str,
+        kind: OnCallRuleKind,
+        policy_id: &str,
+    ) -> Result<Vec<OnCallRuleRecord>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let pol = policy_id.to_lowercase();
+        let mut out: Vec<OnCallRuleRecord> = self
+            .on_call_rules
+            .read()
+            .values()
+            .filter(|r| {
+                r.kind == kind
+                    && r.project_id == pid
+                    && r.is_enabled
+                    && r.on_call_duty_policy_ids
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&pol))
+            })
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+        Ok(out)
     }
 
     async fn get_holiday_calendar(
@@ -3721,6 +4259,74 @@ impl OnCallStore for InMemoryOnCallStore {
             .insert(row.id.clone(), row);
         Ok(())
     }
+
+    async fn claim_user_on_call_log_timeline_acknowledge(
+        &self,
+        id: &str,
+        from_statuses: &[&str],
+        acknowledged_at: DateTime<Utc>,
+        status_message: &str,
+    ) -> Result<bool, DomainError> {
+        let mut timelines = self.user_on_call_timelines.write();
+        let Some(row) = timelines.get_mut(&id.to_lowercase()) else {
+            return Ok(false);
+        };
+        if !from_statuses.contains(&row.status.as_str()) {
+            return Ok(false);
+        }
+        row.status = "Acknowledged".to_string();
+        row.status_message = status_message.to_string();
+        row.acknowledged_at = Some(acknowledged_at);
+        Ok(true)
+    }
+
+    async fn transition_user_on_call_log_timelines_status(
+        &self,
+        user_on_call_log_id: &str,
+        from_statuses: &[&str],
+        to_status: &str,
+        status_message: &str,
+    ) -> Result<u64, DomainError> {
+        let mut timelines = self.user_on_call_timelines.write();
+        let mut updated = 0u64;
+        for row in timelines.values_mut() {
+            if row
+                .user_on_call_log_id
+                .eq_ignore_ascii_case(user_on_call_log_id)
+                && from_statuses.contains(&row.status.as_str())
+            {
+                row.status = to_status.to_string();
+                row.status_message = status_message.to_string();
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
+    async fn resolve_user_display_names(
+        &self,
+        project_id: &str,
+        user_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let readiness = self.readiness.read();
+        let mut out = HashMap::new();
+        for uid in user_ids {
+            let key = uid.to_lowercase();
+            if let Some(prof) = readiness.get(&(pid.clone(), key.clone())) {
+                let name = prof.user_name.trim();
+                let display = if !name.is_empty() {
+                    name
+                } else {
+                    prof.user_email.trim()
+                };
+                if !display.is_empty() {
+                    out.insert(key, display.to_string());
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 // ============================================================================
@@ -3754,6 +4360,8 @@ pub struct IncidentsDomainState {
     public_base_url: RwLock<Option<String>>,
     /// The Twilio callbacks this server refused, logged at most once a minute for each kind.
     pub twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog,
+    /// Shared Twilio callback health tracker (`TwilioCallbackHealth`, `#13929`).
+    pub twilio_callback_health: crate::twilio::TwilioCallbackHealth,
     /// UTC clock.
     pub clock: Arc<dyn DomainClock>,
     /// State timeline engine (per-record mutex + monotonicity + privacy + numbering).
@@ -3772,6 +4380,21 @@ pub struct IncidentsDomainState {
     /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
     /// (`set_server_products`).
     server_products: RwLock<Option<ServerProducts>>,
+    /// Shared Valkey/in-process cache backend (`set_cache`), used for setup-reminder
+    /// throttling and Twilio callback health.
+    cache_backend: RwLock<Option<Arc<dyn CacheBackend>>>,
+    /// Atomic cache operations (`SET NX PX`, `delete_if_value`, `INCRBY`).
+    atomic_cache_backend: RwLock<Option<Arc<dyn AtomicCacheBackend>>>,
+    /// Short-TTL on-call readiness cache keyed by `"{project_id}:{scope}"`.
+    pub readiness_cache: RwLock<HashMap<String, (DateTime<Utc>, Value)>>,
+    /// In-process setup-reminder throttle fallback keyed by `"{project_id}:{user_id}"`.
+    pub setup_reminder_throttle: RwLock<HashMap<String, (DateTime<Utc>, String)>>,
+    /// Optional external audit log emitter (`AuditLogService` / ClickHouse).
+    audit_emitter: RwLock<Option<Arc<dyn AuditEmitter>>>,
+    /// Recorded audit events (for tests & inspection alongside `audit_emitter`).
+    pub audit_events: RwLock<Vec<AuditEvent>>,
+    /// Whether SaaS billing enforcement (`CallerPlan`) is enabled for plan-unknown checks.
+    is_billing_enabled: RwLock<bool>,
     /// Per-user test page rate tracking for basic abuse protection.
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
 }
@@ -3845,6 +4468,7 @@ impl IncidentsDomainState {
             twilio_accounts: RwLock::new(Arc::new(crate::twilio::InMemoryTwilioAccounts::new())),
             public_base_url: RwLock::new(None),
             twilio_callback_refusals: crate::twilio::TwilioCallbackRefusalLog::default(),
+            twilio_callback_health: crate::twilio::TwilioCallbackHealth::new(),
             clock,
             timeline_engine,
             grouping_engine,
@@ -3853,6 +4477,13 @@ impl IncidentsDomainState {
             escalation_engine,
             server_disabled_products: RwLock::new(HashSet::new()),
             server_products: RwLock::new(None),
+            cache_backend: RwLock::new(None),
+            atomic_cache_backend: RwLock::new(None),
+            readiness_cache: RwLock::new(HashMap::new()),
+            setup_reminder_throttle: RwLock::new(HashMap::new()),
+            audit_emitter: RwLock::new(None),
+            audit_events: RwLock::new(Vec::new()),
+            is_billing_enabled: RwLock::new(false),
             extra_metadata: RwLock::new(BTreeMap::new()),
         })
     }
@@ -3901,6 +4532,57 @@ impl IncidentsDomainState {
                 "This server's token signing key is set once, as it starts.".to_string(),
             )
         })
+    }
+
+    /// Attaches a shared cache / Valkey backend for cross-replica throttling and health tracking.
+    pub fn set_cache(&self, cache: Arc<dyn CacheBackend>, atomic: Arc<dyn AtomicCacheBackend>) {
+        *self.cache_backend.write() = Some(cache);
+        *self.atomic_cache_backend.write() = Some(atomic);
+    }
+
+    /// Returns the attached `CacheBackend`, if configured.
+    pub fn cache_backend(&self) -> Option<Arc<dyn CacheBackend>> {
+        self.cache_backend.read().clone()
+    }
+
+    /// Returns the attached `AtomicCacheBackend`, if configured.
+    pub fn atomic_cache_backend(&self) -> Option<Arc<dyn AtomicCacheBackend>> {
+        self.atomic_cache_backend.read().clone()
+    }
+
+    /// Clears cached readiness summaries (for one project or all projects).
+    pub fn clear_readiness_cache(&self, project_id: Option<&str>) {
+        let mut cache = self.readiness_cache.write();
+        if let Some(pid) = project_id {
+            let prefix = format!("{}:", pid.to_lowercase());
+            cache.retain(|k, _| !k.starts_with(&prefix));
+        } else {
+            cache.clear();
+        }
+    }
+
+    /// Attaches an external audit log emitter (`AuditEmitter`).
+    pub fn set_audit_emitter(&self, emitter: Arc<dyn AuditEmitter>) {
+        *self.audit_emitter.write() = Some(emitter);
+    }
+
+    /// Records an audit event in `self.audit_events` and forwards it to any attached `AuditEmitter`.
+    pub async fn record_audit_event(&self, event: AuditEvent) {
+        self.audit_events.write().push(event.clone());
+        let emitter = self.audit_emitter.read().clone();
+        if let Some(emitter) = emitter {
+            emitter.emit_audit(event).await;
+        }
+    }
+
+    /// Configures whether SaaS billing enforcement (`CallerPlan` unknown-plan fail-closed) is on.
+    pub fn set_billing_enabled(&self, enabled: bool) {
+        *self.is_billing_enabled.write() = enabled;
+    }
+
+    /// Returns whether SaaS billing enforcement is enabled.
+    pub fn is_billing_enabled(&self) -> bool {
+        *self.is_billing_enabled.read()
     }
 
     /// The key this server signs and checks its own tokens with (Node `TokenSigningKey.get`):

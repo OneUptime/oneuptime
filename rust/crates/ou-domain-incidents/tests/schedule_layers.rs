@@ -12,6 +12,7 @@ use ou_base_api::{
     InMemoryAuthResolver, McpDelegationClaims, ProjectAuthState, UserSessionClaims,
     HEADER_MCP_DELEGATION, HEADER_PROJECT_ID,
 };
+use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{
     PermissionScope, PlanType, UserGlobalAccessPermission, UserPermission,
     UserTenantAccessPermission,
@@ -76,6 +77,10 @@ enum Who {
     ScheduleReader,
     /// An On-Call Member of the schedules they or their teams own.
     OwnedMember,
+    /// Reads all schedules, but edits/creates/deletes only owned schedules.
+    OwnedWriter,
+    /// Reads all schedules, but edits/creates/deletes only schedules with `LABEL`.
+    LabelMember,
     /// A Project Member whose permission to delete layers is blocked for a label.
     BlockedMember,
     MasterAdmin,
@@ -85,6 +90,7 @@ enum Who {
 
 struct World {
     app: axum::Router,
+    auth: Arc<InMemoryAuthResolver>,
     state: Arc<IncidentsDomainState>,
     store: Arc<dyn OnCallStore>,
     sessions: HashMap<Who, String>,
@@ -166,7 +172,22 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
             Who::OwnedMember,
             "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f008",
             PROJ,
-            vec![owned_member],
+            vec![owned_member.clone()],
+        ),
+        (
+            Who::OwnedWriter,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f011",
+            PROJ,
+            vec![allow("ReadProjectOnCallDutyPolicySchedule"), owned_member],
+        ),
+        (
+            Who::LabelMember,
+            "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f012",
+            PROJ,
+            vec![
+                allow("ReadProjectOnCallDutyPolicySchedule"),
+                allow("OnCallMember").with_labels([LABEL]),
+            ],
         ),
         (
             Who::BlockedMember,
@@ -225,14 +246,25 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
             can_write: false,
         },
     );
-    let (state, incidents, store, _dispatcher, _transcripts, _clock, members) =
-        ou_domain_incidents::testing::bundle(auth, "enc-secret");
+    let (state, incidents, store, _dispatcher, _transcripts, clock, members) =
+        ou_domain_incidents::testing::bundle(auth.clone(), "enc-secret");
+    clock.set(
+        Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+            .single()
+            .ok_or("t0")?,
+    );
     for (project, name) in [(PROJ, "Acme"), (OTHER_PROJ, "Other")] {
         incidents
             .upsert_project(ProjectRecord::new(project, name))
             .await?;
     }
-    for member in [ALICE, BOB, CAROL, DAVE] {
+    for member in [
+        ALICE,
+        BOB,
+        CAROL,
+        DAVE,
+        "f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f008",
+    ] {
         members.add(PROJ, member).await?;
     }
     members.add(OTHER_PROJ, STRANGER).await?;
@@ -240,6 +272,7 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     Ok(World {
         app,
+        auth,
         state,
         store,
         sessions,
@@ -289,6 +322,7 @@ fn schedule() -> OnCallScheduleRecord {
         owner_team_ids: Vec::new(),
         covers_only_active_hours: false,
         roster_off_hours_until: None,
+        ..OnCallScheduleRecord::default()
     }
 }
 
@@ -706,8 +740,12 @@ async fn people_added_take_the_permission_to_add_them_and_are_members_of_the_pro
 async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult {
     let w = world().await?;
     let version = w.version().await?;
-    // This store keeps no schedule's owners or labels: a grant of the schedules one owns
-    // reaches none of them, as Node's reaches none one does not own.
+    // Reading an unowned schedule with an owned-only read grant answers 404 NotFound (#13928).
+    let (status, body) = w.get(READ, Who::OwnedMember).await?;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // A caller who may read all schedules but holds owned-only edit/create/delete is refused on an
+    // unowned schedule in Node's exact sentences.
     let added = save(
         &version,
         &[
@@ -719,7 +757,7 @@ async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult
         ],
         &[],
     );
-    let (status, body) = w.post(SAVE, Who::OwnedMember, added).await?;
+    let (status, body) = w.post(SAVE, Who::OwnedWriter, added.clone()).await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(message_of(&body), node_refusal("ownedCreate")?);
     for (change, refusal) in [
@@ -761,36 +799,153 @@ async fn a_grant_limited_to_some_schedules_reaches_no_layer_here() -> TestResult
             "You do not have permission to change the turn order of this schedule's layers.",
         ),
     ] {
-        let (status, body) = w.post(SAVE, Who::OwnedMember, change).await?;
+        let (status, body) = w.post(SAVE, Who::OwnedWriter, change).await?;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refusal}");
         assert_eq!(message_of(&body), refusal);
     }
 
-    // A block of a label refuses the layers it could be on, and nothing else.
-    let (status, body) = w
-        .post(
-            SAVE,
-            Who::BlockedMember,
-            save(&version, &[(LAYER_1, alice_and_bob())], &[LAYER_2]),
-        )
-        .await?;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Label-limited create refusal uses Node's label sentence (#13928).
+    let (status, body) = w.post(SAVE, Who::LabelMember, added.clone()).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(
         message_of(&body),
-        "You do not have permission to delete the layers of this schedule."
+        format!(
+            "Your access lets you create On-Call Schedule Layer Users only for records with one of these labels: {LABEL}."
+        )
     );
+
+    // Once the caller owns the schedule, owned-scoped read AND save succeed (#13928).
+    let mut owned_sched = schedule();
+    owned_sched.owner_user_ids = vec!["f0f0f0f0-f0f0-4f0f-8f0f-f0f0f0f0f008".to_string()];
+    w.store.upsert_schedule(owned_sched).await?;
+    let (status, _) = w.get(READ, Who::OwnedMember).await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = w.post(SAVE, Who::OwnedMember, added).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A block of a label refuses deletes only when the schedule carries that label, and allows moves.
+    let v_after = w.version().await?;
+    let (_, cur_read) = w.get(READ, Who::Viewer).await?;
+    let layer2_users = cur_read["layers"][1]["users"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let (status, body) = w
         .post(
             SAVE,
             Who::BlockedMember,
             save(
-                &version,
-                &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+                &v_after,
+                &[(LAYER_2, layer2_users), (LAYER_1, alice_and_bob())],
                 &[],
             ),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    Ok(())
+}
+
+/// Regression test for #13928:
+/// - Project on Free plan is refused with 402 PaymentRequired naming Growth.
+/// - After a successful save: audit events are recorded, `currentUserIdOnRoster` is refreshed,
+///   `shiftConfigVersion` bumps, and the Valkey calendar feed cache key is purged.
+/// - Two saves racing concurrently produce one 200 OK and one 409 Conflict.
+async fn save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_saves() -> TestResult {
+    let w = world().await?;
+    let cache = Arc::new(LocalCacheBackend::new(256));
+    w.state.set_cache(cache.clone(), cache.clone());
+    let feed_key = format!("on-call-calendar-feed-schedule-{SCHEDULE}");
+    cache
+        .set(
+            &feed_key,
+            "cached-ics".to_string(),
+            std::time::Duration::from_secs(60),
+        )
+        .await?;
+
+    let version = w.version().await?;
+    let swap_users = save(
+        &version,
+        &[
+            (
+                LAYER_1,
+                vec![person(Some(ROW_2), BOB), person(Some(ROW_1), ALICE)],
+            ),
+            (LAYER_2, carol()),
+        ],
+        &[],
+    );
+
+    // 1. Free plan refuses creates/updates with 402 PaymentRequired naming Growth.
+    w.auth.add_project(ProjectAuthState {
+        project_id: PROJ.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Free),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    let (status, body) = w.post(SAVE, Who::Owner, swap_users.clone()).await?;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+    assert!(
+        message_of(&body).contains("Growth"),
+        "expected Growth plan refusal, got {body}"
+    );
+
+    // Restore Growth plan.
+    w.auth.add_project(ProjectAuthState {
+        project_id: PROJ.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Growth),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+
+    // 2. Two saves racing on the same version -> one 200 OK, one 409 Conflict!
+    let alt_save = save(
+        &version,
+        &[(LAYER_2, carol()), (LAYER_1, alice_and_bob())],
+        &[],
+    );
+    let (r1, r2) = tokio::join!(
+        w.post(SAVE, Who::Owner, swap_users),
+        w.post(SAVE, Who::Owner, alt_save),
+    );
+    let (s1, b1) = r1?;
+    let (s2, b2) = r2?;
+    let mut statuses = [s1, s2];
+    statuses.sort_by_key(|s| s.as_u16());
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "r1=({s1}, {b1}), r2=({s2}, {b2})"
+    );
+    let conflict_body = if s1 == StatusCode::CONFLICT { &b1 } else { &b2 };
+    assert_eq!(message_of(conflict_body), CONFLICT);
+
+    // 3. After-save steps ran: audit events recorded, roster refreshed, shiftConfigVersion bumped,
+    // and calendar feed cache purged.
+    assert!(
+        !w.state.audit_events.read().is_empty(),
+        "expected audit events after save"
+    );
+    let refreshed = w
+        .store
+        .get_schedule(SCHEDULE)
+        .await?
+        .ok_or("schedule missing")?;
+    assert!(
+        refreshed.current_user_id_on_roster.is_some(),
+        "expected currentUserIdOnRoster to be refreshed"
+    );
+    assert!(
+        refreshed.shift_config_version >= 1,
+        "expected shiftConfigVersion to be bumped, got {}",
+        refreshed.shift_config_version
+    );
+    assert!(
+        cache.get(&feed_key).await?.is_none(),
+        "expected calendar feed cache key to be purged"
+    );
     Ok(())
 }
 
@@ -904,4 +1059,5 @@ ou_domain_incidents::twin_tests!(
     people_added_take_the_permission_to_add_them_and_are_members_of_the_project,
     a_grant_limited_to_some_schedules_reaches_no_layer_here,
     a_save_is_refused_before_anything_is_written,
+    save_layers_enforces_plan_runs_after_save_steps_and_handles_racing_saves,
 );

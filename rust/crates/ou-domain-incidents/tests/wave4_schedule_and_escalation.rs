@@ -19,10 +19,10 @@ use ou_domain_incidents::schedule_math::{
     WeeklyRestriction,
 };
 use ou_domain_incidents::state::{
-    EscalationRuleRecord, HolidayCalendarRecord, OnCallPolicyRecord, OnCallScheduleRecord,
-    OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord, ReadinessMethodRecord,
-    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    UserReadinessProfile,
+    EscalationRuleRecord, HolidayCalendarRecord, MonitorSummary, OnCallPolicyRecord,
+    OnCallScheduleRecord, OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord,
+    ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
+    TeamRecord, UserReadinessProfile,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -542,11 +542,11 @@ fn four_step_resolution_skips_priority_seam_covers_holidays_and_cap() -> TestRes
 
     // Holiday cuts AFTER restriction trimming and STILL advances rotation (Jun 1 holiday -> Jun 2 is USER_B).
     let mut l1_hol = l1.clone();
-    l1_hol.holidays.push(HolidayDates {
-        name: Some("Holiday".to_string()),
-        starts_at: base_start,
-        ends_at: day2,
-    });
+    l1_hol.holidays.push(HolidayDates::new(
+        Some("Holiday".to_string()),
+        "2026-06-01",
+        "2026-06-01",
+    ));
     assert!(
         ScheduleResolution::current_on_call_user(&[l1_hol.clone()], &[], None, at_11).is_none()
     );
@@ -595,9 +595,6 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
             name: "Primary".to_string(),
             repeat_policy_if_no_one_acknowledges: true,
             repeat_policy_if_no_one_acknowledges_no_of_times: 1,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: Vec::new(),
         })
         .await?;
@@ -747,11 +744,9 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
     Ok(())
 }
 
-// In memory only: Node's tables hold no readiness profile the Rust store reads yet.
-#[tokio::test]
 async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     let (auth, admin_jwt, member_jwt) = build_auth_resolver()?;
-    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
+    let (state, inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
         ou_domain_incidents::testing::bundle(auth, "enc-secret");
     let admin = Some((admin_jwt.as_str(), false));
     let member = Some((member_jwt.as_str(), false));
@@ -800,6 +795,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         owner_team_ids: vec![TEAM_1.to_string()],
         covers_only_active_hours: false,
         roster_off_hours_until: None,
+        ..OnCallScheduleRecord::default()
     };
     oncall_store.upsert_schedule(sched.clone()).await?;
     oncall_store
@@ -818,9 +814,6 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
             name: "SRE Escalation".to_string(),
             repeat_policy_if_no_one_acknowledges: false,
             repeat_policy_if_no_one_acknowledges_no_of_times: 0,
-            working_hours: None,
-            working_hours_timezone: None,
-            working_hours_holiday_calendar_id: None,
             owner_team_ids: vec![TEAM_1.to_string()],
         })
         .await?;
@@ -872,9 +865,10 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
             project_id: PROJ_ID.to_string(),
             user_name: "Alice".to_string(),
             user_email: "alice@example.com".to_string(),
+            user_profile_picture_id: None,
             timezone: Some("UTC".to_string()),
             methods: vec![ReadinessMethodRecord {
-                method_id: "m1".to_string(),
+                method_id: "12345678-1234-4123-8123-1234567890ab".to_string(),
                 method_type: "Push".to_string(),
                 masked_identifier: "iPhone ••••".to_string(),
                 is_verified: true,
@@ -893,6 +887,15 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
             last_setup_reminder_sent_at: None,
         })
         .await?;
+    // Cover any project severities seeded on PostgreSQL so USER_A is fully Ready.
+    if let Some(mut prof) = oncall_store.get_user_readiness(PROJ_ID, USER_A).await? {
+        if prof.coverage.iter().any(|c| !c.has_rule && !c.is_opt_out) {
+            for cell in &mut prof.coverage {
+                cell.has_rule = true;
+            }
+            oncall_store.upsert_user_readiness(prof).await?;
+        }
+    }
     oncall_store
         .upsert_time_log(OnCallTimeLogRecord {
             id: "12121212-1212-4121-8121-121212121212".to_string(),
@@ -934,20 +937,59 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     dispatcher.set_holiday_refresh(
         CAL_1,
         Ok((
-            vec![HolidayDates {
-                name: Some("Juneteenth".to_string()),
-                starts_at: Utc
-                    .with_ymd_and_hms(2026, 6, 19, 0, 0, 0)
-                    .single()
-                    .ok_or("dt")?,
-                ends_at: Utc
-                    .with_ymd_and_hms(2026, 6, 20, 0, 0, 0)
-                    .single()
-                    .ok_or("dt")?,
-            }],
+            vec![HolidayDates::new(
+                Some("Juneteenth".to_string()),
+                "2026-06-19",
+                "2026-06-19",
+            )],
             200,
         )),
     );
+    inc_store
+        .upsert_monitor(MonitorSummary {
+            id: MON_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            name: "Checkout Monitor".to_string(),
+            monitor_type: "API".to_string(),
+            status_page_ids: Vec::new(),
+            on_call_policy_ids: vec![POL_ID.to_string()],
+            default_severity_id: Some("11111111-1111-4111-8111-111111111199".to_string()),
+            monitor_group_ids: Vec::new(),
+            monitor_steps: Some(json!({
+                "_type": "MonitorSteps",
+                "value": {
+                    "monitorStepsInstanceArray": [{
+                        "_type": "MonitorStep",
+                        "value": {
+                            "id": "step-1",
+                            "monitorCriteria": {
+                                "_type": "MonitorCriteria",
+                                "value": {
+                                    "monitorCriteriaInstanceArray": [{
+                                        "_type": "MonitorCriteriaInstance",
+                                        "value": {
+                                            "id": "c",
+                                            "name": "Offline",
+                                            "filterCondition": "Any",
+                                            "filters": [],
+                                            "createIncidents": true,
+                                            "incidents": [{
+                                                "id": "t",
+                                                "title": "Checkout down",
+                                                "incidentSeverityId": { "_type": "ObjectID", "value": "11111111-1111-4111-8111-111111111199" },
+                                                "onCallPolicyIds": [{ "_type": "ObjectID", "value": POL_ID }],
+                                            }],
+                                            "alerts": []
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            })),
+        })
+        .await?;
 
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     assert!(mobile_oncall_contract_routes().len() >= 9);
@@ -1126,7 +1168,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ack_resp, json!({ "acknowledged": 0 }));
 
-    // 6. Readiness + setup reminder (second call within 1h -> 429).
+    // 6. Readiness + setup reminder (second call within 24h -> 429).
     let (st, rp) = send_json(
         &app,
         Method::GET,
@@ -1135,11 +1177,17 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(rp["readyUsers"], 1);
-    let (st, _) = send_json(&app, Method::GET, "/on-call-readiness/project", admin, None).await?;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _) = send_json(
+    assert_eq!(st, StatusCode::OK, "{rp}");
+    assert_eq!(rp["readyCount"], 1);
+    assert_eq!(rp["totalCount"], 1);
+    assert_eq!(rp["isFallbackEnabled"], true);
+    assert_eq!(rp["hasMore"], false);
+    assert_eq!(rp["users"][0]["status"], "Ready");
+    let (st, proj_rp) =
+        send_json(&app, Method::GET, "/on-call-readiness/project", admin, None).await?;
+    assert_eq!(st, StatusCode::OK, "{proj_rp}");
+    assert_eq!(proj_rp["readyCount"], 1);
+    let (st, user_rp) = send_json(
         &app,
         Method::GET,
         &format!("/on-call-readiness/user/{USER_A}"),
@@ -1147,7 +1195,9 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         None,
     )
     .await?;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{user_rp}");
+    assert_eq!(user_rp["status"], "Ready");
+    assert_eq!(user_rp["userEmail"], "alice@example.com");
     let (st, _) = send_json(
         &app,
         Method::POST,
@@ -1365,4 +1415,5 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
 
 ou_domain_incidents::twin_tests!(
     escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen,
+    wave4_http_routes_and_mobile_contract_end_to_end,
 );

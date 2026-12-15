@@ -1709,9 +1709,9 @@ pub fn parse_ics_holidays(ics: &str) -> Result<Vec<HolidayDates>, DomainError> {
     }
 
     holidays.sort_by(|a, b| {
-        a.starts_at
-            .cmp(&b.starts_at)
-            .then_with(|| a.ends_at.cmp(&b.ends_at))
+        a.starts_on
+            .cmp(&b.starts_on)
+            .then_with(|| a.ends_on.cmp(&b.ends_on))
             .then_with(|| a.name.cmp(&b.name))
     });
     holidays.dedup();
@@ -1731,6 +1731,7 @@ fn build_holiday_from_event(
     summary: Option<String>,
 ) -> Option<HolidayDates> {
     let midnight = |d: NaiveDate| NaiveDateTime::from(d).and_utc();
+    let fmt_day = |d: NaiveDate| d.format("%Y-%m-%d").to_string();
     match start {
         IcsTemporal::AllDay(start_day) => {
             // RFC 5545 all-day DTEND is exclusive (e.g., Dec 25..Dec 26 is Dec 25 only).
@@ -1751,11 +1752,10 @@ fn build_holiday_from_event(
                 }
                 _ => start_day,
             };
-            let ends_exclusive = inclusive_end.succ_opt().unwrap_or(inclusive_end);
             Some(HolidayDates {
                 name: summary,
-                starts_at: midnight(start_day),
-                ends_at: midnight(ends_exclusive),
+                starts_on: fmt_day(start_day),
+                ends_on: fmt_day(inclusive_end),
             })
         }
         IcsTemporal::DateTime(start_dt) => {
@@ -1768,10 +1768,14 @@ fn build_holiday_from_event(
             if end_dt <= start_dt {
                 return None;
             }
+            let start_day = start_dt.date_naive();
+            let end_day = (end_dt - Duration::nanoseconds(1))
+                .date_naive()
+                .max(start_day);
             Some(HolidayDates {
                 name: summary,
-                starts_at: start_dt,
-                ends_at: end_dt,
+                starts_on: fmt_day(start_day),
+                ends_on: fmt_day(end_day),
             })
         }
     }
@@ -1927,32 +1931,14 @@ mod tests {
         let holidays = parse_ics_holidays(ics)?;
         assert_eq!(holidays.len(), 3);
         assert_eq!(holidays[0].name.as_deref(), Some("New Year Holiday"));
-        assert_eq!(
-            holidays[0].starts_at,
-            Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
-                .single()
-                .ok_or("valid")?
-        );
-        assert_eq!(
-            holidays[0].ends_at,
-            Utc.with_ymd_and_hms(2026, 1, 3, 0, 0, 0)
-                .single()
-                .ok_or("valid")?
-        );
+        assert_eq!(holidays[0].starts_on, "2026-01-01");
+        assert_eq!(holidays[0].ends_on, "2026-01-02");
         assert_eq!(holidays[1].name.as_deref(), Some("Independence Day"));
+        assert_eq!(holidays[1].starts_on, "2026-07-04");
+        assert_eq!(holidays[1].ends_on, "2026-07-04");
         assert_eq!(holidays[2].name.as_deref(), Some("Christmas Day, Observed"));
-        assert_eq!(
-            holidays[2].starts_at,
-            Utc.with_ymd_and_hms(2026, 12, 25, 0, 0, 0)
-                .single()
-                .ok_or("valid")?
-        );
-        assert_eq!(
-            holidays[2].ends_at,
-            Utc.with_ymd_and_hms(2026, 12, 26, 0, 0, 0)
-                .single()
-                .ok_or("valid")?
-        );
+        assert_eq!(holidays[2].starts_on, "2026-12-25");
+        assert_eq!(holidays[2].ends_on, "2026-12-25");
 
         assert!(parse_ics_holidays("not an ics file").is_err());
         Ok(())
