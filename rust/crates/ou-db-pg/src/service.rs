@@ -4618,25 +4618,37 @@ impl PgService {
         // Node's ProjectReferencesService.onBeforeUpdate runs as the table's hooks do.
         let checks_references =
             !update_by.props.ignore_hooks && project_references::checks_references(table);
-        let checked = self.config.rbac.check_update_permission(
-            table,
-            &update_by.query,
-            &update_by.data,
-            &update_by.props,
-        )?;
-        // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
-        // through its owners.
-        self.check_moved_private_parent(table, &update_by, checked.branches.clone())
-            .await?;
-        // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
-        self.check_owned_update(table, &update_by.data, &update_by.props)
-            .await?;
         let (on_update, checked) = if hooks.is_some() || checks_references {
+            // Node's `DatabaseService._updateBy` (#14197): check query/table/billing/edition
+            // permissions and refuse system-only columns (`ColumnsOnlyOneUptimeWrites`) before
+            // hooks see the write, then run `on_before_update`, then run column-level update
+            // permissions (`check_update_permission`) on what the hooks leave.
+            let pre_query = self.config.rbac.check_query_permissions(
+                table,
+                &update_by.query,
+                None,
+                None,
+                &update_by.props,
+                DatabaseRequestType::Update,
+                Some(&update_by.data),
+            )?;
+            self.config.rbac.check_update_system_columns(
+                table,
+                &update_by.data,
+                &update_by.props,
+            )?;
+            // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
+            // through its owners.
+            self.check_moved_private_parent(table, &update_by, pre_query.branches.clone())
+                .await?;
+            // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
+            self.check_owned_update(table, &update_by.data, &update_by.props)
+                .await?;
             // Node's keepRowsCallerMayWrite: the hooks run for the rows the caller may
             // write, and for none when there are none.
             if !writes_any_row(&update_by.props) {
                 let page = (update_by.skip, update_by.limit);
-                let branches = narrowed(checked.branches, &update_by.narrowed_by);
+                let branches = narrowed(pre_query.branches, &update_by.narrowed_by);
                 let ids = self
                     .read_ids(table, &branches, &update_by.props, page)
                     .await?;
@@ -4655,7 +4667,8 @@ impl PgService {
                 Some(hooks) => handed_back.insert(hooks.on_before_update(ctx, update_by).await?),
                 None => handed_back.insert(OnUpdate::new(update_by)),
             };
-            // Node's checkUpdateQueryPermissions: the update as the hooks leave it.
+            // Node's checkUpdateQueryPermissions: the update as the hooks leave it, including
+            // column-level update permissions and `@OwnerOnlyColumn`.
             let update_by = &on_update.update_by;
             let checked = self.config.rbac.check_update_permission(
                 table,
@@ -4667,6 +4680,19 @@ impl PgService {
                 .await?;
             (on_update, checked)
         } else {
+            let checked = self.config.rbac.check_update_permission(
+                table,
+                &update_by.query,
+                &update_by.data,
+                &update_by.props,
+            )?;
+            // Node's UpdatePermission.checkParentPermission: a part moves to a private record only
+            // through its owners.
+            self.check_moved_private_parent(table, &update_by, checked.branches.clone())
+                .await?;
+            // Node's CreateScopePermission.checkOwnedUpdate: the parent it names, if it names one.
+            self.check_owned_update(table, &update_by.data, &update_by.props)
+                .await?;
             (handed_back.insert(OnUpdate::new(update_by)), checked)
         };
         on_update.update_by.data = checked.data;
@@ -6701,7 +6727,8 @@ mod tests {
         let rt_msg = tokio::time::timeout(Duration::from_secs(1), rt_rx.recv()).await?;
         assert!(rt_msg.is_some_and(|m| m.contains(&inc_id.to_string())));
 
-        // 3. Private-record fail-closed guard: Incident with isPrivate=true OR omitted does NOT fire workflow!
+        // 3. Private-capable models report workflow events to the emitter so the emitter decides
+        //    privacy fail-closed from Postgres (#14145); `can_emit_workflow_for_record` still fails closed.
         let priv_inc = service
             .create(
                 incident,
@@ -6713,10 +6740,11 @@ mod tests {
                 vec![],
             )
             .await?;
+        assert!(!can_emit_workflow_for_record(incident, &priv_inc.record));
         assert_eq!(
             wf.events().len(),
-            1,
-            "private incident MUST NOT trigger workflow"
+            2,
+            "PgService hands create event to workflow emitter so emitter enforces privacy from DB"
         );
         let unmarked = service
             .create(
@@ -6729,10 +6757,11 @@ mod tests {
                 vec![],
             )
             .await?;
+        assert!(!can_emit_workflow_for_record(incident, &unmarked.record));
         assert_eq!(
             wf.events().len(),
-            1,
-            "missing isPrivate MUST fail closed and not trigger workflow"
+            3,
+            "PgService hands unmarked create event to workflow emitter"
         );
         let priv_id = validate_uuid(priv_inc.record["_id"].as_str().ok_or("id")?)?;
         let unmarked_id = validate_uuid(unmarked.record["_id"].as_str().ok_or("id")?)?;
