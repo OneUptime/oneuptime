@@ -188,7 +188,7 @@ const SELECT_PROJECTS: &str = r#"SELECT "_id", "name", "planName", "trialEndsAt"
     "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
     "paymentProviderSubscriptionSeats",
     "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
-    "billingMarketplace",
+    "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail",
     "enableSmsNotifications", "enableCallNotifications", "enableWhatsAppNotifications",
     "enableAutoRechargeSmsOrCallBalance",
     "autoRechargeSmsOrCallByBalanceInUSD",
@@ -268,6 +268,8 @@ fn project_from(row: &PgRow) -> Result<(Uuid, ProjectRecord), sqlx::Error> {
     project.payment_provider_metered_subscription_status =
         row.try_get("paymentProviderMeteredSubscriptionStatus")?;
     project.billing_marketplace = row.try_get("billingMarketplace")?;
+    project.send_invoices_by_email = flag(row, "sendInvoicesByEmail")?;
+    project.finance_accounting_email = row.try_get("financeAccountingEmail")?;
     project.enable_sms_notifications = flag(row, "enableSmsNotifications")?;
     project.enable_call_notifications = flag(row, "enableCallNotifications")?;
     project.enable_whatsapp_notifications = flag(row, "enableWhatsAppNotifications")?;
@@ -606,7 +608,7 @@ impl ProjectStore for PgCoreStore {
                "paymentProviderSubscriptionId", "paymentProviderMeteredSubscriptionId",
                "paymentProviderSubscriptionSeats",
                "paymentProviderSubscriptionStatus", "paymentProviderMeteredSubscriptionStatus",
-               "billingMarketplace",
+               "billingMarketplace", "sendInvoicesByEmail", "financeAccountingEmail",
                "enableSmsNotifications", "enableCallNotifications", "enableWhatsAppNotifications",
                "enableAutoRechargeSmsOrCallBalance",
                "autoRechargeSmsOrCallByBalanceInUSD",

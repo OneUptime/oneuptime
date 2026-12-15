@@ -557,8 +557,13 @@ pub async fn send_sign_in_settings_cleared_email(
 
 /// `InstanceUpdate:CheckForNewVersion` (`run_on_startup: true`) &
 /// `InstanceCheckIn:CheckIn`: respects `DISABLE_UPDATE_CHECK`,
+/// Where every self-hosted install checks in once a day (Node's
+/// `Common/Server/Utils/InstanceCheckIn.ts::INSTANCE_CHECK_IN_URL`).
+const INSTANCE_CHECK_IN_URL: &str = "https://oneuptime.com/api/open-source-deployment/check-in";
+
+/// `InstanceUpdate:CheckForUpdates` / `InstanceCheckIn:CheckIn`: honors `DISABLE_UPDATE_CHECK`,
 /// `DISABLE_INSTANCE_CHECK_IN`, and `billing_enabled`, recording state in cache
-/// and only calling outbound endpoints when explicitly configured.
+/// and sending the daily check-in payload to `INSTANCE_CHECK_IN_URL`.
 pub async fn check_instance_update_or_checkin(
     deps: &ExecutorDeps,
     is_checkin: bool,
@@ -577,23 +582,16 @@ pub async fn check_instance_update_or_checkin(
         if disabled {
             return Ok(0);
         }
-        let Some(url) = deps.env.get_non_empty("INSTANCE_CHECK_IN_URL") else {
-            let _ = deps
-                .cache
-                .set("instance-check-in-last-run", now.to_rfc3339(), DAY_TTL)
-                .await;
-            return Ok(0);
-        };
         let version = deps
             .env
             .get_non_empty("APP_VERSION")
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
         let client = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(15))
             .build();
         if let Ok(c) = client {
             let _ = c
-                .post(&url)
+                .post(INSTANCE_CHECK_IN_URL)
                 .json(&json!({
                     "instanceUrl": deps.public_base_url(),
                     "oneuptimeVersion": version,

@@ -374,6 +374,12 @@ pub struct ProjectRecord {
     /// Cloud marketplace billing provider (`billingMarketplace`), if any.
     #[serde(default)]
     pub billing_marketplace: Option<String>,
+    /// Whether invoices are emailed automatically (`sendInvoicesByEmail`).
+    #[serde(default)]
+    pub send_invoices_by_email: bool,
+    /// Optional finance/accounting email address for invoices (`financeAccountingEmail`).
+    #[serde(default)]
+    pub finance_accounting_email: Option<String>,
     /// AI credit balance in USD cents (`aiCurrentBalanceInUSDCents`).
     #[serde(default)]
     pub ai_balance_cents: i64,
@@ -483,6 +489,8 @@ impl ProjectRecord {
             payment_provider_subscription_status: None,
             payment_provider_metered_subscription_status: None,
             billing_marketplace: None,
+            send_invoices_by_email: false,
+            finance_accounting_email: None,
             ai_balance_cents: 0,
             enable_sms_notifications: true,
             enable_call_notifications: true,

@@ -312,6 +312,8 @@ impl Parts {
             workers: None,
             realtime: None,
             otlp: None,
+            mcp_broadcaster: None,
+            email_event_secrets: Default::default(),
         }
     }
 
