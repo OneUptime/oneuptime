@@ -153,13 +153,15 @@ async fn prometheus_remote_write_snappy_raw_and_503_shed() -> TestResult {
     assert_eq!(send(&app, bp_req).await?.0, StatusCode::SERVICE_UNAVAILABLE);
     buffer.set_backpressure(None);
 
-    // Ingestion disabled -> 204
+    // Ingestion disabled -> 200 {} (TelemetryIngestionDisabled.middleware parity)
     state.shedding.set_ingestion_disabled(true);
     let dis_req = Request::builder()
         .method(Method::POST)
         .uri("/prometheus/api/v1/write")
         .body(Body::from(proto))?;
-    assert_eq!(send(&app, dis_req).await?.0, StatusCode::NO_CONTENT);
+    let (dis_status, _, dis_body) = send(&app, dis_req).await?;
+    assert_eq!(dis_status, StatusCode::OK);
+    assert_eq!(serde_json::from_slice::<Value>(&dis_body)?, json!({}));
     Ok(())
 }
 
@@ -1060,34 +1062,35 @@ async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
     state.shedding.set_shed(IngestSignal::Logs, None);
     state.shedding.set_shed(IngestSignal::Metrics, None);
 
-    // 6. Ingestion disabled fast-path across every compatible endpoint
+    // 6. Ingestion disabled fast-path across every compatible endpoint (`200 {}`)
     state.shedding.set_ingestion_disabled(true);
-    for (uri, expected) in [
-        ("/prometheus/api/v1/write", StatusCode::NO_CONTENT),
-        ("/loki/api/v1/push", StatusCode::NO_CONTENT),
-        ("/services/collector", StatusCode::OK),
-        ("/services/collector/raw", StatusCode::OK),
-        ("/datadog/api/v2/logs", StatusCode::ACCEPTED),
-        ("/datadog/api/v1/series", StatusCode::ACCEPTED),
-        ("/datadog/api/v2/series", StatusCode::ACCEPTED),
-        ("/datadog/api/beta/sketches", StatusCode::ACCEPTED),
-        ("/datadog/api/v1/check_run", StatusCode::ACCEPTED),
-        ("/datadog/api/v0.2/traces", StatusCode::OK),
-        ("/sentry/api/1/envelope", StatusCode::OK),
-        ("/sentry/api/1/store", StatusCode::OK),
+    for uri in [
+        "/prometheus/api/v1/write",
+        "/loki/api/v1/push",
+        "/services/collector",
+        "/services/collector/raw",
+        "/datadog/api/v2/logs",
+        "/datadog/api/v1/series",
+        "/datadog/api/v2/series",
+        "/datadog/api/beta/sketches",
+        "/datadog/api/v1/check_run",
+        "/datadog/api/v0.2/traces",
+        "/sentry/api/1/envelope",
+        "/sentry/api/1/store",
     ] {
+        let (st, _, b) = send(
+            &app,
+            Request::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .body(Body::from("{}"))?,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "ingestion disabled on {uri}");
         assert_eq!(
-            send(
-                &app,
-                Request::builder()
-                    .method(Method::POST)
-                    .uri(uri)
-                    .body(Body::from("{}"))?,
-            )
-            .await?
-            .0,
-            expected,
-            "ingestion disabled on {uri}"
+            serde_json::from_slice::<Value>(&b)?,
+            json!({}),
+            "ingestion disabled body on {uri}"
         );
     }
 

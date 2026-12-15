@@ -6,9 +6,10 @@
 //! - Constant-time HMAC-SHA1 / HMAC-SHA256 / SHA-256 helpers
 //! - ClickHouse `JSONEachRow` batch writer helper
 
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::{ConnectInfo, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
@@ -17,7 +18,7 @@ use flate2::read::{GzDecoder, ZlibDecoder};
 use hmac::{Hmac, Mac};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_security::{is_private_network_address, ClientIpResolver};
-use serde_json::{json, Value};
+use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::convert::Infallible;
@@ -26,6 +27,102 @@ use std::net::{IpAddr, SocketAddr};
 use subtle::ConstantTimeEq;
 use thiserror::Error;
 use uuid::Uuid;
+
+/// Header name carrying the caller's or ingress's request identifier
+/// (`ou_wire::HEADER_REQUEST_ID`).
+pub const HEADER_REQUEST_ID: &str = "x-request-id";
+
+tokio::task_local! {
+    // Validated `X-Request-Id` for the request currently being handled.
+    static CURRENT_REQUEST_ID: Option<String>;
+}
+
+/// Validates an incoming `X-Request-Id` header matching
+/// `/^[0-9A-Fa-f]{8}[0-9A-Za-z._:-]{0,120}$/` (same rule as `ou_wire::is_valid_request_id`).
+pub fn is_valid_request_id(candidate: &str) -> bool {
+    let bytes = candidate.as_bytes();
+    if bytes.len() < 8 || bytes.len() > 128 {
+        return false;
+    }
+    if !bytes[..8].iter().all(u8::is_ascii_hexdigit) {
+        return false;
+    }
+    bytes[8..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
+
+/// Extracts and validates `X-Request-Id` from `headers`.
+pub fn extract_request_id(headers: &HeaderMap) -> Option<String> {
+    header_str(headers, HEADER_REQUEST_ID)
+        .map(str::trim)
+        .filter(|candidate| is_valid_request_id(candidate))
+        .map(ToString::to_string)
+}
+
+/// Extracts the first 8 lowercase hex characters from `request_id`
+/// (same rule as `ou_wire::to_error_reference`).
+pub fn to_error_reference(request_id: &str) -> Option<String> {
+    let mut out = String::with_capacity(8);
+    for ch in request_id.chars() {
+        if ch.is_ascii_hexdigit() {
+            out.push(ch.to_ascii_lowercase());
+            if out.len() == 8 {
+                return Some(out);
+            }
+        }
+    }
+    None
+}
+
+/// Returns the validated `X-Request-Id` scoped to the current HTTP request, if any.
+pub fn current_request_id() -> Option<String> {
+    CURRENT_REQUEST_ID.try_with(Clone::clone).ok().flatten()
+}
+
+/// Axum middleware that validates `X-Request-Id` from request headers and scopes it
+/// for the request so unexplained 500 responses automatically include `"reference"`.
+pub async fn capture_request_id(request: Request, next: Next) -> Response {
+    let req_id = extract_request_id(request.headers());
+    CURRENT_REQUEST_ID.scope(req_id, next.run(request)).await
+}
+
+/// Formats Node's unexplained 500 error message and optional 8-hex `"reference"`
+/// matching `ou_wire::build_error_response(ExceptionCode::ServerException, "", ...)`.
+pub fn unexplained_server_error_parts(request_id: Option<&str>) -> (String, Option<String>) {
+    let reference = request_id.and_then(to_error_reference);
+    let message = match &reference {
+        Some(r) => format!(
+            "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: {r}."
+        ),
+        None => UNEXPLAINED_SERVER_ERROR_MESSAGE.to_string(),
+    };
+    (message, reference)
+}
+
+fn build_json_error_body(
+    field: &str,
+    status: StatusCode,
+    message: String,
+    request_id: Option<&str>,
+) -> Value {
+    let mut body = Map::new();
+    if status == StatusCode::INTERNAL_SERVER_ERROR && message == UNEXPLAINED_SERVER_ERROR_MESSAGE {
+        let (msg, reference) = unexplained_server_error_parts(request_id);
+        body.insert(field.to_string(), Value::String(msg));
+        if let Some(r) = reference {
+            body.insert("reference".to_string(), Value::String(r));
+        }
+        return Value::Object(body);
+    }
+    body.insert(field.to_string(), Value::String(message));
+    if (500..=599).contains(&status.as_u16()) {
+        if let Some(r) = request_id.and_then(to_error_reference) {
+            body.insert("reference".to_string(), Value::String(r));
+        }
+    }
+    Value::Object(body)
+}
 
 /// Maximum recursion depth for nested protobuf messages.
 pub const MAX_PROTO_DEPTH: usize = 64;
@@ -928,8 +1025,30 @@ pub async fn write_ch_rows(
 }
 
 /// Builds a JSON `{ "message": ... }` error response with the given HTTP status.
+/// When `status` is 5xx and the current request carries a valid `X-Request-Id`,
+/// attaches `"reference"` (and uses Node's support-reference text for unexplained 500s).
 pub fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
-    (status, Json(json!({ "message": message.into() }))).into_response()
+    let req_id = current_request_id();
+    let body = build_json_error_body("message", status, message.into(), req_id.as_deref());
+    (status, Json(body)).into_response()
+}
+
+/// Builds a JSON `{ "message": ... }` unexplained 500 response carrying `request_id`'s
+/// support reference when valid (falling back to the request-scoped `X-Request-Id`).
+pub fn unexplained_error_response(request_id: Option<&str>) -> Response {
+    let scoped = if request_id.is_some() {
+        None
+    } else {
+        current_request_id()
+    };
+    let effective = request_id.or(scoped.as_deref());
+    let body = build_json_error_body(
+        "message",
+        StatusCode::INTERNAL_SERVER_ERROR,
+        UNEXPLAINED_SERVER_ERROR_MESSAGE.to_string(),
+        effective,
+    );
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 /// Builds a JSON `{ "message": ... }` error response with a `Retry-After` header.
@@ -954,8 +1073,30 @@ pub const UNEXPLAINED_SERVER_ERROR_MESSAGE: &str =
 
 /// A refusal after the key check, answered as Node's error handler answers
 /// a route's `next(err)`: `{ "error": ... }`.
+/// When `status` is 5xx and the current request carries a valid `X-Request-Id`,
+/// attaches `"reference"` (and uses Node's support-reference text for unexplained 500s).
 pub fn json_refusal(status: StatusCode, message: impl Into<String>) -> Response {
-    (status, Json(json!({ "error": message.into() }))).into_response()
+    let req_id = current_request_id();
+    let body = build_json_error_body("error", status, message.into(), req_id.as_deref());
+    (status, Json(body)).into_response()
+}
+
+/// Builds a JSON `{ "error": ... }` unexplained 500 response carrying `request_id`'s
+/// support reference when valid (falling back to the request-scoped `X-Request-Id`).
+pub fn unexplained_refusal_response(request_id: Option<&str>) -> Response {
+    let scoped = if request_id.is_some() {
+        None
+    } else {
+        current_request_id()
+    };
+    let effective = request_id.or(scoped.as_deref());
+    let body = build_json_error_body(
+        "error",
+        StatusCode::INTERNAL_SERVER_ERROR,
+        UNEXPLAINED_SERVER_ERROR_MESSAGE.to_string(),
+        effective,
+    );
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
 }
 
 /// [`json_refusal`] with a `Retry-After` header.

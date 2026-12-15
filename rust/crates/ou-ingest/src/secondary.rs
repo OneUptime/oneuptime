@@ -4,9 +4,11 @@
 //! Feeds, and Internal Telemetry-Writer Endpoints.
 
 use crate::auth::{
-    authenticate_http, bearer_as_sent, check_signal_shed_429, read_oneuptime_token, read_token_or,
-    stamp_key_use, thrown_refusal, IngestSignal, IngestionKeyError, KeyType,
-    TelemetryIngestSurface, TelemetryKeyStore, TelemetryState,
+    authenticate_http, bearer_as_sent, check_project_signal_shed_429,
+    ingestion_disabled_ok_response, read_oneuptime_token, read_token_or, stamp_key_use,
+    thrown_refusal, CloudStreamLookup, CloudStreamRefusalReason, CloudStreamSighting, IngestSignal,
+    IngestionKeyError, KeyType, OidcVerifyError, TelemetryIngestSurface, TelemetryKeyStore,
+    TelemetryState,
 };
 use crate::compatible::{compatible_key, decode_base64_like_node, KeyScheme};
 use crate::dsym::{
@@ -14,15 +16,16 @@ use crate::dsym::{
 };
 use crate::secondary_stores::{AnalyticsAppResolution, DedupClaimOutcome, DedupNamespace};
 use crate::wire::{
-    decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded, header_str,
-    is_gzip_magic, json_error, json_refusal, map_wire_codec_error, parse_multipart_form,
-    verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows, write_rows_http, ProtoReader,
-    ProtoWriter, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, decode_body_http, decode_http_body, extract_bearer_token, gunzip_bounded,
+    header_str, is_gzip_magic, json_error, json_refusal, map_wire_codec_error,
+    parse_multipart_form, verify_hmac_sha1_hex, verify_hmac_sha256_hex, write_ch_rows,
+    write_rows_http, ProtoReader, ProtoWriter, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{DefaultBodyLimit, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -30,7 +33,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
 use ou_db_ch::IngestBuffer;
-use ou_http_kit::CLUSTER_KEY_HEADER;
+use ou_telemetry::auth::RpmDecision;
 use ou_telemetry::ingestion_keys::{is_uuid, secret_digest, secret_digests_match};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -79,6 +82,17 @@ pub fn router(state: TelemetryState) -> Router {
     router_with_mqtt(state, mqtt_broker)
 }
 
+async fn authorize_cluster_key_middleware(
+    State(key_store): State<Arc<dyn TelemetryKeyStore>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    key_store
+        .cluster_key_authorization()
+        .authorize_request(req, next)
+        .await
+}
+
 /// Builds the secondary telemetry router with an explicitly configured `MqttBroker`.
 pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> Router {
     let key_store = state.key_store.clone();
@@ -122,8 +136,15 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
         .route("/metrics/queue-size", get(metrics_queue_size))
         .with_state(state.clone());
 
-    let internal = Router::new()
+    let writer_insert = Router::new()
         .route("/telemetry-writer/insert", post(telemetry_writer_insert))
+        .layer(axum::middleware::from_fn_with_state(
+            key_store.clone(),
+            authorize_cluster_key_middleware,
+        ))
+        .with_state(state.clone());
+
+    let internal_metrics = Router::new()
         .route(
             "/metrics/telemetry-writer-shed-rate",
             get(telemetry_writer_shed_rate),
@@ -137,12 +158,14 @@ pub fn router_with_mqtt(state: TelemetryState, mqtt_broker: Arc<MqttBroker>) -> 
     Router::new()
         .nest("/telemetry", prefixed.clone().merge(telemetry_only))
         .merge(prefixed)
-        .merge(internal)
+        .merge(writer_insert)
+        .merge(internal_metrics)
         .merge(ws_mqtt)
         .layer(axum::middleware::from_fn_with_state(
             key_store,
             stamp_key_use,
         ))
+        .layer(axum::middleware::from_fn(capture_request_id))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -156,7 +179,7 @@ async fn fluent_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(StatusCode::OK.into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = read_oneuptime_token(&headers);
     let policy = authenticate_http(
@@ -166,7 +189,7 @@ async fn fluent_ingest(
         TelemetryIngestSurface::Fluent,
     )
     .await?;
-    check_signal_shed_429(&state.shedding, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
 
     let content_type = header_str(&headers, "content-type")
         .unwrap_or("")
@@ -754,7 +777,7 @@ async fn syslog_http_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(StatusCode::OK.into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = read_oneuptime_token(&headers);
     let policy = authenticate_http(
@@ -764,6 +787,7 @@ async fn syslog_http_ingest(
         TelemetryIngestSurface::Syslog,
     )
     .await?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let text = String::from_utf8_lossy(&decoded);
@@ -1931,25 +1955,79 @@ struct FirehoseRecord {
     data: String,
 }
 
+/// Node's per-connection Firehose RPM ceiling (`CLOUD_STREAM_REQUESTS_PER_MINUTE`).
+pub const CLOUD_STREAM_REQUESTS_PER_MINUTE: u64 = 600;
+/// Node's per-connection GCP Pub/Sub RPM ceiling (`CLOUD_STREAM_PUBSUB_REQUESTS_PER_MINUTE`).
+pub const CLOUD_STREAM_PUBSUB_REQUESTS_PER_MINUTE: u64 = 12_000;
+
 /// Node's refusal of a delivery whose key is no live key of an AWS
 /// connection (`WRONG_STREAM_KEY_MESSAGE`).
 pub const WRONG_STREAM_KEY_MESSAGE: &str = "This is not the connection's stream key. In OneUptime, open Cloud > Connect, choose Stream metrics and logs on the connection, make a new key and run the command again.";
 /// Node's refusal of a stream whose connection is switched off
 /// (`STREAM_CONNECTION_OFF_MESSAGE`).
 pub const STREAM_CONNECTION_OFF_MESSAGE: &str = "The OneUptime cloud connection this stream belongs to is turned off. Turn it on under Cloud > Connect.";
+/// Node's refusal when the project's plan does not include telemetry (`STREAM_NOT_ALLOWED_MESSAGE`).
+pub const STREAM_NOT_ALLOWED_MESSAGE: &str =
+    "This OneUptime project's plan does not include telemetry.";
+/// Node's refusal when the project is blocked (`STREAM_PROJECT_BLOCKED_MESSAGE`).
+pub const STREAM_PROJECT_BLOCKED_MESSAGE: &str =
+    "This OneUptime project is blocked, and takes no telemetry until it is unblocked.";
+/// Node's refusal when a Firehose connection exceeds its RPM limit (`STREAM_THROTTLED_MESSAGE`).
+pub const STREAM_THROTTLED_MESSAGE: &str =
+    "This connection's streams sent more deliveries this minute than OneUptime takes. Firehose sends this batch again shortly.";
 /// Node's answer to a delivery that failed: Firehose sends it again.
 pub const FIREHOSE_NOT_TAKEN_MESSAGE: &str =
     "OneUptime could not take this delivery. Firehose sends it again.";
 /// Node's refusal of a push whose token holds no live key of a GCP
 /// connection (`PUBSUB_WRONG_KEY_MESSAGE`).
 pub const PUBSUB_WRONG_KEY_MESSAGE: &str = "This push's token does not hold a stream key of this OneUptime. Make a new key under Cloud > Connect and run the command again.";
+/// Node's refusal when a GCP Pub/Sub OIDC token fails Google verification or email mismatch
+/// (`WRONG_STREAM_TOKEN_MESSAGE`).
+pub const WRONG_STREAM_TOKEN_MESSAGE: &str = "This push's token is not one Google signed for the connection's push service account. In OneUptime, open Cloud > Connect, choose Stream logs on the connection, make a new key and run the command again.";
+/// Node's retryable refusal when Google's OIDC signing keys cannot be fetched.
+pub const PUBSUB_OIDC_UNAVAILABLE_MESSAGE: &str =
+    "OneUptime could not read Google's signing keys right now. Pub/Sub pushes this again.";
+/// Node's refusal when a Pub/Sub connection exceeds its RPM limit (`PUBSUB_THROTTLED_MESSAGE`).
+pub const PUBSUB_THROTTLED_MESSAGE: &str =
+    "This connection's log sinks sent more pushes this minute than OneUptime takes. Pub/Sub pushes this again shortly.";
+/// Node's refusal for compressed Pub/Sub pushes (`PUBSUB_UNSUPPORTED_ENCODING_MESSAGE`).
+pub const PUBSUB_UNSUPPORTED_ENCODING_MESSAGE: &str =
+    "Pub/Sub pushes are not compressed: send this endpoint Pub/Sub's pushes only.";
 /// Node's answer to a push that failed: Pub/Sub pushes it again.
 pub const PUBSUB_NOT_TAKEN_MESSAGE: &str =
     "OneUptime could not take this push. Pub/Sub pushes it again.";
 
-/// A Pub/Sub push refused, in Node's envelope (`sendPubSubResponse`).
+/// A Pub/Sub push answer, in Node's exact envelope (`sendPubSubResponse`):
+/// `Cache-Control: no-store, no-transform` and `{ "error": ... }`.
 fn pubsub_answer(status: StatusCode, error: &str) -> Response {
-    (status, Json(json!({ "error": error }))).into_response()
+    let mut resp = (status, Json(json!({ "error": error }))).into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-transform"),
+    );
+    resp
+}
+
+fn pubsub_answer_with_retry_after(
+    status: StatusCode,
+    error: &str,
+    retry_after_seconds: u64,
+) -> Response {
+    let mut resp = pubsub_answer(status, error);
+    resp.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(retry_after_seconds.max(1)),
+    );
+    resp
+}
+
+fn pubsub_no_content() -> Response {
+    let mut resp = StatusCode::NO_CONTENT.into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-transform"),
+    );
+    resp
 }
 
 fn firehose_response(
@@ -1970,6 +2048,42 @@ fn firehose_response(
         }),
     };
     (status, Json(body)).into_response()
+}
+
+fn firehose_response_with_retry_after(
+    status: StatusCode,
+    request_id: &str,
+    error_message: &str,
+    retry_after_seconds: u64,
+) -> Response {
+    let mut resp = firehose_response(status, request_id, Some(error_message));
+    resp.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(retry_after_seconds.max(1)),
+    );
+    resp
+}
+
+fn parse_aws_source_arn(arn: &str) -> (String, String) {
+    // arn:aws:firehose:<region>:<account-id>:deliverystream/<name>
+    let parts: Vec<&str> = arn.trim().split(':').collect();
+    if parts.len() >= 5 && parts[0] == "arn" {
+        (parts[4].to_string(), parts[3].to_string())
+    } else {
+        (String::new(), String::new())
+    }
+}
+
+fn read_gcp_subscription_project(subscription: Option<&str>) -> String {
+    let Some(sub) = subscription else {
+        return String::new();
+    };
+    let mut parts = sub.split('/');
+    if parts.next() == Some("projects") {
+        parts.next().unwrap_or("").trim().to_string()
+    } else {
+        String::new()
+    }
 }
 
 async fn firehose_metrics_ingest(
@@ -2003,32 +2117,161 @@ async fn handle_firehose(
         return firehose_response(StatusCode::OK, &hdr_request_id, None);
     }
 
-    // No key is a wrong key, as Node's `parseCloudStreamKey` reads none.
+    // 1. Authenticate stream key (`CloudStreamAuthenticator`).
     let access_key = header_str(&headers, "x-amz-firehose-access-key")
         .unwrap_or("")
         .trim();
-    let found = match state.key_store.find_cloud_stream("aws", access_key).await {
-        Ok(found) => found,
+    let conn = match state.key_store.lookup_cloud_stream("aws", access_key).await {
+        Ok(CloudStreamLookup::Found(conn)) => conn,
+        Ok(CloudStreamLookup::WrongKeyForConnection(conn_id)) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn_id, CloudStreamRefusalReason::WrongKey);
+            return firehose_response(
+                StatusCode::UNAUTHORIZED,
+                &hdr_request_id,
+                Some(WRONG_STREAM_KEY_MESSAGE),
+            );
+        }
+        Ok(CloudStreamLookup::NotFound) => {
+            return firehose_response(
+                StatusCode::UNAUTHORIZED,
+                &hdr_request_id,
+                Some(WRONG_STREAM_KEY_MESSAGE),
+            );
+        }
         Err(_) => {
             return firehose_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 &hdr_request_id,
                 Some(FIREHOSE_NOT_TAKEN_MESSAGE),
-            )
+            );
         }
     };
-    let Some(conn) = found else {
-        return firehose_response(
-            StatusCode::UNAUTHORIZED,
-            &hdr_request_id,
-            Some(WRONG_STREAM_KEY_MESSAGE),
-        );
-    };
     if !conn.enabled {
+        state
+            .key_store
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
         return firehose_response(
             StatusCode::FORBIDDEN,
             &hdr_request_id,
             Some(STREAM_CONNECTION_OFF_MESSAGE),
+        );
+    }
+
+    // 2. Project plan check (`isTelemetryAllowed`).
+    match state
+        .key_store
+        .is_project_telemetry_allowed(&conn.project_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::NotAllowed,
+            );
+            return firehose_response(
+                StatusCode::FORBIDDEN,
+                &hdr_request_id,
+                Some(STREAM_NOT_ALLOWED_MESSAGE),
+            );
+        }
+        Err(_) => {
+            return firehose_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &hdr_request_id,
+                Some(FIREHOSE_NOT_TAKEN_MESSAGE),
+            );
+        }
+    }
+
+    // 3. Project admission: blocked (403) and pay-as-you-go billing (402).
+    if let Err(err) = state.key_store.admit_project(&conn.project_id).await {
+        match err {
+            IngestionKeyError::ProjectBlocked(_) => {
+                state.key_store.note_cloud_stream_refusal(
+                    &conn.connection_id,
+                    CloudStreamRefusalReason::NotAllowed,
+                );
+                return firehose_response(
+                    StatusCode::FORBIDDEN,
+                    &hdr_request_id,
+                    Some(STREAM_PROJECT_BLOCKED_MESSAGE),
+                );
+            }
+            IngestionKeyError::PaymentRequired(msg) => {
+                state.key_store.note_cloud_stream_refusal(
+                    &conn.connection_id,
+                    CloudStreamRefusalReason::NotAllowed,
+                );
+                return firehose_response(
+                    StatusCode::PAYMENT_REQUIRED,
+                    &hdr_request_id,
+                    Some(&msg),
+                );
+            }
+            IngestionKeyError::Unavailable(_) => {
+                return firehose_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &hdr_request_id,
+                    Some(FIREHOSE_NOT_TAKEN_MESSAGE),
+                );
+            }
+        }
+    }
+
+    // 4. Ensure the connection's owning telemetry service exists (`ensureService`).
+    let service_name = match state
+        .key_store
+        .ensure_cloud_stream_service(&conn.connection_id)
+        .await
+    {
+        Ok(Some(name)) => name,
+        Ok(None) | Err(_) => {
+            return firehose_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &hdr_request_id,
+                Some(FIREHOSE_NOT_TAKEN_MESSAGE),
+            );
+        }
+    };
+
+    // 5. Per-connection rate limit (`CLOUD_STREAM_REQUESTS_PER_MINUTE`).
+    let limiter = state.key_store.rate_limiter();
+    if let RpmDecision::RateLimited {
+        retry_after_seconds,
+        first_in_window,
+    } = limiter
+        .consume(&conn.connection_id, CLOUD_STREAM_REQUESTS_PER_MINUTE)
+        .await
+    {
+        if first_in_window {
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::Throttled,
+            );
+        }
+        return firehose_response_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            &hdr_request_id,
+            STREAM_THROTTLED_MESSAGE,
+            retry_after_seconds,
+        );
+    }
+
+    // 6. Project / global queue shedding (`TelemetryIngestShedding`) before reading body.
+    let signal = if is_metrics {
+        IngestSignal::Metrics
+    } else {
+        IngestSignal::Logs
+    };
+    if let Some((retry_after, message)) = state.shedding.check_shed_for(&conn.project_id, signal) {
+        return firehose_response_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            &hdr_request_id,
+            &message,
+            retry_after,
         );
     }
 
@@ -2041,6 +2284,9 @@ async fn handle_firehose(
     ) {
         Ok(b) => b,
         Err(WireCodecError::TooLarge { .. }) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
             return firehose_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &hdr_request_id,
@@ -2048,6 +2294,10 @@ async fn handle_firehose(
             );
         }
         Err(err) => {
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::Malformed,
+            );
             return firehose_response(
                 StatusCode::BAD_REQUEST,
                 &hdr_request_id,
@@ -2059,6 +2309,10 @@ async fn handle_firehose(
     let envelope: FirehoseEnvelope = match serde_json::from_slice(&decoded_wire) {
         Ok(env) => env,
         Err(_) => {
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::Malformed,
+            );
             return firehose_response(
                 StatusCode::BAD_REQUEST,
                 &hdr_request_id,
@@ -2083,6 +2337,14 @@ async fn handle_firehose(
         return firehose_response(StatusCode::OK, &request_id, None);
     }
 
+    let (arn_account_id, arn_region) = header_str(&headers, "x-amz-firehose-source-arn")
+        .map(parse_aws_source_arn)
+        .unwrap_or_default();
+    let mut seen_account_id = arn_account_id;
+    let seen_region = arn_region;
+    let mut seen_namespaces: Vec<String> = Vec::new();
+    let mut seen_log_groups: Vec<String> = Vec::new();
+
     let mut total_decoded: usize = 0;
     let mut metric_rows = Vec::new();
     let mut log_rows = Vec::new();
@@ -2093,6 +2355,10 @@ async fn handle_firehose(
             state
                 .release_dedup(DedupNamespace::Firehose, &dedup_key)
                 .await;
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::Malformed,
+            );
             return firehose_response(
                 StatusCode::BAD_REQUEST,
                 &request_id,
@@ -2106,6 +2372,10 @@ async fn handle_firehose(
                     state
                         .release_dedup(DedupNamespace::Firehose, &dedup_key)
                         .await;
+                    state.key_store.note_cloud_stream_refusal(
+                        &conn.connection_id,
+                        CloudStreamRefusalReason::TooLarge,
+                    );
                     return firehose_response(
                         StatusCode::PAYLOAD_TOO_LARGE,
                         &request_id,
@@ -2116,6 +2386,10 @@ async fn handle_firehose(
                     state
                         .release_dedup(DedupNamespace::Firehose, &dedup_key)
                         .await;
+                    state.key_store.note_cloud_stream_refusal(
+                        &conn.connection_id,
+                        CloudStreamRefusalReason::Malformed,
+                    );
                     return firehose_response(
                         StatusCode::BAD_REQUEST,
                         &request_id,
@@ -2128,6 +2402,10 @@ async fn handle_firehose(
                 state
                     .release_dedup(DedupNamespace::Firehose, &dedup_key)
                     .await;
+                state.key_store.note_cloud_stream_refusal(
+                    &conn.connection_id,
+                    CloudStreamRefusalReason::TooLarge,
+                );
                 return firehose_response(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     &request_id,
@@ -2142,6 +2420,9 @@ async fn handle_firehose(
             state
                 .release_dedup(DedupNamespace::Firehose, &dedup_key)
                 .await;
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
             return firehose_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &request_id,
@@ -2152,12 +2433,25 @@ async fn handle_firehose(
         let text = String::from_utf8_lossy(&rec_bytes);
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
             if let Ok(val) = serde_json::from_str::<Value>(line) {
+                if seen_account_id.is_empty() {
+                    if let Some(acct) = val
+                        .get("owner")
+                        .or_else(|| val.get("account_id"))
+                        .and_then(Value::as_str)
+                    {
+                        seen_account_id = acct.trim().to_string();
+                    }
+                }
                 if let Some(events) = val.get("logEvents").and_then(Value::as_array) {
                     let log_group = val.get("logGroup").and_then(Value::as_str).unwrap_or("");
+                    if !log_group.is_empty() && !seen_log_groups.iter().any(|g| g == log_group) {
+                        seen_log_groups.push(log_group.to_string());
+                    }
                     for ev in events {
                         let msg = ev.get("message").and_then(Value::as_str).unwrap_or("");
                         log_rows.push(json!({
                             "projectId": conn.project_id,
+                            "serviceName": service_name,
                             "time": now_iso,
                             "observedTime": now_iso,
                             "severityText": "INFO",
@@ -2168,6 +2462,11 @@ async fn handle_firehose(
                         }));
                     }
                 } else if is_metrics {
+                    if let Some(ns) = val.get("namespace").and_then(Value::as_str) {
+                        if !ns.is_empty() && !seen_namespaces.iter().any(|n| n == ns) {
+                            seen_namespaces.push(ns.to_string());
+                        }
+                    }
                     let name = val
                         .get("metric_name")
                         .or_else(|| val.get("name"))
@@ -2179,6 +2478,7 @@ async fn handle_firehose(
                         .unwrap_or(0.0);
                     metric_rows.push(json!({
                         "projectId": conn.project_id,
+                        "serviceName": service_name,
                         "time": now_iso,
                         "name": name,
                         "value": value,
@@ -2186,11 +2486,14 @@ async fn handle_firehose(
                         "source": "aws-firehose",
                     }));
                 } else {
-                    log_rows.push(fluent_record_to_log_row(&conn.project_id, val, &now_iso));
+                    let mut row = fluent_record_to_log_row(&conn.project_id, val, &now_iso);
+                    row["serviceName"] = json!(service_name);
+                    log_rows.push(row);
                 }
             } else if !is_metrics {
                 log_rows.push(json!({
                     "projectId": conn.project_id,
+                    "serviceName": service_name,
                     "time": now_iso,
                     "observedTime": now_iso,
                     "severityText": "INFO",
@@ -2231,6 +2534,22 @@ async fn handle_firehose(
         }
     }
 
+    let sightings = if !seen_account_id.is_empty() {
+        vec![CloudStreamSighting {
+            account_id: seen_account_id,
+            region: seen_region,
+            namespaces: seen_namespaces,
+            log_groups: seen_log_groups,
+            template_version: None,
+            every_metric: None,
+        }]
+    } else {
+        Vec::new()
+    };
+    state
+        .key_store
+        .note_cloud_stream_delivery(&conn.connection_id, sightings);
+
     let _ = envelope.timestamp;
     firehose_response(StatusCode::OK, &request_id, None)
 }
@@ -2246,7 +2565,9 @@ struct PubSubEnvelope {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PubSubMessage {
+    #[serde(default)]
     data: String,
+    #[serde(default, alias = "message_id")]
     message_id: String,
     #[serde(default)]
     attributes: HashMap<String, String>,
@@ -2258,44 +2579,183 @@ async fn gcp_pubsub_ingest(
     body: Bytes,
 ) -> Response {
     if state.shedding.is_ingestion_disabled() {
-        return StatusCode::NO_CONTENT.into_response();
+        return pubsub_no_content();
     }
 
+    // 1. Key BEFORE token verification (matches Node's GcpPubSubIngestService):
+    // read unverified `aud` from the Bearer JWT and check the stream key first,
+    // so unknown/wrong keys never trigger RSA signature or JWKS fetches.
     let Some(token) = extract_bearer_token(&headers) else {
-        return json_error(StatusCode::UNAUTHORIZED, "Missing OIDC Bearer token.");
-    };
-    let claims = match state.gcp_oidc.verify(&token).await {
-        Ok(c) => c,
-        Err(msg) => return json_error(StatusCode::UNAUTHORIZED, msg),
-    };
-
-    let found = match state
-        .key_store
-        .find_cloud_stream("gcp", claims.audience.trim())
-        .await
-    {
-        Ok(found) => found,
-        Err(_) => {
-            return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE)
-        }
-    };
-    let Some(conn) = found else {
         return pubsub_answer(StatusCode::UNAUTHORIZED, PUBSUB_WRONG_KEY_MESSAGE);
     };
-    if !conn.enabled {
-        return pubsub_answer(StatusCode::FORBIDDEN, STREAM_CONNECTION_OFF_MESSAGE);
+    let Some(audience) = state.gcp_oidc.peek_audience(&token) else {
+        return pubsub_answer(StatusCode::UNAUTHORIZED, PUBSUB_WRONG_KEY_MESSAGE);
+    };
+    let audience = audience.trim().to_string();
+    if audience.is_empty() {
+        return pubsub_answer(StatusCode::UNAUTHORIZED, PUBSUB_WRONG_KEY_MESSAGE);
+    }
+
+    let conn = match state.key_store.lookup_cloud_stream("gcp", &audience).await {
+        Ok(CloudStreamLookup::Found(conn)) => conn,
+        Ok(CloudStreamLookup::WrongKeyForConnection(conn_id)) => {
+            state
+                .key_store
+                .note_cloud_stream_refusal(&conn_id, CloudStreamRefusalReason::WrongKey);
+            return pubsub_answer(StatusCode::UNAUTHORIZED, PUBSUB_WRONG_KEY_MESSAGE);
+        }
+        Ok(CloudStreamLookup::NotFound) => {
+            return pubsub_answer(StatusCode::UNAUTHORIZED, PUBSUB_WRONG_KEY_MESSAGE);
+        }
+        Err(_) => {
+            return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE);
+        }
+    };
+
+    // 2. Cryptographically verify the OIDC token against Google's signing keys.
+    let claims = match state.gcp_oidc.verify_for_stream(&token).await {
+        Ok(c) => c,
+        Err(OidcVerifyError::Unavailable(_)) => {
+            return pubsub_answer_with_retry_after(
+                StatusCode::SERVICE_UNAVAILABLE,
+                PUBSUB_OIDC_UNAVAILABLE_MESSAGE,
+                10,
+            );
+        }
+        Err(OidcVerifyError::Invalid(_)) => {
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::WrongToken,
+            );
+            return pubsub_answer(StatusCode::UNAUTHORIZED, WRONG_STREAM_TOKEN_MESSAGE);
+        }
+    };
+    if claims.audience.trim() != audience {
+        state
+            .key_store
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::WrongToken);
+        return pubsub_answer(StatusCode::UNAUTHORIZED, WRONG_STREAM_TOKEN_MESSAGE);
     }
     if let Some(ref expected_sa) = conn.expected_service_account {
         if !expected_sa.eq_ignore_ascii_case(claims.email.trim()) {
-            return json_error(
-                StatusCode::UNAUTHORIZED,
-                "OIDC token service account email does not match connection.",
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::WrongToken,
             );
+            return pubsub_answer(StatusCode::UNAUTHORIZED, WRONG_STREAM_TOKEN_MESSAGE);
         }
     }
 
+    // 3. Connection enabled check.
+    if !conn.enabled {
+        state
+            .key_store
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Disabled);
+        return pubsub_answer(StatusCode::FORBIDDEN, STREAM_CONNECTION_OFF_MESSAGE);
+    }
+
+    // 4. Project plan check (`isTelemetryAllowed`).
+    match state
+        .key_store
+        .is_project_telemetry_allowed(&conn.project_id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::NotAllowed,
+            );
+            return pubsub_answer(StatusCode::FORBIDDEN, STREAM_NOT_ALLOWED_MESSAGE);
+        }
+        Err(_) => {
+            return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE);
+        }
+    }
+
+    // 5. Project admission: blocked (403) and pay-as-you-go billing (402).
+    if let Err(err) = state.key_store.admit_project(&conn.project_id).await {
+        match err {
+            IngestionKeyError::ProjectBlocked(_) => {
+                state.key_store.note_cloud_stream_refusal(
+                    &conn.connection_id,
+                    CloudStreamRefusalReason::NotAllowed,
+                );
+                return pubsub_answer(StatusCode::FORBIDDEN, STREAM_PROJECT_BLOCKED_MESSAGE);
+            }
+            IngestionKeyError::PaymentRequired(msg) => {
+                state.key_store.note_cloud_stream_refusal(
+                    &conn.connection_id,
+                    CloudStreamRefusalReason::NotAllowed,
+                );
+                return pubsub_answer(StatusCode::PAYMENT_REQUIRED, &msg);
+            }
+            IngestionKeyError::Unavailable(_) => {
+                return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE);
+            }
+        }
+    }
+
+    // 6. Ensure owning telemetry service exists (`ensureService`).
+    let service_name = match state
+        .key_store
+        .ensure_cloud_stream_service(&conn.connection_id)
+        .await
+    {
+        Ok(Some(name)) => name,
+        Ok(None) | Err(_) => {
+            return pubsub_answer(StatusCode::INTERNAL_SERVER_ERROR, PUBSUB_NOT_TAKEN_MESSAGE);
+        }
+    };
+
+    // 7. Per-connection rate limit (`CLOUD_STREAM_PUBSUB_REQUESTS_PER_MINUTE`).
+    let limiter = state.key_store.rate_limiter();
+    if let RpmDecision::RateLimited {
+        retry_after_seconds,
+        first_in_window,
+    } = limiter
+        .consume(&conn.connection_id, CLOUD_STREAM_PUBSUB_REQUESTS_PER_MINUTE)
+        .await
+    {
+        if first_in_window {
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::Throttled,
+            );
+        }
+        return pubsub_answer_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            PUBSUB_THROTTLED_MESSAGE,
+            retry_after_seconds,
+        );
+    }
+
+    // 8. Project / global queue shedding (`TelemetryIngestShedding`).
+    if let Some((retry_after, message)) = state
+        .shedding
+        .check_shed_for(&conn.project_id, IngestSignal::Logs)
+    {
+        return pubsub_answer_with_retry_after(
+            StatusCode::TOO_MANY_REQUESTS,
+            &message,
+            retry_after,
+        );
+    }
+
+    // 9. Content-Encoding check (Pub/Sub pushes are never compressed).
+    let encoding = header_str(&headers, "content-encoding")
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if !encoding.is_empty() && encoding != "identity" {
+        return pubsub_answer(StatusCode::BAD_REQUEST, PUBSUB_UNSUPPORTED_ENCODING_MESSAGE);
+    }
+
     if body.len() > PUBSUB_MAX_WIRE_BYTES {
-        return json_error(
+        state
+            .key_store
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+        return pubsub_answer(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Pub/Sub push exceeds 1 MiB wire limit.",
         );
@@ -2303,23 +2763,39 @@ async fn gcp_pubsub_ingest(
 
     let envelope: PubSubEnvelope = match serde_json::from_slice(&body) {
         Ok(e) => e,
-        Err(_) => return json_error(StatusCode::BAD_REQUEST, "Malformed Pub/Sub push JSON."),
+        Err(_) => {
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::Malformed,
+            );
+            return pubsub_answer(StatusCode::BAD_REQUEST, "Malformed Pub/Sub push JSON.");
+        }
     };
     if envelope.message.message_id.trim().is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "Pub/Sub messageId is required.");
+        state
+            .key_store
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::Malformed);
+        return pubsub_answer(StatusCode::BAD_REQUEST, "Pub/Sub messageId is required.");
     }
 
     let decoded_data = match BASE64_STD.decode(envelope.message.data.trim()) {
         Ok(d) => d,
         Err(_) => {
-            return json_error(
+            state.key_store.note_cloud_stream_refusal(
+                &conn.connection_id,
+                CloudStreamRefusalReason::Malformed,
+            );
+            return pubsub_answer(
                 StatusCode::BAD_REQUEST,
                 "Pub/Sub message.data is not valid base64.",
-            )
+            );
         }
     };
     if decoded_data.len() > PUBSUB_MAX_DATA_BYTES {
-        return json_error(
+        state
+            .key_store
+            .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);
+        return pubsub_answer(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Pub/Sub message.data exceeds 512 KiB limit.",
         );
@@ -2327,15 +2803,20 @@ async fn gcp_pubsub_ingest(
 
     let dedup_key = format!("{}:{}", conn.connection_id, envelope.message.message_id);
     if state.claim_dedup(DedupNamespace::PubSub, &dedup_key).await == DedupClaimOutcome::Duplicate {
-        return StatusCode::NO_CONTENT.into_response();
+        return pubsub_no_content();
     }
 
     let now_iso = Utc::now().to_rfc3339();
     let mut attrs = envelope.message.attributes.clone();
     attrs.insert("cloud.provider".to_string(), "gcp".to_string());
+    let sub_project = read_gcp_subscription_project(envelope.subscription.as_deref());
     if let Some(sub) = envelope.subscription {
         attrs.insert("gcp.pubsub.subscription".to_string(), sub);
     }
+
+    let mut gcp_project = sub_project;
+    let mut gcp_region = String::new();
+    let mut gcp_log_id = String::new();
 
     let row = match serde_json::from_slice::<Value>(&decoded_data) {
         Ok(Value::Object(obj)) => {
@@ -2344,19 +2825,51 @@ async fn gcp_pubsub_ingest(
                 .and_then(Value::as_str)
                 .unwrap_or("INFO")
                 .to_ascii_uppercase();
+            if let Some(log_name) = obj.get("logName").and_then(Value::as_str) {
+                attrs.insert("gcp.log_name".to_string(), log_name.to_string());
+                if let Some((_, id)) = log_name.rsplit_once("/logs/") {
+                    gcp_log_id = id.to_string();
+                }
+            }
+            if let Some(insert_id) = obj.get("insertId").and_then(Value::as_str) {
+                attrs.insert("gcp.insert_id".to_string(), insert_id.to_string());
+            }
+            if let Some(resource) = obj.get("resource").and_then(Value::as_object) {
+                if let Some(rtype) = resource.get("type").and_then(Value::as_str) {
+                    attrs.insert("gcp.resource.type".to_string(), rtype.to_string());
+                }
+                if let Some(labels) = resource.get("labels").and_then(Value::as_object) {
+                    if let Some(pid) = labels.get("project_id").and_then(Value::as_str) {
+                        if !pid.trim().is_empty() {
+                            gcp_project = pid.trim().to_string();
+                        }
+                    }
+                    if let Some(loc) = labels
+                        .get("location")
+                        .or_else(|| labels.get("region"))
+                        .or_else(|| labels.get("zone"))
+                        .and_then(Value::as_str)
+                    {
+                        gcp_region = loc.trim().to_string();
+                    }
+                }
+            }
             let text_payload = obj
                 .get("textPayload")
                 .and_then(Value::as_str)
                 .map(ToString::to_string)
                 .or_else(|| obj.get("jsonPayload").map(ToString::to_string))
+                .or_else(|| obj.get("protoPayload").map(ToString::to_string))
                 .unwrap_or_else(|| Value::Object(obj.clone()).to_string());
             let time = obj
                 .get("timestamp")
+                .or_else(|| obj.get("receiveTimestamp"))
                 .and_then(Value::as_str)
                 .unwrap_or(&now_iso)
                 .to_string();
             json!({
                 "projectId": conn.project_id,
+                "serviceName": service_name,
                 "time": time,
                 "observedTime": now_iso,
                 "severityText": sev,
@@ -2368,6 +2881,7 @@ async fn gcp_pubsub_ingest(
         }
         _ => json!({
             "projectId": conn.project_id,
+            "serviceName": service_name,
             "time": now_iso,
             "observedTime": now_iso,
             "severityText": "INFO",
@@ -2378,14 +2892,41 @@ async fn gcp_pubsub_ingest(
         }),
     };
 
-    if let Err(err) = write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &[row]).await {
+    if write_ch_rows(state.ingest_buffer.as_ref(), "LogItemV3", &[row])
+        .await
+        .is_err()
+    {
         state
             .release_dedup(DedupNamespace::PubSub, &dedup_key)
             .await;
-        return map_wire_codec_error(WireCodecError::Buffer(err));
+        return pubsub_answer_with_retry_after(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Ingest buffer busy.",
+            5,
+        );
     }
 
-    StatusCode::NO_CONTENT.into_response()
+    let sightings = if !gcp_project.is_empty() {
+        vec![CloudStreamSighting {
+            account_id: gcp_project,
+            region: gcp_region,
+            namespaces: Vec::new(),
+            log_groups: if gcp_log_id.is_empty() {
+                Vec::new()
+            } else {
+                vec![gcp_log_id]
+            },
+            template_version: None,
+            every_metric: None,
+        }]
+    } else {
+        Vec::new()
+    };
+    state
+        .key_store
+        .note_cloud_stream_delivery(&conn.connection_id, sightings);
+
+    pubsub_no_content()
 }
 
 /// Summary of records processed by `AzureEventHubsProcessor`.
@@ -2412,10 +2953,38 @@ impl std::fmt::Debug for AzureEventHubsProcessor {
     }
 }
 
+/// Error returned by [`AzureEventHubsProcessor::process_records_admitted`].
+#[derive(Debug, thiserror::Error)]
+pub enum AzureEventHubsIngestError {
+    /// Project plan does not include telemetry.
+    #[error("{STREAM_NOT_ALLOWED_MESSAGE}")]
+    PlanNotAllowed,
+    /// Project blocked, unpaid (PAYG), or admission store unavailable.
+    #[error(transparent)]
+    Admission(#[from] IngestionKeyError),
+    /// Buffer / codec write failure.
+    #[error(transparent)]
+    Wire(#[from] WireCodecError),
+}
+
 impl AzureEventHubsProcessor {
     /// Creates an `AzureEventHubsProcessor` writing to `buffer`.
     pub fn new(buffer: Arc<dyn IngestBuffer>) -> Self {
         Self { buffer }
+    }
+
+    /// Checks project plan & admission (blocked/pay-as-you-go) before processing Event Hubs records.
+    pub async fn process_records_admitted(
+        &self,
+        key_store: &dyn TelemetryKeyStore,
+        project_id: &str,
+        raw_events: &[&[u8]],
+    ) -> Result<AzureEventHubsBatchSummary, AzureEventHubsIngestError> {
+        if !key_store.is_project_telemetry_allowed(project_id).await? {
+            return Err(AzureEventHubsIngestError::PlanNotAllowed);
+        }
+        key_store.admit_project(project_id).await?;
+        Ok(self.process_records(project_id, raw_events).await?)
     }
 
     /// Processes a batch of raw Event Hubs event payloads for `project_id`.
@@ -2527,7 +3096,7 @@ async fn vercel_log_drain_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(StatusCode::OK.into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = read_oneuptime_token(&headers);
     let policy = authenticate_http(
@@ -2537,15 +3106,47 @@ async fn vercel_log_drain_ingest(
         TelemetryIngestSurface::VercelLogDrain,
     )
     .await?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
+
+    if body.len() > LARGE_BODY_LIMIT {
+        return Err(map_wire_codec_error(WireCodecError::TooLarge {
+            max_bytes: LARGE_BODY_LIMIT,
+        }));
+    }
+
+    // Collect candidate signing secrets as Node's `VercelLogDrainIngestService.getSecrets`
+    // does: `VERCEL_MARKETPLACE_CLIENT_SECRET`, optional per-key `vercel_webhook_secret`,
+    // the request's `x-oneuptime-token` / `x-oneuptime-ingestion-key`, and `policy.secret_key`.
+    let mut secrets: Vec<&str> = Vec::new();
+    for candidate in [
+        state.vercel_marketplace_client_secret.as_deref(),
+        policy.vercel_webhook_secret.as_deref(),
+        header_str(&headers, "x-oneuptime-token"),
+        header_str(&headers, "x-oneuptime-ingestion-key"),
+        Some(policy.secret_key.as_str()),
+    ] {
+        if let Some(s) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+            if !secrets.contains(&s) {
+                secrets.push(s);
+            }
+        }
+    }
+
+    let sig = header_str(&headers, "x-vercel-signature").unwrap_or("");
+    let raw_signed = !sig.is_empty()
+        && secrets
+            .iter()
+            .any(|secret| verify_hmac_sha1_hex(secret.as_bytes(), &body, sig));
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
-    let sig = header_str(&headers, "x-vercel-signature").unwrap_or("");
-    let signing_secret = policy
-        .vercel_webhook_secret
-        .as_deref()
-        .unwrap_or(policy.secret_key.as_str());
-    if sig.is_empty() || !verify_hmac_sha1_hex(signing_secret.as_bytes(), &decoded, sig) {
+    let decoded_signed = raw_signed
+        || (!sig.is_empty()
+            && secrets
+                .iter()
+                .any(|secret| verify_hmac_sha1_hex(secret.as_bytes(), &decoded, sig)));
+
+    if !decoded_signed {
         // 403, not 401: Vercel shows the drain as errored, with this
         // message, rather than retrying a delivery never to be taken.
         return Err(json_error(
@@ -2651,7 +3252,7 @@ async fn pyroscope_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(StatusCode::OK.into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = extract_pyroscope_token(&headers);
     let policy = authenticate_http(
@@ -2662,7 +3263,7 @@ async fn pyroscope_ingest(
     )
     .await?;
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
-    check_signal_shed_429(&state.shedding, IngestSignal::Profiles)?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -2745,7 +3346,7 @@ async fn pyroscope_push_ingest(
     )
     .await?;
     // Pyroscope's surface carries profiles (`SURFACE_SIGNALS`).
-    check_signal_shed_429(&state.shedding, IngestSignal::Profiles)?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Profiles)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -3021,7 +3622,7 @@ async fn change_events_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "ingested": 0, "skipped": 0 }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = read_oneuptime_token(&headers);
     let policy = authenticate_http(
@@ -3102,7 +3703,7 @@ async fn security_events_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "ingested": 0 }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = compatible_key(&headers, &[KeyScheme::Basic]);
     let policy = authenticate_http(
@@ -3112,7 +3713,11 @@ async fn security_events_ingest(
         TelemetryIngestSurface::SecurityEvents,
     )
     .await?;
-    check_signal_shed_429(&state.shedding, IngestSignal::SecurityEvents)?;
+    check_project_signal_shed_429(
+        &state.shedding,
+        &policy.project_id,
+        IngestSignal::SecurityEvents,
+    )?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let val: Value = serde_json::from_slice(&decoded).map_err(|_| {
@@ -3265,7 +3870,7 @@ async fn openlineage_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = read_token_or(&headers, extract_bearer_token(&headers));
     let policy = authenticate_http(
@@ -3339,7 +3944,7 @@ async fn dbt_artifacts_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "models": 0, "results": 0 }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = read_token_or(&headers, extract_bearer_token(&headers));
     let policy = authenticate_http(
@@ -3534,7 +4139,7 @@ async fn product_analytics_events_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(product_analytics_204("disabled"));
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = read_oneuptime_token(&headers);
     let origin = header_str(&headers, "origin");
@@ -3728,7 +4333,7 @@ async fn fivetran_webhook_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     // An unknown key and a wrong signature are refused alike, so the URL
     // tells nothing of which keys exist.
@@ -3794,7 +4399,7 @@ async fn airbyte_webhook_ingest(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "accepted": 0 }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     // The URL carries the key, unless the request names one itself.
     let token = read_token_or(&headers, Some(ingestion_key.trim().to_string()));
@@ -4083,13 +4688,6 @@ async fn telemetry_writer_insert(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let presented_key = header_str(&headers, "x-oneuptime-cluster-key")
-        .or_else(|| header_str(&headers, CLUSTER_KEY_HEADER))
-        .unwrap_or("");
-    if !state.key_store.verify_cluster_key(presented_key) {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "Invalid cluster key."));
-    }
-
     if state.shedding.is_writer_forwarding_enabled() {
         return Err(json_error(
             StatusCode::SERVICE_UNAVAILABLE,

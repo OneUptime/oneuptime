@@ -13,9 +13,10 @@ use crate::probe_work::{
 };
 use crate::secondary::{parse_syslog_message, syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::wire::{
-    ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after,
-    json_refusal, parse_multipart_form, sha256_hex, write_ch_rows, wrong_key_client, ClientPeer,
-    WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, ct_eq_bytes, current_request_id, decode_http_body, header_str, json_error,
+    json_error_with_retry_after, json_refusal, parse_multipart_form, sha256_hex,
+    to_error_reference, unexplained_server_error_parts, write_ch_rows, wrong_key_client,
+    ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -956,6 +957,7 @@ pub fn router(state: ProbeIngestState) -> Router {
         .nest("/ingestor", probe_routes.clone())
         .merge(probe_routes)
         .merge(email_routes)
+        .layer(axum::middleware::from_fn(capture_request_id))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -1046,8 +1048,28 @@ fn unexplained_failure() -> Response {
 /// the route's `next(err)`; the cause is logged.
 fn store_failure(err: &ProbeStoreError) -> Response {
     tracing::error!(error = %err, "A probe request failed on the probe tables.");
-    let answer = err.to_wire_error();
+    let mut answer = err.to_wire_error();
     let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    if let Some(req_id) = current_request_id() {
+        if status == StatusCode::INTERNAL_SERVER_ERROR
+            && answer.body.get("error").and_then(Value::as_str)
+                == Some(UNEXPLAINED_SERVER_ERROR_MESSAGE)
+        {
+            let (msg, reference) = unexplained_server_error_parts(Some(&req_id));
+            answer.body.insert("error".to_string(), Value::String(msg));
+            if let Some(r) = reference {
+                answer
+                    .body
+                    .insert("reference".to_string(), Value::String(r));
+            }
+        } else if (500..=599).contains(&status.as_u16()) && !answer.body.contains_key("reference") {
+            if let Some(r) = to_error_reference(&req_id) {
+                answer
+                    .body
+                    .insert("reference".to_string(), Value::String(r));
+            }
+        }
+    }
     let mut response = (status, Json(Value::Object(answer.body))).into_response();
     let retry_after = answer
         .retry_after

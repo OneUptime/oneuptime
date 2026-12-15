@@ -10,9 +10,9 @@
 use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, PgJobEnqueuer, REDACTED};
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    ct_eq_bytes, decode_http_body, header_str, hmac_sha256_hex, json_error_with_retry_after,
-    json_refusal, json_refusal_with_retry_after, sha256_hex, wrong_key_client, ClientPeer,
-    WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, ct_eq_bytes, decode_http_body, header_str, hmac_sha256_hex,
+    json_error_with_retry_after, json_refusal, json_refusal_with_retry_after, sha256_hex,
+    wrong_key_client, ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -685,6 +685,7 @@ pub fn router(state: MonitorIngestState) -> Router {
         .merge(server_mon)
         .nest("/incoming-request-ingest", incoming_req.clone())
         .merge(incoming_req)
+        .layer(axum::middleware::from_fn(capture_request_id))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 

@@ -6,13 +6,13 @@
 //! - Sentry (`POST /sentry/api/{sentryProjectId}/{envelope,store}`)
 
 use crate::auth::{
-    authenticate_http, check_signal_shed_429, shed_message, shed_refusal, stamp_key_use,
-    IngestSignal, TelemetryIngestSurface, TelemetryState,
+    authenticate_http, check_project_signal_shed_429, ingestion_disabled_ok_response,
+    shed_refusal_with_message, stamp_key_use, IngestSignal, TelemetryIngestSurface, TelemetryState,
 };
 use crate::secondary::{severity_number_from_text, LARGE_BODY_LIMIT};
 use crate::wire::{
-    decode_body_http, header_str, snappy_decompress, write_ch_rows, write_rows_http, ProtoReader,
-    WireCodecError,
+    capture_request_id, decode_body_http, header_str, snappy_decompress, write_ch_rows,
+    write_rows_http, ProtoReader, WireCodecError,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -73,6 +73,7 @@ pub fn router(state: TelemetryState) -> Router {
             state.key_store,
             stamp_key_use,
         ))
+        .layer(axum::middleware::from_fn(capture_request_id))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -255,7 +256,7 @@ async fn prometheus_remote_write(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(StatusCode::NO_CONTENT.into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
 
     let token = compatible_key(&headers, PROMETHEUS_KEY_SCHEMES);
@@ -269,12 +270,15 @@ async fn prometheus_remote_write(
 
     // Prometheus retries a 503 with Retry-After, so the refusal is that, in
     // text, as Node's remote-write route answers it (not 429).
-    if let Some(retry) = state.shedding.shed_retry_after(IngestSignal::Metrics) {
+    if let Some((retry, message)) = state
+        .shedding
+        .check_shed_for(&policy.project_id, IngestSignal::Metrics)
+    {
         let retry = retry.max(1);
         let mut resp = (
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-            shed_message(IngestSignal::Metrics, retry),
+            message,
         )
             .into_response();
         resp.headers_mut()
@@ -515,7 +519,7 @@ async fn loki_push(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(StatusCode::NO_CONTENT.into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
 
     let token = compatible_key(&headers, LOKI_KEY_SCHEMES);
@@ -526,7 +530,7 @@ async fn loki_push(
         TelemetryIngestSurface::Loki,
     )
     .await?;
-    check_signal_shed_429(&state.shedding, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
 
     let ct = header_str(&headers, "content-type")
         .unwrap_or("application/json")
@@ -994,13 +998,17 @@ async fn splunk_hec_events(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(splunk_json(StatusCode::OK, "Success", 0));
+        return Ok(ingestion_disabled_ok_response());
     }
     let policy = authenticate_splunk(&state, &headers).await?;
 
-    if let (Some(r_logs), Some(r_metrics)) = (
-        state.shedding.shed_retry_after(IngestSignal::Logs),
-        state.shedding.shed_retry_after(IngestSignal::Metrics),
+    if let (Some((r_logs, _)), Some((r_metrics, _))) = (
+        state
+            .shedding
+            .check_shed_for(&policy.project_id, IngestSignal::Logs),
+        state
+            .shedding
+            .check_shed_for(&policy.project_id, IngestSignal::Metrics),
     ) {
         return Ok(splunk_shed_response(r_logs.max(r_metrics)));
     }
@@ -1215,10 +1223,13 @@ async fn splunk_hec_raw(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok(splunk_json(StatusCode::OK, "Success", 0));
+        return Ok(ingestion_disabled_ok_response());
     }
     let policy = authenticate_splunk(&state, &headers).await?;
-    if let Some(retry) = state.shedding.shed_retry_after(IngestSignal::Logs) {
+    if let Some((retry, _)) = state
+        .shedding
+        .check_shed_for(&policy.project_id, IngestSignal::Logs)
+    {
         return Ok(splunk_shed_response(retry));
     }
 
@@ -1297,7 +1308,7 @@ async fn datadog_logs(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = extract_datadog_token(&headers, false);
     let policy = authenticate_http(
@@ -1307,7 +1318,7 @@ async fn datadog_logs(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_signal_shed_429(&state.shedding, IngestSignal::Logs)?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Logs)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let entries = datadog_log_entries(&decoded)?;
@@ -1360,7 +1371,7 @@ async fn datadog_series_v1(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = extract_datadog_token(&headers, false);
     let policy = authenticate_http(
@@ -1370,7 +1381,7 @@ async fn datadog_series_v1(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_signal_shed_429(&state.shedding, IngestSignal::Metrics)?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let rows = datadog_series_rows(&policy.project_id, &decoded, DatadogSeriesVersion::V1)?;
@@ -1386,7 +1397,7 @@ async fn datadog_series_v2(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::ACCEPTED, Json(json!({ "errors": [] }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = extract_datadog_token(&headers, false);
     let policy = authenticate_http(
@@ -1396,7 +1407,7 @@ async fn datadog_series_v2(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_signal_shed_429(&state.shedding, IngestSignal::Metrics)?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Metrics)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
     let rows = datadog_series_rows(&policy.project_id, &decoded, DatadogSeriesVersion::V2)?;
@@ -1645,7 +1656,7 @@ async fn datadog_sketches(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = extract_datadog_token(&headers, false);
     let policy = authenticate_http(
@@ -1688,7 +1699,7 @@ async fn datadog_check_run(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::ACCEPTED, Json(json!({ "status": "ok" }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = extract_datadog_token(&headers, false);
     let policy = authenticate_http(
@@ -1855,7 +1866,7 @@ async fn handle_datadog_traces(
 ) -> Result<Response, Response> {
     let allow_tracer_auth = route != DatadogTracesRoute::Agent;
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({}))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let token = extract_datadog_token(&headers, allow_tracer_auth);
     let policy = authenticate_http(
@@ -1865,7 +1876,7 @@ async fn handle_datadog_traces(
         TelemetryIngestSurface::Datadog,
     )
     .await?;
-    check_signal_shed_429(&state.shedding, IngestSignal::Traces)?;
+    check_project_signal_shed_429(&state.shedding, &policy.project_id, IngestSignal::Traces)?;
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
 
@@ -2034,7 +2045,7 @@ async fn sentry_envelope(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "id": "" }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let key = extract_sentry_key(&headers, &query);
     let policy = authenticate_http(
@@ -2048,12 +2059,18 @@ async fn sentry_envelope(
     // Refused only while every signal it may carry is shed - an envelope's
     // traces, logs and profiles - in the first's words, as Node's guard
     // refuses a route that names several.
-    if let (Some(r_traces), Some(_), Some(_)) = (
-        state.shedding.shed_retry_after(IngestSignal::Traces),
-        state.shedding.shed_retry_after(IngestSignal::Logs),
-        state.shedding.shed_retry_after(IngestSignal::Profiles),
+    if let (Some((r_traces, msg_traces)), Some(_), Some(_)) = (
+        state
+            .shedding
+            .check_shed_for(&policy.project_id, IngestSignal::Traces),
+        state
+            .shedding
+            .check_shed_for(&policy.project_id, IngestSignal::Logs),
+        state
+            .shedding
+            .check_shed_for(&policy.project_id, IngestSignal::Profiles),
     ) {
-        return Err(shed_refusal(IngestSignal::Traces, r_traces));
+        return Err(shed_refusal_with_message(r_traces, msg_traces));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;
@@ -2073,7 +2090,7 @@ async fn sentry_store(
     body: Bytes,
 ) -> Result<Response, Response> {
     if state.shedding.is_ingestion_disabled() {
-        return Ok((StatusCode::OK, Json(json!({ "id": "" }))).into_response());
+        return Ok(ingestion_disabled_ok_response());
     }
     let key = extract_sentry_key(&headers, &query);
     let policy = authenticate_http(
@@ -2085,11 +2102,15 @@ async fn sentry_store(
     .await?;
     // A store event is an error or a transaction, or a message: refused
     // only while both traces and logs are shed, in the traces' words.
-    if let (Some(r_traces), Some(_)) = (
-        state.shedding.shed_retry_after(IngestSignal::Traces),
-        state.shedding.shed_retry_after(IngestSignal::Logs),
+    if let (Some((r_traces, msg_traces)), Some(_)) = (
+        state
+            .shedding
+            .check_shed_for(&policy.project_id, IngestSignal::Traces),
+        state
+            .shedding
+            .check_shed_for(&policy.project_id, IngestSignal::Logs),
     ) {
-        return Err(shed_refusal(IngestSignal::Traces, r_traces));
+        return Err(shed_refusal_with_message(r_traces, msg_traces));
     }
 
     let decoded = decode_body_http(&headers, &body, LARGE_BODY_LIMIT, LARGE_BODY_LIMIT, false)?;

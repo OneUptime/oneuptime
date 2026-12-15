@@ -1286,12 +1286,12 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             Request::builder()
                 .method(Method::POST)
                 .uri("/telemetry-writer/insert")
-                .header("x-oneuptime-cluster-key", "wrong")
+                .header("clusterkey", "wrong")
                 .body(Body::from("{}"))?,
         )
         .await?
         .0,
-        StatusCode::UNAUTHORIZED
+        StatusCode::BAD_REQUEST
     );
     assert_eq!(
         send(
@@ -1299,7 +1299,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             Request::builder()
                 .method(Method::POST)
                 .uri("/telemetry-writer/insert")
-                .header("x-oneuptime-cluster-key", "cluster-secret-key-xyz")
+                .header("clusterkey", "cluster-secret-key-xyz")
                 .body(Body::from(
                     r#"{"tableName":"LogItemV3","rows":[{"body":"from-writer"}]}"#
                 ))?,
@@ -1308,14 +1308,14 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
         .0,
         StatusCode::OK
     );
-    // NDJSON insert
+    // NDJSON insert (via x-clusterkey header)
     assert_eq!(
         send(
             &app,
             Request::builder()
                 .method(Method::POST)
                 .uri("/telemetry-writer/insert")
-                .header("x-oneuptime-cluster-key", "cluster-secret-key-xyz")
+                .header("x-clusterkey", "cluster-secret-key-xyz")
                 .header("content-type", "application/x-ndjson")
                 .body(Body::from(
                     "{\"tableName\":\"LogItemV3\"}\n{\"body\":\"ndjson-writer\"}\n"
@@ -1334,7 +1334,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             Request::builder()
                 .method(Method::POST)
                 .uri("/telemetry-writer/insert")
-                .header("x-oneuptime-cluster-key", "cluster-secret-key-xyz")
+                .header("clusterkey", "cluster-secret-key-xyz")
                 .body(Body::from(r#"{"tableName":"LogItemV3","rows":[]}"#))?,
         )
         .await?
@@ -1369,7 +1369,7 @@ async fn pyroscope_specialized_feeds_and_telemetry_writer_endpoints() -> TestRes
             Request::builder()
                 .method(Method::POST)
                 .uri("/telemetry-writer/insert")
-                .header("x-oneuptime-cluster-key", "cluster-secret-key-xyz")
+                .header("clusterkey", "cluster-secret-key-xyz")
                 .body(Body::from("{}"))?,
         )
         .await?
@@ -2930,7 +2930,7 @@ async fn secondary_pyroscope_specialized_feeds_and_writer_edge_cases() -> TestRe
         ("/openlineage/api/v1/lineage", StatusCode::OK),
         ("/dbt/v1/artifacts", StatusCode::OK),
         ("/kubernetes-cost/ingest", StatusCode::OK),
-        ("/session-replay/v1/events", StatusCode::NO_CONTENT),
+        ("/session-replay/v1/events", StatusCode::OK),
         ("/fivetran/v1/webhook/any", StatusCode::OK),
         ("/airbyte/v1/webhook/any", StatusCode::OK),
         ("/dsyms/v1/upload", StatusCode::OK),

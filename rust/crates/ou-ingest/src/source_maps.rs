@@ -4,13 +4,13 @@
 //! matching `@jridgewell/trace-mapping` output byte-for-byte.
 
 use crate::auth::{
-    authenticate_telemetry_token, bearer_as_sent, read_token_or, stamp_key_use,
-    TelemetryIngestSurface, TelemetryKeyStore,
+    authenticate_telemetry_token, bearer_as_sent, ingestion_disabled_ok_response, read_token_or,
+    stamp_key_use, TelemetryIngestSurface, TelemetryKeyStore,
 };
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{
-    decode_http_body, header_str, json_refusal, parse_multipart_form, sha256_hex, WireCodecError,
-    UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, decode_http_body, header_str, json_refusal, parse_multipart_form,
+    sha256_hex, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -1435,6 +1435,8 @@ pub struct SourceMapState {
     pub max_files_per_request: usize,
     /// Maximum source maps retained per release.
     pub max_maps_per_release: usize,
+    /// Whether `DISABLE_TELEMETRY_INGESTION` is active (answers `200 {}` before auth).
+    pub ingestion_disabled: bool,
     /// Persistence store (`PgSourceMapsStore` in production, `InMemorySourceMapsStore` in tests).
     store: Arc<dyn SourceMapsStore>,
 }
@@ -1469,8 +1471,15 @@ impl SourceMapState {
             max_file_size_bytes: DEFAULT_MAX_SOURCE_MAP_FILE_BYTES,
             max_files_per_request: DEFAULT_MAX_FILES_PER_REQUEST,
             max_maps_per_release: DEFAULT_MAX_MAPS_PER_RELEASE,
+            ingestion_disabled: false,
             store,
         }
+    }
+
+    /// Configures whether `DISABLE_TELEMETRY_INGESTION` short-circuits uploads with `200 {}`.
+    pub fn with_ingestion_disabled(mut self, disabled: bool) -> Self {
+        self.ingestion_disabled = disabled;
+        self
     }
 
     /// Returns the configured source maps persistence store.
@@ -1526,6 +1535,7 @@ pub fn router(state: SourceMapState) -> Router {
             state.key_store,
             stamp_key_use,
         ))
+        .layer(axum::middleware::from_fn(capture_request_id))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -1534,6 +1544,9 @@ async fn upload_source_maps(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if state.ingestion_disabled {
+        return ingestion_disabled_ok_response();
+    }
     let token = read_token_or(&headers, bearer_as_sent(&headers));
     let policy = match authenticate_telemetry_token(
         state.key_store.as_ref(),

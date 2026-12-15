@@ -18,11 +18,10 @@
 use crate::auth::TelemetryKeyPolicy;
 use crate::dsym_macho::{is_mach_o_file, read_mach_o_symbol_files, AppleSymbolFile};
 use crate::dsym_zip::{read_zip_entries, ZipLimits, DSYM_UPLOAD_ZIP_LIMITS};
-use crate::wire::UNEXPLAINED_SERVER_ERROR_MESSAGE;
+use crate::wire::{json_refusal, json_refusal_with_retry_after, UNEXPLAINED_SERVER_ERROR_MESSAGE};
 use async_trait::async_trait;
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
@@ -599,13 +598,10 @@ impl DsymRefusal {
 
 impl IntoResponse for DsymRefusal {
     fn into_response(self) -> Response {
-        let mut response = (self.status, Json(json!({ "error": self.message }))).into_response();
-        if let Some(secs) = self.retry_after_seconds {
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from(secs.max(1)));
+        match self.retry_after_seconds {
+            Some(secs) => json_refusal_with_retry_after(self.status, self.message, secs),
+            None => json_refusal(self.status, self.message),
         }
-        response
     }
 }
 
@@ -1344,6 +1340,7 @@ fn js_slice(text: &str, units: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::header;
 
     #[tokio::test]
     async fn dsym_worker_returns_429_and_retry_after_when_queue_is_full() {
