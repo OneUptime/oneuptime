@@ -245,6 +245,24 @@ async fn a_project_has_one_default_provider() -> TestResult {
         )
         .await?;
     assert_eq!(moved, 1);
+
+    // Since `ou-db-pg` runs `on_before_update` before column permissions (#14197),
+    // a member who may edit providers but not their Base URL receives `BASE_URL_REFUSAL`
+    // directly through `PgService::update_by`.
+    let refused_via_service = service
+        .update_by(
+            providers,
+            UpdateBy::new(
+                object(json!({"_id": first.to_string()})),
+                object(json!({"baseUrl": "https://attacker.example.com/v1"})),
+                member(USER, &["ProjectMember", "EditLlmProvider"]),
+            ),
+        )
+        .await;
+    assert_eq!(
+        refused_via_service.err(),
+        Some(DbError::NotAuthorized(BASE_URL_REFUSAL.to_string()))
+    );
     Ok(())
 }
 

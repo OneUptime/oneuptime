@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ou_cache::{CacheBackend, DistributedLock, LockLease};
+use ou_cache::{
+    CacheBackend, DistributedLock, LockLease, RenewableLockGuard, RenewableLockOptions,
+};
 use ou_db_pg::DbError;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -211,6 +213,7 @@ pub trait AiCreditCharger: Send + Sync + fmt::Debug {
 pub struct RechargeGuard {
     cache: Option<Arc<dyn CacheBackend>>,
     lock: Option<Arc<dyn DistributedLock>>,
+    lock_timeout: Duration,
     acquire_timeout: Duration,
 }
 
@@ -218,6 +221,7 @@ impl fmt::Debug for RechargeGuard {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RechargeGuard")
             .field("on_valkey", &self.lock.is_some())
+            .field("lock_timeout", &self.lock_timeout)
             .field("acquire_timeout", &self.acquire_timeout)
             .finish()
     }
@@ -230,6 +234,7 @@ impl RechargeGuard {
         Self {
             cache: Some(cache),
             lock: Some(lock),
+            lock_timeout: RECHARGE_LOCK_TIMEOUT,
             acquire_timeout: RECHARGE_LOCK_ACQUIRE_TIMEOUT,
         }
     }
@@ -239,8 +244,15 @@ impl RechargeGuard {
         Self {
             cache: None,
             lock: None,
+            lock_timeout: RECHARGE_LOCK_TIMEOUT,
             acquire_timeout: RECHARGE_LOCK_ACQUIRE_TIMEOUT,
         }
+    }
+
+    /// Sets the initial lease TTL for the recharge lock (and its 80% background renewal cadence).
+    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
+        self.lock_timeout = timeout;
+        self
     }
 
     /// Waits at most `timeout` for a recharge already under way.
@@ -259,6 +271,51 @@ impl RechargeGuard {
         format!("{AI_AUTO_RECHARGE_FAILED_NAMESPACE}-{project_id}")
     }
 
+    /// Takes the project's recharge lock with background lease renewal (matching Node's
+    /// `redis-semaphore` refresh timer at 80% of `lock_timeout`), waiting for one under way;
+    /// returns `None` when it cannot be taken (`takeLock`).
+    pub async fn take_renewable_lock(&self, project_id: Uuid) -> Option<RenewableLockGuard> {
+        let Some(lock) = &self.lock else {
+            tracing::error!(%project_id, "AI credits: could not take the recharge lock: the shared cache is not connected.");
+            return None;
+        };
+        let key = Self::lock_key(project_id);
+        match RenewableLockGuard::acquire_with_retry(
+            Arc::clone(lock),
+            &key,
+            self.lock_timeout,
+            self.acquire_timeout,
+            RenewableLockOptions::default(),
+        )
+        .await
+        {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => {
+                tracing::error!(%project_id, "AI credits: could not take the recharge lock: another recharge held it past the wait.");
+                None
+            }
+            Err(error) => {
+                tracing::error!(%project_id, %error, "AI credits: could not take the recharge lock.");
+                None
+            }
+        }
+    }
+
+    /// Stops background renewal and gives the renewable recharge lock back (`releaseLock`);
+    /// never fails.
+    pub async fn release_renewable_lock(&self, guard: Option<RenewableLockGuard>) {
+        let Some(guard) = guard else {
+            return;
+        };
+        let key = guard
+            .lease()
+            .map(|lease| lease.key.clone())
+            .unwrap_or_default();
+        if let Err(error) = guard.release().await {
+            tracing::error!(key = %key, %error, "AI credits: could not release the recharge lock.");
+        }
+    }
+
     /// Takes the project's recharge lock, waiting for one under way; `None` when it cannot be
     /// taken (`takeLock`).
     pub async fn take_lock(&self, project_id: Uuid) -> Option<LockLease> {
@@ -269,7 +326,7 @@ impl RechargeGuard {
         let key = Self::lock_key(project_id);
         let deadline = tokio::time::Instant::now() + self.acquire_timeout;
         loop {
-            match lock.acquire(&key, RECHARGE_LOCK_TIMEOUT).await {
+            match lock.acquire(&key, self.lock_timeout).await {
                 Ok(Some(lease)) => return Some(lease),
                 Ok(None) if tokio::time::Instant::now() < deadline => {
                     let wait = rand::thread_rng().gen_range(50..=100);
@@ -412,11 +469,11 @@ impl AiBilling {
         if !self.is_billing_enabled {
             return Err(DbError::BadData(BILLING_NOT_ENABLED_MESSAGE.to_string()));
         }
-        let lease = self.guard.take_lock(project_id).await;
+        let lock_guard = self.guard.take_renewable_lock(project_id).await;
         let charged = self
             .charge_and_credit(project_id, amount_in_usd, false)
             .await;
-        self.guard.release_lock(lease).await;
+        self.guard.release_renewable_lock(lock_guard).await;
         charged
     }
 
@@ -440,12 +497,12 @@ impl AiBilling {
         {
             return Ok(balance);
         }
-        let Some(lease) = self.guard.take_lock(project_id).await else {
+        let Some(lock_guard) = self.guard.take_renewable_lock(project_id).await else {
             tracing::error!(%project_id, "AI credits: Auto Recharge did not run: the recharge lock could not be taken, and without it two servers could each charge the card.");
             return Ok(first_look.ai_current_balance_in_usd_cents);
         };
         let recharged = self.recharge_under_lock(project_id, change).await;
-        self.guard.release_lock(Some(lease)).await;
+        self.guard.release_renewable_lock(Some(lock_guard)).await;
         recharged
     }
 
