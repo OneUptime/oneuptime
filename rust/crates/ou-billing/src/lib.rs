@@ -40,6 +40,7 @@ pub use subscribe::{
     Trial,
 };
 pub use types::{
-    BillingSubscription, Invoice, InvoiceCharge, InvoicePaymentResult, PaymentMethod,
+    BillingSubscription, Invoice, InvoiceCharge, InvoiceEmailOptions, InvoicePaymentResult,
+    MarketplaceBalanceRecharge, MarketplaceBalanceType, PaymentIntentState, PaymentMethod,
     SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusEntry, SubscriptionStatusPage,
 };
