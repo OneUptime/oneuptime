@@ -1443,15 +1443,67 @@ pub fn format_refusal_response(
         RefusalField::Message => "message",
         RefusalField::Error => "error",
     };
-    let json = serde_json::json!({
-        field: refusal.message,
-    });
+    let mut obj = serde_json::Map::new();
+    let request_ref = valid_request_id_reference(request_headers);
+    if refusal.status == StatusCode::INTERNAL_SERVER_ERROR
+        && refusal.message == UNEXPLAINED_SERVER_ERROR_MESSAGE
+    {
+        if let Some(reference) = request_ref {
+            obj.insert(
+                field.to_string(),
+                serde_json::Value::String(format!(
+                    "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: {reference}."
+                )),
+            );
+            obj.insert(
+                "reference".to_string(),
+                serde_json::Value::String(reference),
+            );
+        } else {
+            obj.insert(
+                field.to_string(),
+                serde_json::Value::String(refusal.message.clone()),
+            );
+        }
+    } else {
+        obj.insert(
+            field.to_string(),
+            serde_json::Value::String(refusal.message.clone()),
+        );
+        if (500..=599).contains(&refusal.status.as_u16()) {
+            if let Some(reference) = request_ref {
+                obj.insert(
+                    "reference".to_string(),
+                    serde_json::Value::String(reference),
+                );
+            }
+        }
+    }
     FormattedRefusalResponse {
         status: refusal.status,
         content_type: "application/json",
         headers,
-        body: serde_json::to_vec(&json).unwrap_or_default(),
+        body: serde_json::to_vec(&serde_json::Value::Object(obj)).unwrap_or_default(),
     }
+}
+
+fn valid_request_id_reference(headers: &HeaderMap) -> Option<String> {
+    let raw = header_str(headers, "x-request-id")?.trim();
+    let bytes = raw.as_bytes();
+    if bytes.len() < 8 || bytes.len() > 128 {
+        return None;
+    }
+    if !bytes[..8].iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    if !bytes[8..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+    {
+        return None;
+    }
+    let reference: String = raw[..8].to_ascii_lowercase();
+    Some(reference)
 }
 
 /// Runs steps 1–10 of the exact 12-step `OtelRequestMiddleware` / `TelemetryIngest`

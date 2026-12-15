@@ -29,9 +29,9 @@ use crate::exception::{extract_exception_from_log, extract_exceptions_from_span}
 use crate::otlp_codec::{
     decode_logs_json, decode_logs_protobuf, decode_metrics_json, decode_metrics_protobuf,
     decode_profiles_json, decode_profiles_protobuf, decode_traces_json, decode_traces_protobuf,
-    log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, CodecError, OtlpResource,
-    RowMaterializeContext, TABLE_EXCEPTION_V3, TABLE_LOG_V3, TABLE_METRIC_V3,
-    TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
+    format_retention_date, log_record_to_row, metric_to_rows, profile_to_rows, span_to_row,
+    CodecError, OtlpResource, RowMaterializeContext, TABLE_EXCEPTION_V3, TABLE_LOG_V3,
+    TABLE_METRIC_V3, TABLE_PROFILE_SAMPLE_V3, TABLE_PROFILE_STACK_V1, TABLE_PROFILE_V3,
     TABLE_SCRUB_RULE_VALUE_COUNT_V1, TABLE_SECURITY_ADDRESS_VAULT_V1, TABLE_SECURITY_USER_VAULT_V1,
     TABLE_SPAN_V3,
 };
@@ -42,7 +42,9 @@ use crate::pipelines::{
     TracePipelineService, TraceScrubRuleService,
 };
 use crate::service_resolution::{
-    service_name_header, RequestFiling, ServiceResolutionError, TelemetryServiceResolver,
+    log_severity_retention_bucket, resolve_telemetry_retention_days, service_name_header,
+    span_status_retention_bucket, RequestFiling, ResolvedPrimaryEntity, ServiceResolutionError,
+    TelemetryPillar, TelemetryServiceResolver,
 };
 use crate::wal_writer::{WalBatchWriter, WalWriterError};
 use axum::body::Body;
@@ -80,6 +82,11 @@ pub struct ProjectPipelineConfig {
     pub llm_price_overrides: Vec<LlmModelPrice>,
     /// Retention days for ClickHouse TTL (defaults to 15 when `<= 0`).
     pub retention_days: i64,
+    /// Project-level per-pillar / per-severity / per-status retention overrides
+    /// (`Project.telemetryRetentionConfig`).
+    pub project_retention_config: Option<serde_json::Value>,
+    /// Project-level maximum retention cap (`Project.maxTelemetryRetentionInDays`).
+    pub max_retention_days: Option<i64>,
 }
 
 /// Provider of per-project pipeline configurations.
@@ -219,32 +226,45 @@ fn resource_attr_map(
 }
 
 impl OtlpIngestService {
-    /// What the rows of `resource` are materialized with: its entity keys, and the entity
-    /// they are filed under.
+    /// What the rows of `resource` are materialized with: its entity keys, the entity
+    /// they are filed under, and its resolved retention overrides.
     async fn row_context(
         &self,
         project_id: &str,
         resource: Option<&OtlpResource>,
         filing: &RequestFiling<'_>,
-        retention_days: i64,
+        pillar: TelemetryPillar,
+        cfg: &ProjectPipelineConfig,
         now: DateTime<Utc>,
-    ) -> Result<RowMaterializeContext, IngestProcessError> {
+    ) -> Result<(RowMaterializeContext, ResolvedPrimaryEntity), IngestProcessError> {
         let res_map = resource_attr_map(resource, filing.pinned_service_name);
         let (entity_keys, scalar_entity_keys) = extract_resource_entity_keys(project_id, &res_map);
         let attributes = resource.map_or(&[][..], |r| r.attributes.as_slice());
-        let entity = self
+        let resolved = self
             .service_resolver
-            .primary_entity(project_id, attributes, filing)
+            .resolve_primary_entity(project_id, attributes, filing, Some(pillar))
             .await?;
-        Ok(RowMaterializeContext {
-            project_id: project_id.to_string(),
-            primary_entity_id: entity.id,
-            primary_entity_type: entity.entity_type.to_string(),
-            entity_keys,
-            scalar_entity_keys,
-            retention_days,
-            now,
-        })
+        let retention_days = resolve_telemetry_retention_days(
+            pillar,
+            None,
+            resolved.telemetry_retention_config.as_ref(),
+            resolved.retain_telemetry_data_for_days,
+            cfg.project_retention_config.as_ref(),
+            (cfg.retention_days > 0).then_some(cfg.retention_days),
+            cfg.max_retention_days,
+        );
+        Ok((
+            RowMaterializeContext {
+                project_id: project_id.to_string(),
+                primary_entity_id: resolved.entity.id.clone(),
+                primary_entity_type: resolved.entity.entity_type.to_string(),
+                entity_keys,
+                scalar_entity_keys,
+                retention_days,
+                now,
+            },
+            resolved,
+        ))
     }
 
     /// Decodes, processes (drop -> fail-closed scrub -> pipelines -> correlation -> exceptions),
@@ -266,11 +286,6 @@ impl OtlpIngestService {
             .pipeline_config
             .get_project_config(project_id, signal)
             .await;
-        let retention_days = if cfg.retention_days > 0 {
-            cfg.retention_days
-        } else {
-            15
-        };
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
         let mut sidecars = ScrubSidecars::default();
@@ -282,7 +297,7 @@ impl OtlpIngestService {
                     LogScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id)
                         .await?;
                 let drop_filters = LogDropFilterService::compile(
-                    cfg.log_drop_filters,
+                    cfg.log_drop_filters.clone(),
                     cfg.security_events_reads_logs,
                 );
                 let req = if is_protobuf {
@@ -295,12 +310,13 @@ impl OtlpIngestService {
                 let mut exc_rows = Vec::new();
 
                 for rl in &req.resource_logs {
-                    let ctx = self
+                    let (ctx, resolved) = self
                         .row_context(
                             project_id,
                             rl.resource.as_ref(),
                             &filing,
-                            retention_days,
+                            TelemetryPillar::Logs,
+                            &cfg,
                             now,
                         )
                         .await?;
@@ -330,12 +346,28 @@ impl OtlpIngestService {
                                 &mut sidecars,
                             );
                             LogPipelineService::process_log(&mut row, &cfg.log_pipelines);
+                            let severity_bucket = log_severity_retention_bucket(
+                                &row.severity_text,
+                                row.severity_number,
+                            );
+                            let row_retention = resolve_telemetry_retention_days(
+                                TelemetryPillar::Logs,
+                                Some(severity_bucket),
+                                resolved.telemetry_retention_config.as_ref(),
+                                resolved.retain_telemetry_data_for_days,
+                                cfg.project_retention_config.as_ref(),
+                                (cfg.retention_days > 0).then_some(cfg.retention_days),
+                                cfg.max_retention_days,
+                            );
+                            if row_retention != ctx.retention_days {
+                                row.retention_date = format_retention_date(now, row_retention);
+                            }
                             if let Some((exc, _fps)) = extract_exception_from_log(
                                 &pre_scrub,
                                 &row,
                                 &self.encryption_secret,
                                 now,
-                                retention_days,
+                                row_retention,
                             ) {
                                 exc_rows.push(exc);
                             }
@@ -358,7 +390,7 @@ impl OtlpIngestService {
                 let scrub_rules =
                     TraceScrubRuleService::load_compiled(self.scrub_store.as_ref(), project_id)
                         .await?;
-                let drop_filters = TraceDropFilterService::compile(cfg.trace_drop_filters);
+                let drop_filters = TraceDropFilterService::compile(cfg.trace_drop_filters.clone());
                 let req = if is_protobuf {
                     decode_traces_protobuf(decompressed)?
                 } else {
@@ -372,12 +404,13 @@ impl OtlpIngestService {
                 let mut exc_rows = Vec::new();
 
                 for rs in &req.resource_spans {
-                    let ctx = self
+                    let (ctx, resolved) = self
                         .row_context(
                             project_id,
                             rs.resource.as_ref(),
                             &filing,
-                            retention_days,
+                            TelemetryPillar::Traces,
+                            &cfg,
                             now,
                         )
                         .await?;
@@ -412,12 +445,27 @@ impl OtlpIngestService {
                             msg_keys.append_to_span(&mut row);
                             os_keys.append_to_span(&mut row);
 
+                            let status_bucket =
+                                span_status_retention_bucket(row.status_code.unwrap_or(0));
+                            let row_retention = resolve_telemetry_retention_days(
+                                TelemetryPillar::Traces,
+                                Some(status_bucket),
+                                resolved.telemetry_retention_config.as_ref(),
+                                resolved.retain_telemetry_data_for_days,
+                                cfg.project_retention_config.as_ref(),
+                                (cfg.retention_days > 0).then_some(cfg.retention_days),
+                                cfg.max_retention_days,
+                            );
+                            if row_retention != ctx.retention_days {
+                                row.retention_date = format_retention_date(now, row_retention);
+                            }
+
                             let extracted = extract_exceptions_from_span(
                                 &row,
                                 Some(&pre_scrub_events),
                                 &self.encryption_secret,
                                 now,
-                                retention_days,
+                                row_retention,
                             );
                             exc_rows.extend(extracted);
                             span_rows.push(row);
@@ -446,12 +494,13 @@ impl OtlpIngestService {
                 let mut metric_rows = Vec::new();
 
                 for rm in &req.resource_metrics {
-                    let ctx = self
+                    let (ctx, _) = self
                         .row_context(
                             project_id,
                             rm.resource.as_ref(),
                             &filing,
-                            retention_days,
+                            TelemetryPillar::Metrics,
+                            &cfg,
                             now,
                         )
                         .await?;
@@ -494,12 +543,13 @@ impl OtlpIngestService {
                 let mut stack_rows = Vec::new();
 
                 for rp in &req.resource_profiles {
-                    let ctx = self
+                    let (ctx, _) = self
                         .row_context(
                             project_id,
                             rp.resource.as_ref(),
                             &filing,
-                            retention_days,
+                            TelemetryPillar::Profiles,
+                            &cfg,
                             now,
                         )
                         .await?;

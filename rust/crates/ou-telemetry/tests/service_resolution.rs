@@ -11,20 +11,28 @@ use http_body_util::BodyExt;
 use ou_cache::{CacheBackend, CacheError, LocalCacheBackend};
 use ou_db_ch::{IngestBuffer, WalConfig};
 use ou_telemetry::auth::{
-    InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter,
-    TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
-    HEADER_ONEUPTIME_TOKEN,
+    InMemoryBudgetGate, InMemoryKeyStore, InMemoryQueueShedder, InMemoryRpmLimiter, KeyLookup,
+    KeyLookupOutcome, TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType,
+    TelemetryIngestionSwitch, HEADER_ONEUPTIME_TOKEN, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use ou_telemetry::otlp_codec::{AnyValue, KeyValue};
 use ou_telemetry::otlp_http::{
     build_otlp_http_router, InMemoryPipelineConfigProvider, OtlpIngestService,
+    ProjectPipelineConfig,
 };
+use ou_telemetry::pipeline_config::PgPipelineConfigProvider;
 use ou_telemetry::pipelines::InMemoryScrubRuleStore;
 use ou_telemetry::service_resolution::{
-    rum_client_kind_of_resource, PgTelemetryServiceStore, RequestFiling, RumClientKind,
-    ServiceResolution, ServiceResolutionError, TelemetryServiceResolver, TelemetryServiceStore,
-    SERVICE_COLORS, SERVICE_ENTITY_TYPE, SERVICE_NAME_HEADER, UNKNOWN_ENTITY_TYPE,
+    extract_oneuptime_label_names, log_severity_retention_bucket, not_a_host_reason,
+    resolve_telemetry_retention_days, rum_client_kind_of_resource, span_status_retention_bucket,
+    PgTelemetryServiceStore, RequestFiling, RumClientKind, ServiceResolution,
+    ServiceResolutionError, TelemetryPillar, TelemetryServiceResolver, TelemetryServiceStore,
+    DOCKER_HOST_ENTITY_TYPE, HOST_ENTITY_TYPE, KUBERNETES_CLUSTER_ENTITY_TYPE,
+    PODMAN_HOST_ENTITY_TYPE, RUM_APPLICATION_ENTITY_TYPE, SERVICE_COLORS, SERVICE_ENTITY_TYPE,
+    SERVICE_NAME_HEADER, UNKNOWN_ENTITY_TYPE,
 };
+use ou_telemetry::telemetry_config::TelemetryConfigVersions;
+use ou_telemetry::ttl_cache::SystemClock;
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
 use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
@@ -416,9 +424,24 @@ async fn a_resource_that_names_no_service_is_filed_under_its_project() -> TestRe
     }
     let rows = filed(&h.wal).await?;
     assert_eq!(rows.len(), 6);
-    assert!(rows
-        .iter()
-        .all(|row| *row == (h.project_id.clone(), UNKNOWN_ENTITY_TYPE.to_string())));
+    // Case 0: Host resource (`host.name` + `os.type`) resolves to `Host` (never a backend Service).
+    assert_eq!(rows[0].1, HOST_ENTITY_TYPE);
+    assert_ne!(rows[0].0, h.project_id);
+    // Cases 1 & 2: Invalid / empty `service.name` with no infrastructure resource falls back to `Unknown`.
+    assert_eq!(
+        rows[1],
+        (h.project_id.clone(), UNKNOWN_ENTITY_TYPE.to_string())
+    );
+    assert_eq!(
+        rows[2],
+        (h.project_id.clone(), UNKNOWN_ENTITY_TYPE.to_string())
+    );
+    // Cases 3, 4, 5: Browser / Mobile / RUM telemetry resolves to `RealUserMonitor` (`RumApplication`),
+    // never a backend `Service`.
+    for row in &rows[3..] {
+        assert_eq!(row.1, RUM_APPLICATION_ENTITY_TYPE);
+        assert_ne!(row.0, h.project_id);
+    }
     assert!(services(&h.pool, &h.project_id).await?.is_empty());
     Ok(())
 }
@@ -1030,5 +1053,499 @@ async fn a_failed_resolution_is_not_kept() -> TestResult {
         ServiceResolutionError::NotFound("checkout".into()).to_string(),
         "Failed to create or find service: checkout"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn non_service_resources_resolve_host_docker_podman_k8s_and_rum_and_reject_phantom_hosts(
+) -> TestResult {
+    // 1. Unit checks on phantom-host rejection (`not_a_host_reason`) and label extraction.
+    let kv = |k: &str, v: &str| KeyValue {
+        key: k.to_string(),
+        value: AnyValue::String(v.to_string()),
+    };
+    assert!(not_a_host_reason(&[kv("host.name", "vm-01"), kv("os.type", "linux")]).is_none());
+    assert!(not_a_host_reason(&[kv("host.name", "pod-1"), kv("k8s.pod.name", "api-0")]).is_some());
+    assert!(
+        not_a_host_reason(&[kv("host.name", "ctr-1"), kv("container.id", "abcdef123456")])
+            .is_some()
+    );
+    assert!(not_a_host_reason(&[
+        kv("host.name", "app-1"),
+        kv("telemetry.sdk.name", "opentelemetry")
+    ])
+    .is_some());
+    assert_eq!(
+        extract_oneuptime_label_names(&[
+            kv("oneuptime.label.tier", "critical"),
+            kv("oneuptime.label.env", "prod"),
+            kv("service.name", "api"),
+        ]),
+        vec!["tier:critical".to_string(), "env:prod".to_string()]
+    );
+
+    // 2. Live Postgres resolution of Host, DockerHost, PodmanHost, KubernetesCluster,
+    //    RumApplication, and phantom-host rejection.
+    let h = ou_testkit::or_skip!(harness().await?);
+    let origin = [("origin", HeaderValue::from_static(PAGE_ORIGIN))];
+    let resources: Vec<LogsRequest<'_>> = vec![
+        // Host
+        (
+            SERVER_TOKEN,
+            &[],
+            vec![
+                text("host.name", "web-node-1"),
+                text("os.type", "linux"),
+                text("os.version", "Ubuntu 24.04"),
+            ],
+        ),
+        // DockerHost (docker runtime + host.name)
+        (
+            SERVER_TOKEN,
+            &[],
+            vec![
+                text("host.name", "docker-host-1"),
+                text("container.runtime", "docker"),
+                text("os.type", "linux"),
+            ],
+        ),
+        // PodmanHost (podman runtime + host.name)
+        (
+            SERVER_TOKEN,
+            &[],
+            vec![
+                text("host.name", "podman-host-1"),
+                text("container.runtime", "podman"),
+                text("os.type", "linux"),
+            ],
+        ),
+        // KubernetesCluster
+        (
+            SERVER_TOKEN,
+            &[],
+            vec![
+                text("k8s.cluster.name", "prod-us-east"),
+                text("k8s.node.name", "node-a"),
+            ],
+        ),
+        // RumApplication (Browser key)
+        (
+            BROWSER_TOKEN,
+            &origin,
+            vec![
+                text("service.name", "storefront-web"),
+                text("telemetry.sdk.language", "webjs"),
+            ],
+        ),
+        // Phantom host (has host.name + telemetry.sdk.name, no service.name) -> Unknown, NOT Host!
+        (
+            SERVER_TOKEN,
+            &[],
+            vec![
+                text("host.name", "ephemeral-worker"),
+                text("telemetry.sdk.name", "opentelemetry"),
+            ],
+        ),
+    ];
+
+    for (token, hdrs, attrs) in resources {
+        let (st, _, _) = post_logs(&h.app, token, hdrs, logs(&[attrs])).await?;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let rows = filed(&h.wal).await?;
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0].1, HOST_ENTITY_TYPE);
+    assert_eq!(rows[1].1, DOCKER_HOST_ENTITY_TYPE);
+    assert_eq!(rows[2].1, PODMAN_HOST_ENTITY_TYPE);
+    assert_eq!(rows[3].1, KUBERNETES_CLUSTER_ENTITY_TYPE);
+    assert_eq!(rows[4].1, RUM_APPLICATION_ENTITY_TYPE);
+    assert_eq!(
+        rows[5],
+        (h.project_id.clone(), UNKNOWN_ENTITY_TYPE.to_string())
+    );
+
+    // Verify each Postgres row was actually created in its owning table.
+    let host_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Host" WHERE "projectId" = $1::uuid AND "hostIdentifier" = 'web-node-1'"#,
+    )
+    .bind(&h.project_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(host_count, 1);
+
+    let phantom_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Host" WHERE "projectId" = $1::uuid AND "hostIdentifier" = 'ephemeral-worker'"#,
+    )
+    .bind(&h.project_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(phantom_count, 0);
+
+    let docker_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "DockerHost" WHERE "projectId" = $1::uuid AND "hostIdentifier" = 'docker-host-1'"#,
+    )
+    .bind(&h.project_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(docker_count, 1);
+
+    let podman_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "PodmanHost" WHERE "projectId" = $1::uuid AND "hostIdentifier" = 'podman-host-1'"#,
+    )
+    .bind(&h.project_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(podman_count, 1);
+
+    let k8s_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "KubernetesCluster" WHERE "projectId" = $1::uuid AND "clusterIdentifier" = 'prod-us-east'"#,
+    )
+    .bind(&h.project_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(k8s_count, 1);
+
+    let rum_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "RumApplication" WHERE "projectId" = $1::uuid AND "appIdentifier" = 'storefront-web'"#,
+    )
+    .bind(&h.project_id)
+    .fetch_one(&h.pool)
+    .await?;
+    assert_eq!(rum_count, 1);
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn retention_resolution_precedence_and_otlp_per_severity_and_per_status_overrides(
+) -> TestResult {
+    // 1. Unit checks for all 7 fallback tiers + maxTelemetryRetentionInDays cap.
+    let res_cfg = json!({
+        "logs": { "default": 30, "bySeverity": { "Error": 90, "Debug": 7 } },
+        "traces": { "byStatus": { "Error": 60 } }
+    });
+    let proj_cfg = json!({
+        "logs": { "default": 20, "bySeverity": { "Warning": 25 } },
+        "metrics": { "default": 45 }
+    });
+    assert_eq!(
+        resolve_telemetry_retention_days(
+            TelemetryPillar::Logs,
+            Some("Error"),
+            Some(&res_cfg),
+            Some(14),
+            Some(&proj_cfg),
+            Some(10),
+            None,
+        ),
+        90
+    );
+    // Clamped by max_retention_days
+    assert_eq!(
+        resolve_telemetry_retention_days(
+            TelemetryPillar::Logs,
+            Some("Error"),
+            Some(&res_cfg),
+            Some(14),
+            Some(&proj_cfg),
+            Some(10),
+            Some(40),
+        ),
+        40
+    );
+    // Falls back to resource[pillar].default -> 30
+    assert_eq!(
+        resolve_telemetry_retention_days(
+            TelemetryPillar::Logs,
+            Some("Information"),
+            Some(&res_cfg),
+            Some(14),
+            Some(&proj_cfg),
+            Some(10),
+            None,
+        ),
+        30
+    );
+    // Falls back to resource flat retention -> 14
+    assert_eq!(
+        resolve_telemetry_retention_days(
+            TelemetryPillar::Metrics,
+            None,
+            Some(&res_cfg),
+            Some(14),
+            Some(&proj_cfg),
+            Some(10),
+            None,
+        ),
+        14
+    );
+    // Falls back to project[pillar].default -> 45
+    assert_eq!(
+        resolve_telemetry_retention_days(
+            TelemetryPillar::Metrics,
+            None,
+            None,
+            None,
+            Some(&proj_cfg),
+            Some(10),
+            None,
+        ),
+        45
+    );
+    // Falls back to hardcoded 15
+    assert_eq!(
+        resolve_telemetry_retention_days(
+            TelemetryPillar::Profiles,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None
+        ),
+        15
+    );
+    assert_eq!(log_severity_retention_bucket("ERROR", 17), "Error");
+    assert_eq!(log_severity_retention_bucket("DEBUG", 5), "Debug");
+    assert_eq!(span_status_retention_bucket(2), "Error");
+    assert_eq!(span_status_retention_bucket(1), "Ok");
+
+    // 2. Live Postgres OTLP test with PgPipelineConfigProvider + Service.telemetryRetentionConfig
+    //    and Project.maxTelemetryRetentionInDays!
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let (project_id,): (String,) = sqlx::query_as(
+        r#"INSERT INTO "Project" (version, name, slug, "defaultTelemetryRetentionInDays", "maxTelemetryRetentionInDays") VALUES (1, 'Ret', 'ret-1', 20, 45) RETURNING _id::text"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Service" ("projectId", name, slug, "telemetryServiceName", "retainTelemetryDataForDays", "telemetryRetentionConfig", version) VALUES ($1::uuid, 'billing', 'billing', 'billing', 25, $2, 1)"#,
+    )
+    .bind(&project_id)
+    .bind(&res_cfg)
+    .execute(&pool)
+    .await?;
+
+    let dir = tempfile::tempdir()?;
+    let shared = Arc::new(LocalCacheBackend::new(1_000));
+    let resolver = Arc::new(TelemetryServiceResolver::new(
+        Arc::new(PgTelemetryServiceStore::new(pool.clone())),
+        shared.clone(),
+    ));
+    let versions = Arc::new(TelemetryConfigVersions::new(
+        Some(shared),
+        None,
+        Arc::new(SystemClock),
+    ));
+    let pipeline_config = Arc::new(PgPipelineConfigProvider::new(
+        pool.clone(),
+        versions,
+        Arc::new(SystemClock),
+    ));
+    let keys = Arc::new(InMemoryKeyStore::new());
+    keys.insert_policy(
+        SERVER_TOKEN,
+        key(&project_id, TelemetryIngestionKeyType::Server),
+    );
+    let wal = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
+        WalConfig::new(dir.path().join("wal")),
+    ))?);
+    let service = Arc::new(OtlpIngestService {
+        switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+        key_lookup: keys,
+        rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
+        shedder: Arc::new(InMemoryQueueShedder::new()),
+        budget_gate: Arc::new(InMemoryBudgetGate::new()),
+        scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
+        pipeline_config,
+        wal_writer: wal.clone(),
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: resolver,
+    });
+    let app = build_otlp_http_router(service);
+
+    let batch = json!({
+        "resourceLogs": [{
+            "resource": { "attributes": [text("service.name", "billing")] },
+            "scopeLogs": [{
+                "logRecords": [
+                    { "severityNumber": 5, "severityText": "DEBUG", "body": { "stringValue": "dbg" } },
+                    { "severityNumber": 17, "severityText": "ERROR", "body": { "stringValue": "err" } }
+                ]
+            }]
+        }]
+    })
+    .to_string()
+    .into_bytes();
+
+    let (st, _, _) = post_logs(&app, SERVER_TOKEN, &[], batch).await?;
+    assert_eq!(st, StatusCode::OK);
+    wal.flush_all_to_wal().await?;
+
+    let mut retentions = Vec::new();
+    for rec in wal.wal().read_pending().await? {
+        if rec.table != "LogItemV3" {
+            continue;
+        }
+        for line in rec.payload.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            let row: Value = serde_json::from_slice(line)?;
+            retentions.push((
+                row["body"].as_str().unwrap_or_default().to_string(),
+                row["retentionDate"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            ));
+        }
+    }
+    assert_eq!(retentions.len(), 2);
+    // Debug -> 7 days, Error -> min(90, maxTelemetryRetentionInDays=45) = 45 days.
+    // Therefore Error's retentionDate is strictly later than Debug's by ~38 days!
+    let dbg_date = chrono::NaiveDateTime::parse_from_str(&retentions[0].1, "%Y-%m-%d %H:%M:%S")?;
+    let err_date = chrono::NaiveDateTime::parse_from_str(&retentions[1].1, "%Y-%m-%d %H:%M:%S")?;
+    let diff_days = err_date.signed_duration_since(dbg_date).num_days();
+    assert!(
+        (37..=39).contains(&diff_days),
+        "expected ~38 days difference (45 - 7), got {diff_days} ({retentions:?})"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn service_last_seen_at_and_oneuptime_label_promotion_on_postgres() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let attrs = vec![
+        text("service.name", "payments-api"),
+        text("oneuptime.label.tier", "critical"),
+        text("oneuptime.label.team", "billing"),
+    ];
+    let (st, _, _) = post_logs(&h.app, SERVER_TOKEN, &[], logs(&[attrs])).await?;
+    assert_eq!(st, StatusCode::OK);
+
+    // Wait briefly for the spawned maintenance task to stamp lastSeenAt and link labels.
+    let mut ready = false;
+    for _ in 0..80 {
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "ServiceLabel" sl JOIN "Service" s ON s._id = sl."serviceId" WHERE s."projectId" = $1::uuid AND s.name = 'payments-api' AND s."lastSeenAt" IS NOT NULL"#,
+        )
+        .bind(&h.project_id)
+        .fetch_one(&h.pool)
+        .await?;
+        if count >= 2 {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        ready,
+        "Service.lastSeenAt and promoted oneuptime.label.* rows should be persisted"
+    );
+
+    let label_names: Vec<String> = sqlx::query_scalar(
+        r#"SELECT l.name FROM "Label" l JOIN "ServiceLabel" sl ON sl."labelId" = l._id JOIN "Service" s ON s._id = sl."serviceId" WHERE s."projectId" = $1::uuid ORDER BY l.name ASC"#,
+    )
+    .bind(&h.project_id)
+    .fetch_all(&h.pool)
+    .await?;
+    assert_eq!(
+        label_names,
+        vec!["team:billing".to_string(), "tier:critical".to_string()]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn issue_14129_otlp_unexplained_500_attaches_validated_request_id_reference() -> TestResult {
+    #[derive(Debug)]
+    struct UnavailableOtlpKeys;
+
+    #[async_trait::async_trait]
+    impl KeyLookup for UnavailableOtlpKeys {
+        async fn lookup(&self, _token: &str) -> KeyLookupOutcome {
+            KeyLookupOutcome::Unavailable("pg down".into())
+        }
+    }
+
+    struct NoopServiceStore;
+
+    #[async_trait::async_trait]
+    impl TelemetryServiceStore for NoopServiceStore {
+        async fn find_service(
+            &self,
+            _project_id: &str,
+            _service_name: &str,
+        ) -> Result<Option<ServiceResolution>, ServiceResolutionError> {
+            Ok(None)
+        }
+        async fn create_service(
+            &self,
+            _project_id: &str,
+            service_name: &str,
+        ) -> Result<ServiceResolution, ServiceResolutionError> {
+            Err(ServiceResolutionError::NotFound(service_name.to_string()))
+        }
+    }
+
+    let dir = tempfile::tempdir()?;
+    let wal = Arc::new(WalBatchWriter::open(WalBatcherConfig::new(
+        WalConfig::new(dir.path().join("wal")),
+    ))?);
+    let resolver = Arc::new(TelemetryServiceResolver::new(
+        Arc::new(NoopServiceStore),
+        Arc::new(LocalCacheBackend::new(10)),
+    ));
+    let pipeline = Arc::new(InMemoryPipelineConfigProvider::new());
+    pipeline.set_config("p1", ProjectPipelineConfig::default());
+    let service = Arc::new(OtlpIngestService {
+        switch: Arc::new(TelemetryIngestionSwitch::new(false)),
+        key_lookup: Arc::new(UnavailableOtlpKeys),
+        rpm_limiter: Arc::new(InMemoryRpmLimiter::new()),
+        shedder: Arc::new(InMemoryQueueShedder::new()),
+        budget_gate: Arc::new(InMemoryBudgetGate::new()),
+        scrub_store: Arc::new(InMemoryScrubRuleStore::new()),
+        pipeline_config: pipeline,
+        wal_writer: wal,
+        encryption_secret: "test-secret".into(),
+        max_wire_bytes: 1024 * 1024,
+        max_decompressed_bytes: 2 * 1024 * 1024,
+        service_resolver: resolver,
+    });
+    let app = build_otlp_http_router(service);
+
+    // 1. Valid X-Request-Id -> 500 with "reference": "cafebabe" and support-reference sentence
+    let (st, _, body) = post_logs(
+        &app,
+        SERVER_TOKEN,
+        &[(
+            "x-request-id",
+            HeaderValue::from_static("CAFEBABE-1111-2222-3333-444455556666"),
+        )],
+        logs(&[vec![]]),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["reference"], "cafebabe");
+    assert_eq!(
+        body["error"],
+        "The server ran into a problem it could not explain, so this did not finish. Try again, and if it keeps failing, give this reference to your administrator or OneUptime support: cafebabe."
+    );
+
+    // 2. Absent or malformed X-Request-Id -> no "reference", plain sentence
+    for bad in [None, Some("bad id <>")] {
+        let hdrs: Vec<(&str, HeaderValue)> = match bad {
+            Some(v) => vec![("x-request-id", HeaderValue::from_str(v)?)],
+            None => Vec::new(),
+        };
+        let (st, _, body) = post_logs(&app, SERVER_TOKEN, &hdrs, logs(&[vec![]])).await?;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body.get("reference"), None);
+        assert_eq!(body["error"], UNEXPLAINED_SERVER_ERROR_MESSAGE);
+    }
     Ok(())
 }

@@ -199,10 +199,21 @@ impl SecurityEventsReads {
     }
 }
 
-/// The projects' pipelines, drop filters, metric pipeline rules and LLM model
-/// prices in OneUptime's PostgreSQL database.
+const PROJECT_RETENTION_TTL: Duration = Duration::from_secs(5 * 60);
+const PROJECT_RETENTION_SQL: &str = r#"SELECT "defaultTelemetryRetentionInDays", "telemetryRetentionConfig", "maxTelemetryRetentionInDays" FROM "Project" WHERE _id = $1::uuid AND "deletedAt" IS NULL LIMIT 1"#;
+
+#[derive(Debug, Clone, Default)]
+struct ProjectRetention {
+    default_days: i64,
+    config: Option<Value>,
+    max_days: Option<i64>,
+}
+
+/// The projects' pipelines, drop filters, metric pipeline rules, retention
+/// settings, and LLM model prices in OneUptime's PostgreSQL database.
 pub struct PgPipelineConfigProvider {
     pool: PgPool,
+    clock: Arc<dyn CacheClock>,
     log_pipelines: Kind<Vec<LogPipeline>>,
     trace_pipelines: Kind<Vec<TracePipeline>>,
     log_drop_filters: Kind<LogDropFilters>,
@@ -210,6 +221,7 @@ pub struct PgPipelineConfigProvider {
     metric_rules: Kind<Vec<MetricPipelineRule>>,
     llm_prices: Kind<Vec<LlmModelPrice>>,
     security_events: Arc<SecurityEventsReads>,
+    project_retention: Mutex<TtlCache<ProjectRetention>>,
     invalid_key_value: Arc<InvalidKeyValueConfigs>,
     failed_loads: FailedLoads,
 }
@@ -283,10 +295,57 @@ impl PgPipelineConfigProvider {
                 clock: Arc::clone(&clock),
                 kept: Mutex::new(TtlCache::new(MAX_CACHED_PROJECTS)),
             }),
+            project_retention: Mutex::new(TtlCache::new(MAX_CACHED_PROJECTS)),
             invalid_key_value: Arc::default(),
-            failed_loads: FailedLoads::new(clock),
+            failed_loads: FailedLoads::new(Arc::clone(&clock)),
+            clock,
             pool,
         }
+    }
+
+    async fn load_project_retention(&self, project_id: &str) -> ProjectRetention {
+        let key = project_id.trim().to_lowercase();
+        let Ok(project) = Uuid::parse_str(&key) else {
+            return ProjectRetention::default();
+        };
+        let now = self.clock.now();
+        if let Some(cached) = self.project_retention.lock().get(&key, now) {
+            return cached;
+        }
+        let fetched = match sqlx::query_as::<_, (Option<i32>, Option<Value>, Option<i32>)>(
+            PROJECT_RETENTION_SQL,
+        )
+        .bind(project)
+        .fetch_optional(&self.pool)
+        .await
+        {
+            Ok(Some((default_days, config, max_days))) => ProjectRetention {
+                default_days: default_days.map(i64::from).filter(|&d| d > 0).unwrap_or(15),
+                config,
+                max_days: max_days.map(i64::from).filter(|&d| d > 0),
+            },
+            Ok(None) => ProjectRetention {
+                default_days: 15,
+                config: None,
+                max_days: None,
+            },
+            Err(err) => {
+                tracing::warn!(
+                    project_id,
+                    error = %err,
+                    "Project retention read failed; using 15-day default"
+                );
+                return ProjectRetention {
+                    default_days: 15,
+                    config: None,
+                    max_days: None,
+                };
+            }
+        };
+        self.project_retention
+            .lock()
+            .set(&key, fetched.clone(), PROJECT_RETENTION_TTL, now);
+        fetched
     }
 
     /// `kind`'s of the project, or none, said once a minute, when it cannot
@@ -323,6 +382,10 @@ impl PipelineConfigProvider for PgPipelineConfigProvider {
         signal: BudgetSignal,
     ) -> ProjectPipelineConfig {
         let mut config = ProjectPipelineConfig::default();
+        let retention = self.load_project_retention(project_id).await;
+        config.retention_days = retention.default_days;
+        config.project_retention_config = retention.config;
+        config.max_retention_days = retention.max_days;
         match signal {
             BudgetSignal::Logs => {
                 let surface = "OTLP logs";

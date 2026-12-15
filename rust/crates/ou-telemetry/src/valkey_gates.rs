@@ -422,12 +422,22 @@ pub fn is_valkey_over_memory_limit(info: &HashMap<String, String>, limit_percent
 /// Maps a telemetry job type/slug from `ou_jobs` to its [`BudgetSignal`].
 pub fn budget_signal_for_job_type(job_type: &str) -> Option<BudgetSignal> {
     match job_type.trim().to_ascii_lowercase().as_str() {
-        "logs" | "syslog" | "fluentlogs" | "syslog-staged" | "fluentlogs-staged" => {
-            Some(BudgetSignal::Logs)
+        "logs"
+        | "syslog"
+        | "fluentlogs"
+        | "syslog-staged"
+        | "fluentlogs-staged"
+        | "loki"
+        | "splunk"
+        | "vercel"
+        | "pubsub"
+        | "product-analytics-events"
+        | "session-replay" => Some(BudgetSignal::Logs),
+        "traces" | "sentry" | "datadog-traces" => Some(BudgetSignal::Traces),
+        "metrics" | "prometheus" | "kubernetes-cost" | "firehose-metrics" => {
+            Some(BudgetSignal::Metrics)
         }
-        "traces" => Some(BudgetSignal::Traces),
-        "metrics" => Some(BudgetSignal::Metrics),
-        "profiles" => Some(BudgetSignal::Profiles),
+        "profiles" | "pyroscope" => Some(BudgetSignal::Profiles),
         "security-events" | "security-events-staged" => Some(BudgetSignal::SecurityEvents),
         _ => None,
     }
