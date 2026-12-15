@@ -294,8 +294,8 @@ impl PgRunbookStore {
     }
 
     fn encrypt_secret_column(&self, plaintext: &str) -> String {
-        if plaintext.is_empty() {
-            return String::new();
+        if plaintext.is_empty() || plaintext.starts_with(SALTED_AES_PREFIX) {
+            return plaintext.to_string();
         }
         match self.encryption_secret.as_deref() {
             Some(secret) => encrypt(plaintext, secret),
@@ -359,7 +359,7 @@ impl PgRunbookStore {
             name: row.try_get("name")?,
             is_enabled: row.try_get("isEnabled")?,
             is_webhook_enabled: row.try_get("isWebhookEnabled")?,
-            webhook_secret_key: row.try_get("webhookSecretKey")?,
+            webhook_secret_key: self.decrypt_secret_column(row.try_get("webhookSecretKey")?),
             steps,
             next_scheduled_run_at: row.try_get("scheduleNextRunAt")?,
             schedule_interval_secs: None,
@@ -371,6 +371,11 @@ impl PgRunbookStore {
         let steps_json = serde_json::to_value(&runbook.steps)?;
         let slug = slug_for(&runbook.name, runbook.id);
         let is_schedule_enabled = runbook.next_scheduled_run_at.is_some();
+
+        let encrypted_webhook_secret = runbook
+            .webhook_secret_key
+            .as_deref()
+            .map(|s| self.encrypt_secret_column(s));
 
         sqlx::query(
             r#"
@@ -401,7 +406,7 @@ impl PgRunbookStore {
         .bind(is_schedule_enabled)
         .bind(runbook.next_scheduled_run_at)
         .bind(runbook.is_webhook_enabled)
-        .bind(runbook.webhook_secret_key.as_deref())
+        .bind(encrypted_webhook_secret.as_deref())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -414,6 +419,7 @@ impl PgRunbookStore {
         project_id: Uuid,
         secret_key: &str,
     ) -> Result<bool, PgRunbookStoreError> {
+        let stored_secret = self.encrypt_secret_column(secret_key);
         let res = sqlx::query(
             r#"
             UPDATE "Runbook"
@@ -425,7 +431,7 @@ impl PgRunbookStore {
         )
         .bind(runbook_id)
         .bind(project_id)
-        .bind(secret_key)
+        .bind(&stored_secret)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() > 0)

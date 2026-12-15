@@ -11,14 +11,17 @@
 use crate::catalog::{
     DomainExecutorRegistry, DomainJobExecutor, JobDomain, JobExecutionResult, JobSpec,
 };
-use crate::cron::{HandlerError, WorkerJobContext};
+use crate::cron::{CronExpression, HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::instance_capacity;
 use crate::executors::platform_jobs::{self, CustomDomainCertAction, CustomDomainKind};
 use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono_tz::Tz;
+use ou_jobs::{EnqueueJob, PgJobQueue};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
@@ -1225,7 +1228,216 @@ async fn timeout_workflow_jobs(
     Ok(res.rows_affected())
 }
 
-/// Marks due scheduled `Runbook` runs as queued and advances `scheduleNextRunAt`.
+const RUNBOOK_SCHEDULER_BATCH_SIZE: i64 = 200;
+const RUNBOOK_MISSED_RUN_GRACE_MINUTES: i64 = 5;
+const RUNBOOK_LOST_RUN_GRACE_MINUTES: i64 = 5;
+const RUNBOOK_LOST_RUN_MAX_REQUEUES: i32 = 3;
+const RUNBOOK_LOST_RUN_MAX_AGE_HOURS: i64 = 24;
+const RUNBOOK_QUEUE_NAME: &str = "Runbook";
+const RUNBOOK_EXECUTION_JOB_NAME: &str = "Runbook:Execute";
+const RUNBOOK_RUN_NOT_QUEUED_REASON: &str =
+    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again.";
+const RUNBOOK_LOST_RUN_FAILED_REASON: &str =
+    "OneUptime could not start this scheduled run after retrying it.";
+
+fn compute_next_runbook_run(
+    cron_raw: Option<&str>,
+    timezone_raw: Option<&str>,
+    after: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    let cron_str = cron_raw?.trim();
+    if cron_str.is_empty() {
+        return None;
+    }
+    let expr = CronExpression::parse(cron_str).ok()?;
+    if expr.is_six_field() {
+        return None;
+    }
+    let tz: Tz = timezone_raw
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<Tz>().ok())
+        .unwrap_or(Tz::UTC);
+    expr.next_after_in_tz(after, tz)
+}
+
+fn build_step_executions_json(steps: Option<&Value>) -> Option<Value> {
+    let Value::Array(items) = steps? else {
+        return None;
+    };
+    if items.is_empty() {
+        return None;
+    }
+    let mut ordered: Vec<(i64, Value)> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            let ord = step
+                .get("order")
+                .and_then(|v| {
+                    v.as_i64()
+                        .or_else(|| v.as_f64().map(|f| f as i64))
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                })
+                .unwrap_or(i64::try_from(idx).unwrap_or(0));
+            (ord, step.clone())
+        })
+        .collect();
+    ordered.sort_by_key(|(ord, _)| *ord);
+    let step_execs: Vec<Value> = ordered
+        .into_iter()
+        .map(|(_, step)| {
+            json!({
+                "step": step,
+                "status": "Pending",
+                "runnerJobId": Value::Null,
+                "output": Value::Null,
+                "errorMessage": Value::Null,
+                "exitCode": Value::Null,
+                "note": Value::Null,
+                "startedAt": Value::Null,
+                "completedAt": Value::Null,
+            })
+        })
+        .collect();
+    Some(Value::Array(step_execs))
+}
+
+async fn has_active_runbook_execution(
+    pool: &sqlx::PgPool,
+    runbook_id: Uuid,
+) -> Result<bool, HandlerError> {
+    let active: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "RunbookExecution"
+           WHERE "runbookId" = $1
+             AND "deletedAt" IS NULL
+             AND "status" IN (
+                 'Scheduled',
+                 'Running',
+                 'WaitingForManualStep',
+                 'Waiting for Manual Step',
+                 'WaitingOnRunner',
+                 'Waiting on Runner'
+             )
+           LIMIT 1"#,
+    )
+    .bind(runbook_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+    Ok(active.is_some())
+}
+
+async fn enqueue_runbook_execution_job(
+    pool: &sqlx::PgPool,
+    exec_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), String> {
+    let queue = PgJobQueue::new(pool.clone());
+    let exec_str = exec_id.to_string();
+    let mut enq = EnqueueJob::new(
+        RUNBOOK_QUEUE_NAME,
+        json!({
+            "jobName": RUNBOOK_EXECUTION_JOB_NAME,
+            "isScheduledRun": false,
+            "dueAt": now,
+            "runbookExecutionId": exec_str,
+            "enqueuedAt": now,
+            "data": {
+                "runbookExecutionId": exec_str,
+                "enqueuedAt": now,
+            },
+        }),
+    );
+    enq.idempotency_key = Some(format!("runbook-execution:{exec_id}"));
+    enq.max_attempts = 1;
+    queue
+        .enqueue(&enq)
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+async fn start_scheduled_runbook_execution(
+    pool: &sqlx::PgPool,
+    project_id: Uuid,
+    runbook_id: Uuid,
+    runbook_name: &str,
+    steps: Option<&Value>,
+    trigger_details: Value,
+    now: DateTime<Utc>,
+) -> Result<bool, HandlerError> {
+    let project_blocked: Option<bool> = sqlx::query_scalar(
+        r#"SELECT COALESCE("isBlocked", FALSE)
+           FROM "Project"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?;
+    if project_blocked != Some(false) {
+        return Ok(false);
+    }
+
+    let Some(step_executions_json) = build_step_executions_json(steps) else {
+        return Ok(false);
+    };
+
+    let exec_id = Uuid::new_v4();
+    let name_snap: String = runbook_name.chars().take(100).collect();
+    let stuck_after = now + ChronoDuration::minutes(RUNBOOK_LOST_QUEUE_MINUTES);
+
+    sqlx::query(
+        r#"INSERT INTO "RunbookExecution" (
+               "_id", "createdAt", "updatedAt", "version", "projectId", "runbookId",
+               "runbookNameSnapshot", "status", "stepExecutions",
+               "triggerType", "triggerDetails", "inputs", "stuckAfter"
+           )
+           VALUES ($1, $2, $2, 1, $3, $4, $5, 'Scheduled', $6, 'Schedule', $7, $8, $9)"#,
+    )
+    .bind(exec_id)
+    .bind(now)
+    .bind(project_id)
+    .bind(runbook_id)
+    .bind(&name_snap)
+    .bind(&step_executions_json)
+    .bind(&trigger_details)
+    .bind(json!({}))
+    .bind(stuck_after)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+
+    if let Err(err) = enqueue_runbook_execution_job(pool, exec_id, now).await {
+        tracing::error!(
+            runbook_id = %runbook_id,
+            execution_id = %exec_id,
+            error = %err,
+            "Runbook:StartScheduledRuns failed to enqueue execution; marking Failed"
+        );
+        let _ = sqlx::query(
+            r#"UPDATE "RunbookExecution"
+               SET "status" = 'Failed',
+                   "completedAt" = $2,
+                   "failureReason" = $3,
+                   "updatedAt" = $2
+               WHERE "_id" = $1"#,
+        )
+        .bind(exec_id)
+        .bind(now)
+        .bind(RUNBOOK_RUN_NOT_QUEUED_REASON)
+        .execute(pool)
+        .await;
+        return Ok(false);
+    }
+
+    Ok(true)
+}
+
+/// Plans unplanned schedules, claims & starts due scheduled `Runbook` runs, and drains waiting runs
+/// (`RunbookScheduler.runDueSchedules`).
 async fn start_scheduled_runbooks(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1234,35 +1446,254 @@ async fn start_scheduled_runbooks(
         return Ok(0);
     }
     let now = Utc::now();
-    let next_run = now + ChronoDuration::hours(1);
-    let res = sqlx::query(
-        r#"UPDATE "Runbook"
-           SET "scheduleQueuedRunAt" = $1,
-               "scheduleNextRunAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Runbook"
-               WHERE "deletedAt" IS NULL
-                 AND "isEnabled" = TRUE
-                 AND "isScheduleEnabled" = TRUE
-                 AND "scheduleQueuedRunAt" IS NULL
-                 AND "scheduleNextRunAt" IS NOT NULL
-                 AND "scheduleNextRunAt" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
+    let mut handled: u64 = 0;
+
+    // 1. Plan enabled scheduled runbooks that do not have scheduleNextRunAt yet.
+    let unplanned = sqlx::query(
+        r#"SELECT "_id", "scheduleCron", "scheduleTimezone"
+           FROM "Runbook"
+           WHERE "deletedAt" IS NULL
+             AND "isEnabled" = TRUE
+             AND "isScheduleEnabled" = TRUE
+             AND "scheduleNextRunAt" IS NULL
+             AND "scheduleCron" IS NOT NULL
+           ORDER BY "_id" ASC
+           LIMIT $1"#,
     )
-    .bind(now)
-    .bind(next_run)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .bind(RUNBOOK_SCHEDULER_BATCH_SIZE)
+    .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+
+    for row in unplanned {
+        if deadline.has_passed() {
+            return Ok(handled);
+        }
+        let id: Uuid = row.try_get("_id").map_err(failed)?;
+        let cron: Option<String> = row.try_get("scheduleCron").map_err(failed)?;
+        let tz: Option<String> = row.try_get("scheduleTimezone").map_err(failed)?;
+        if let Some(next_run) = compute_next_runbook_run(cron.as_deref(), tz.as_deref(), now) {
+            let res = sqlx::query(
+                r#"UPDATE "Runbook"
+                   SET "scheduleNextRunAt" = $2,
+                       "updatedAt" = $3
+                   WHERE "_id" = $1
+                     AND "scheduleNextRunAt" IS NULL
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(id)
+            .bind(next_run)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            handled += res.rows_affected();
+        }
+    }
+
+    // 2. Claim and start schedules whose scheduleNextRunAt <= now.
+    let due = sqlx::query(
+        r#"SELECT "_id", "projectId", "name", "steps",
+                  "scheduleCron", "scheduleTimezone",
+                  "scheduleOverlapPolicy", "scheduleMissedRunPolicy",
+                  "scheduleNextRunAt", "scheduleQueuedRunAt"
+           FROM "Runbook"
+           WHERE "deletedAt" IS NULL
+             AND "isEnabled" = TRUE
+             AND "isScheduleEnabled" = TRUE
+             AND "scheduleNextRunAt" IS NOT NULL
+             AND "scheduleNextRunAt" <= $1
+           ORDER BY "scheduleNextRunAt" ASC
+           LIMIT $2"#,
+    )
+    .bind(now)
+    .bind(RUNBOOK_SCHEDULER_BATCH_SIZE)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    for row in due {
+        if deadline.has_passed() {
+            return Ok(handled);
+        }
+        let runbook_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let name: String = row.try_get("name").map_err(failed)?;
+        let steps: Option<Value> = row.try_get("steps").map_err(failed)?;
+        let cron: Option<String> = row.try_get("scheduleCron").map_err(failed)?;
+        let tz: Option<String> = row.try_get("scheduleTimezone").map_err(failed)?;
+        let overlap_policy: Option<String> =
+            row.try_get("scheduleOverlapPolicy").map_err(failed)?;
+        let missed_policy: Option<String> =
+            row.try_get("scheduleMissedRunPolicy").map_err(failed)?;
+        let due_at: DateTime<Utc> = row.try_get("scheduleNextRunAt").map_err(failed)?;
+
+        let next_run = compute_next_runbook_run(cron.as_deref(), tz.as_deref(), now);
+
+        let claimed = sqlx::query(
+            r#"UPDATE "Runbook"
+               SET "scheduleNextRunAt" = $3,
+                   "updatedAt" = $4
+               WHERE "_id" = $1
+                 AND "scheduleNextRunAt" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(runbook_id)
+        .bind(due_at)
+        .bind(next_run)
+        .bind(now)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if claimed.rows_affected() == 0 {
+            continue;
+        }
+
+        let is_missed = (now - due_at) > ChronoDuration::minutes(RUNBOOK_MISSED_RUN_GRACE_MINUTES);
+        if is_missed && missed_policy.as_deref() == Some("Skip") {
+            continue;
+        }
+
+        if has_active_runbook_execution(&deps.pool, runbook_id).await? {
+            if overlap_policy.as_deref() == Some("RunAfter") {
+                let _ = sqlx::query(
+                    r#"UPDATE "Runbook"
+                       SET "scheduleQueuedRunAt" = $2,
+                           "updatedAt" = $3
+                       WHERE "_id" = $1
+                         AND "scheduleQueuedRunAt" IS NULL
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(runbook_id)
+                .bind(due_at)
+                .bind(now)
+                .execute(&deps.pool)
+                .await;
+            }
+            continue;
+        }
+
+        let mut details = Map::new();
+        details.insert(
+            "scheduledFor".to_string(),
+            Value::String(due_at.to_rfc3339()),
+        );
+        if is_missed {
+            details.insert("isCatchUp".to_string(), Value::Bool(true));
+        }
+
+        match start_scheduled_runbook_execution(
+            &deps.pool,
+            project_id,
+            runbook_id,
+            &name,
+            steps.as_ref(),
+            Value::Object(details),
+            now,
+        )
+        .await
+        {
+            Ok(true) => handled += 1,
+            Ok(false) => {}
+            Err(err) => {
+                // Roll back CAS so the next minute pass retries.
+                let _ = sqlx::query(
+                    r#"UPDATE "Runbook"
+                       SET "scheduleNextRunAt" = $2,
+                           "updatedAt" = $4
+                       WHERE "_id" = $1
+                         AND "scheduleNextRunAt" IS NOT DISTINCT FROM $3
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(runbook_id)
+                .bind(due_at)
+                .bind(next_run)
+                .bind(now)
+                .execute(&deps.pool)
+                .await;
+                tracing::error!(
+                    runbook_id = %runbook_id,
+                    error = %err,
+                    "Runbook:StartScheduledRuns failed before writing execution; restored scheduleNextRunAt"
+                );
+            }
+        }
+    }
+
+    // 3. Drain waiting RunAfter runs once no active run remains.
+    let waiting = sqlx::query(
+        r#"SELECT "_id", "projectId", "name", "steps", "scheduleQueuedRunAt"
+           FROM "Runbook"
+           WHERE "deletedAt" IS NULL
+             AND "isEnabled" = TRUE
+             AND "isScheduleEnabled" = TRUE
+             AND "scheduleQueuedRunAt" IS NOT NULL
+           ORDER BY "scheduleQueuedRunAt" ASC
+           LIMIT $1"#,
+    )
+    .bind(RUNBOOK_SCHEDULER_BATCH_SIZE)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    for row in waiting {
+        if deadline.has_passed() {
+            return Ok(handled);
+        }
+        let runbook_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let name: String = row.try_get("name").map_err(failed)?;
+        let steps: Option<Value> = row.try_get("steps").map_err(failed)?;
+        let queued_for: DateTime<Utc> = row.try_get("scheduleQueuedRunAt").map_err(failed)?;
+
+        if has_active_runbook_execution(&deps.pool, runbook_id).await? {
+            continue;
+        }
+
+        let claimed = sqlx::query(
+            r#"UPDATE "Runbook"
+               SET "scheduleQueuedRunAt" = NULL,
+                   "updatedAt" = $3
+               WHERE "_id" = $1
+                 AND "scheduleQueuedRunAt" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(runbook_id)
+        .bind(queued_for)
+        .bind(now)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if claimed.rows_affected() == 0 {
+            continue;
+        }
+
+        let details = json!({
+            "scheduledFor": queued_for.to_rfc3339(),
+            "waitedForPreviousRun": true,
+        });
+        if start_scheduled_runbook_execution(
+            &deps.pool,
+            project_id,
+            runbook_id,
+            &name,
+            steps.as_ref(),
+            details,
+            now,
+        )
+        .await?
+        {
+            handled += 1;
+        }
+    }
+
+    Ok(handled)
 }
 
-/// Releases lost `Runbook.scheduleQueuedRunAt` locks older than 10 minutes.
+/// Re-enqueues or fails `Scheduled` `RunbookExecution` rows whose `ou_jobs` job was lost
+/// (`Runbook:RequeueLostScheduledRuns`).
 async fn requeue_lost_scheduled_runbooks(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1270,27 +1701,82 @@ async fn requeue_lost_scheduled_runbooks(
     if deadline.has_passed() {
         return Ok(0);
     }
-    let cutoff = Utc::now() - ChronoDuration::minutes(RUNBOOK_LOST_QUEUE_MINUTES);
-    let res = sqlx::query(
-        r#"UPDATE "Runbook"
-           SET "scheduleQueuedRunAt" = NULL,
-               "updatedAt" = NOW()
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "Runbook"
-               WHERE "deletedAt" IS NULL
-                 AND "scheduleQueuedRunAt" IS NOT NULL
-                 AND "scheduleQueuedRunAt" < $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
+    let now = Utc::now();
+    let grace_cutoff = now - ChronoDuration::minutes(RUNBOOK_LOST_RUN_GRACE_MINUTES);
+    let max_age_cutoff = now - ChronoDuration::hours(RUNBOOK_LOST_RUN_MAX_AGE_HOURS);
+
+    // Ensure the durable job table exists before inspecting it.
+    let _ = PgJobQueue::new(deps.pool.clone()).ensure_schema().await;
+
+    let candidates = sqlx::query(
+        r#"SELECT e."_id", e."createdAt", COALESCE(e."requeueCount", 0) AS "requeueCount"
+           FROM "RunbookExecution" e
+           WHERE e."deletedAt" IS NULL
+             AND e."status" = 'Scheduled'
+             AND COALESCE(e."lastRequeuedAt", e."createdAt") <= $1
+             AND NOT EXISTS (
+                 SELECT 1
+                 FROM "ou_jobs" j
+                 WHERE j."queue" = $2
+                   AND j."status" IN ('queued', 'running')
+                   AND j."payload"->>'runbookExecutionId' = e."_id"::text
+             )
+           ORDER BY e."createdAt" ASC
+           LIMIT $3"#,
     )
-    .bind(cutoff)
+    .bind(grace_cutoff)
+    .bind(RUNBOOK_QUEUE_NAME)
     .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+
+    let mut handled: u64 = 0;
+    for row in candidates {
+        if deadline.has_passed() {
+            return Ok(handled);
+        }
+        let exec_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let created_at: DateTime<Utc> = row.try_get("createdAt").map_err(failed)?;
+        let requeue_count: i32 = row.try_get("requeueCount").map_err(failed)?;
+
+        if requeue_count >= RUNBOOK_LOST_RUN_MAX_REQUEUES || created_at <= max_age_cutoff {
+            let res = sqlx::query(
+                r#"UPDATE "RunbookExecution"
+                   SET "status" = 'Failed',
+                       "completedAt" = $2,
+                       "failureReason" = $3,
+                       "updatedAt" = $2
+                   WHERE "_id" = $1 AND "status" = 'Scheduled' AND "deletedAt" IS NULL"#,
+            )
+            .bind(exec_id)
+            .bind(now)
+            .bind(RUNBOOK_LOST_RUN_FAILED_REASON)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            handled += res.rows_affected();
+        } else if enqueue_runbook_execution_job(&deps.pool, exec_id, now)
+            .await
+            .is_ok()
+        {
+            let res = sqlx::query(
+                r#"UPDATE "RunbookExecution"
+                   SET "requeueCount" = COALESCE("requeueCount", 0) + 1,
+                       "lastRequeuedAt" = $2,
+                       "updatedAt" = $2
+                   WHERE "_id" = $1 AND "status" = 'Scheduled' AND "deletedAt" IS NULL"#,
+            )
+            .bind(exec_id)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            handled += res.rows_affected();
+        }
+    }
+
+    Ok(handled)
 }
 
 /// Times out stuck `RunbookExecution` and expired `RunnerJob` rows.

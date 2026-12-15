@@ -6,8 +6,10 @@
 use crate::queues::{QueueName, WorkerQueuesSetting, DEFAULT_JOB_TIMEOUT_MS};
 use async_trait::async_trait;
 use chrono::{
-    DateTime, Datelike, Duration as ChronoDuration, SecondsFormat, TimeZone, Timelike, Utc,
+    DateTime, Datelike, Duration as ChronoDuration, LocalResult, SecondsFormat, TimeZone, Timelike,
+    Utc,
 };
+use chrono_tz::Tz;
 use ou_cache::CacheBackend;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -488,6 +490,198 @@ impl CronExpression {
             return Utc
                 .with_ymd_and_hms(year, month, day, hour, minute, next_sec)
                 .single();
+        }
+
+        None
+    }
+
+    /// Computes the earliest UTC timestamp strictly after `after` matching this
+    /// schedule on the wall clock of `tz`, following cron's DST conventions
+    /// (`RunbookSchedule.ts`):
+    /// - skipped spring-forward wall times run once right after the gap;
+    /// - repeated fall-back wall times run once on the first pass (or on both
+    ///   passes when the schedule matches every hour of the day).
+    pub fn next_after_in_tz(&self, after: DateTime<Utc>, tz: Tz) -> Option<DateTime<Utc>> {
+        let start_utc = Utc
+            .with_ymd_and_hms(
+                after.year(),
+                after.month(),
+                after.day(),
+                after.hour(),
+                after.minute(),
+                after.second(),
+            )
+            .single()?
+            .checked_add_signed(ChronoDuration::seconds(1))?;
+        let start_local = start_utc.with_timezone(&tz);
+
+        let mut year = start_local.year();
+        let max_year = year + 8;
+        let mut month = start_local.month();
+        let mut day = start_local.day();
+        let mut hour = start_local.hour();
+        let mut minute = start_local.minute();
+        let mut second = start_local.second();
+        let every_hour = self.hours.len() == 24;
+
+        while year <= max_year {
+            let Some(&next_month) = self.months.range(month..).next() else {
+                year += 1;
+                month = 1;
+                day = 1;
+                hour = 0;
+                minute = 0;
+                second = 0;
+                continue;
+            };
+            if next_month != month {
+                month = next_month;
+                day = 1;
+                hour = 0;
+                minute = 0;
+                second = 0;
+            }
+
+            let dim = days_in_month(year, month);
+            if day > dim {
+                month += 1;
+                if month > 12 {
+                    year += 1;
+                    month = 1;
+                }
+                day = 1;
+                hour = 0;
+                minute = 0;
+                second = 0;
+                continue;
+            }
+
+            let Some(date_midnight) = Utc.with_ymd_and_hms(year, month, day, 0, 0, 0).single()
+            else {
+                day += 1;
+                hour = 0;
+                minute = 0;
+                second = 0;
+                continue;
+            };
+            let dom_ok = self.days_of_month.contains(&day);
+            let dow_ok = self
+                .days_of_week
+                .contains(&date_midnight.weekday().num_days_from_sunday());
+            let day_matches = match (self.dom_is_wildcard, self.dow_is_wildcard) {
+                (true, true) => true,
+                (true, false) => dow_ok,
+                (false, true) => dom_ok,
+                (false, false) => dom_ok || dow_ok,
+            };
+            if !day_matches {
+                day += 1;
+                hour = 0;
+                minute = 0;
+                second = 0;
+                continue;
+            }
+
+            let Some(&next_hour) = self.hours.range(hour..).next() else {
+                day += 1;
+                hour = 0;
+                minute = 0;
+                second = 0;
+                continue;
+            };
+            if next_hour != hour {
+                hour = next_hour;
+                minute = 0;
+                second = 0;
+            }
+
+            let Some(&next_min) = self.minutes.range(minute..).next() else {
+                hour += 1;
+                minute = 0;
+                second = 0;
+                if hour > 23 {
+                    day += 1;
+                    hour = 0;
+                }
+                continue;
+            };
+            if next_min != minute {
+                minute = next_min;
+                second = 0;
+            }
+
+            let Some(&next_sec) = self.seconds.range(second..).next() else {
+                minute += 1;
+                second = 0;
+                if minute > 59 {
+                    hour += 1;
+                    minute = 0;
+                    if hour > 23 {
+                        day += 1;
+                        hour = 0;
+                    }
+                }
+                continue;
+            };
+
+            let resolved: Option<DateTime<Utc>> =
+                match tz.with_ymd_and_hms(year, month, day, hour, minute, next_sec) {
+                    LocalResult::Single(dt) => {
+                        let utc = dt.with_timezone(&Utc);
+                        (utc > after).then_some(utc)
+                    }
+                    LocalResult::Ambiguous(earliest, latest) => {
+                        let e_utc = earliest.with_timezone(&Utc);
+                        let l_utc = latest.with_timezone(&Utc);
+                        if e_utc > after {
+                            Some(e_utc)
+                        } else if every_hour && l_utc > after {
+                            Some(l_utc)
+                        } else {
+                            None
+                        }
+                    }
+                    LocalResult::None => {
+                        // Spring-forward gap: advance past the nonexistent wall time to the
+                        // first valid instant in the zone.
+                        let mut shifted = None;
+                        let Some(base_naive) = chrono::NaiveDate::from_ymd_opt(year, month, day)
+                            .and_then(|d| d.and_hms_opt(hour, minute, next_sec))
+                        else {
+                            return None;
+                        };
+                        for mins in 1..=180_i64 {
+                            let cand = base_naive + ChronoDuration::minutes(mins);
+                            if let Some(dt) = cand.and_local_timezone(tz).earliest() {
+                                let utc = dt.with_timezone(&Utc);
+                                if utc > after {
+                                    shifted = Some(utc);
+                                }
+                                break;
+                            }
+                        }
+                        shifted
+                    }
+                };
+
+            if let Some(dt_utc) = resolved {
+                return Some(dt_utc);
+            }
+
+            // Candidate was at or before `after` (e.g. second half of fall-back hour); step forward.
+            second = next_sec + 1;
+            if second > 59 {
+                minute += 1;
+                second = 0;
+                if minute > 59 {
+                    hour += 1;
+                    minute = 0;
+                    if hour > 23 {
+                        day += 1;
+                        hour = 0;
+                    }
+                }
+            }
         }
 
         None
