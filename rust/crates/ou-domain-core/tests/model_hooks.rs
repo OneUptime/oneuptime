@@ -1237,26 +1237,72 @@ async fn project_create_seeds_defaults_and_team_member_resolves_email() -> TestR
             .ok_or("project _id")?,
     )?;
 
-    for (table, expected_min) in [
-        ("MonitorStatus", 3_i64),
-        ("IncidentState", 3),
-        ("IncidentSeverity", 3),
-        ("AlertState", 3),
-        ("AlertSeverity", 2),
-        ("ScheduledMaintenanceState", 4),
-        ("IncidentPostmortemStatus", 4),
-        ("IncidentRole", 1),
-        ("SecurityCasePriority", 5),
-        ("SecurityCaseStatus", 4),
-        ("Team", 3),
-        ("TeamPermission", 3),
+    for (table, sql, expected_min) in [
+        (
+            "MonitorStatus",
+            r#"SELECT COUNT(*) FROM "MonitorStatus" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            3_i64,
+        ),
+        (
+            "IncidentState",
+            r#"SELECT COUNT(*) FROM "IncidentState" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            3,
+        ),
+        (
+            "IncidentSeverity",
+            r#"SELECT COUNT(*) FROM "IncidentSeverity" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            3,
+        ),
+        (
+            "AlertState",
+            r#"SELECT COUNT(*) FROM "AlertState" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            3,
+        ),
+        (
+            "AlertSeverity",
+            r#"SELECT COUNT(*) FROM "AlertSeverity" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            2,
+        ),
+        (
+            "ScheduledMaintenanceState",
+            r#"SELECT COUNT(*) FROM "ScheduledMaintenanceState" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            4,
+        ),
+        (
+            "IncidentPostmortemStatus",
+            r#"SELECT COUNT(*) FROM "IncidentPostmortemStatus" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            4,
+        ),
+        (
+            "IncidentRole",
+            r#"SELECT COUNT(*) FROM "IncidentRole" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            1,
+        ),
+        (
+            "SecurityCasePriority",
+            r#"SELECT COUNT(*) FROM "SecurityCasePriority" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            5,
+        ),
+        (
+            "SecurityCaseStatus",
+            r#"SELECT COUNT(*) FROM "SecurityCaseStatus" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            4,
+        ),
+        (
+            "Team",
+            r#"SELECT COUNT(*) FROM "Team" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            3,
+        ),
+        (
+            "TeamPermission",
+            r#"SELECT COUNT(*) FROM "TeamPermission" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#,
+            3,
+        ),
     ] {
-        let count: i64 = sqlx::query_scalar(&format!(
-            r#"SELECT COUNT(*) FROM "{table}" WHERE "projectId" = $1 AND "deletedAt" IS NULL"#
-        ))
-        .bind(project_id)
-        .fetch_one(&pool)
-        .await?;
+        let count: i64 = sqlx::query_scalar(sql)
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await?;
         assert!(
             count >= expected_min,
             "expected at least {expected_min} seeded rows in {table}, got {count}"
