@@ -48,6 +48,9 @@ const PUBLISHERS_AFTER_THE_RELEASE = [
   "publish-cli-npm",
   "publish-mcp-registry",
   "publish-coding-agent-plugin",
+  "publish-infrastructure-agent-apt-yum",
+  "publish-infrastructure-agent-homebrew",
+  "publish-infrastructure-agent-winget",
   "publish-android-agent-to-google-play",
 ];
 
