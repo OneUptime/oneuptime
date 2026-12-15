@@ -2,13 +2,14 @@
 //! every route asks before it does anything: who is calling, for which
 //! project, with what permissions, and whether the credential may write.
 
+use crate::projects::FakeBilling;
 use crate::support::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::IntoResponse;
 use http_body_util::BodyExt;
 use ou_db_pg::{DbError, UserPermission};
-use ou_domain_core::{build_api_router, DomainError};
+use ou_domain_core::{build_api_router, CoreDomainConfig, DomainError, ProjectStore};
 use ou_wire::ExceptionCode;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -223,7 +224,7 @@ async fn the_api_router_serves_the_api_routes_without_the_prefix_or_the_root_rou
     let response = app.clone().oneshot(request).await?;
     assert_eq!(response.status(), StatusCode::OK);
     let body: Value = serde_json::from_slice(&response.into_body().collect().await?.to_bytes())?;
-    assert_eq!(body["projectId"], PROJECT);
+    assert_eq!(body, json!({ "email": true, "sms": true, "call": true }));
 
     let request = Request::builder()
         .uri("/.well-known/acme-challenge/some-token")
@@ -294,11 +295,9 @@ async fn a_project_route_needs_credentials_a_project_and_access_to_it() -> TestR
         assert_eq!(
             reply.json,
             json!({
-                "projectId": PROJECT,
-                "canSendEmail": true,
-                "canSendSms": true,
-                "canSendCall": true,
-                "canSendWhatsApp": false,
+                "email": true,
+                "sms": true,
+                "call": true,
             })
         );
     }
@@ -308,7 +307,7 @@ async fn a_project_route_needs_credentials_a_project_and_access_to_it() -> TestR
 #[tokio::test]
 async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members() -> TestResult {
     let fx = Fixture::new()?;
-    let pins = || json!({ "pinnedProducts": ["incidents"] });
+    let pins = || json!({ "pinned": ["incidents"] });
 
     fx.post("/api/project-products/pins")
         .with_api_key()
@@ -375,19 +374,25 @@ async fn a_signed_in_member_route_refuses_keys_nameless_admins_and_non_members()
 
 #[tokio::test]
 async fn an_administrator_route_refuses_everybody_but_master_administrators() -> TestResult {
-    let fx = Fixture::new()?;
+    let fx = Fixture::build(CoreDomainConfig::default(), |state| {
+        state.billing_provider = Some(FakeBilling::new(true));
+    })?;
+    let mut project = fx.store.get_project(PROJECT).await?.ok_or("project")?;
+    project.payment_provider_subscription_id = Some("sub_stub".to_string());
+    fx.store.upsert_project(project).await?;
     let uri = format!("/api/project/{PROJECT}/extend-trial");
+    let body = || json!({ "trialEndsAt": "2030-01-15T00:00:00Z" });
 
     // No access token: Node's isAuthorizedMasterAdminMiddleware asks for one.
     for call in [fx.put(&uri), fx.put(&uri).with_api_key()] {
-        call.json(json!({ "days": 7 })).send().await?.assert_error(
+        call.json(body()).send().await?.assert_error(
             StatusCode::UNAUTHORIZED,
             "Unauthorized: Access token is required.",
         );
     }
     fx.put(&uri)
         .by_owner()
-        .json(json!({ "days": 7 }))
+        .json(body())
         .send()
         .await?
         .assert_error(
@@ -398,7 +403,7 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
     // isAuthorizedMasterAdminMiddleware reads an access token).
     fx.put(&uri)
         .with_master_api_key()
-        .json(json!({ "days": 7 }))
+        .json(body())
         .send()
         .await?
         .assert_error(
@@ -407,7 +412,7 @@ async fn an_administrator_route_refuses_everybody_but_master_administrators() ->
         );
     fx.put(&uri)
         .by_master()
-        .json(json!({ "days": 7 }))
+        .json(body())
         .send()
         .await?
         .assert_ok();
@@ -449,7 +454,7 @@ async fn a_read_only_credential_cannot_write() -> TestResult {
 async fn a_table_wide_block_row_takes_a_permission_away_and_a_labelled_one_does_not() -> TestResult
 {
     let fx = Fixture::new()?;
-    let refused = "Only Project Owners or Admins can change project product visibility.";
+    let refused = "Only someone who may edit the project can choose the products it shows.";
     let cases = [
         (vec![UserPermission::allow("ProjectMember")], false),
         (
@@ -496,12 +501,12 @@ async fn a_table_wide_block_row_takes_a_permission_away_and_a_labelled_one_does_
         let reply = fx
             .post("/api/project-products/visibility")
             .by_member()
-            .json(json!({ "visibleProducts": ["monitors"] }))
+            .json(json!({ "hidden": ["logs"] }))
             .send()
             .await?;
         if allowed {
             reply.assert_ok();
-            assert_eq!(reply.json["visibleProducts"], json!(["monitors"]));
+            assert_eq!(reply.json["hidden"], json!(["logs"]));
         } else {
             reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
         }
@@ -533,7 +538,7 @@ async fn a_body_must_be_a_json_object_and_an_empty_one_is_an_empty_object() -> T
         .await?
         .assert_error(
             StatusCode::BAD_REQUEST,
-            "visibleProducts array is required.",
+            "Choose one of the products, by its key, such as logs or status-pages.",
         );
     Ok(())
 }

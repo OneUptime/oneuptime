@@ -1094,8 +1094,8 @@ async fn update_project_products_visibility(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    let uid = assert_authenticated_project_member(&props, &project_id)?;
     assert_credential_can_write(&props)?;
+    let uid = assert_authenticated_project_member(&props, &project_id)?;
     assert_permitted_in_project(
         &props,
         &project_id,
@@ -1321,8 +1321,8 @@ async fn update_project_products_pins(
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
     let project_id = assert_tenant_scoped(&props)?;
-    let uid = assert_authenticated_project_member(&props, &project_id)?;
     assert_credential_can_write(&props)?;
+    let uid = assert_authenticated_project_member(&props, &project_id)?;
 
     let raw_pins = payload
         .get("pinned")

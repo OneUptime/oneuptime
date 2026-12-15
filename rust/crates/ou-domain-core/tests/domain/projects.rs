@@ -106,7 +106,7 @@ fn seed_support_team(fx: &Fixture) {
 
 /// Controllable fake `BillingProvider` for testing all `#14264` project billing routes.
 #[derive(Debug, Default)]
-struct FakeBilling {
+pub(crate) struct FakeBilling {
     state: Mutex<FakeBillingState>,
 }
 
@@ -123,7 +123,7 @@ struct FakeBillingState {
 }
 
 impl FakeBilling {
-    fn new(has_payment_methods: bool) -> Arc<Self> {
+    pub(crate) fn new(has_payment_methods: bool) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(FakeBillingState {
                 has_payment_methods,
