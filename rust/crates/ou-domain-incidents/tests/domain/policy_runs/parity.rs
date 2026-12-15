@@ -20,9 +20,7 @@ use ou_domain_incidents::escalation::{
     EscalationEngine, OnCallDutyPolicyStatus, StartExecutionRequest, TriggeredRecordKind,
 };
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
-use ou_domain_incidents::policy_runs::execute_pending::{
-    execute_pending_runs, ExecutePendingDeps,
-};
+use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
 use ou_domain_incidents::policy_runs::in_flight::{
     forget_level_in_flight, forget_page_again_claim, keep_level_in_flight, keep_page_again_claim,
     level_in_flight, pages_again_in_flight, LevelInFlight, PageAgainClaim,
@@ -73,6 +71,7 @@ async fn seed_user(pool: &PgPool, id: Uuid, name: &str, email: &str) -> TestResu
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn seed_project_with_incident(
     pool: &PgPool,
     inc_store: &PgIncidentsStore,
@@ -172,15 +171,7 @@ async fn execute_pending_escalates_users_teams_schedules_repeats_waiting_and_sto
     let st_ack = Uuid::new_v4();
     let st_res = Uuid::new_v4();
     seed_project_with_incident(
-        &pool,
-        &inc_store,
-        project_id,
-        inc_id,
-        st_created,
-        st_ack,
-        st_res,
-        st_created,
-        t0,
+        &pool, &inc_store, project_id, inc_id, st_created, st_ack, st_res, st_created, t0,
     )
     .await?;
 
@@ -251,9 +242,30 @@ async fn execute_pending_escalates_users_teams_schedules_repeats_waiting_and_sto
     let rule_2 = Uuid::new_v4();
     let rule_3 = Uuid::new_v4();
     for (rid, name, order, users, teams, scheds) in [
-        (rule_1, "Level 1 Direct", 1, vec![alice.to_string()], vec![], vec![]),
-        (rule_2, "Level 2 Team", 2, vec![], vec![team_id.to_string()], vec![]),
-        (rule_3, "Level 3 Schedule", 3, vec![], vec![], vec![sched_id.to_string()]),
+        (
+            rule_1,
+            "Level 1 Direct",
+            1,
+            vec![alice.to_string()],
+            vec![],
+            vec![],
+        ),
+        (
+            rule_2,
+            "Level 2 Team",
+            2,
+            vec![],
+            vec![team_id.to_string()],
+            vec![],
+        ),
+        (
+            rule_3,
+            "Level 3 Schedule",
+            3,
+            vec![],
+            vec![],
+            vec![sched_id.to_string()],
+        ),
     ] {
         oncall_store
             .upsert_escalation_rule(EscalationRuleRecord {
@@ -379,15 +391,7 @@ async fn execute_pending_escalates_users_teams_schedules_repeats_waiting_and_sto
     // A `Waiting` run wakes once `pagingStartsAt <= now` and pages Level 1!
     let wait_inc = Uuid::new_v4();
     seed_project_with_incident(
-        &pool,
-        &inc_store,
-        project_id,
-        wait_inc,
-        st_created,
-        st_ack,
-        st_res,
-        st_created,
-        t0,
+        &pool, &inc_store, project_id, wait_inc, st_created, st_ack, st_res, st_created, t0,
     )
     .await?;
     let wait_run_id = Uuid::new_v4();
@@ -409,7 +413,8 @@ async fn execute_pending_escalates_users_teams_schedules_repeats_waiting_and_sto
     .execute(&pool)
     .await?;
 
-    let w_early = execute_pending_runs(deps.clone(), wake_at - Duration::minutes(1), &|| false).await?;
+    let w_early =
+        execute_pending_runs(deps.clone(), wake_at - Duration::minutes(1), &|| false).await?;
     assert_eq!(w_early.advanced, 0);
     assert_eq!(w_early.skipped, 1);
 
@@ -446,15 +451,7 @@ async fn page_again_claims_clock_in_valkey_repaging_acknowledger_and_recovers_st
     let st_res = Uuid::new_v4();
     // Incident is currently ACKNOWLEDGED (not resolved!).
     seed_project_with_incident(
-        &pool,
-        &inc_store,
-        project_id,
-        inc_id,
-        st_created,
-        st_ack,
-        st_res,
-        st_ack,
-        t0,
+        &pool, &inc_store, project_id, inc_id, st_created, st_ack, st_res, st_ack, t0,
     )
     .await?;
 
@@ -530,15 +527,15 @@ async fn page_again_claims_clock_in_valkey_repaging_acknowledger_and_recovers_st
     };
 
     // 1. Before 15m timeout (t0 + 10m) -> skipped, clock untouched!
-    let early = page_again_after_ack_timeout(deps.clone(), t0 + Duration::minutes(10), &|| false)
-        .await?;
+    let early =
+        page_again_after_ack_timeout(deps.clone(), t0 + Duration::minutes(10), &|| false).await?;
     assert_eq!(early.paged_again, 0);
     assert_eq!(early.skipped, 1);
 
     // 2. After 15m timeout (t0 + 20m) -> stops original clock, creates pageAgainNumber=1 run,
     // pages BOTH `new_on_call` (current on-call at rule_1) AND `acknowledger`, clears Valkey claim!
-    let due = page_again_after_ack_timeout(deps.clone(), t0 + Duration::minutes(20), &|| false)
-        .await?;
+    let due =
+        page_again_after_ack_timeout(deps.clone(), t0 + Duration::minutes(20), &|| false).await?;
     assert_eq!(due.paged_again, 1);
     assert!(pages_again_in_flight(&cache).await.is_empty());
 
@@ -548,7 +545,10 @@ async fn page_again_claims_clock_in_valkey_repaging_acknowledger_and_recovers_st
     .bind(orig_run_id)
     .fetch_one(&pool)
     .await?;
-    assert!(orig_clock.is_none(), "original clock must be cleared atomically");
+    assert!(
+        orig_clock.is_none(),
+        "original clock must be cleared atomically"
+    );
 
     let page_again_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog"
@@ -659,8 +659,7 @@ async fn page_again_claims_clock_in_valkey_repaging_acknowledger_and_recovers_st
     .bind(t0 + Duration::hours(1))
     .execute(&pool)
     .await?;
-    let capped =
-        page_again_after_ack_timeout(deps, t0 + Duration::hours(2), &|| false).await?;
+    let capped = page_again_after_ack_timeout(deps, t0 + Duration::hours(2), &|| false).await?;
     assert_eq!(capped.paged_again, 0);
     assert_eq!(capped.stopped, 1);
     Ok(())
@@ -675,17 +674,15 @@ async fn live_workspace_message_refresh_updates_slack_and_teams_and_deduplicates
     let oncall_store = Arc::new(PgOnCallStore::new(pool.clone(), "enc-secret", None));
 
     // Spin up a local mock HTTP server for BOTH Slack `chat.update` and Teams Bot Framework PUT.
-    let slack_calls: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let teams_calls: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    type RecordedCalls = Arc<Mutex<Vec<Value>>>;
+    type MockState = (RecordedCalls, RecordedCalls);
+    let slack_calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
+    let teams_calls: RecordedCalls = Arc::new(Mutex::new(Vec::new()));
     let app = Router::new()
         .route(
             "/chat.update",
             post(
-                |AxumState((slack, _)): AxumState<(
-                    Arc<Mutex<Vec<Value>>>,
-                    Arc<Mutex<Vec<Value>>>,
-                )>,
-                 Json(body): Json<Value>| async move {
+                |AxumState((slack, _)): AxumState<MockState>, Json(body): Json<Value>| async move {
                     slack.lock().push(body);
                     Json(json!({ "ok": true }))
                 },
@@ -694,11 +691,7 @@ async fn live_workspace_message_refresh_updates_slack_and_teams_and_deduplicates
         .route(
             "/v3/conversations/{channel}/activities/{activity}",
             put(
-                |AxumState((_, teams)): AxumState<(
-                    Arc<Mutex<Vec<Value>>>,
-                    Arc<Mutex<Vec<Value>>>,
-                )>,
-                 Json(body): Json<Value>| async move {
+                |AxumState((_, teams)): AxumState<MockState>, Json(body): Json<Value>| async move {
                     teams.lock().push(body);
                     Json(json!({ "id": "updated" }))
                 },
@@ -719,15 +712,7 @@ async fn live_workspace_message_refresh_updates_slack_and_teams_and_deduplicates
     let st_ack = Uuid::new_v4();
     let st_res = Uuid::new_v4();
     seed_project_with_incident(
-        &pool,
-        &inc_store,
-        project_id,
-        inc_id,
-        st_created,
-        st_ack,
-        st_res,
-        st_created,
-        t0,
+        &pool, &inc_store, project_id, inc_id, st_created, st_ack, st_res, st_created, t0,
     )
     .await?;
 

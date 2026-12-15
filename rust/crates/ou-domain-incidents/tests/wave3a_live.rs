@@ -654,7 +654,8 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
             .any(|e| e["kind"] == "FixTask" && e["production"]["status"] == "verified")
     }));
 
-    let (st, ins_body) = post_json(app.clone(), "/ai-activity/incident/insights", json!({})).await?;
+    let (st, ins_body) =
+        post_json(app.clone(), "/ai-activity/incident/insights", json!({})).await?;
     assert_eq!(st, StatusCode::OK, "{ins_body}");
     assert_eq!(ins_body["subjectKind"], "incident");
     assert_eq!(ins_body["fixesHidden"], false);
@@ -1156,7 +1157,11 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
     assert_eq!(
         holidays,
         vec![
-            HolidayDates::new(Some("New Year's Day".to_string()), "2026-01-01", "2026-01-01"),
+            HolidayDates::new(
+                Some("New Year's Day".to_string()),
+                "2026-01-01",
+                "2026-01-01"
+            ),
             HolidayDates::new(
                 Some("Independence Day".to_string()),
                 "2026-07-04",

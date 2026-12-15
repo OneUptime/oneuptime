@@ -290,8 +290,36 @@ fn looks_like_speaker_name(candidate: &str) -> bool {
     if !first.is_some_and(|c| c.is_alphabetic()) {
         return false;
     }
-    !s.chars()
-        .any(|c| matches!(c, '.' | ',' | ';' | '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '/' | '\\' | '|' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '=' | '+' | '"') || c.is_ascii_digit())
+    !s.chars().any(|c| {
+        matches!(
+            c,
+            '.' | ','
+                | ';'
+                | '!'
+                | '?'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '<'
+                | '>'
+                | '/'
+                | '\\'
+                | '|'
+                | '@'
+                | '#'
+                | '$'
+                | '%'
+                | '^'
+                | '&'
+                | '*'
+                | '='
+                | '+'
+                | '"'
+        ) || c.is_ascii_digit()
+    })
 }
 
 fn split_speaker_colon(text: &str) -> (Option<String>, String) {
@@ -337,10 +365,7 @@ pub fn parse_transcript_lines(raw: &str) -> Vec<TranscriptLine> {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| fit_chars(s, 60));
-            let text = parts
-                .next()
-                .map(str::trim)
-                .unwrap_or_default();
+            let text = parts.next().map(str::trim).unwrap_or_default();
             if !text.is_empty() {
                 out.push(TranscriptLine {
                     time,
@@ -565,7 +590,9 @@ fn clean_summary_text(val: Option<&Value>, max_len: usize) -> String {
     fit_chars(collapsed.trim(), max_len)
 }
 
-fn parse_json_object_from_llm(content: &str) -> Result<serde_json::Map<String, Value>, DomainError> {
+fn parse_json_object_from_llm(
+    content: &str,
+) -> Result<serde_json::Map<String, Value>, DomainError> {
     let start = content.find('{');
     let end = content.rfind('}');
     let (Some(start), Some(end)) = (start, end) else {
@@ -639,7 +666,11 @@ fn read_points_answer(
     val: Option<&Value>,
     all_lines: &[TranscriptLine],
     allowed: &RangeInclusive<usize>,
-) -> Vec<(String, Vec<CallSummaryCitation>, serde_json::Map<String, Value>)> {
+) -> Vec<(
+    String,
+    Vec<CallSummaryCitation>,
+    serde_json::Map<String, Value>,
+)> {
     let Some(arr) = val.and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -725,7 +756,9 @@ pub fn parse_call_summary_part_answer(
 }
 
 /// Converts a validated [`CallSummaryV1`] into the [`CallSummaryOutput`] persisted by the API.
-pub fn call_summary_v1_to_output(summary: &CallSummaryV1) -> Result<CallSummaryOutput, DomainError> {
+pub fn call_summary_v1_to_output(
+    summary: &CallSummaryV1,
+) -> Result<CallSummaryOutput, DomainError> {
     let summary_json = serde_json::to_value(summary)
         .map_err(|e| DomainError::Internal(format!("Call summary serialization failed: {e}")))?;
     let suggested_root_cause = (summary.root_cause.outcome == "Suggested")
@@ -748,7 +781,10 @@ pub fn call_summary_v1_to_output(summary: &CallSummaryV1) -> Result<CallSummaryO
 
 /// Deterministic structured call summary builder for [`crate::state::ReferenceAiDraftProvider`],
 /// citing real parsed transcript lines so tests exercise the full `CallSummary` v1 contract.
-pub fn reference_call_summary(call_id: &str, transcript: &str) -> Result<CallSummaryOutput, DomainError> {
+pub fn reference_call_summary(
+    call_id: &str,
+    transcript: &str,
+) -> Result<CallSummaryOutput, DomainError> {
     let lines = parse_transcript_lines(transcript);
     let generated_at = Utc::now().to_rfc3339();
     let run_id = Uuid::new_v4().to_string();
@@ -902,7 +938,8 @@ impl LiveAiDraftProvider {
             .filter(|t| !t.trim().is_empty())
             .or_else(|| provider.filter(|p| !p.trim().is_empty()))
             .unwrap_or_else(|| "Incident call".to_string());
-        let num_with_prefix: Option<String> = row.try_get("incidentNumberWithPrefix").ok().flatten();
+        let num_with_prefix: Option<String> =
+            row.try_get("incidentNumberWithPrefix").ok().flatten();
         let num: Option<i32> = row.try_get("incidentNumber").ok().flatten();
         let number_display = num_with_prefix
             .filter(|s| !s.trim().is_empty())
@@ -935,7 +972,11 @@ impl LiveAiDraftProvider {
         if let Some(desc) = inc_desc.filter(|d| !d.trim().is_empty()) {
             header_lines.push(format!("Description: {}", fit_chars(desc.trim(), 1_000)));
         }
-        (incident_id, fit_chars(call_label.trim(), 200), header_lines.join("\n"))
+        (
+            incident_id,
+            fit_chars(call_label.trim(), 200),
+            header_lines.join("\n"),
+        )
     }
 }
 

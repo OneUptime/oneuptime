@@ -314,15 +314,18 @@ pub async fn read_run_message_view(
     let acknowledged_by_user_id: Option<Uuid> =
         row.try_get("acknowledgedByUserId").map_err(pg_failed)?;
     let ack_user_name: Option<String> = row.try_get("ack_user_name").map_err(pg_failed)?;
-    let acknowledged_by_name = acknowledged_by_user_id
-        .map(|uid| ack_user_name.unwrap_or_else(|| uid.to_string()));
+    let acknowledged_by_name =
+        acknowledged_by_user_id.map(|uid| ack_user_name.unwrap_or_else(|| uid.to_string()));
 
     let record_label = if row
         .try_get::<Option<Uuid>, _>("triggeredByIncidentId")
         .map_err(pg_failed)?
         .is_some()
     {
-        match row.try_get::<Option<String>, _>("inc_num").map_err(pg_failed)? {
+        match row
+            .try_get::<Option<String>, _>("inc_num")
+            .map_err(pg_failed)?
+        {
             Some(num) => format!("Incident {num}"),
             None => "this incident".to_string(),
         }
@@ -343,7 +346,10 @@ pub async fn read_run_message_view(
         .map_err(pg_failed)?
         .is_some()
     {
-        match row.try_get::<Option<String>, _>("ie_num").map_err(pg_failed)? {
+        match row
+            .try_get::<Option<String>, _>("ie_num")
+            .map_err(pg_failed)?
+        {
             Some(num) => format!("Incident Episode {num}"),
             None => "this incident episode".to_string(),
         }
@@ -352,7 +358,10 @@ pub async fn read_run_message_view(
         .map_err(pg_failed)?
         .is_some()
     {
-        match row.try_get::<Option<String>, _>("ae_num").map_err(pg_failed)? {
+        match row
+            .try_get::<Option<String>, _>("ae_num")
+            .map_err(pg_failed)?
+        {
             Some(num) => format!("Alert Episode {num}"),
             None => "this alert episode".to_string(),
         }
@@ -552,9 +561,8 @@ pub async fn refresh_on_call_policy_run_message_now(
                         "content": card,
                     }],
                 });
-                let url = format!(
-                    "{service_url}/v3/conversations/{channel_id}/activities/{message_id}"
-                );
+                let url =
+                    format!("{service_url}/v3/conversations/{channel_id}/activities/{message_id}");
                 match http_client
                     .put(&url)
                     .bearer_auth(&auth_token)
@@ -563,11 +571,16 @@ pub async fn refresh_on_call_policy_run_message_now(
                     .await
                 {
                     Ok(resp) if resp.status().is_success() => Ok(()),
-                    Ok(resp) => Err(format!("Teams updateActivity returned HTTP {}", resp.status())),
+                    Ok(resp) => Err(format!(
+                        "Teams updateActivity returned HTTP {}",
+                        resp.status()
+                    )),
                     Err(err) => Err(err.to_string()),
                 }
             }
-            other => Err(format!("Unsupported workspace type '{other}' for live run message")),
+            other => Err(format!(
+                "Unsupported workspace type '{other}' for live run message"
+            )),
         };
 
         match update_res {
@@ -743,7 +756,9 @@ impl WorkspaceMessaging for OnCallWorkspaceMessaging {
     }
 
     async fn archive_record_channels(&self, record: &WorkspaceRecord, markdown: &str) {
-        self.fallback.archive_record_channels(record, markdown).await;
+        self.fallback
+            .archive_record_channels(record, markdown)
+            .await;
     }
 
     async fn refresh_channel_topic(&self, record: &WorkspaceRecord) {

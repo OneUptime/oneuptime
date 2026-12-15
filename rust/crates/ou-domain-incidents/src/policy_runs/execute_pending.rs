@@ -19,9 +19,7 @@ use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
     LevelInFlight,
 };
-use crate::policy_runs::run_message::{
-    refresh_on_call_policy_run_message_now, RunMessageConfig,
-};
+use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
 use ou_cache::CacheBackend;
@@ -40,8 +38,7 @@ const PAGE_SIZE: i64 = 100;
 const IN_FLIGHT_HEARTBEAT_WINDOW_MINUTES: i64 = 2;
 
 /// Status message when a run stops because its policy was archived.
-pub const POLICY_ARCHIVED_STOPPED_MESSAGE: &str =
-    "On-call policy is archived. Execution stopped.";
+pub const POLICY_ARCHIVED_STOPPED_MESSAGE: &str = "On-call policy is archived. Execution stopped.";
 
 /// Status message when a waiting run never started because its policy was archived.
 pub const POLICY_ARCHIVED_NOT_STARTED_MESSAGE: &str =
@@ -217,13 +214,11 @@ pub(crate) async fn read_record_lifecycle_state(
         }
     }
 
-    if current_is_res
-        || matches!((current_order, res_order), (Some(cur), Some(res)) if cur >= res)
+    if current_is_res || matches!((current_order, res_order), (Some(cur), Some(res)) if cur >= res)
     {
         return Ok(RecordLifecycleState::Resolved);
     }
-    if current_is_ack
-        || matches!((current_order, ack_order), (Some(cur), Some(ack)) if cur >= ack)
+    if current_is_ack || matches!((current_order, ack_order), (Some(cur), Some(ack)) if cur >= ack)
     {
         return Ok(RecordLifecycleState::Acknowledged);
     }
@@ -385,19 +380,13 @@ async fn process_pending_run(
                 || run.triggered_by_user_id.is_some();
             match read_record_lifecycle_state(deps.pool, run.project_id, kind, record_id).await {
                 Ok(RecordLifecycleState::Deleted) => {
-                    let msg = format!(
-                        "Execution stopped because the {} was deleted.",
-                        kind.noun()
-                    );
+                    let msg = format!("Execution stopped because the {} was deleted.", kind.noun());
                     if finish_handled_run(deps, run, &msg, summary).await {
                         return;
                     }
                 }
                 Ok(RecordLifecycleState::Resolved) => {
-                    let msg = format!(
-                        "Execution stopped because the {} is resolved.",
-                        kind.noun()
-                    );
+                    let msg = format!("Execution stopped because the {} is resolved.", kind.noun());
                     if finish_handled_run(deps, run, &msg, summary).await {
                         return;
                     }
@@ -532,12 +521,9 @@ async fn finish_handled_run(
         Ok(true) => {
             forget_level_in_flight(deps.cache, &run_id_str).await;
             forget_started_feed(deps.cache, &run_id_str).await;
-            let _ = refresh_on_call_policy_run_message_now(
-                deps.pool,
-                run.id,
-                deps.run_message_config,
-            )
-            .await;
+            let _ =
+                refresh_on_call_policy_run_message_now(deps.pool, run.id, deps.run_message_config)
+                    .await;
             summary.ended += 1;
             true
         }

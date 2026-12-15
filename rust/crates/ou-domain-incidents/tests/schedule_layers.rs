@@ -248,7 +248,11 @@ async fn world() -> Result<World, Box<dyn std::error::Error>> {
     );
     let (state, incidents, store, _dispatcher, _transcripts, clock, members) =
         ou_domain_incidents::testing::bundle(auth.clone(), "enc-secret");
-    clock.set(Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0).single().ok_or("t0")?);
+    clock.set(
+        Utc.with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+            .single()
+            .ok_or("t0")?,
+    );
     for (project, name) in [(PROJ, "Acme"), (OTHER_PROJ, "Other")] {
         incidents
             .upsert_project(ProjectRecord::new(project, name))

@@ -1088,12 +1088,8 @@ pub fn subtract_holidays(
     if holidays.is_empty() || intervals.is_empty() {
         return intervals;
     }
-    let merged_holidays = merge_intervals(
-        holidays
-            .iter()
-            .filter_map(|h| h.to_period(tz))
-            .collect(),
-    );
+    let merged_holidays =
+        merge_intervals(holidays.iter().filter_map(|h| h.to_period(tz)).collect());
     if merged_holidays.is_empty() {
         return intervals;
     }
@@ -1135,8 +1131,7 @@ fn has_valid_working_hours_windows(hours: &RestrictionTimes) -> bool {
         RestrictionType::Weekly => hours.weekly_restriction_times.iter().any(|w| {
             let same_day = w.start_day == w.end_day;
             !(same_day
-                && (w.start_time.hour, w.start_time.minute)
-                    == (w.end_time.hour, w.end_time.minute))
+                && (w.start_time.hour, w.start_time.minute) == (w.end_time.hour, w.end_time.minute))
         }),
     }
 }

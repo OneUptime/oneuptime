@@ -26,9 +26,7 @@ use crate::policy_runs::execute_pending::{
 use crate::policy_runs::in_flight::{
     forget_page_again_claim, keep_page_again_claim, pages_again_in_flight, PageAgainClaim,
 };
-use crate::policy_runs::run_message::{
-    refresh_on_call_policy_run_message_now, RunMessageConfig,
-};
+use crate::policy_runs::run_message::{refresh_on_call_policy_run_message_now, RunMessageConfig};
 use crate::policy_runs::runs::keep_page_again_start_if_missing;
 use crate::state::{DomainError, ManualClock, NotificationDispatcher, OnCallStore};
 use chrono::{DateTime, Duration, Utc};
@@ -151,7 +149,8 @@ pub async fn settle_pages_again_in_flight(
         // 1. If the claim already recorded the new page-again run ID, ensure its start is kept.
         if let Some(ref created_str) = claim.page_again_run_id {
             if let Ok(created_id) = Uuid::parse_str(created_str) {
-                let _ = keep_page_again_start_if_missing(pool, cache, created_id, &claim, now).await;
+                let _ =
+                    keep_page_again_start_if_missing(pool, cache, created_id, &claim, now).await;
                 forget_page_again_claim(cache, &orig_run_id_str).await;
                 recovered += 1;
                 continue;
@@ -304,7 +303,11 @@ async fn process_clock_run(
     // Check record state: only acknowledged (and NOT resolved / deleted / open) records page again.
     match read_record_lifecycle_state(deps.pool, run.project_id, record_kind, record_id).await {
         Ok(RecordLifecycleState::Acknowledged) => {}
-        Ok(RecordLifecycleState::Deleted | RecordLifecycleState::Resolved | RecordLifecycleState::Open) => {
+        Ok(
+            RecordLifecycleState::Deleted
+            | RecordLifecycleState::Resolved
+            | RecordLifecycleState::Open,
+        ) => {
             let _ = stop_ack_timeout_clock(deps.pool, run.id, run.clock_started_at).await;
             report.stopped += 1;
             return;
@@ -324,7 +327,9 @@ async fn process_clock_run(
     }
 
     // Check max page-again cap per `(policy, record)`.
-    let pages_again_so_far = match count_pages_again(deps.pool, policy_id, record_kind, record_id).await {
+    let pages_again_so_far = match count_pages_again(deps.pool, policy_id, record_kind, record_id)
+        .await
+    {
         Ok(n) => n,
         Err(err) => {
             tracing::error!(run_id = %run.id, error = %err, "Failed counting prior page-again runs");
@@ -386,9 +391,8 @@ async fn process_clock_run(
 
     // Step 3: Create the new page-again run row in PostgreSQL.
     let new_run_id = Uuid::new_v4();
-    let status_msg = format!(
-        "Paging again ({minutes} minutes since acknowledgement without resolution)."
-    );
+    let status_msg =
+        format!("Paging again ({minutes} minutes since acknowledgement without resolution).");
     if let Err(err) = insert_page_again_run(
         deps.pool,
         new_run_id,
@@ -424,7 +428,9 @@ async fn process_clock_run(
         clock,
     );
     let target_rule = claim.start_at_rule_id.as_deref();
-    let advance_res = engine.advance_execution(&new_run_id_str, target_rule, true).await;
+    let advance_res = engine
+        .advance_execution(&new_run_id_str, target_rule, true)
+        .await;
 
     match advance_res {
         Ok(outcome) => {
@@ -698,7 +704,8 @@ async fn find_matching_page_again_run(
     let Some(orig) = orig else {
         return Ok(None);
     };
-    let Some(policy_id): Option<Uuid> = orig.try_get("onCallDutyPolicyId").map_err(pg_failed)? else {
+    let Some(policy_id): Option<Uuid> = orig.try_get("onCallDutyPolicyId").map_err(pg_failed)?
+    else {
         return Ok(None);
     };
     let mut record = None;

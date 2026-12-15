@@ -19,8 +19,8 @@ use crate::schedule_math::{
 use crate::state::{
     schedule_layers_state_of, DomainError, EscalationRuleRecord, FireDrillRecord,
     HolidayCalendarRecord, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
-    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
-    PagingLadderStep, ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
+    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord, PagingLadderStep,
+    ProjectReadinessSettings, ReadinessCoverageCellRecord, ReadinessMethodRecord,
     StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
     UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
@@ -3493,7 +3493,8 @@ impl PgOnCallStore {
         let user_ids: Vec<Uuid> = teams_by_user.keys().copied().collect();
 
         // 2. Load User rows.
-        let user_rows: Vec<(Uuid, String, String, Option<String>, Option<Uuid>)> = sqlx::query_as(
+        type ReadinessUserRow = (Uuid, String, String, Option<String>, Option<Uuid>);
+        let user_rows: Vec<ReadinessUserRow> = sqlx::query_as(
             r#"SELECT u."_id", COALESCE(u."name", ''), u."email", u."timezone", u."profilePictureId"
                FROM "User" u
                WHERE u."_id" = ANY($1) AND u."deletedAt" IS NULL

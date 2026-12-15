@@ -1044,19 +1044,18 @@ impl EscalationEngine {
         // A test page with `walks_escalation == false` (#13876) only pages its first reachable
         // level; once that level's wait expires it settles cleanly to ExecutionCompleted without
         // escalating to later levels.
-        let mut candidates: Vec<EscalationRuleRecord> =
-            if cur_log.is_test_page
-                && !cur_log.walks_escalation
-                && cur_log.last_executed_escalation_rule_id.is_some()
-            {
-                Vec::new()
-            } else {
-                next_rules_after(
-                    &rules,
-                    cur_log.last_executed_escalation_rule_order,
-                    cur_log.last_executed_escalation_rule_id.as_deref(),
-                )
-            };
+        let mut candidates: Vec<EscalationRuleRecord> = if cur_log.is_test_page
+            && !cur_log.walks_escalation
+            && cur_log.last_executed_escalation_rule_id.is_some()
+        {
+            Vec::new()
+        } else {
+            next_rules_after(
+                &rules,
+                cur_log.last_executed_escalation_rule_order,
+                cur_log.last_executed_escalation_rule_id.as_deref(),
+            )
+        };
 
         // A level picked by the person passing on: the later levels before it are skipped,
         // each with its line. One that is not a later level any more is no pick, and the run
@@ -1881,10 +1880,7 @@ impl EscalationEngine {
             if log.execute_next_escalation_rule_in_minutes > 0 {
                 if let Some(last_at) = log.last_escalation_rule_executed_at {
                     result.next_step_at = Some(
-                        last_at
-                            + Duration::minutes(i64::from(
-                                log.execute_next_escalation_rule_in_minutes,
-                            )),
+                        last_at + Duration::minutes(log.execute_next_escalation_rule_in_minutes),
                     );
                 }
             }

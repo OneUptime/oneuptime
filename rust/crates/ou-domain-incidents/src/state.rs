@@ -3489,7 +3489,12 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         to_status: &str,
         status_message: &str,
     ) -> Result<u64, DomainError> {
-        let _ = (user_on_call_log_id, from_statuses, to_status, status_message);
+        let _ = (
+            user_on_call_log_id,
+            from_statuses,
+            to_status,
+            status_message,
+        );
         Ok(0)
     }
     /// Resolves human-readable display names (`name`, else `email`) for `user_ids` in `project_id`
@@ -4530,11 +4535,7 @@ impl IncidentsDomainState {
     }
 
     /// Attaches a shared cache / Valkey backend for cross-replica throttling and health tracking.
-    pub fn set_cache(
-        &self,
-        cache: Arc<dyn CacheBackend>,
-        atomic: Arc<dyn AtomicCacheBackend>,
-    ) {
+    pub fn set_cache(&self, cache: Arc<dyn CacheBackend>, atomic: Arc<dyn AtomicCacheBackend>) {
         *self.cache_backend.write() = Some(cache);
         *self.atomic_cache_backend.write() = Some(atomic);
     }

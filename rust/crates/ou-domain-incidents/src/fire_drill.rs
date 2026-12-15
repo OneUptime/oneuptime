@@ -491,51 +491,52 @@ pub fn build_who_is_told_from_monitor(
     monitor: &MonitorSummary,
     ctx: &MonitorWhoIsToldContext<'_>,
 ) -> WhoIsToldResult {
-    let build_policies = |raw_ids: Vec<String>, rules: &[OnCallRuleRecord]| -> Vec<WhoIsToldPolicy> {
-        let mut seen = HashSet::new();
-        let mut ordered = Vec::new();
-        for id in raw_ids {
-            let lower = id.to_lowercase();
-            if seen.insert(lower.clone()) {
-                ordered.push(lower);
-            }
-        }
-        for rule in rules {
-            if !rule.is_enabled {
-                continue;
-            }
-            for pid in &rule.on_call_duty_policy_ids {
-                let lower = pid.to_lowercase();
+    let build_policies =
+        |raw_ids: Vec<String>, rules: &[OnCallRuleRecord]| -> Vec<WhoIsToldPolicy> {
+            let mut seen = HashSet::new();
+            let mut ordered = Vec::new();
+            for id in raw_ids {
+                let lower = id.to_lowercase();
                 if seen.insert(lower.clone()) {
                     ordered.push(lower);
                 }
             }
-        }
-        ordered
-            .into_iter()
-            .filter_map(|id| {
-                // Only include policies that actually exist in this project (or retain foreign IDs
-                // as hidden so cross-project policy references are never silently leaked).
-                let name = ctx.policy_names.get(&id).cloned();
-                match name {
-                    Some(policy_name) => Some(WhoIsToldPolicy {
-                        id,
-                        name: if ctx.can_read_policies {
-                            policy_name
-                        } else {
-                            String::new()
-                        },
-                        is_hidden: !ctx.can_read_policies,
-                    }),
-                    None => Some(WhoIsToldPolicy {
-                        id,
-                        name: String::new(),
-                        is_hidden: true,
-                    }),
+            for rule in rules {
+                if !rule.is_enabled {
+                    continue;
                 }
-            })
-            .collect()
-    };
+                for pid in &rule.on_call_duty_policy_ids {
+                    let lower = pid.to_lowercase();
+                    if seen.insert(lower.clone()) {
+                        ordered.push(lower);
+                    }
+                }
+            }
+            ordered
+                .into_iter()
+                .map(|id| {
+                    // Only include policies that actually exist in this project (or retain foreign IDs
+                    // as hidden so cross-project policy references are never silently leaked).
+                    let name = ctx.policy_names.get(&id).cloned();
+                    match name {
+                        Some(policy_name) => WhoIsToldPolicy {
+                            id,
+                            name: if ctx.can_read_policies {
+                                policy_name
+                            } else {
+                                String::new()
+                            },
+                            is_hidden: !ctx.can_read_policies,
+                        },
+                        None => WhoIsToldPolicy {
+                            id,
+                            name: String::new(),
+                            is_hidden: true,
+                        },
+                    }
+                })
+                .collect()
+        };
 
     let mut criteria_out = Vec::new();
 
@@ -582,7 +583,8 @@ pub fn build_who_is_told_from_monitor(
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
                     if creates_incidents {
-                        if let Some(incidents) = crit_val.get("incidents").and_then(Value::as_array) {
+                        if let Some(incidents) = crit_val.get("incidents").and_then(Value::as_array)
+                        {
                             for inc in incidents {
                                 let inc_id = inc
                                     .get("id")
@@ -600,15 +602,23 @@ pub fn build_who_is_told_from_monitor(
                                 let severity_id = inc
                                     .get("incidentSeverityId")
                                     .and_then(extract_json_id)
-                                    .or_else(|| monitor.default_severity_id.as_ref().map(|s| s.to_lowercase()))
-                                    .or_else(|| ctx.default_incident_severity_id.map(str::to_lowercase));
+                                    .or_else(|| {
+                                        monitor
+                                            .default_severity_id
+                                            .as_ref()
+                                            .map(|s| s.to_lowercase())
+                                    })
+                                    .or_else(|| {
+                                        ctx.default_incident_severity_id.map(str::to_lowercase)
+                                    });
                                 let severity_name = severity_id
                                     .as_deref()
                                     .and_then(|sid| ctx.incident_severity_names.get(sid))
                                     .cloned()
                                     .unwrap_or_else(|| "Critical".to_string());
                                 let raw_policies = extract_json_id_list(inc.get("onCallPolicyIds"));
-                                let policies = build_policies(raw_policies, ctx.incident_on_call_rules);
+                                let policies =
+                                    build_policies(raw_policies, ctx.incident_on_call_rules);
                                 events.push(WhoIsToldEvent {
                                     kind: FireDrillRecordKind::Incident,
                                     id: inc_id,
@@ -647,16 +657,27 @@ pub fn build_who_is_told_from_monitor(
                                 let severity_id = alert
                                     .get("alertSeverityId")
                                     .and_then(extract_json_id)
-                                    .or_else(|| ctx.default_alert_severity_id.map(str::to_lowercase))
-                                    .or_else(|| monitor.default_severity_id.as_ref().map(|s| s.to_lowercase()))
-                                    .or_else(|| ctx.default_incident_severity_id.map(str::to_lowercase));
+                                    .or_else(|| {
+                                        ctx.default_alert_severity_id.map(str::to_lowercase)
+                                    })
+                                    .or_else(|| {
+                                        monitor
+                                            .default_severity_id
+                                            .as_ref()
+                                            .map(|s| s.to_lowercase())
+                                    })
+                                    .or_else(|| {
+                                        ctx.default_incident_severity_id.map(str::to_lowercase)
+                                    });
                                 let severity_name = severity_id
                                     .as_deref()
                                     .and_then(|sid| ctx.alert_severity_names.get(sid))
                                     .cloned()
                                     .unwrap_or_else(|| "Critical".to_string());
-                                let raw_policies = extract_json_id_list(alert.get("onCallPolicyIds"));
-                                let policies = build_policies(raw_policies, ctx.alert_on_call_rules);
+                                let raw_policies =
+                                    extract_json_id_list(alert.get("onCallPolicyIds"));
+                                let policies =
+                                    build_policies(raw_policies, ctx.alert_on_call_rules);
                                 events.push(WhoIsToldEvent {
                                     kind: FireDrillRecordKind::Alert,
                                     id: alert_id,

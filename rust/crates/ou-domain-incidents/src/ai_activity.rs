@@ -81,16 +81,8 @@ impl ReadableSubject {
             number_with_prefix: (!inc.incident_number_with_prefix.trim().is_empty())
                 .then(|| inc.incident_number_with_prefix.clone()),
             created_at: inc.created_at,
-            monitor_ids: inc
-                .monitor_ids
-                .iter()
-                .map(|m| m.to_lowercase())
-                .collect(),
-            service_ids: inc
-                .service_ids
-                .iter()
-                .map(|s| s.to_lowercase())
-                .collect(),
+            monitor_ids: inc.monitor_ids.iter().map(|m| m.to_lowercase()).collect(),
+            service_ids: inc.service_ids.iter().map(|s| s.to_lowercase()).collect(),
         }
     }
 
@@ -104,16 +96,8 @@ impl ReadableSubject {
             number_with_prefix: (!alert.alert_number_with_prefix.trim().is_empty())
                 .then(|| alert.alert_number_with_prefix.clone()),
             created_at: alert.created_at,
-            monitor_ids: alert
-                .monitor_id
-                .iter()
-                .map(|m| m.to_lowercase())
-                .collect(),
-            service_ids: alert
-                .service_ids
-                .iter()
-                .map(|s| s.to_lowercase())
-                .collect(),
+            monitor_ids: alert.monitor_id.iter().map(|m| m.to_lowercase()).collect(),
+            service_ids: alert.service_ids.iter().map(|s| s.to_lowercase()).collect(),
         }
     }
 
@@ -257,7 +241,10 @@ pub fn build_logs_response(
     });
 
     let (page_slice, next_before): (&[_], Option<String>) = if filtered.len() > AI_LOGS_PAGE_SIZE {
-        let last_ms = filtered[AI_LOGS_PAGE_SIZE - 1].0.created_at.timestamp_millis();
+        let last_ms = filtered[AI_LOGS_PAGE_SIZE - 1]
+            .0
+            .created_at
+            .timestamp_millis();
         let mut cut = AI_LOGS_PAGE_SIZE;
         while cut < filtered.len() && filtered[cut].0.created_at.timestamp_millis() == last_ms {
             cut += 1;
@@ -643,10 +630,8 @@ pub fn build_insights_response(
     }
 
     // Coverage across window subjects.
-    let investigated_subject_ids: HashSet<String> = investigations
-        .iter()
-        .map(|(_, s)| s.id.clone())
-        .collect();
+    let investigated_subject_ids: HashSet<String> =
+        investigations.iter().map(|(_, s)| s.id.clone()).collect();
     let mut not_investigated_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut investigated_subjects_in_window = 0usize;
     for subj in window_subjects {
@@ -776,7 +761,7 @@ pub fn build_insights_response(
     let mut timed_out_commands = 0usize;
     let mut failed_command_list: Vec<Value> = Vec::new();
     let mut sorted_cmds = commands.clone();
-    sorted_cmds.sort_by(|(a, _), (b, _)| b.created_at.cmp(&a.created_at));
+    sorted_cmds.sort_by_key(|(a, _)| std::cmp::Reverse(a.created_at));
     for (cmd, subj) in &sorted_cmds {
         if is_command_timed_out(cmd) {
             timed_out_commands += 1;
@@ -837,22 +822,24 @@ pub fn build_insights_response(
     // Seed occurrences from window_subjects.
     for subj in window_subjects {
         let (key, title) = problem_key_for_subject(subj);
-        let entry = problems_map.entry(key.clone()).or_insert_with(|| ProblemAcc {
-            key,
-            title,
-            occurrence_count: 0,
-            recent_count: 0,
-            previous_count: 0,
-            investigation_count: 0,
-            subject_ids: HashSet::new(),
-            first_seen: None,
-            last_seen: None,
-            latest_subject: subj,
-            monitor_ids: HashSet::new(),
-            latest_finding: None,
-            verdicts: [0; 5],
-            fixes: [0; 5],
-        });
+        let entry = problems_map
+            .entry(key.clone())
+            .or_insert_with(|| ProblemAcc {
+                key,
+                title,
+                occurrence_count: 0,
+                recent_count: 0,
+                previous_count: 0,
+                investigation_count: 0,
+                subject_ids: HashSet::new(),
+                first_seen: None,
+                last_seen: None,
+                latest_subject: subj,
+                monitor_ids: HashSet::new(),
+                latest_finding: None,
+                verdicts: [0; 5],
+                fixes: [0; 5],
+            });
         entry.occurrence_count += 1;
         if subj.created_at >= recent_cutoff {
             entry.recent_count += 1;
@@ -879,24 +866,26 @@ pub fn build_insights_response(
     // Attach investigations to their problems.
     for (inv, subj) in &investigations {
         let (key, title) = problem_key_for_subject(subj);
-        let entry = problems_map.entry(key.clone()).or_insert_with(|| ProblemAcc {
-            key,
-            title,
-            occurrence_count: 1,
-            recent_count: usize::from(subj.created_at >= recent_cutoff),
-            previous_count: usize::from(
-                subj.created_at < recent_cutoff && subj.created_at >= previous_cutoff,
-            ),
-            investigation_count: 0,
-            subject_ids: HashSet::new(),
-            first_seen: Some(subj.created_at),
-            last_seen: Some(subj.created_at),
-            latest_subject: subj,
-            monitor_ids: subj.monitor_ids.iter().cloned().collect(),
-            latest_finding: None,
-            verdicts: [0; 5],
-            fixes: [0; 5],
-        });
+        let entry = problems_map
+            .entry(key.clone())
+            .or_insert_with(|| ProblemAcc {
+                key,
+                title,
+                occurrence_count: 1,
+                recent_count: usize::from(subj.created_at >= recent_cutoff),
+                previous_count: usize::from(
+                    subj.created_at < recent_cutoff && subj.created_at >= previous_cutoff,
+                ),
+                investigation_count: 0,
+                subject_ids: HashSet::new(),
+                first_seen: Some(subj.created_at),
+                last_seen: Some(subj.created_at),
+                latest_subject: subj,
+                monitor_ids: subj.monitor_ids.iter().cloned().collect(),
+                latest_finding: None,
+                verdicts: [0; 5],
+                fixes: [0; 5],
+            });
         entry.investigation_count += 1;
         entry.subject_ids.insert(subj.id.clone());
         let inv_at = inv.completed_at.unwrap_or(inv.created_at);
@@ -1084,7 +1073,9 @@ pub fn build_insights_response(
     // Daily trend: 30 UTC days, oldest first.
     let mut trend_by_day: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     for offset in (0..AI_INSIGHTS_WINDOW_DAYS).rev() {
-        let day = (now - Duration::days(offset)).format("%Y-%m-%d").to_string();
+        let day = (now - Duration::days(offset))
+            .format("%Y-%m-%d")
+            .to_string();
         trend_by_day.insert(day, (0, 0, 0));
     }
     for (inv, _) in &investigations {
@@ -1289,7 +1280,10 @@ pub fn build_insights_response(
     );
     out.insert("fixesHidden".to_string(), json!(fixes_hidden));
     out.insert("trend".to_string(), Value::Array(trend_out));
-    out.insert("preventiveInsights".to_string(), Value::Array(preventive_out));
+    out.insert(
+        "preventiveInsights".to_string(),
+        Value::Array(preventive_out),
+    );
     if !failed_command_list.is_empty() {
         out.insert(
             "failedCommandList".to_string(),
@@ -1346,7 +1340,10 @@ fn build_resource_hotspots(
             });
             acc.occurrence_count += 1;
             acc.problem_keys.insert(pkey.clone());
-            acc.last_seen = Some(acc.last_seen.map_or(subj.created_at, |t| t.max(subj.created_at)));
+            acc.last_seen = Some(
+                acc.last_seen
+                    .map_or(subj.created_at, |t| t.max(subj.created_at)),
+            );
         }
     }
     for (_, subj) in investigations {
@@ -1383,7 +1380,10 @@ fn build_resource_hotspots(
                 "subjectCount".to_string(),
                 json!(a.investigated_subjects.len()),
             );
-            obj.insert("investigationCount".to_string(), json!(a.investigation_count));
+            obj.insert(
+                "investigationCount".to_string(),
+                json!(a.investigation_count),
+            );
             obj.insert("problemCount".to_string(), json!(a.problem_keys.len()));
             if let Some(ls) = a.last_seen {
                 obj.insert("lastSeenAt".to_string(), json!(ls.to_rfc3339()));
@@ -1490,7 +1490,8 @@ pub fn build_outcomes_response(
         leaks_caught: usize,
         leaks_counted: usize,
     }
-    let mut week_data: Vec<WeekCounts> = (0..buckets.len()).map(|_| WeekCounts::default()).collect();
+    let mut week_data: Vec<WeekCounts> =
+        (0..buckets.len()).map(|_| WeekCounts::default()).collect();
     let mut is_partial = false;
 
     // 1. Held pages.
@@ -1552,8 +1553,8 @@ pub fn build_outcomes_response(
     };
 
     // 2. Investigations (root causes) + index by subject for model attribution on fixes.
-    let mut inv_by_subject: HashMap<(String, String), Vec<(DateTime<Utc>, String)>> =
-        HashMap::new();
+    type SubjectModelEvents = HashMap<(String, String), Vec<(DateTime<Utc>, String)>>;
+    let mut inv_by_subject: SubjectModelEvents = HashMap::new();
     let mut rc_by_model: HashMap<String, (usize, usize)> = HashMap::new();
     let mut week_models: Vec<(usize, DateTime<Utc>, String)> = Vec::new();
     let root_causes_val = if access.can_read_incidents || access.can_read_alerts {
@@ -1570,7 +1571,10 @@ pub fn build_outcomes_response(
             {
                 continue;
             }
-            let sk = (entry.subject_kind.to_lowercase(), entry.subject_id.to_lowercase());
+            let sk = (
+                entry.subject_kind.to_lowercase(),
+                entry.subject_id.to_lowercase(),
+            );
             if !subjects.contains_key(&sk) {
                 continue;
             }
@@ -1633,14 +1637,15 @@ pub fn build_outcomes_response(
     for runs in inv_by_subject.values_mut() {
         runs.sort_by_key(|(at, _)| *at);
     }
-    let model_for_subject_before = |sk: &(String, String), before: DateTime<Utc>| -> Option<String> {
-        inv_by_subject
-            .get(sk)?
-            .iter()
-            .rev()
-            .find(|(at, _)| *at <= before)
-            .map(|(_, m)| m.clone())
-    };
+    let model_for_subject_before =
+        |sk: &(String, String), before: DateTime<Utc>| -> Option<String> {
+            inv_by_subject
+                .get(sk)?
+                .iter()
+                .rev()
+                .find(|(at, _)| *at <= before)
+                .map(|(_, m)| m.clone())
+        };
     let mut fix_by_model: HashMap<String, (usize, usize)> = HashMap::new();
 
     // 3. Remediation fixes.
@@ -1656,7 +1661,10 @@ pub fn build_outcomes_response(
             {
                 continue;
             }
-            let sk = (entry.subject_kind.to_lowercase(), entry.subject_id.to_lowercase());
+            let sk = (
+                entry.subject_kind.to_lowercase(),
+                entry.subject_id.to_lowercase(),
+            );
             if !subjects.contains_key(&sk) {
                 continue;
             }
@@ -1798,7 +1806,7 @@ pub fn build_outcomes_response(
         fx_list.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
 
         // Detect week-over-week model switches.
-        week_models.sort_by(|a, b| a.1.cmp(&b.1));
+        week_models.sort_by_key(|a| a.1);
         let mut seen_models: HashSet<String> = HashSet::new();
         let mut changes: Vec<Value> = Vec::new();
         for (idx, _, m) in week_models {
@@ -1953,7 +1961,10 @@ pub fn build_outcomes_records_response(
                 {
                     continue;
                 }
-                let sk = (entry.subject_kind.to_lowercase(), entry.subject_id.to_lowercase());
+                let sk = (
+                    entry.subject_kind.to_lowercase(),
+                    entry.subject_id.to_lowercase(),
+                );
                 let Some(subj) = subjects.get(&sk) else {
                     continue;
                 };
@@ -2035,7 +2046,10 @@ pub fn build_outcomes_records_response(
                 {
                     continue;
                 }
-                let sk = (entry.subject_kind.to_lowercase(), entry.subject_id.to_lowercase());
+                let sk = (
+                    entry.subject_kind.to_lowercase(),
+                    entry.subject_id.to_lowercase(),
+                );
                 let Some(subj) = subjects.get(&sk) else {
                     continue;
                 };
@@ -2046,8 +2060,8 @@ pub fn build_outcomes_records_response(
                 obj.insert("id".to_string(), json!(entry.id));
                 obj.insert("at".to_string(), json!(entry.created_at.to_rfc3339()));
                 obj.insert("subject".to_string(), subj.to_wire());
-                if let Some(sum) = clip_text(&entry.summary, AI_LOGS_TEXT_MAX_LENGTH)
-                    .or_else(|| {
+                if let Some(sum) =
+                    clip_text(&entry.summary, AI_LOGS_TEXT_MAX_LENGTH).or_else(|| {
                         entry
                             .report_summary
                             .as_deref()

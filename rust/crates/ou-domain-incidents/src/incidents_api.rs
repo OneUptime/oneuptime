@@ -31,9 +31,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::rbac::RbacEngine;
 use ou_db_pg::table_permission::{missing_permission_refusal, ModelPermissions, TitledPermission};
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
-use ou_schema_ir::{
-    table_permissions as ir_table_permissions, TablePermissionsDescriptor,
-};
+use ou_schema_ir::{table_permissions as ir_table_permissions, TablePermissionsDescriptor};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -574,8 +572,10 @@ const MONITOR_TYPES: &[&str] = &[
 ];
 
 /// `MonitorGroup` read permissions.
-pub(crate) const MONITOR_GROUP_READ: TableAccess =
-    TableAccess::from_ir(ir_table_permissions::MONITOR_GROUP, DatabaseRequestType::Read);
+pub(crate) const MONITOR_GROUP_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::MONITOR_GROUP,
+    DatabaseRequestType::Read,
+);
 
 /// `Alert` read permissions.
 pub(crate) const ALERT_READ: TableAccess =
@@ -2809,9 +2809,7 @@ const AFFECTED_RESOURCE_KINDS_META: [AffectedResourceKindMeta; 18] = [
 ];
 
 fn find_affected_resource_kind_meta(raw: &str) -> Option<&'static AffectedResourceKindMeta> {
-    AFFECTED_RESOURCE_KINDS_META
-        .iter()
-        .find(|m| m.kind == raw)
+    AFFECTED_RESOURCE_KINDS_META.iter().find(|m| m.kind == raw)
 }
 
 fn valid_affected_resource_kinds_list() -> String {
@@ -3059,7 +3057,9 @@ async fn search_affected_resources(
                 .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite())
-                .ok_or_else(|| DomainError::BadData("limitPerKind must be a number.".to_string()))?;
+                .ok_or_else(|| {
+                    DomainError::BadData("limitPerKind must be a number.".to_string())
+                })?;
             (parsed.floor() as i64).clamp(1, AFFECTED_RESOURCE_SEARCH_MAX_LIMIT as i64) as usize
         }
         Some(_) => {
@@ -3114,7 +3114,12 @@ async fn search_affected_resources(
                     .filter(|d| !d.is_empty())
                     .or_else(|| {
                         (meta.kind == "NetworkDevice")
-                            .then(|| r.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                            .then(|| {
+                                r.subtitle
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            })
                             .flatten()
                     });
                 if let Some(detail) = detail {
@@ -3419,10 +3424,14 @@ const PUSH_LOG_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::PUSH_NOTIFICATION_LOG,
     DatabaseRequestType::Read,
 );
-const WHATSAPP_LOG_READ: TableAccess =
-    TableAccess::from_ir(ir_table_permissions::WHATS_APP_LOG, DatabaseRequestType::Read);
-const TELEGRAM_LOG_READ: TableAccess =
-    TableAccess::from_ir(ir_table_permissions::TELEGRAM_LOG, DatabaseRequestType::Read);
+const WHATSAPP_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::WHATS_APP_LOG,
+    DatabaseRequestType::Read,
+);
+const TELEGRAM_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::TELEGRAM_LOG,
+    DatabaseRequestType::Read,
+);
 const WEBHOOK_LOG_READ: TableAccess =
     TableAccess::from_ir(ir_table_permissions::WEBHOOK_LOG, DatabaseRequestType::Read);
 const WORKSPACE_LOG_READ: TableAccess = TableAccess::from_ir(
@@ -3437,7 +3446,12 @@ const ONCALL_EXECUTION_LOG_READ: TableAccess = TableAccess::from_ir(
 /// Maps a notification entry's channel to `(WhoWasToldLogKind, OnCallPageChannel, Option<WorkspaceType>, TableAccess)`.
 fn who_was_told_log_meta(
     entry: &WhoWasToldEntry,
-) -> (&'static str, &'static str, Option<&'static str>, &'static TableAccess) {
+) -> (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static TableAccess,
+) {
     let ch = entry.channel.trim();
     match ch.to_ascii_lowercase().as_str() {
         "email" => ("Email", "Email", None, &EMAIL_LOG_READ),
@@ -3623,7 +3637,9 @@ async fn who_was_told_response(
     let all_runs = state.oncall_store.list_execution_logs(project_id).await?;
     let matching_runs: Vec<_> = all_runs
         .into_iter()
-        .filter(|r| r.record_kind == target_exec_kind && r.record_id.eq_ignore_ascii_case(record_id))
+        .filter(|r| {
+            r.record_kind == target_exec_kind && r.record_id.eq_ignore_ascii_case(record_id)
+        })
         .collect();
 
     let can_read_runs = ONCALL_EXECUTION_LOG_READ.is_held(props, project_id);
@@ -3655,7 +3671,10 @@ async fn who_was_told_response(
     if !can_read_runs {
         hidden_run_count = matching_runs.len();
     } else if !matching_runs.is_empty() {
-        let user_logs = state.oncall_store.list_user_on_call_logs(project_id).await?;
+        let user_logs = state
+            .oncall_store
+            .list_user_on_call_logs(project_id)
+            .await?;
         let user_timelines = state
             .oncall_store
             .list_user_on_call_log_timelines(project_id)
@@ -3940,14 +3959,16 @@ async fn who_was_told_response(
                 target_name
             };
             let key = format!("{channel}|{}", key_part.to_lowercase());
-            let draft = channels_map.entry(key.clone()).or_insert_with(|| ChannelDraft {
-                key,
-                channel: channel.to_string(),
-                name: target_name.to_string(),
-                workspace_type: workspace_type.clone(),
-                notifications: Vec::new(),
-                failed_count: 0,
-            });
+            let draft = channels_map
+                .entry(key.clone())
+                .or_insert_with(|| ChannelDraft {
+                    key,
+                    channel: channel.to_string(),
+                    name: target_name.to_string(),
+                    workspace_type: workspace_type.clone(),
+                    notifications: Vec::new(),
+                    failed_count: 0,
+                });
             if draft.name.is_empty() && !target_name.is_empty() {
                 draft.name = target_name.to_string();
             }
@@ -4051,22 +4072,16 @@ const AUTO_REMEDIATION_SUGGESTION_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::AUTO_REMEDIATION_SUGGESTION,
     DatabaseRequestType::Read,
 );
-const RUNNER_JOB_READ: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::RUNNER_JOB,
-    DatabaseRequestType::Read,
-);
+const RUNNER_JOB_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::RUNNER_JOB, DatabaseRequestType::Read);
 const AI_AGENT_TASK_PULL_REQUEST_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::AI_AGENT_TASK_PULL_REQUEST,
     DatabaseRequestType::Read,
 );
-const LLM_LOG_READ: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::LLM_LOG,
-    DatabaseRequestType::Read,
-);
-const AI_INSIGHT_READ: TableAccess = TableAccess::from_ir(
-    ir_table_permissions::AI_INSIGHT,
-    DatabaseRequestType::Read,
-);
+const LLM_LOG_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::LLM_LOG, DatabaseRequestType::Read);
+const AI_INSIGHT_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::AI_INSIGHT, DatabaseRequestType::Read);
 const DATA_SECURITY_AI_PROPOSAL_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::DATA_SECURITY_AI_PROPOSAL,
     DatabaseRequestType::Read,
@@ -4157,7 +4172,10 @@ async fn readable_ai_logs(
         .await?
         .into_iter()
         .filter(|log| {
-            subjects.contains_key(&(log.subject_kind.to_lowercase(), log.subject_id.to_lowercase()))
+            subjects.contains_key(&(
+                log.subject_kind.to_lowercase(),
+                log.subject_id.to_lowercase(),
+            ))
         })
         .collect();
     Ok(logs)

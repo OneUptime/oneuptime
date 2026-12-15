@@ -2816,8 +2816,8 @@ async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
         weekly_restriction_times: Vec::new(),
     };
     let on_call_rule_id = "88888888-8888-4888-8888-888888888801";
-    let make_rule = |working_hours: RestrictionTimes, holiday_calendar_id: Option<String>| {
-        OnCallRuleRecord {
+    let make_rule =
+        |working_hours: RestrictionTimes, holiday_calendar_id: Option<String>| OnCallRuleRecord {
             id: on_call_rule_id.to_string(),
             project_id: PROJ.to_string(),
             kind: OnCallRuleKind::Incident,
@@ -2829,11 +2829,12 @@ async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
             working_hours_holiday_calendar_id: holiday_calendar_id,
             ai_hold_time_in_minutes: None,
             on_call_duty_policy_ids: vec![POLICY.to_string()],
-        }
-    };
+        };
 
     // Outside the rule's working hours, a run waits for them to begin (11:00Z).
-    w.store.upsert_on_call_rule(make_rule(hours(11, 17), None)).await?;
+    w.store
+        .upsert_on_call_rule(make_rule(hours(11, 17), None))
+        .await?;
     let held = w.start(INCIDENT).await?;
     assert_eq!(held.status, OnCallDutyPolicyStatus::Waiting);
     assert_eq!(held.wait_until, Some(t0() + Duration::hours(1)));
@@ -2861,7 +2862,9 @@ async fn working_hours_that_never_begin_hold_nothing() -> TestResult {
     assert_eq!(held_holiday.wait_until, Some(t0() + Duration::hours(25)));
 
     // A window that ends where it starts never opens: the run pages right away.
-    w.store.upsert_on_call_rule(make_rule(hours(9, 9), None)).await?;
+    w.store
+        .upsert_on_call_rule(make_rule(hours(9, 9), None))
+        .await?;
     let run = w.start(INCIDENT).await?;
     assert_eq!(run.status, OnCallDutyPolicyStatus::Executing);
     assert!(run.wait_until.is_none());
@@ -4910,7 +4913,10 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
     let body_html = body.as_str().ok_or("expected HTML confirmation")?;
     assert!(body_html.contains("Escalated"), "{body_html}");
     assert_eq!(
-        w.run(&run.id).await?.last_executed_escalation_rule_id.as_deref(),
+        w.run(&run.id)
+            .await?
+            .last_executed_escalation_rule_id
+            .as_deref(),
         Some(RULE_2)
     );
 
@@ -5571,7 +5577,9 @@ async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_heal
     // Pressing `2` strictly after `1` must refuse with already acknowledged and keep status Acknowledged.
     let late_pass_on = call_says(&w, &msg3.id, &query3, &["2"]).await?;
     assert!(
-        late_pass_on.contains("already acknowledged") || ans2.contains("already acknowledged") || ans2.contains("escalated"),
+        late_pass_on.contains("already acknowledged")
+            || ans2.contains("already acknowledged")
+            || ans2.contains("escalated"),
         "late pass-on after ack must refuse: {late_pass_on} (raced: {ans2})"
     );
     assert!(
@@ -5624,8 +5632,7 @@ async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_heal
 async fn link_pages_render_branded_html_record_details_levels_already_acked_and_observer_pages(
 ) -> TestResult {
     let w = world().await?;
-    w.state
-        .set_public_base_url("https://status.example.com");
+    w.state.set_public_base_url("https://status.example.com");
     w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
     w.rule(RULE_2, 2, 10, &[THIRD]).await?;
@@ -5648,7 +5655,11 @@ async fn link_pages_render_branded_html_record_details_levels_already_acked_and_
             },
         )
         .await?;
-    let (inc_sevs, _) = w.state.incidents_store.list_project_severities(PROJ).await?;
+    let (inc_sevs, _) = w
+        .state
+        .incidents_store
+        .list_project_severities(PROJ)
+        .await?;
     let sev_id = inc_sevs.first().map(|(id, _)| id.clone());
     w.state
         .incidents_store
@@ -5695,8 +5706,14 @@ async fn link_pages_render_branded_html_record_details_levels_already_acked_and_
     let html = ack_page.as_str().ok_or("expected HTML")?;
     assert!(html.contains("OneUptime"), "{html}");
     assert!(html.contains("INC-42"), "{html}");
-    assert!(html.contains("DB &lt;script&gt;alert(1)&lt;/script&gt; Latency"), "{html}");
-    assert!(!html.contains("<script>alert(1)</script>"), "XSS not escaped: {html}");
+    assert!(
+        html.contains("DB &lt;script&gt;alert(1)&lt;/script&gt; Latency"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("<script>alert(1)</script>"),
+        "XSS not escaped: {html}"
+    );
     assert!(
         html.contains(&format!(
             "href=\"https://status.example.com/dashboard/{PROJ}/incidents/{INCIDENT}\""
@@ -5727,8 +5744,14 @@ async fn link_pages_render_branded_html_record_details_levels_already_acked_and_
     assert_eq!(status, StatusCode::OK);
     let po_html = po_page.as_str().ok_or("expected HTML")?;
     assert!(po_html.contains("Escalate Incident INC-42?"), "{po_html}");
-    assert!(po_html.contains("data-testid=\"pass-on-levels\""), "{po_html}");
-    assert!(po_html.contains("data-testid=\"acknowledge-instead\""), "{po_html}");
+    assert!(
+        po_html.contains("data-testid=\"pass-on-levels\""),
+        "{po_html}"
+    );
+    assert!(
+        po_html.contains("data-testid=\"acknowledge-instead\""),
+        "{po_html}"
+    );
 
     let (status, po_post) = w
         .post_form(
@@ -5741,7 +5764,10 @@ async fn link_pages_render_branded_html_record_details_levels_already_acked_and_
     assert!(po_post_html.contains("Escalated"), "{po_post_html}");
     assert!(po_post_html.contains("Level 3"), "{po_post_html}");
     assert_eq!(
-        w.run(&run.id).await?.last_executed_escalation_rule_id.as_deref(),
+        w.run(&run.id)
+            .await?
+            .last_executed_escalation_rule_id
+            .as_deref(),
         Some(RULE_3)
     );
 
@@ -5767,14 +5793,20 @@ async fn link_pages_render_branded_html_record_details_levels_already_acked_and_
     );
     let (status, ack_post) = w
         .post_form(
-            &format!("/user-notification-log-timeline/acknowledge/{}", admin_item.id),
+            &format!(
+                "/user-notification-log-timeline/acknowledge/{}",
+                admin_item.id
+            ),
             format!("pageToken={admin_token}"),
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
     let ack_post_html = ack_post.as_str().ok_or("expected HTML")?;
     assert!(ack_post_html.contains("Acknowledged"), "{ack_post_html}");
-    assert!(ack_post_html.contains("data-testid=\"status-check\""), "{ack_post_html}");
+    assert!(
+        ack_post_html.contains("data-testid=\"status-check\""),
+        "{ack_post_html}"
+    );
 
     // 4. Opening acknowledge-page AFTER ack shows already-acknowledged state with NO form.
     let (status, already) = w
@@ -5788,9 +5820,18 @@ async fn link_pages_render_branded_html_record_details_levels_already_acked_and_
         .await?;
     assert_eq!(status, StatusCode::OK);
     let already_html = already.as_str().ok_or("expected HTML")?;
-    assert!(already_html.contains("Already acknowledged"), "{already_html}");
-    assert!(already_html.contains("data-testid=\"status-check\""), "{already_html}");
-    assert!(!already_html.contains("<form"), "already-acked page must have no form: {already_html}");
+    assert!(
+        already_html.contains("Already acknowledged"),
+        "{already_html}"
+    );
+    assert!(
+        already_html.contains("data-testid=\"status-check\""),
+        "{already_html}"
+    );
+    assert!(
+        !already_html.contains("<form"),
+        "already-acked page must have no form: {already_html}"
+    );
 
     // 5. Observer page renders "Mark as seen", no pass-on block, and POST marks seen without acknowledging the run!
     let (obs_run, _) = w
@@ -5811,7 +5852,9 @@ async fn link_pages_render_branded_html_record_details_levels_already_acked_and_
         .await?;
     let mut obs_item = first_message(&w, &obs_run.id, MEMBER).await?;
     obs_item.is_observer = true;
-    w.store.upsert_user_on_call_log_timeline(obs_item.clone()).await?;
+    w.store
+        .upsert_user_on_call_log_timeline(obs_item.clone())
+        .await?;
     let obs_token = w.page_token(&obs_item.id)?;
 
     let (status, obs_page) = w
@@ -5831,14 +5874,20 @@ async fn link_pages_render_branded_html_record_details_levels_already_acked_and_
 
     let (status, obs_post) = w
         .post_form(
-            &format!("/user-notification-log-timeline/acknowledge/{}", obs_item.id),
+            &format!(
+                "/user-notification-log-timeline/acknowledge/{}",
+                obs_item.id
+            ),
             format!("pageToken={obs_token}"),
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
     let obs_post_html = obs_post.as_str().ok_or("expected HTML")?;
     assert!(obs_post_html.contains("Marked as seen"), "{obs_post_html}");
-    assert!(obs_post_html.contains("is not acknowledged by this"), "{obs_post_html}");
+    assert!(
+        obs_post_html.contains("is not acknowledged by this"),
+        "{obs_post_html}"
+    );
     assert!(
         w.run(&obs_run.id).await?.acknowledged_at.is_none(),
         "observer Mark as seen must NEVER acknowledge the execution log"
@@ -5889,9 +5938,15 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
     assert_eq!(admin_prev["events"].as_array().map(Vec::len), Some(1));
     assert_eq!(admin_prev["policies"][0]["policyId"], POLICY);
     assert_eq!(admin_prev["policies"][0]["mayTest"], true);
-    assert_eq!(admin_prev["policies"][0]["firstLevelUserIds"], json!([MEMBER]));
+    assert_eq!(
+        admin_prev["policies"][0]["firstLevelUserIds"],
+        json!([MEMBER])
+    );
     assert_eq!(admin_prev["policies"][0]["walkLevels"][0]["ruleId"], RULE_2);
-    assert_eq!(admin_prev["policies"][0]["walkLevels"][0]["userIds"], json!([THIRD]));
+    assert_eq!(
+        admin_prev["policies"][0]["walkLevels"][0]["userIds"],
+        json!([THIRD])
+    );
 
     // Viewer can read monitor & policies, so preview succeeds with mayTest=false and omits responders!
     let (status, viewer_prev) = w
@@ -5904,7 +5959,9 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
     assert_eq!(status, StatusCode::OK, "{viewer_prev}");
     assert_eq!(viewer_prev["policies"][0]["policyId"], POLICY);
     assert_eq!(viewer_prev["policies"][0]["mayTest"], false);
-    assert!(viewer_prev["policies"][0].get("firstLevelUserIds").is_none());
+    assert!(viewer_prev["policies"][0]
+        .get("firstLevelUserIds")
+        .is_none());
 
     // Start with walksEscalation=false -> Level 1 only; advancing past wait settles without paging Level 2.
     let (status, no_walk) = w
@@ -5933,7 +5990,10 @@ async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_wal
         .escalation_engine
         .advance_execution(&run_no_walk_id, None, false)
         .await?;
-    assert_eq!(after_no_walk.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert_eq!(
+        after_no_walk.status,
+        OnCallDutyPolicyStatus::ExecutionCompleted
+    );
     assert!(
         after_no_walk.paged_user_ids.is_empty(),
         "walksEscalation=false must NOT page Level 2"

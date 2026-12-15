@@ -60,9 +60,9 @@ use crate::state::{
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
     authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of,
     DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
-    OnCallScheduleRecord, PagingLadderStep, ProjectReadinessSettings,
-    ReadinessCoverageCellRecord, ReadinessMethodRecord, StoredScheduleLayer,
-    StoredScheduleLayerUser, TeamRecord, UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
+    OnCallScheduleRecord, PagingLadderStep, ProjectReadinessSettings, ReadinessCoverageCellRecord,
+    ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, TeamRecord,
+    UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
@@ -982,7 +982,10 @@ async fn run_after_save_schedule_layers(
     // 2. propagateShiftConfigChange: purge calendar feed cache keys and clear readiness cache.
     state.clear_readiness_cache(Some(project_id));
     if let Some(cache) = state.cache_backend() {
-        let sched_key = format!("on-call-calendar-feed-schedule-{}", schedule_id.to_lowercase());
+        let sched_key = format!(
+            "on-call-calendar-feed-schedule-{}",
+            schedule_id.to_lowercase()
+        );
         let _ = cache.delete(&sched_key).await;
         let mut user_ids: HashSet<String> = HashSet::new();
         for del in &plan.layer_user_deletes {
@@ -1735,7 +1738,8 @@ fn build_user_readiness_wire(
         (settings.require_phone_method_for_on_call && !has_verified_phone).then_some(true);
     if is_missing_phone_method == Some(true) {
         reasons.push(
-            "No verified phone notification method (SMS, Call, or WhatsApp) configured.".to_string(),
+            "No verified phone notification method (SMS, Call, or WhatsApp) configured."
+                .to_string(),
         );
     }
 
@@ -1790,14 +1794,9 @@ fn parse_readiness_page_params(q: &HashMap<String, String>) -> Result<(usize, us
     Ok((limit, skip))
 }
 
-fn serialize_readiness_page(
-    summary: &ReadinessSummaryData,
-    limit: usize,
-    skip: usize,
-) -> Value {
+fn serialize_readiness_page(summary: &ReadinessSummaryData, limit: usize, skip: usize) -> Value {
     let total_count = summary.users.len();
-    let page_users: Vec<&UserReadinessWire> =
-        summary.users.iter().skip(skip).take(limit).collect();
+    let page_users: Vec<&UserReadinessWire> = summary.users.iter().skip(skip).take(limit).collect();
     let has_more = skip + page_users.len() < total_count;
     let mut obj = serde_json::Map::new();
     obj.insert("projectId".to_string(), json!(summary.project_id));
@@ -1832,18 +1831,20 @@ async fn collect_responder_sources(
     state: &IncidentsDomainState,
     project_id: &str,
     policy_ids: &[String],
-) -> Result<(BTreeMap<String, BTreeSet<&'static str>>, HashMap<String, Vec<ReadinessTeamWire>>), DomainError>
-{
+) -> Result<
+    (
+        BTreeMap<String, BTreeSet<&'static str>>,
+        HashMap<String, Vec<ReadinessTeamWire>>,
+    ),
+    DomainError,
+> {
     let mut sources: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
     let mut teams_by_user: HashMap<String, BTreeMap<String, ReadinessTeamWire>> = HashMap::new();
     let mut teams_cache: HashMap<String, Option<TeamRecord>> = HashMap::new();
     let mut schedules_cache: HashMap<String, Option<OnCallScheduleRecord>> = HashMap::new();
 
     for policy_id in policy_ids {
-        let rules = state
-            .oncall_store
-            .list_escalation_rules(policy_id)
-            .await?;
+        let rules = state.oncall_store.list_escalation_rules(policy_id).await?;
         for rule in rules {
             for uid in rule.user_ids {
                 sources
@@ -1904,9 +1905,11 @@ async fn collect_responder_sources(
         if ov.record.ends_at <= now {
             continue;
         }
-        let matches_scope = ov.record.on_call_duty_policy_id.as_deref().is_none_or(|p| {
-            policy_set.is_empty() || policy_set.contains(&p.to_lowercase())
-        });
+        let matches_scope = ov
+            .record
+            .on_call_duty_policy_id
+            .as_deref()
+            .is_none_or(|p| policy_set.is_empty() || policy_set.contains(&p.to_lowercase()));
         if matches_scope {
             if let Some(ref to_uid) = ov.record.route_alerts_to_user_id {
                 sources
@@ -1921,7 +1924,12 @@ async fn collect_responder_sources(
         .into_iter()
         .map(|(uid, map)| {
             let mut list: Vec<ReadinessTeamWire> = map.into_values().collect();
-            list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+            list.sort_by(|a, b| {
+                a.name
+                    .to_lowercase()
+                    .cmp(&b.name.to_lowercase())
+                    .then_with(|| a.id.cmp(&b.id))
+            });
             (uid, list)
         })
         .collect();
@@ -1992,7 +2000,13 @@ async fn readiness_policy(
         .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
 
     let now = state.clock.now();
-    let cache_key = format!("{}:policy:{}:{}:{}", project_id.to_lowercase(), pol.id.to_lowercase(), limit, skip);
+    let cache_key = format!(
+        "{}:policy:{}:{}:{}",
+        project_id.to_lowercase(),
+        pol.id.to_lowercase(),
+        limit,
+        skip
+    );
     if !refresh {
         if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
             return Ok(json_no_cache(&cached));
@@ -2182,8 +2196,7 @@ async fn claim_setup_reminder_window(
     last_sent_hint: Option<DateTime<Utc>>,
 ) -> Option<String> {
     let key = setup_reminder_throttle_key(project_id, user_id);
-    if last_sent_hint
-        .is_some_and(|last| (now - last).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS)
+    if last_sent_hint.is_some_and(|last| (now - last).num_seconds() < SETUP_REMINDER_COOLDOWN_SECS)
     {
         return None;
     }

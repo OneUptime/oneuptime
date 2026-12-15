@@ -720,14 +720,15 @@ impl TwilioCallbackHealth {
         atomic: Option<&dyn AtomicCacheBackend>,
     ) {
         let bucket = Self::hour_bucket(now);
-        let cutoff_bucket = bucket - (TWILIO_CALLBACKS_WINDOW_SECS / TWILIO_CALLBACK_BUCKET_SECS) - 1;
+        let cutoff_bucket =
+            bucket - (TWILIO_CALLBACKS_WINDOW_SECS / TWILIO_CALLBACK_BUCKET_SECS) - 1;
         {
             let mut guard = self.state.lock();
-            guard.hourly_refusals.retain(|(_, b), _| *b >= cutoff_bucket);
-            *guard.hourly_refusals.entry((kind, bucket)).or_insert(0) += 1;
             guard
-                .last_refusal
-                .insert(kind, (now, reason.to_string()));
+                .hourly_refusals
+                .retain(|(_, b), _| *b >= cutoff_bucket);
+            *guard.hourly_refusals.entry((kind, bucket)).or_insert(0) += 1;
+            guard.last_refusal.insert(kind, (now, reason.to_string()));
         }
         if let Some(atomic) = atomic {
             let key = Self::refusal_bucket_key(kind, bucket);
@@ -763,10 +764,9 @@ impl TwilioCallbackHealth {
         let should_flush = {
             let mut guard = self.state.lock();
             guard.last_acceptance.insert(kind, now);
-            let due = guard
-                .last_acceptance_flushed
-                .get(&kind)
-                .is_none_or(|prev| (now - *prev).num_seconds() >= TWILIO_CALLBACK_ACCEPTED_REWRITE_SECS);
+            let due = guard.last_acceptance_flushed.get(&kind).is_none_or(|prev| {
+                (now - *prev).num_seconds() >= TWILIO_CALLBACK_ACCEPTED_REWRITE_SECS
+            });
             if due && cache.is_some() {
                 guard.last_acceptance_flushed.insert(kind, now);
             }

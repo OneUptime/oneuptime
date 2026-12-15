@@ -1347,7 +1347,7 @@ fn holidays_are_cut_out_of_the_time_on_call() -> TestResult {
     );
     // In America/Los_Angeles (PDT = UTC-7): 2026-06-02 cuts [Jun 2 07:00Z, Jun 3 07:00Z).
     assert_eq!(
-        subtract_holidays(on_call.clone(), &[jun2.clone()], la_clock),
+        subtract_holidays(on_call.clone(), std::slice::from_ref(&jun2), la_clock),
         [(dt(1, 0)?, dt(2, 7)?), (dt(3, 7)?, dt(4, 0)?)]
     );
     // In Europe/Copenhagen (CEST = UTC+2): 2026-06-02 cuts [Jun 1 22:00Z, Jun 2 22:00Z).

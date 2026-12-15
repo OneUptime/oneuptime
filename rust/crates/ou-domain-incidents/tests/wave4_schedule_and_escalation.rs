@@ -1183,7 +1183,8 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     assert_eq!(rp["isFallbackEnabled"], true);
     assert_eq!(rp["hasMore"], false);
     assert_eq!(rp["users"][0]["status"], "Ready");
-    let (st, proj_rp) = send_json(&app, Method::GET, "/on-call-readiness/project", admin, None).await?;
+    let (st, proj_rp) =
+        send_json(&app, Method::GET, "/on-call-readiness/project", admin, None).await?;
     assert_eq!(st, StatusCode::OK, "{proj_rp}");
     assert_eq!(proj_rp["readyCount"], 1);
     let (st, user_rp) = send_json(

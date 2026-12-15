@@ -789,7 +789,9 @@ impl From<VideoCallRow> for IncidentVideoCallRecord {
             .and_then(Value::as_str)
             .map(str::to_string);
         let suggested_root_cause = summary
-            .filter(|s| s.pointer("/rootCause/outcome").and_then(Value::as_str) == Some("Suggested"))
+            .filter(|s| {
+                s.pointer("/rootCause/outcome").and_then(Value::as_str) == Some("Suggested")
+            })
             .and_then(|s| s.pointer("/rootCause/summary"))
             .and_then(Value::as_str)
             .map(str::to_string);
@@ -3525,7 +3527,9 @@ impl IncidentsStore for PgIncidentsStore {
         .await
         .map_err(failed)?;
         for (kind, id, code) in not_started_rows {
-            extras.not_started_codes.insert((kind, id.to_lowercase()), code);
+            extras
+                .not_started_codes
+                .insert((kind, id.to_lowercase()), code);
         }
 
         // 2. Held on-call execution logs with aiHoldOutcome.

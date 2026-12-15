@@ -814,7 +814,7 @@ async fn record_acknowledgement(
         .oncall_store
         .claim_user_on_call_log_timeline_acknowledge(
             &item.id,
-            &ACKNOWLEDGEMENT_MOVES_ON_FROM,
+            ACKNOWLEDGEMENT_MOVES_ON_FROM,
             state.clock.now(),
             NOTIFICATION_ACKNOWLEDGED_MESSAGE,
         )

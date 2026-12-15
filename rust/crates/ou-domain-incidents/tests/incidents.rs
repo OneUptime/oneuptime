@@ -4713,10 +4713,7 @@ async fn affected_resources_list_only_kinds_the_caller_may_read() -> TestResult 
         .map(|a| a.iter().filter_map(|v| v["kind"].as_str()).collect())
         .unwrap_or_default();
     assert_eq!(listed_kinds, vec!["Host", "Service"]);
-    assert_eq!(
-        body["counts"],
-        json!([{ "kind": "Monitor", "count": 1 }])
-    );
+    assert_eq!(body["counts"], json!([{ "kind": "Monitor", "count": 1 }]));
     assert_eq!(
         body["unreadableKinds"],
         json!(["NetworkDevice", "DockerHost"])
@@ -4967,16 +4964,28 @@ async fn affected_resources_honours_label_and_owner_scopes_and_matches_detail() 
     host_b.search_text = Some("10.20.30.41 replica postgres".to_string());
     w.store.upsert_affected_resource(host_b).await?;
 
-    let mut dev = resource("a1000000-0000-4000-8000-000000000003", "NetworkDevice", "core-edge");
+    let mut dev = resource(
+        "a1000000-0000-4000-8000-000000000003",
+        "NetworkDevice",
+        "core-edge",
+    );
     dev.detail = Some("edge-01.us-east.internal".to_string());
     dev.search_text = Some("edge-01.us-east.internal core router".to_string());
     w.store.upsert_affected_resource(dev).await?;
 
-    let mut svc_owned = resource("a1000000-0000-4000-8000-000000000004", "Service", "billing-api");
+    let mut svc_owned = resource(
+        "a1000000-0000-4000-8000-000000000004",
+        "Service",
+        "billing-api",
+    );
     svc_owned.owner_user_ids = vec![MEMBER.to_string()];
     w.store.upsert_affected_resource(svc_owned).await?;
 
-    let mut svc_other = resource("a1000000-0000-4000-8000-000000000005", "Service", "billing-worker");
+    let mut svc_other = resource(
+        "a1000000-0000-4000-8000-000000000005",
+        "Service",
+        "billing-worker",
+    );
     svc_other.owner_user_ids = vec![OWNER.to_string()];
     w.store.upsert_affected_resource(svc_other).await?;
 

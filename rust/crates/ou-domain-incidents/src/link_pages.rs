@@ -202,8 +202,8 @@ async fn read_record_context(
     let base = public_base_url(state);
     let record_kind = run.map_or(TriggeredRecordKind::Incident, |r| r.record_kind);
     let record_id = run.map(|r| r.record_id.as_str()).unwrap_or("");
-    let is_test_page = run.is_some_and(|r| r.is_test_page)
-        || record_kind == TriggeredRecordKind::TestPage;
+    let is_test_page =
+        run.is_some_and(|r| r.is_test_page) || record_kind == TriggeredRecordKind::TestPage;
     let is_observer = item.is_observer || run.is_some_and(|r| r.is_observer_page);
 
     let (dashboard_path, notification_type) = match dashboard_path_and_type(record_kind) {
@@ -211,9 +211,7 @@ async fn read_record_context(
         _ => (None, "Test Page".to_string()),
     };
 
-    let mut title = run
-        .map(|r| r.trigger_title.clone())
-        .unwrap_or_default();
+    let mut title = run.map(|r| r.trigger_title.clone()).unwrap_or_default();
     let mut resource_number = String::new();
     let mut description = String::new();
     let mut details = Vec::new();
@@ -296,7 +294,11 @@ async fn read_record_context(
                 } else {
                     EpisodeKind::Alert
                 };
-                if let Some(ep) = state.incidents_store.get_episode(ep_kind, record_id).await? {
+                if let Some(ep) = state
+                    .incidents_store
+                    .get_episode(ep_kind, record_id)
+                    .await?
+                {
                     if !ep.title.trim().is_empty() {
                         title = ep.title.clone();
                     }
@@ -343,7 +345,10 @@ async fn read_record_context(
         .await?;
 
     let (is_acknowledged, answered_by_user_id, answered_at) = if is_observer {
-        let seen_at = user_log.as_ref().and_then(|u| u.seen_at).or(item.acknowledged_at);
+        let seen_at = user_log
+            .as_ref()
+            .and_then(|u| u.seen_at)
+            .or(item.acknowledged_at);
         let seen_by = seen_at.map(|_| item.user_id.clone());
         (seen_at.is_some(), seen_by, seen_at)
     } else if is_test_page {
@@ -536,9 +541,8 @@ fn render_pass_on_level_choices(choices: &[PassOnLevelChoice]) -> String {
     if choices.len() <= 1 {
         return String::new();
     }
-    let mut out = format!(
-        r#"<fieldset data-testid="pass-on-levels"><legend>{ESCALATE_TO_LABEL}</legend>"#
-    );
+    let mut out =
+        format!(r#"<fieldset data-testid="pass-on-levels"><legend>{ESCALATE_TO_LABEL}</legend>"#);
     for (idx, choice) in choices.iter().enumerate() {
         let checked = if idx == 0 { " checked" } else { "" };
         let label = if choice.name.trim().is_empty() {
@@ -610,7 +614,12 @@ fn render_view_message(
     html_link_response(status, render_page_shell(heading, &inner))
 }
 
-fn render_link_refusal(state: &IncidentsDomainState, status: StatusCode, title: &str, message: &str) -> Response {
+fn render_link_refusal(
+    state: &IncidentsDomainState,
+    status: StatusCode,
+    title: &str,
+    message: &str,
+) -> Response {
     let dashboard_url = format!("{}/dashboard", public_base_url(state));
     render_view_message(
         status,
@@ -623,10 +632,7 @@ fn render_link_refusal(state: &IncidentsDomainState, status: StatusCode, title: 
     )
 }
 
-fn answered_heading_and_sentence(
-    ctx: &RecordContext,
-    item_user_id: &str,
-) -> (String, String) {
+fn answered_heading_and_sentence(ctx: &RecordContext, item_user_id: &str) -> (String, String) {
     let label = ctx.label();
     if ctx.is_resolved {
         let heading = if ctx.title.is_empty() {
@@ -655,7 +661,10 @@ fn answered_heading_and_sentence(
             format!("Already marked as seen - {}", ctx.title)
         };
         let message = if by_you {
-            format!("You already marked {} as seen{time_part}.", ctx.label_in_sentence())
+            format!(
+                "You already marked {} as seen{time_part}.",
+                ctx.label_in_sentence()
+            )
         } else if let Some(ref who) = ctx.answered_by_name {
             format!("{label} was already marked as seen by {who}{time_part}.")
         } else {
@@ -888,8 +897,9 @@ pub async fn handle_acknowledge_post(
     headers: &HeaderMap,
     fields: &HashMap<String, String>,
 ) -> Result<Response, DomainError> {
-    let tid = parse_item_uuid(raw_item_id)
-        .ok_or_else(|| DomainError::BadData("Invalid notification timeline item ID.".to_string()))?;
+    let tid = parse_item_uuid(raw_item_id).ok_or_else(|| {
+        DomainError::BadData("Invalid notification timeline item ID.".to_string())
+    })?;
     let item = state
         .oncall_store
         .get_user_on_call_log_timeline(&tid)
@@ -1162,10 +1172,7 @@ fn render_pass_on_outcome_html(ctx: &RecordContext, outcome: &PassOnOutcome) -> 
             .filter(|res| res.outcome == PassOnOutcomeKind::PagingStopped)
             .map(|_| sentence.as_str());
         let message = if warning.is_some() {
-            format!(
-                "You won't be paged again for this {}.",
-                ctx.noun_lower()
-            )
+            format!("You won't be paged again for this {}.", ctx.noun_lower())
         } else {
             sentence.clone()
         };
@@ -1209,8 +1216,9 @@ pub async fn handle_pass_on_post(
     headers: &HeaderMap,
     fields: &HashMap<String, String>,
 ) -> Result<Response, DomainError> {
-    let tid = parse_item_uuid(raw_item_id)
-        .ok_or_else(|| DomainError::BadData("Invalid notification timeline item ID.".to_string()))?;
+    let tid = parse_item_uuid(raw_item_id).ok_or_else(|| {
+        DomainError::BadData("Invalid notification timeline item ID.".to_string())
+    })?;
     let item = state
         .oncall_store
         .get_user_on_call_log_timeline(&tid)
@@ -1233,9 +1241,10 @@ pub async fn handle_pass_on_post(
     if ctx.is_observer {
         let refused = PassOnOutcome::refused(Some(&item.execution_log_id), PassOnRefusal::PageOver);
         if wants_json {
-            return Ok(json_link_response(&serde_json::to_value(&refused).map_err(
-                |e| DomainError::Internal(e.to_string()),
-            )?));
+            return Ok(json_link_response(
+                &serde_json::to_value(&refused)
+                    .map_err(|e| DomainError::Internal(e.to_string()))?,
+            ));
         }
         return Ok(render_view_message(
             StatusCode::OK,
@@ -1261,8 +1270,7 @@ pub async fn handle_pass_on_post(
 
     if wants_json {
         return Ok(json_link_response(
-            &serde_json::to_value(&outcome)
-                .map_err(|e| DomainError::Internal(e.to_string()))?,
+            &serde_json::to_value(&outcome).map_err(|e| DomainError::Internal(e.to_string()))?,
         ));
     }
 

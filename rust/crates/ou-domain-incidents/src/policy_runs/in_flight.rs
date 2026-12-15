@@ -111,7 +111,10 @@ impl PageAgainClaim {
     /// Serializes the claim in Node's exact Valkey JSON shape (`OnCallPageAgainClaims.toKept`).
     pub fn to_json(&self) -> Value {
         let mut obj = Map::new();
-        obj.insert("claimedAt".into(), json!(self.claimed_at.timestamp_millis()));
+        obj.insert(
+            "claimedAt".into(),
+            json!(self.claimed_at.timestamp_millis()),
+        );
         obj.insert(
             "clockStartedAt".into(),
             json!(self.clock_started_at.timestamp_millis()),
@@ -166,14 +169,13 @@ pub async fn pages_again_in_flight(cache: &dyn CacheBackend) -> Vec<(String, Pag
 }
 
 /// Records or updates `claim` for `run_id` in Valkey (`OnCallPageAgainClaims.keep`).
-pub async fn keep_page_again_claim(
-    cache: &dyn CacheBackend,
-    run_id: &str,
-    claim: &PageAgainClaim,
-) {
+pub async fn keep_page_again_claim(cache: &dyn CacheBackend, run_id: &str, claim: &PageAgainClaim) {
     let key = cache_key(PAGES_AGAIN_IN_FLIGHT_NAMESPACE, PAGES_AGAIN_IN_FLIGHT_KEY);
     let mut all = pages_again_in_flight(cache).await;
-    match all.iter_mut().find(|(id, _)| id.eq_ignore_ascii_case(run_id)) {
+    match all
+        .iter_mut()
+        .find(|(id, _)| id.eq_ignore_ascii_case(run_id))
+    {
         Some(existing) => existing.1 = claim.clone(),
         None => all.push((run_id.to_string(), claim.clone())),
     }
