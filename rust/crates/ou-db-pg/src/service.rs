@@ -4930,11 +4930,9 @@ impl PgService {
         self.config
             .replica_router
             .mark_write(props, table.table_name);
+        type RowChangeReport = (Uuid, Option<(PgRow, Option<String>, WorkflowUpdateMeta)>);
         let mut updated_ids = Vec::with_capacity(rows.len());
-        let mut row_change_reports: Vec<(
-            Uuid,
-            Option<(PgRow, Option<String>, WorkflowUpdateMeta)>,
-        )> = Vec::with_capacity(rows.len());
+        let mut row_change_reports: Vec<RowChangeReport> = Vec::with_capacity(rows.len());
         for (id, branches) in rows {
             let before_snapshot = if track_changes {
                 Some(

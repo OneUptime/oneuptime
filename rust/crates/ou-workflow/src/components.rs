@@ -502,7 +502,7 @@ impl BaseModelStore for InMemoryBaseModelStore {
                 tbl == "IncidentSeverity"
                     && rec.get("projectId").and_then(Value::as_str) == Some(project_id)
             })
-            .filter_map(|((_, id), rec)| {
+            .map(|((_, id), rec)| {
                 let name = rec
                     .get("name")
                     .and_then(Value::as_str)
@@ -513,12 +513,12 @@ impl BaseModelStore for InMemoryBaseModelStore {
                     .and_then(|v| v.as_i64().or_else(|| v.as_u64().map(|n| n as i64)))
                     .unwrap_or(i64::MAX);
                 let is_archived = rec.get("isArchived").and_then(Value::as_bool) == Some(true);
-                Some(IncidentSeveritySummary {
+                IncidentSeveritySummary {
                     id: id.clone(),
                     name,
                     order,
                     is_archived,
-                })
+                }
             })
             .collect();
         severities.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));

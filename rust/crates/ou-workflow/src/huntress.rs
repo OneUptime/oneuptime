@@ -560,7 +560,7 @@ async fn resolve_incident_severity_id(
     let picked = settings
         .get(setting_key)
         .and_then(Value::as_str)
-        .map(|s| js_trim(s))
+        .map(js_trim)
         .unwrap_or("");
     if !picked.is_empty() {
         if let Some(found) = severities.iter().find(|s| s.id == picked) {
