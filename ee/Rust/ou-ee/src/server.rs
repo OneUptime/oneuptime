@@ -44,6 +44,7 @@ use ou_db_pg::{AuditEmitter, HookRegistryError, PgHookRegistry};
 use ou_frontend_host::spa::ProductBranding;
 use ou_workers::catalog::DomainExecutorRegistry;
 use ou_workers::ExecutorDeps;
+use parking_lot::RwLock;
 use serde_json::Value;
 
 use crate::billing::StripeBillingProvider;
@@ -75,7 +76,8 @@ use crate::pg_marketplace::{
     PgCloudMarketplaceState, PgMarketplaceStore,
 };
 use crate::pg_scim::{
-    build_pg_scim_api_router, build_pg_scim_identity_router, PgScimApiState, PgScimStore,
+    build_pg_scim_api_router, build_pg_scim_identity_router, register_scim_model_hooks,
+    PgScimApiState, PgScimStore,
 };
 use crate::session_length::{PgSessionLengthStore, SessionLengthArea, SessionLengthProvider};
 use crate::workers::{register_enterprise_worker_jobs, EnterpriseJobContext};
@@ -357,6 +359,8 @@ pub struct OneUptimeEnterprise {
     audit_recorder_cell: Arc<PgAuditRecorderCell>,
     /// Runtime cell shared with registered billing `ModelHooks`.
     billing_hook_runtime: Arc<BillingHookRuntimeCell>,
+    /// Active `ENCRYPTION_SECRET` cell shared with registered SCIM bearer-token `ModelHooks`.
+    scim_encryption_secret: Arc<RwLock<String>>,
     /// Optional custom trusted Ed25519 license key ring (defaults to production ring).
     custom_key_ring: Option<TrustedLicenseKeyRing>,
     /// Whether this server runs with billing (`BILLING_ENABLED=true`).
@@ -490,6 +494,15 @@ impl OneUptimeEnterprise {
             .clone()
     }
 
+    fn update_scim_encryption_secret(&self, env: &EnvSource) -> (String, Option<String>) {
+        let current = env
+            .get_non_empty("ENCRYPTION_SECRET")
+            .unwrap_or_else(|| "secret".to_string());
+        *self.scim_encryption_secret.write() = current.clone();
+        let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+        (current, previous)
+    }
+
     fn update_billing_hook_runtime(&self, env: &EnvSource, datastores: &Datastores) {
         let billing = is_billing_enabled(env);
         let cache = datastores
@@ -522,7 +535,8 @@ impl EnterpriseModule for OneUptimeEnterprise {
     fn register_model_hooks(&self, registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
         crate::license_hooks::register_model_hooks(registry)?;
         register_billing_model_hooks(registry, Arc::clone(&self.billing_hook_runtime))?;
-        register_governance_model_hooks(registry, Arc::clone(&self.audit_recorder_cell))
+        register_governance_model_hooks(registry, Arc::clone(&self.audit_recorder_cell))?;
+        register_scim_model_hooks(registry, Arc::clone(&self.scim_encryption_secret))
     }
 
     fn audit_log_recorder(&self, datastores: &Datastores) -> Option<Arc<dyn AuditEmitter>> {
@@ -534,6 +548,7 @@ impl EnterpriseModule for OneUptimeEnterprise {
         let billing = is_billing_enabled(context.env);
         self.billing_enabled.store(billing, Ordering::Relaxed);
         self.update_billing_hook_runtime(context.env, context.datastores);
+        let _ = self.update_scim_encryption_secret(context.env);
         let (_, license) = self.license_parts_for(context.datastores, Some(context.env));
         let _ = self.audit_recorder_for(context.datastores, Some(context.env));
         let governance = self.governance_store_for(context.datastores);
@@ -570,14 +585,15 @@ impl EnterpriseModule for OneUptimeEnterprise {
         governance_store.set_backup_env(context.env.clone());
 
         let public_url = public_url_from_env(context.env);
+        let (scim_secret, scim_prev_secret) = self.update_scim_encryption_secret(context.env);
         let scim_state = Arc::new(PgScimApiState {
             license: Arc::clone(license_provider),
             token_signing_key: context.signing_key.clone(),
             public_url,
-            store: Arc::new(PgScimStore::new(
-                context.datastores.postgres.clone(),
-                billing,
-            )),
+            store: Arc::new(
+                PgScimStore::new(context.datastores.postgres.clone(), billing)
+                    .with_encryption_secrets(scim_secret, scim_prev_secret),
+            ),
         });
 
         let rate_limiter = Arc::new(build_rate_limiter(context.datastores, context.env));

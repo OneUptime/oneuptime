@@ -329,6 +329,8 @@ fn the_enterprise_module_registers_the_hooks_once() -> TestResult {
             ENTERPRISE_LICENSE_TABLE,
             "Monitor",
             "Project",
+            "ProjectSCIM",
+            "StatusPageSCIM",
             "TeamMember",
         ]
     );

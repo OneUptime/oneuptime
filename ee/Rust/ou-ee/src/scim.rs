@@ -7,14 +7,19 @@ use crate::caller::{
     thrown, thrown_error, with_callers, Caller, EeAuth, Session, NOT_YOUR_PROJECTS_DATA,
 };
 use crate::license::{EnterpriseFeature, LicenseProvider};
-use axum::extract::{Path as AxumPath, Query, State};
+use aws_lc_rs::hmac;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
-use chrono::{DateTime, Duration, Utc};
-use ou_auth::crypto_tokens::{DecodeOptions, JsonWebToken, TokenSigningKey};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use ou_auth::crypto_tokens::{generate_opaque_token, JsonWebToken, TokenSigningKey};
 use ou_auth::AuthError;
+use ou_crypto::legacy_hash_bare;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{DatabaseRequestType, DbError, RbacEngine};
 use parking_lot::RwLock;
@@ -31,6 +36,21 @@ pub use crate::pg_scim::*;
 
 /// Hard length limit for SCIM `filter` query parameters (bytes).
 pub const MAX_SCIM_FILTER_LENGTH: usize = 4096;
+
+/// Required SaaS billing plan for SCIM provisioning (`PlanCutoffCredentials.ts`).
+pub const SCIM_REQUIRED_PLAN: &str = "Scale";
+
+/// Maximum SCIM request body size (50 MiB, matching Node's `/scim/*` parser limit).
+pub const SCIM_MAX_BODY_BYTES: usize = 50 * 1024 * 1024;
+
+/// Maximum number of JSON values allowed in a SCIM request body (1,000,000, matching Node).
+pub const SCIM_MAX_JSON_VALUES: usize = 1_000_000;
+
+/// Number of random bytes in a generated SCIM client secret or bearer token (`SCIM_CLIENT_SECRET_BYTES`).
+pub const SCIM_CLIENT_SECRET_BYTES: usize = 32;
+
+/// Prefix of a SCIM bearer token kept only as its hash (`PresentedKey.STORED_HASH_PREFIX`).
+pub const STORED_BEARER_HASH_PREFIX: &str = "sha256$";
 
 /// How long a SCIM access token lasts (`SCIM_ACCESS_TOKEN_EXPIRES_IN_SECONDS`):
 /// an hour, as Microsoft Entra ID requires one to live 60 minutes to 6 hours.
@@ -68,6 +88,148 @@ pub const UNASSIGNED_TEAM_NAME: &str = "Unassigned";
 /// Why every SCIM route refuses while the Enterprise license is not active
 /// (`LicensedFeatureGate.SCIM_UNAVAILABLE_MESSAGE`).
 pub const SCIM_UNAVAILABLE_MESSAGE: &str = "SCIM provisioning is unavailable because this OneUptime installation's Enterprise license has lapsed or does not include it. Nothing was changed. Provisioning resumes as soon as a OneUptime administrator renews the license.";
+
+/// Node's `getScimStoppedMessage(planName)` (`PlanCutoffCredentials.ts`):
+/// what an identity provider is told (HTTP 402) when it asks a SCIM connection
+/// of a project below its required plan to give or change access.
+pub fn get_scim_stopped_message(plan_name: &str) -> String {
+    format!(
+        "SCIM provisioning needs the {plan_name} plan. This project's plan does not include it, so its SCIM connections can only remove people: requests that add or change people or groups are refused. The connections are kept: upgrade the project to {plan_name} in Project Settings > Billing and Invoices > Billing and they work fully again."
+    )
+}
+
+/// Generates 32 CSPRNG bytes encoded as 64 lowercase hexadecimal characters
+/// (`generateScimClientSecret` / `PresentedKey.generate`).
+pub fn generate_scim_client_secret() -> String {
+    generate_opaque_token()
+}
+
+/// Computes Node's `PresentedKey.toStoredHash(value)` under `encryption_secret`:
+/// `sha256$<SHA-256(encryption_secret + raw)>`.
+pub fn hash_scim_bearer_token(raw: &str, encryption_secret: &str) -> String {
+    format!(
+        "{STORED_BEARER_HASH_PREFIX}{}",
+        legacy_hash_bare(raw, encryption_secret)
+    )
+}
+
+fn is_lower_hex_64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Whether `value` is formatted as a stored SCIM bearer hash (`^sha256\$[0-9a-f]{64}$`).
+pub fn is_stored_bearer_hash(value: &str) -> bool {
+    value
+        .strip_prefix(STORED_BEARER_HASH_PREFIX)
+        .is_some_and(is_lower_hex_64)
+}
+
+fn ct_eq_str(left: &str, right: &str) -> bool {
+    left.len() == right.len() && bool::from(left.as_bytes().ct_eq(right.as_bytes()))
+}
+
+/// Normalizes a team/group name as Node's `UniqueName.normalizeName`:
+/// every run of Unicode whitespace becomes one ASCII space, trimmed.
+pub fn normalize_scim_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether two names read as one name (`UniqueName.isSameName`).
+pub fn is_same_scim_name(left: &str, right: &str) -> bool {
+    let key = normalize_scim_name(left).to_lowercase();
+    !key.is_empty() && key == normalize_scim_name(right).to_lowercase()
+}
+
+/// Parses a SCIM JSON body with explicit byte and value-count limits,
+/// returning RFC 7644 SCIM error responses. Call ONLY after authentication.
+pub fn parse_scim_json_body_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_values: usize,
+) -> Result<serde_json::Value, Response> {
+    if bytes.len() > max_bytes {
+        return Err(scim_error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            None,
+            "Request body exceeds maximum size",
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| {
+        scim_error_response(
+            StatusCode::BAD_REQUEST,
+            Some("invalidSyntax"),
+            "Invalid JSON body",
+        )
+    })?;
+    let mut stack = vec![&value];
+    let mut count = 0usize;
+    while let Some(node) = stack.pop() {
+        count += 1;
+        if count > max_values {
+            return Err(scim_error_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Some("tooMany"),
+                "Request body exceeds maximum JSON value count",
+            ));
+        }
+        match node {
+            serde_json::Value::Array(items) => stack.extend(items.iter()),
+            serde_json::Value::Object(map) => stack.extend(map.values()),
+            _ => {}
+        }
+    }
+    Ok(value)
+}
+
+/// Parses a SCIM JSON body under Node's `/scim/*` limits (50 MiB, 1,000,000 JSON values).
+pub(crate) fn parse_scim_json_body(bytes: &[u8]) -> Result<serde_json::Value, Response> {
+    parse_scim_json_body_with_limits(bytes, SCIM_MAX_BODY_BYTES, SCIM_MAX_JSON_VALUES)
+}
+
+pub(crate) fn format_iso_millis(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+pub(crate) fn scim_token_endpoint(public_url: &str) -> String {
+    format!(
+        "{}/identity/scim/oauth/token",
+        public_url.trim_end_matches('/')
+    )
+}
+
+pub(crate) fn rotate_secret_response(
+    conn: &ScimConnectionConfig,
+    new_secret: &str,
+    public_url: &str,
+) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "clientId": conn.id.to_string(),
+            "clientSecret": new_secret,
+            "clientSecretExpiresAt": conn.oauth_client_secret_expires_at.map(format_iso_millis),
+            "previousClientSecretExpiresAt": conn.oauth_previous_client_secret_expires_at.map(format_iso_millis),
+            "tokenEndpoint": scim_token_endpoint(public_url),
+        })),
+    )
+        .into_response()
+}
+
+pub(crate) fn revoke_previous_secret_response(client_id: Uuid) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({
+            "clientId": client_id.to_string(),
+            "previousClientSecretExpiresAt": serde_json::Value::Null,
+        })),
+    )
+        .into_response()
+}
 
 /// Errors from SCIM filter parsing.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -830,7 +992,9 @@ pub struct ScimConnectionConfig {
     pub scope_id: String,
     /// Whether this connection is currently below SaaS `Scale` plan.
     pub below_plan: bool,
-    /// Hashed legacy bearer token (`SHA-256 hex`).
+    /// Owning project's billing plan name (`Project.planName`), if known.
+    pub project_plan: Option<String>,
+    /// Hashed legacy bearer token (`sha256$<hex>`, bare 64-hex SHA-256, or legacy plaintext).
     pub bearer_token_hash: Option<String>,
     /// Current hashed OAuth client secret (`SHA-256 hex`, `oauthClientSecretHash`).
     pub oauth_client_secret_hash: Option<String>,
@@ -850,19 +1014,60 @@ impl ScimConnectionConfig {
         hex::encode(Sha256::digest(raw.as_bytes()))
     }
 
-    /// Rejects raw presented stored hashes and verifies `presented` against stored bearer hash.
-    pub fn verify_bearer_token(&self, presented: &str) -> bool {
-        let Some(ref stored_hash) = self.bearer_token_hash else {
-            return false;
-        };
-        // Reject if caller presents the raw stored hex hash itself!
-        if presented.len() == stored_hash.len()
-            && bool::from(presented.as_bytes().ct_eq(stored_hash.as_bytes()))
-        {
+    /// Node's plan-specific SCIM 402 refusal message (`getScimStoppedMessage(plan)`).
+    pub fn stopped_message(&self) -> String {
+        get_scim_stopped_message(SCIM_REQUIRED_PLAN)
+    }
+
+    /// Rejects raw presented stored hashes and verifies `presented` against the stored bearer value,
+    /// supporting `sha256$<hex>` (Node `PresentedKey.toStoredHash` with current/previous encryption
+    /// secret OR plain SHA-256), bare 64-hex SHA-256, and legacy unhashed plaintext tokens.
+    pub fn verify_bearer_token_with_secrets(
+        &self,
+        presented: &str,
+        current_secret: Option<&str>,
+        previous_secret: Option<&str>,
+    ) -> bool {
+        if presented.is_empty() || is_stored_bearer_hash(presented) {
             return false;
         }
-        let candidate = Self::hash_secret(presented);
-        bool::from(candidate.as_bytes().ct_eq(stored_hash.as_bytes()))
+        let Some(ref stored) = self.bearer_token_hash else {
+            return false;
+        };
+        if is_stored_bearer_hash(stored) {
+            let plain_prefixed = format!(
+                "{STORED_BEARER_HASH_PREFIX}{}",
+                Self::hash_secret(presented)
+            );
+            if ct_eq_str(&plain_prefixed, stored) {
+                return true;
+            }
+            if current_secret
+                .is_some_and(|s| ct_eq_str(&hash_scim_bearer_token(presented, s), stored))
+            {
+                return true;
+            }
+            return previous_secret
+                .is_some_and(|s| ct_eq_str(&hash_scim_bearer_token(presented, s), stored));
+        }
+        if is_lower_hex_64(stored) {
+            // Reject if caller presents the raw stored hex hash itself!
+            if ct_eq_str(presented, stored) {
+                return false;
+            }
+            if ct_eq_str(&Self::hash_secret(presented), stored) {
+                return true;
+            }
+            return current_secret
+                .is_some_and(|s| ct_eq_str(&legacy_hash_bare(presented, s), stored));
+        }
+        // Legacy unhashed plaintext token stored before hashing at rest.
+        ct_eq_str(presented, stored)
+    }
+
+    /// Rejects raw presented stored hashes and verifies `presented` against stored bearer hash.
+    pub fn verify_bearer_token(&self, presented: &str) -> bool {
+        self.verify_bearer_token_with_secrets(presented, None, None)
     }
 
     /// The hashes of the connection's client secrets that have not expired at
@@ -1021,12 +1226,55 @@ pub fn sign_scim_access_token(
     JsonWebToken::sign_json_payload(key, claims, SCIM_OAUTH_TOKEN_TTL_SECS, Some(now))
 }
 
+/// Verifies an HS256, HS384, or HS512 JWT signed with `key` and checks its `nbf`/`exp` claims.
+fn decode_scim_hmac_jwt(
+    key: &TokenSigningKey,
+    token: &str,
+    now: DateTime<Utc>,
+) -> Option<serde_json::Value> {
+    let mut parts = token.split('.');
+    let header_b64 = parts.next()?;
+    let payload_b64 = parts.next()?;
+    let sig_b64 = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let header_bytes = URL_SAFE_NO_PAD.decode(header_b64).ok()?;
+    let header_val: serde_json::Value = serde_json::from_slice(&header_bytes).ok()?;
+    let alg = match header_val.get("alg").and_then(serde_json::Value::as_str)? {
+        "HS256" => hmac::HMAC_SHA256,
+        "HS384" => hmac::HMAC_SHA384,
+        "HS512" => hmac::HMAC_SHA512,
+        _ => return None,
+    };
+    let sig = URL_SAFE_NO_PAD.decode(sig_b64).ok()?;
+    let signing_input = format!("{header_b64}.{payload_b64}");
+    let hmac_key = hmac::Key::new(alg, key.active_key().as_bytes());
+    hmac::verify(&hmac_key, signing_input.as_bytes(), &sig).ok()?;
+    let payload_bytes = URL_SAFE_NO_PAD.decode(payload_b64).ok()?;
+    let payload: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&payload_bytes).ok()?;
+    let now_ts = now.timestamp() as f64;
+    if let Some(nbf) = payload.get("nbf") {
+        if nbf.as_f64().is_none_or(|t| t > now_ts) {
+            return None;
+        }
+    }
+    if let Some(exp) = payload.get("exp") {
+        if exp.as_f64().is_none_or(|t| now_ts >= t) {
+            return None;
+        }
+    }
+    Some(serde_json::Value::Object(payload))
+}
+
 /// What `token` says, when OneUptime signed it as a SCIM access token for the
 /// connection `connection_id` and it has not expired at `now` - or `None`
-/// (`readScimAccessToken`). A token longer than any OneUptime signs or not
-/// in three parts, one that does not verify, one for another purpose, for
-/// another connection or for a type of connection there is not, and one whose
-/// secret is not text are none.
+/// (`readScimAccessToken`). Accepts HS256, HS384, and HS512 (matching Node's
+/// `JSONWebToken.decodeJsonPayload`). A token longer than any OneUptime signs
+/// or not in three parts, one that does not verify, one for another purpose,
+/// for another connection or for a type of connection there is not, and one
+/// whose secret is not text are none.
 pub fn read_scim_access_token(
     key: &TokenSigningKey,
     token: &str,
@@ -1038,12 +1286,7 @@ pub fn read_scim_access_token(
     if token.len() > MAX_ACCESS_TOKEN_LENGTH || token.split('.').count() != 3 {
         return None;
     }
-    let options = DecodeOptions {
-        accept_expired: false,
-        now: Some(now),
-    };
-    let claims =
-        serde_json::Value::Object(JsonWebToken::decode_json_payload(key, token, options).ok()?);
+    let claims = decode_scim_hmac_jwt(key, token, now)?;
     let connection_type = ScimConnectionType::of_claim(&claims["scimConnectionType"])?;
     let secret_fingerprint = claims["secret"].as_str()?.to_string();
     (claims["purpose"] == SCIM_ACCESS_TOKEN_PURPOSE
@@ -1256,6 +1499,7 @@ pub fn build_scim_identity_router(state: Arc<ScimApiState>) -> Router {
         .route(
             "/scim/v2/{scim_id}/Groups/{group_id}",
             get(project_scim_get_group)
+                .put(project_scim_put_group)
                 .patch(project_scim_patch_group)
                 .delete(project_scim_delete_group),
         )
@@ -1272,6 +1516,7 @@ pub fn build_scim_identity_router(state: Arc<ScimApiState>) -> Router {
             "/status-page-scim/v2/{scim_id}/Users/{user_id}",
             delete(status_page_scim_delete_user),
         )
+        .layer(DefaultBodyLimit::max(SCIM_MAX_BODY_BYTES))
         .with_state(state)
 }
 
@@ -1825,39 +2070,39 @@ async fn project_scim_create_user(
     State(state): State<Arc<ScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Response {
-    create_user_inner(&state, &scim_id, &headers, body, false).await
+    create_user_inner(&state, &scim_id, &headers, &body, false).await
 }
 
 async fn status_page_scim_create_user(
     State(state): State<Arc<ScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Response {
-    create_user_inner(&state, &scim_id, &headers, body, true).await
+    create_user_inner(&state, &scim_id, &headers, &body, true).await
 }
 
 async fn create_user_inner(
     state: &ScimApiState,
     scim_id: &str,
     headers: &HeaderMap,
-    body: serde_json::Value,
+    raw_body: &[u8],
     is_status_page: bool,
 ) -> Response {
     let conn = match gate_and_auth_scim(state, scim_id, headers, is_status_page).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let body = match parse_scim_json_body(raw_body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     if evaluate_below_plan_scim(conn.below_plan, &Method::POST, "Users", Some(&body))
         == BelowPlanDecision::Reject402
     {
-        return scim_error_response(
-            StatusCode::PAYMENT_REQUIRED,
-            None,
-            "Upgrade your plan to provision new SCIM users",
-        );
+        return scim_error_response(StatusCode::PAYMENT_REQUIRED, None, &conn.stopped_message());
     }
     match create_user(state, conn.id, &body) {
         Ok(user) => scim_json_response(StatusCode::CREATED, user_to_scim_json(&user)),
@@ -1924,10 +2169,14 @@ async fn project_scim_put_user(
     State(state): State<Arc<ScimApiState>>,
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Response {
     let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
         Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let body = match parse_scim_json_body(&body) {
+        Ok(v) => v,
         Err(resp) => return resp,
     };
     let effective =
@@ -1938,7 +2187,7 @@ async fn project_scim_put_user(
                 return scim_error_response(
                     StatusCode::PAYMENT_REQUIRED,
                     None,
-                    "Upgrade your plan to update SCIM users",
+                    &conn.stopped_message(),
                 );
             }
         };
@@ -1949,10 +2198,14 @@ async fn project_scim_patch_user(
     State(state): State<Arc<ScimApiState>>,
     AxumPath((scim_id, user_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Response {
     let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
         Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let body = match parse_scim_json_body(&body) {
+        Ok(v) => v,
         Err(resp) => return resp,
     };
     let effective =
@@ -1963,7 +2216,7 @@ async fn project_scim_patch_user(
                 return scim_error_response(
                     StatusCode::PAYMENT_REQUIRED,
                     None,
-                    "Upgrade your plan to update SCIM users",
+                    &conn.stopped_message(),
                 );
             }
         };
@@ -2091,23 +2344,30 @@ async fn project_scim_create_group(
     State(state): State<Arc<ScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Response {
     let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let body = match parse_scim_json_body(&body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     if evaluate_below_plan_scim(conn.below_plan, &Method::POST, "Groups", Some(&body))
         == BelowPlanDecision::Reject402
     {
-        return scim_error_response(
-            StatusCode::PAYMENT_REQUIRED,
-            None,
-            "Upgrade your plan to create SCIM groups",
-        );
+        return scim_error_response(StatusCode::PAYMENT_REQUIRED, None, &conn.stopped_message());
     }
     match create_group(&state, conn.id, &body) {
-        Ok(group) => scim_json_response(StatusCode::CREATED, group_to_scim_json(&group)),
+        Ok((group, created)) => {
+            let status = if created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            };
+            scim_json_response(status, group_to_scim_json(&group))
+        }
         Err(failure) => failure.into_response(),
     }
 }
@@ -2142,32 +2402,49 @@ fn js_truthy(value: &serde_json::Value) -> bool {
     }
 }
 
-/// Makes the group `body` describes, with the connection's users it lists as
-/// its members: what a Groups POST does, on its own or in a Bulk request.
+/// Makes or adopts the group `body` describes, with the connection's users it
+/// lists added to its members: what a Groups POST does, on its own or in a Bulk
+/// request. Returns `(group, created_new)` so callers answer `201` for a new
+/// group and `200` for an adopted existing group (`SCIMGroupMatch`).
 fn create_group(
     state: &ScimApiState,
     connection: Uuid,
     body: &serde_json::Value,
-) -> Result<ScimGroupRecord, ScimFailure> {
+) -> Result<(ScimGroupRecord, bool), ScimFailure> {
     let display_name = body
         .get("displayName")
         .and_then(|v| v.as_str())
         .filter(|name| !name.is_empty())
         .ok_or_else(|| ScimFailure::bad_request("displayName is required"))?;
     let member_ids = listed_member_ids(body.get("members"))?;
+    let users_guard = state.users.read();
+    let users = users_guard.get(&connection);
+    let mut groups_guard = state.groups.write();
+    let conn_groups = groups_guard.entry(connection).or_default();
+    let existing_id = conn_groups
+        .values()
+        .find(|g| g.display_name == display_name)
+        .or_else(|| {
+            conn_groups
+                .values()
+                .find(|g| is_same_scim_name(&g.display_name, display_name))
+        })
+        .map(|g| g.id.clone());
+    if let Some(id) = existing_id {
+        if let Some(group) = conn_groups.get_mut(&id) {
+            group.display_name = display_name.to_string();
+            add_group_members(group, users, &member_ids);
+            return Ok((group.clone(), false));
+        }
+    }
     let mut group = ScimGroupRecord {
         id: Uuid::new_v4().to_string(),
         display_name: display_name.to_string(),
         members: BTreeSet::new(),
     };
-    add_group_members(&mut group, state.users.read().get(&connection), &member_ids);
-    state
-        .groups
-        .write()
-        .entry(connection)
-        .or_default()
-        .insert(group.id.clone(), group.clone());
-    Ok(group)
+    add_group_members(&mut group, users, &member_ids);
+    conn_groups.insert(group.id.clone(), group.clone());
+    Ok((group, true))
 }
 
 async fn project_scim_get_group(
@@ -2186,22 +2463,47 @@ async fn project_scim_get_group(
     scim_json_response(StatusCode::OK, group_to_scim_json(g))
 }
 
-async fn project_scim_patch_group(
+async fn project_scim_put_group(
     State(state): State<Arc<ScimApiState>>,
     AxumPath((scim_id, group_id)): AxumPath<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Response {
     let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let body = match parse_scim_json_body(&body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    if evaluate_below_plan_scim(conn.below_plan, &Method::PUT, "Groups", Some(&body))
+        == BelowPlanDecision::Reject402
+    {
+        return scim_error_response(StatusCode::PAYMENT_REQUIRED, None, &conn.stopped_message());
+    }
+    scim_answer(replace_group(&state, conn.id, &group_id, &body))
+}
+
+async fn project_scim_patch_group(
+    State(state): State<Arc<ScimApiState>>,
+    AxumPath((scim_id, group_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
+        Ok(c) => c,
+        Err(resp) => return resp,
+    };
+    let body = match parse_scim_json_body(&body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     scim_answer(patch_group(
         &state,
-        conn.id,
+        &conn,
         &group_id,
         body.get("Operations"),
-        conn.below_plan,
     ))
 }
 
@@ -2211,29 +2513,26 @@ async fn project_scim_patch_group(
 /// whole, or let through without its additions and renames.
 fn patch_group(
     state: &ScimApiState,
-    connection: Uuid,
+    conn: &ScimConnectionConfig,
     group_id: &str,
     operations: Option<&serde_json::Value>,
-    below_plan: bool,
 ) -> Result<serde_json::Value, ScimFailure> {
     let users = state.users.read();
     let mut groups = state.groups.write();
     let group = groups
-        .get_mut(&connection)
+        .get_mut(&conn.id)
         .and_then(|m| m.get_mut(group_id))
         .ok_or_else(|| ScimFailure::not_found(PROJECT_GROUP_NOT_FOUND))?;
     let mut actions = plan_scim_group_patch(operations);
-    if below_plan {
+    if conn.below_plan {
         let (verdict, allowed) =
             scim_group_patch_below_plan(&actions, &group.display_name, &group.members);
         if verdict == ScimUpdateBelowPlan::Refused {
-            return Err(ScimFailure::below_plan(
-                "Upgrade your plan to modify SCIM groups",
-            ));
+            return Err(ScimFailure::below_plan(&conn.stopped_message()));
         }
         actions = allowed;
     }
-    apply_group_patch_actions(group, users.get(&connection), &actions, below_plan);
+    apply_group_patch_actions(group, users.get(&conn.id), &actions, conn.below_plan);
     Ok(group_to_scim_json(group))
 }
 
@@ -2339,20 +2638,20 @@ async fn project_scim_bulk(
     State(state): State<Arc<ScimApiState>>,
     AxumPath(scim_id): AxumPath<String>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    body: Bytes,
 ) -> Response {
     let conn = match gate_and_auth_scim(&state, &scim_id, &headers, false).await {
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let body = match parse_scim_json_body(&body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
     if evaluate_below_plan_scim(conn.below_plan, &Method::POST, "Bulk", Some(&body))
         == BelowPlanDecision::Reject402
     {
-        return scim_error_response(
-            StatusCode::PAYMENT_REQUIRED,
-            None,
-            "Upgrade your plan for non-DELETE SCIM bulk operations",
-        );
+        return scim_error_response(StatusCode::PAYMENT_REQUIRED, None, &conn.stopped_message());
     }
     let operations = match read_bulk_request(&body) {
         Ok(operations) => operations,
@@ -2545,22 +2844,17 @@ fn run_bulk_operation(
             Ok(done("204", format!("{users}/{id}"), None))
         }
         ("Groups", BulkAction::Create) => {
-            let group = create_group(state, connection.id, data)?;
+            let (group, created) = create_group(state, connection.id, data)?;
             let location = format!("{groups}/{}", group.id);
-            Ok(done("201", location, Some(group_to_scim_json(&group))))
+            let status = if created { "201" } else { "200" };
+            Ok(done(status, location, Some(group_to_scim_json(&group))))
         }
         ("Groups", BulkAction::Replace(id)) => {
             let group = replace_group(state, connection.id, id, data)?;
             Ok(done("200", format!("{groups}/{id}"), Some(group)))
         }
         ("Groups", BulkAction::Patch(id)) => {
-            let group = patch_group(
-                state,
-                connection.id,
-                id,
-                data.get("Operations"),
-                connection.below_plan,
-            )?;
+            let group = patch_group(state, connection, id, data.get("Operations"))?;
             Ok(done("200", format!("{groups}/{id}"), Some(group)))
         }
         ("Groups", BulkAction::Delete(id)) => {
@@ -2688,7 +2982,7 @@ async fn rotate_secret_inner(
         Ok(callers) => callers,
         Err(refusal) => return refusal,
     };
-    let new_secret = format!("scim_sec_{}", Uuid::new_v4());
+    let new_secret = generate_scim_client_secret();
     let mut map = if is_status_page {
         state.status_page_connections.write()
     } else {
@@ -2707,15 +3001,7 @@ async fn rotate_secret_inner(
         return refusal;
     }
     conn.rotate_oauth_secret(&new_secret, now);
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(serde_json::json!({
-            "clientSecret": new_secret,
-            "hasPreviousSecret": conn.oauth_previous_client_secret_hash.is_some()
-        })),
-    )
-        .into_response()
+    rotate_secret_response(conn, &new_secret, &state.public_url)
 }
 
 async fn revoke_previous_project_scim_secret(
@@ -2761,7 +3047,7 @@ async fn revoke_previous_inner(
         return refusal;
     }
     conn.clear_previous_oauth_secret();
-    StatusCode::NO_CONTENT.into_response()
+    revoke_previous_secret_response(conn.id)
 }
 
 pub(crate) fn user_to_scim_json(u: &ScimUserRecord) -> serde_json::Value {

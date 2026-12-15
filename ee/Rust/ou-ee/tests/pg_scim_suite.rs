@@ -1274,17 +1274,21 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
     );
 
     // Revoke previous project secret -> sec1 AND its previously issued access token now refused!
+    let (rev_st, rev_body) = send(
+        &api_app,
+        "DELETE",
+        &format!("/project-scim/{project_scim_id}/oauth-client-secret/previous"),
+        &[admin_member, tenant(p_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(rev_st, StatusCode::OK);
     assert_eq!(
-        send(
-            &api_app,
-            "DELETE",
-            &format!("/project-scim/{project_scim_id}/oauth-client-secret/previous"),
-            &[admin_member, tenant(p_str)],
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
+        rev_body,
+        json!({
+            "clientId": project_scim_id.to_string(),
+            "previousClientSecretExpiresAt": null,
+        })
     );
     assert_eq!(
         send_form(
@@ -1335,17 +1339,21 @@ async fn pg_scim_project_status_page_bulk_oauth_and_secret_rotation() -> TestRes
         .0,
         StatusCode::OK
     );
+    let (sp_rev_st, sp_rev_body) = send(
+        &api_app,
+        "DELETE",
+        &format!("/status-page-scim/{sp_scim_id}/oauth-client-secret/previous"),
+        &[admin_member, tenant(p_str)],
+        None,
+    )
+    .await?;
+    assert_eq!(sp_rev_st, StatusCode::OK);
     assert_eq!(
-        send(
-            &api_app,
-            "DELETE",
-            &format!("/status-page-scim/{sp_scim_id}/oauth-client-secret/previous"),
-            &[admin_member, tenant(p_str)],
-            None
-        )
-        .await?
-        .0,
-        StatusCode::NO_CONTENT
+        sp_rev_body,
+        json!({
+            "clientId": sp_scim_id.to_string(),
+            "previousClientSecretExpiresAt": null,
+        })
     );
 
     // ---- 7. Below-Plan 402 degradation in billing mode & Unlicensed 403 ----

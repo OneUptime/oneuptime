@@ -761,6 +761,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
         id: scim_id,
         scope_id: scim_project.to_string(),
         below_plan: false,
+        project_plan: None,
         bearer_token_hash: Some(bearer_hash.clone()),
         oauth_client_secret_hash: Some(ScimConnectionConfig::hash_secret("sec-v1")),
         oauth_client_secret_expires_at: Some(Utc::now() + ChronoDuration::days(30)),
@@ -879,7 +880,7 @@ async fn scim_filter_oauth_rotation_below_plan_402_and_cross_tenant_isolation() 
             )
             .await?
             .status(),
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     assert_eq!(
         scim_ident
