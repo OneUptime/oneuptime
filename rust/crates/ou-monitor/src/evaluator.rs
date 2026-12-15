@@ -13,13 +13,19 @@
 //! ([`crate::monitor_log`]).
 
 use crate::criteria::{
-    check_on, filter_type, judge_step, stored_id, JudgedMonitor, MetCriteria, NotJudged,
-    StepVerdict,
+    check_on, filter_type, judge_step_async, stored_id, AsyncJudgeContext, JudgedMonitor,
+    MetCriteria, NotJudged, StepVerdict,
 };
 use crate::criteria_types::{is_telemetry_monitor_type, monitor_type};
+use crate::evaluation_summary::{MonitorEvaluationEvent, MonitorEvaluationSummary};
+use crate::evidence_redaction::{strip_agent_credentials, to_stored_check};
 use crate::grouping::{
     collect_recoveries, decide_for_matched_criteria, is_grouping_configured, GroupingDecision,
 };
+use crate::heartbeat_state::{
+    HeartbeatWrite, MonitorHeartbeatState, SERVER_REPORT_WRITE_EVERY_SECONDS,
+};
+use crate::history::{ClickHouseMonitorSeriesReader, CriteriaInEffect, MonitorSeriesReader};
 use crate::incoming_request::{readers_copy, to_storable_json, INCOMING_REQUEST};
 use crate::json::truthy;
 use crate::lock_renewal::{
@@ -29,22 +35,24 @@ use crate::lock_renewal::{
 use crate::monitor_keys::{MonitorKeyColumn, PresentedKey};
 use crate::monitor_log::{
     persist_incoming_email_request, persist_probe_last_monitoring_log,
-    persist_server_monitor_response, read_monitor_log_retention_days, redact_check_for_log,
-    MonitorLogRecord, MonitorLogWriter,
+    persist_server_monitor_response_with_options, read_monitor_log_retention_days,
+    ClickHouseMonitorLogWriter, MonitorLogRecord, MonitorLogWriter,
 };
 use crate::probe_agreement::{
-    check_probe_agreement, read_assigned_probes, ProbeAgreementResult, ProbeVerdictStore,
-    ValkeyProbeVerdictStore,
+    check_probe_agreement, read_assigned_probes, CacheProbeVerdictStore, InMemoryProbeVerdictStore,
+    ProbeAgreementResult, ProbeVerdictStore, ValkeyProbeVerdictStore,
 };
 use crate::record_text::MonitorIdentity;
 use crate::records::{
     criteria_of_steps, AutoResolveTemplates, DependencySuppression, MonitorRecords, Opening,
     RecordKind, RecordsError, Resolution, Resolving,
 };
+use crate::retry_hints::has_recovery_condition;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::prelude::Client as ValkeyClient;
-use ou_cache::DistributedLock;
+use ou_cache::{CacheBackend, DistributedLock};
+use ou_db_ch::ClickHouseClient;
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput,
     MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE, MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
@@ -54,7 +62,7 @@ use serde_json::{json, Map, Value};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Node's refusals of a check (`ExceptionMessages`), answered as bad data.
@@ -276,6 +284,7 @@ struct CheckedMonitor {
     project_id: Uuid,
     identity: MonitorIdentity,
     steps: Value,
+    monitoring_interval: Option<String>,
     current_status: Option<Uuid>,
     first_measured_at: Option<DateTime<Utc>>,
     minimum_probe_agreement: Option<i32>,
@@ -392,6 +401,8 @@ struct Judged<'a> {
     /// True when multi-probe agreement agreed on primary criteria but did NOT
     /// reach agreement on status criteria (so current status is preserved).
     hold_status: bool,
+    /// Configured destination on the evaluated step (preserves secret placeholders in logs).
+    configured_destination: Option<String>,
 }
 
 /// Applies checks from probes, webhooks, servers, emails, network devices,
@@ -405,6 +416,8 @@ pub struct PgMonitorEvaluator {
     monitor_log: Option<Arc<dyn MonitorLogWriter>>,
     lock_renewer: Option<Arc<dyn LockLeaseRenewer>>,
     verdict_store: Option<Arc<dyn ProbeVerdictStore>>,
+    series_reader: Option<Arc<dyn MonitorSeriesReader>>,
+    heartbeat_state: Option<MonitorHeartbeatState>,
 }
 
 impl std::fmt::Debug for PgMonitorEvaluator {
@@ -413,6 +426,8 @@ impl std::fmt::Debug for PgMonitorEvaluator {
             .field("has_monitor_log", &self.monitor_log.is_some())
             .field("has_lock_renewer", &self.lock_renewer.is_some())
             .field("has_verdict_store", &self.verdict_store.is_some())
+            .field("has_series_reader", &self.series_reader.is_some())
+            .field("has_heartbeat_state", &self.heartbeat_state.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -421,6 +436,10 @@ impl PgMonitorEvaluator {
     /// Reads from `pool`, writes statuses through `status` and records
     /// through `records`, and takes each monitor's evaluation lock on `lock`
     /// (Valkey, shared with Node's evaluations, in a running app).
+    ///
+    /// Defaults to an in-process [`InMemoryProbeVerdictStore`] so multi-probe
+    /// agreement works on single-node deployments even when `keepResponseContent`
+    /// is `false` and no Valkey cache is attached.
     pub fn new(
         pool: PgPool,
         status: Arc<dyn MonitorStatusWriter>,
@@ -437,14 +456,32 @@ impl PgMonitorEvaluator {
             lock,
             monitor_log: None,
             lock_renewer,
-            verdict_store: None,
+            verdict_store: Some(Arc::new(InMemoryProbeVerdictStore::new())),
+            series_reader: None,
+            heartbeat_state: None,
         }
     }
 
     /// Attaches a ClickHouse `MonitorLogV4` writer (or custom sink) that records
-    /// every completed evaluation with `monitorSummary` and `evaluationDetails`.
+    /// every completed evaluation with `monitorSummary`, `evaluationDetails`,
+    /// and `evaluationSummary`.
     pub fn with_monitor_log_writer(mut self, writer: Arc<dyn MonitorLogWriter>) -> Self {
         self.monitor_log = Some(writer);
+        self
+    }
+
+    /// Attaches a ClickHouse or in-memory series reader for `EvaluateOverTime`
+    /// and `CriteriaFilterMatchHistory` filters.
+    pub fn with_series_reader(mut self, reader: Arc<dyn MonitorSeriesReader>) -> Self {
+        self.series_reader = Some(reader);
+        self
+    }
+
+    /// Wires both ClickHouse `MonitorLogV4` logging ([`ClickHouseMonitorLogWriter`])
+    /// and ClickHouse series/match-history reads ([`ClickHouseMonitorSeriesReader`]).
+    pub fn with_clickhouse(mut self, client: ClickHouseClient) -> Self {
+        self.monitor_log = Some(Arc::new(ClickHouseMonitorLogWriter::new(client.clone())));
+        self.series_reader = Some(Arc::new(ClickHouseMonitorSeriesReader::new(client)));
         self
     }
 
@@ -460,12 +497,41 @@ impl PgMonitorEvaluator {
         self
     }
 
+    /// Attaches a shared [`CacheBackend`] for compact probe verdicts
+    /// ([`CacheProbeVerdictStore`]) and heartbeat fencing ([`MonitorHeartbeatState`]).
+    pub fn with_cache(mut self, cache: Arc<dyn CacheBackend>) -> Self {
+        self.verdict_store = Some(Arc::new(CacheProbeVerdictStore::new(Arc::clone(&cache))));
+        self.heartbeat_state = Some(MonitorHeartbeatState::with_cache(cache));
+        self
+    }
+
+    /// Attaches a heartbeat write fencer and arrival tracker ([`MonitorHeartbeatState`]).
+    pub fn with_heartbeat_state(mut self, state: MonitorHeartbeatState) -> Self {
+        self.heartbeat_state = Some(state);
+        self
+    }
+
     /// Wires both Valkey background lease renewal ([`ValkeyLockRenewer`]) and
     /// Valkey compact probe verdict caching ([`ValkeyProbeVerdictStore`]).
     pub fn with_valkey(mut self, client: ValkeyClient) -> Self {
         self.lock_renewer = Some(Arc::new(ValkeyLockRenewer::new(client.clone())));
         self.verdict_store = Some(Arc::new(ValkeyProbeVerdictStore::new(client)));
         self
+    }
+
+    /// Whether a `MonitorLogV4` writer is currently attached.
+    pub fn has_monitor_log_writer(&self) -> bool {
+        self.monitor_log.is_some()
+    }
+
+    /// Whether a ClickHouse/in-memory series reader is currently attached.
+    pub fn has_series_reader(&self) -> bool {
+        self.series_reader.is_some()
+    }
+
+    /// Returns the configured [`MonitorHeartbeatState`], if any.
+    pub fn heartbeat_state(&self) -> Option<&MonitorHeartbeatState> {
+        self.heartbeat_state.as_ref()
     }
 
     /// Returns the PostgreSQL pool used by this evaluator.
@@ -684,11 +750,26 @@ impl PgMonitorEvaluator {
         )
         .await?;
 
-        let judged_monitor = JudgedMonitor {
-            monitor_type: &monitor.identity.monitor_type,
-            now,
+        let started = Instant::now();
+        let configured_dest = configured_destination_of_step(step);
+        let criteria_in_effect = self
+            .load_criteria_in_effect_if_needed(&monitor, monitor_id, step)
+            .await;
+        let async_ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: &monitor.identity.monitor_type,
+                now,
+            },
+            project_id: monitor.project_id,
+            monitor_id,
+            probe_id: Some(reporting_probe_id),
+            monitoring_interval: monitor.monitoring_interval.as_deref(),
+            monitor_steps: &monitor.steps,
+            keep_response_content: monitor.keep_response_content,
+            series_reader: self.series_reader.as_deref(),
+            criteria_in_effect: criteria_in_effect.as_ref(),
         };
-        let verdict = judge_step(judged_monitor, step, response)?;
+        let (verdict, mut summary) = judge_step_async(&async_ctx, step, response).await?;
 
         let active_probes_count = probes.iter().filter(|p| p.is_active()).count();
         if active_probes_count > 1 {
@@ -707,6 +788,14 @@ impl PgMonitorEvaluator {
 
             if !agreement.has_agreement {
                 let previous_status = self.read_current_status(&monitor, monitor_id).await?;
+                populate_summary_events(
+                    &mut summary,
+                    &evaluation,
+                    Some(&agreement),
+                    true,
+                    now,
+                    started,
+                );
                 self.write_monitor_log(
                     &monitor,
                     monitor_id,
@@ -716,6 +805,8 @@ impl PgMonitorEvaluator {
                     &evaluation,
                     Some(&agreement),
                     true,
+                    Some(summary),
+                    configured_dest,
                 )
                 .await;
                 return Ok(evaluation);
@@ -734,12 +825,26 @@ impl PgMonitorEvaluator {
                     now,
                     evaluation,
                     guard,
+                    summary,
+                    configured_dest,
+                    started,
                 )
                 .await;
         }
 
         self.apply_verdict(
-            &monitor, monitor_id, response, verdict, false, None, now, evaluation, guard,
+            &monitor,
+            monitor_id,
+            response,
+            verdict,
+            false,
+            None,
+            now,
+            evaluation,
+            guard,
+            summary,
+            configured_dest,
+            started,
         )
         .await
     }
@@ -815,10 +920,54 @@ impl PgMonitorEvaluator {
         if self.is_project_blocked(monitor.project_id).await? {
             return Ok(evaluation);
         }
-        self.stamp_first_measured(&monitor, monitor_id, now).await;
-        persist_server_monitor_response(&self.pool, monitor_id, response, now).await?;
-        self.judge_check(&monitor, monitor_id, response, None, now, evaluation, guard)
-            .await
+        let clean_response = strip_agent_credentials(response);
+        let only_check =
+            clean_response.get("onlyCheckRequestReceivedAt") == Some(&Value::Bool(true));
+        if !only_check {
+            self.stamp_first_measured(&monitor, monitor_id, now).await;
+            if let Some(hb) = &self.heartbeat_state {
+                hb.record_server_report(monitor_id, now).await;
+                if hb
+                    .is_write_due(monitor_id, HeartbeatWrite::ServerReport, None)
+                    .await
+                {
+                    persist_server_monitor_response_with_options(
+                        &self.pool,
+                        monitor_id,
+                        &clean_response,
+                        monitor.keep_response_content,
+                        now,
+                    )
+                    .await?;
+                    hb.mark_written(
+                        monitor_id,
+                        HeartbeatWrite::ServerReport,
+                        None,
+                        SERVER_REPORT_WRITE_EVERY_SECONDS,
+                    )
+                    .await;
+                }
+            } else {
+                persist_server_monitor_response_with_options(
+                    &self.pool,
+                    monitor_id,
+                    &clean_response,
+                    monitor.keep_response_content,
+                    now,
+                )
+                .await?;
+            }
+        }
+        self.judge_check(
+            &monitor,
+            monitor_id,
+            &clean_response,
+            None,
+            now,
+            evaluation,
+            guard,
+        )
+        .await
     }
 
     async fn evaluate_incoming_email_held(
@@ -1029,15 +1178,76 @@ impl PgMonitorEvaluator {
         let Some(step) = find_step_to_judge(&monitor.steps, step_id) else {
             return Ok(evaluation);
         };
-        let judged = JudgedMonitor {
-            monitor_type: &monitor.identity.monitor_type,
-            now,
+        let started = Instant::now();
+        let configured_dest = configured_destination_of_step(step);
+        let criteria_in_effect = self
+            .load_criteria_in_effect_if_needed(monitor, monitor_id, step)
+            .await;
+        let probe_id = id_in(response, "probeId");
+        let async_ctx = AsyncJudgeContext {
+            monitor: JudgedMonitor {
+                monitor_type: &monitor.identity.monitor_type,
+                now,
+            },
+            project_id: monitor.project_id,
+            monitor_id,
+            probe_id,
+            monitoring_interval: monitor.monitoring_interval.as_deref(),
+            monitor_steps: &monitor.steps,
+            keep_response_content: monitor.keep_response_content,
+            series_reader: self.series_reader.as_deref(),
+            criteria_in_effect: criteria_in_effect.as_ref(),
         };
-        let verdict = judge_step(judged, step, response)?;
+        let (verdict, summary) = judge_step_async(&async_ctx, step, response).await?;
         self.apply_verdict(
-            monitor, monitor_id, response, verdict, false, None, now, evaluation, guard,
+            monitor,
+            monitor_id,
+            response,
+            verdict,
+            false,
+            None,
+            now,
+            evaluation,
+            guard,
+            summary,
+            configured_dest,
+            started,
         )
         .await
+    }
+
+    async fn load_criteria_in_effect_if_needed(
+        &self,
+        monitor: &CheckedMonitor,
+        monitor_id: Uuid,
+        step: &Map<String, Value>,
+    ) -> Option<CriteriaInEffect> {
+        if !step_needs_criteria_in_effect(step) {
+            return None;
+        }
+        let current = self
+            .read_current_status(monitor, monitor_id)
+            .await
+            .ok()
+            .flatten();
+        match CriteriaInEffect::load_for_monitor(
+            &self.pool,
+            monitor.project_id,
+            monitor_id,
+            current,
+        )
+        .await
+        {
+            Ok(cie) => Some(cie),
+            Err(err) => {
+                tracing::debug!(
+                    monitor_id = %monitor_id,
+                    error = %err,
+                    "could not load CriteriaInEffect for recovery evaluation"
+                );
+                None
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1052,6 +1262,9 @@ impl PgMonitorEvaluator {
         now: DateTime<Utc>,
         mut evaluation: Evaluation,
         guard: &EvaluationLockGuard,
+        mut summary: MonitorEvaluationSummary,
+        configured_destination: Option<String>,
+        started: Instant,
     ) -> Result<Evaluation, EvaluationError> {
         ensure_lock_held(guard)?;
         let current = self.read_current_status(monitor, monitor_id).await?;
@@ -1073,6 +1286,7 @@ impl PgMonitorEvaluator {
             current,
             default_status: stored_id(monitor.steps.pointer("/value/defaultMonitorStatusId")),
             hold_status,
+            configured_destination: configured_destination.clone(),
         };
         let first_met = verdict
             .first_met
@@ -1151,6 +1365,7 @@ impl PgMonitorEvaluator {
             }
         }
 
+        populate_summary_events(&mut summary, &evaluation, agreement, false, now, started);
         self.write_monitor_log(
             monitor,
             monitor_id,
@@ -1160,6 +1375,8 @@ impl PgMonitorEvaluator {
             &evaluation,
             agreement,
             false,
+            Some(summary),
+            configured_destination,
         )
         .await;
 
@@ -1543,8 +1760,13 @@ impl PgMonitorEvaluator {
         why: StatusMove,
     ) -> Result<Option<String>, EvaluationError> {
         let monitor_id = judged.monitor_id;
-        let redacted_check =
-            redact_check_for_log(judged.check, judged.monitor.keep_response_content);
+        let redacted_check = to_stored_check(
+            judged.check,
+            Some(&judged.monitor.identity.monitor_type),
+            judged.configured_destination.as_deref(),
+            judged.monitor.keep_response_content,
+            false,
+        );
         let written = self
             .status
             .change_status(StatusChange {
@@ -1571,8 +1793,9 @@ impl PgMonitorEvaluator {
         }
     }
 
-    /// Writes a `MonitorLogV4` entry with `monitorSummary` and `evaluationDetails`
-    /// when a [`MonitorLogWriter`] is attached (best-effort; never fails evaluation).
+    /// Writes a `MonitorLogV4` entry with `monitorSummary`, `evaluationDetails`,
+    /// and `evaluationSummary` when a [`MonitorLogWriter`] is attached
+    /// (best-effort; never fails evaluation).
     #[allow(clippy::too_many_arguments)]
     async fn write_monitor_log(
         &self,
@@ -1584,6 +1807,8 @@ impl PgMonitorEvaluator {
         evaluation: &Evaluation,
         agreement: Option<&ProbeAgreementResult>,
         agreement_pending: bool,
+        evaluation_summary: Option<MonitorEvaluationSummary>,
+        configured_destination: Option<String>,
     ) {
         let Some(writer) = &self.monitor_log else {
             return;
@@ -1628,6 +1853,9 @@ impl PgMonitorEvaluator {
             check_payload: check_payload.clone(),
             monitor_summary,
             evaluation_details,
+            evaluation_summary,
+            monitor_type: Some(monitor.identity.monitor_type.clone()),
+            configured_destination,
         };
         if let Err(err) = writer.write_log(&record).await {
             tracing::warn!(
@@ -1650,6 +1878,7 @@ impl PgMonitorEvaluator {
         });
         let row = sqlx::query(&format!(
             r#"SELECT "projectId", "name", "description", "slug", "monitorType", "monitorSteps",
+                      "monitoringInterval",
                       "currentMonitorStatusId", "firstMeasuredAt", "minimumProbeAgreement",
                       COALESCE("keepResponseContent", true) AS "keepResponseContent",
                       {key_column} AS "storedKey",
@@ -1697,6 +1926,7 @@ impl PgMonitorEvaluator {
             steps: row
                 .try_get::<Option<Value>, _>("monitorSteps")?
                 .unwrap_or(Value::Null),
+            monitoring_interval: row.try_get("monitoringInterval")?,
             current_status: row.try_get("currentMonitorStatusId")?,
             first_measured_at: row.try_get("firstMeasuredAt")?,
             minimum_probe_agreement: row.try_get("minimumProbeAgreement")?,
@@ -1816,5 +2046,138 @@ fn build_agreed_verdict(
         first_met,
         status_met,
         met,
+    }
+}
+
+/// Extracts the configured destination string (URL / Hostname / IP) on `step`
+/// so stored check evidence preserves `{{monitorSecrets.*}}` templates instead
+/// of leaking resolved destination secrets.
+fn configured_destination_of_step(step: &Map<String, Value>) -> Option<String> {
+    let dest = step.get("monitorDestination")?;
+    match dest {
+        Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    }
+}
+
+/// Returns `true` when any enabled criteria on `step` configures recovery filters,
+/// so we only query `CriteriaInEffect` when needed.
+fn step_needs_criteria_in_effect(step: &Map<String, Value>) -> bool {
+    step.get("monitorCriteria")
+        .and_then(|mc| mc.pointer("/value/monitorCriteriaInstanceArray"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|inst| inst.get("value").and_then(Value::as_object))
+        .any(|c| c.get("isEnabled") != Some(&Value::Bool(false)) && has_recovery_condition(c))
+}
+
+/// Records structured outcome events and duration onto [`MonitorEvaluationSummary`].
+fn populate_summary_events(
+    summary: &mut MonitorEvaluationSummary,
+    evaluation: &Evaluation,
+    agreement: Option<&ProbeAgreementResult>,
+    agreement_pending: bool,
+    now: DateTime<Utc>,
+    started: Instant,
+) {
+    summary.duration_in_ms = Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+
+    if let Some(ag) = agreement {
+        let (event_type, title) = if agreement_pending {
+            ("probe-agreement-pending", "Waiting for probe agreement")
+        } else {
+            ("probe-agreement-reached", "Probe agreement reached")
+        };
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: event_type.to_string(),
+            title: title.to_string(),
+            message: Some(format!(
+                "{} of {} active probes agreed (required {}).",
+                ag.agreement_count, ag.total_active_probes, ag.required_count
+            )),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: None,
+            related_alert_id: None,
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        });
+    }
+
+    if let Some(status_id) = &evaluation.status_changed_to {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "status-changed".to_string(),
+            title: "Monitor status changed".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: Some(status_id.clone()),
+            related_incident_id: None,
+            related_alert_id: None,
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        });
+    }
+
+    for inc_id in &evaluation.incidents_opened {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "incident-opened".to_string(),
+            title: "Incident created".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: Some(inc_id.to_string()),
+            related_alert_id: None,
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        });
+    }
+
+    for alert_id in &evaluation.alerts_opened {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "alert-opened".to_string(),
+            title: "Alert created".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: None,
+            related_alert_id: Some(alert_id.to_string()),
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        });
+    }
+
+    for inc_id in &evaluation.incidents_resolved {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "incident-resolved".to_string(),
+            title: "Incident resolved".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: Some(inc_id.to_string()),
+            related_alert_id: None,
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        });
+    }
+
+    for alert_id in &evaluation.alerts_resolved {
+        summary.push_event(MonitorEvaluationEvent {
+            event_type: "alert-resolved".to_string(),
+            title: "Alert resolved".to_string(),
+            message: evaluation.root_cause.clone(),
+            at: Some(now),
+            related_status_id: None,
+            related_incident_id: None,
+            related_alert_id: Some(alert_id.to_string()),
+            series_fingerprint: None,
+            not_evaluated_reason: None,
+        });
     }
 }

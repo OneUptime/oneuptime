@@ -17,13 +17,20 @@ use crate::json::truthy;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use fred::prelude::{Client, ClientLike, Expiration, KeysInterface};
+use ou_cache::CacheBackend;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// Maximum compact probe verdicts kept in [`InMemoryProbeVerdictStore`].
+const MAX_IN_MEMORY_VERDICTS: usize = 50_000;
 
 /// Valkey GlobalCache namespace matching Node's `MonitorProbeVerdictStore.NAMESPACE`.
 pub const PROBE_VERDICT_NAMESPACE: &str = "monitor-probe-verdict";
@@ -67,7 +74,6 @@ pub fn criteria_hash_of_step(step: &Map<String, Value>) -> String {
     let digest = Sha256::digest(serialized.as_bytes());
     let mut hex = String::with_capacity(24);
     for byte in &digest[..12] {
-        use std::fmt::Write as _;
         let _ = write!(hex, "{byte:02x}");
     }
     hex
@@ -152,6 +158,149 @@ pub trait ProbeVerdictStore: Send + Sync + fmt::Debug {
 
     /// Stores one or more compact verdicts.
     async fn set_verdicts(&self, verdicts: &[CompactProbeVerdict]);
+}
+
+/// In-process bounded TTL [`ProbeVerdictStore`] for single-node / zero-Valkey mode.
+///
+/// Ensures multi-probe agreement over `responseBody` / `responseHeaders` filters works
+/// even when `Monitor.keepResponseContent = false` strips those fields from PostgreSQL
+/// `MonitorProbe.lastMonitoringLog` and no external Valkey instance is configured.
+#[derive(Clone)]
+pub struct InMemoryProbeVerdictStore {
+    entries: Arc<Mutex<HashMap<String, (Instant, CompactProbeVerdict)>>>,
+    ttl: Duration,
+}
+
+impl fmt::Debug for InMemoryProbeVerdictStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InMemoryProbeVerdictStore")
+            .field("len", &self.entries.lock().len())
+            .finish()
+    }
+}
+
+impl Default for InMemoryProbeVerdictStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InMemoryProbeVerdictStore {
+    /// Creates an empty in-memory probe verdict store with the standard 24-hour TTL.
+    pub fn new() -> Self {
+        Self {
+            entries: Arc::new(Mutex::new(HashMap::new())),
+            ttl: Duration::from_secs(PROBE_VERDICT_TTL_SECONDS as u64),
+        }
+    }
+}
+
+#[async_trait]
+impl ProbeVerdictStore for InMemoryProbeVerdictStore {
+    async fn get_verdicts(
+        &self,
+        monitor_id: &str,
+        step_id: &str,
+        probe_ids: &[String],
+        expected_criteria_hash: &str,
+    ) -> HashMap<String, CompactProbeVerdict> {
+        let mut out = HashMap::new();
+        if probe_ids.is_empty() {
+            return out;
+        }
+        let now = Instant::now();
+        let mut guard = self.entries.lock();
+        for pid in probe_ids {
+            let key = probe_verdict_cache_key(monitor_id, step_id, pid);
+            if let Some((exp, verdict)) = guard.get(&key) {
+                if *exp > now {
+                    if verdict.criteria_hash == expected_criteria_hash && verdict.step_id == step_id
+                    {
+                        out.insert(pid.to_ascii_lowercase(), verdict.clone());
+                    }
+                } else {
+                    guard.remove(&key);
+                }
+            }
+        }
+        out
+    }
+
+    async fn set_verdicts(&self, verdicts: &[CompactProbeVerdict]) {
+        if verdicts.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut guard = self.entries.lock();
+        if guard.len() >= MAX_IN_MEMORY_VERDICTS {
+            guard.retain(|_, (exp, _)| *exp > now);
+            if guard.len() >= MAX_IN_MEMORY_VERDICTS {
+                guard.clear();
+            }
+        }
+        for verdict in verdicts {
+            let key =
+                probe_verdict_cache_key(&verdict.monitor_id, &verdict.step_id, &verdict.probe_id);
+            guard.insert(key, (now + self.ttl, verdict.clone()));
+        }
+    }
+}
+
+/// [`ProbeVerdictStore`] backed by any [`CacheBackend`] (works seamlessly in both
+/// HA Valkey mode and single-node `LocalCacheBackend` mode).
+#[derive(Clone)]
+pub struct CacheProbeVerdictStore {
+    cache: Arc<dyn CacheBackend>,
+}
+
+impl fmt::Debug for CacheProbeVerdictStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CacheProbeVerdictStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl CacheProbeVerdictStore {
+    /// Creates a probe verdict store backed by `cache`.
+    pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
+        Self { cache }
+    }
+}
+
+#[async_trait]
+impl ProbeVerdictStore for CacheProbeVerdictStore {
+    async fn get_verdicts(
+        &self,
+        monitor_id: &str,
+        step_id: &str,
+        probe_ids: &[String],
+        expected_criteria_hash: &str,
+    ) -> HashMap<String, CompactProbeVerdict> {
+        let mut out = HashMap::new();
+        for pid in probe_ids {
+            let key = probe_verdict_cache_key(monitor_id, step_id, pid);
+            let Ok(Some(raw)) = self.cache.get(&key).await else {
+                continue;
+            };
+            if let Ok(parsed) = serde_json::from_str::<CompactProbeVerdict>(&raw) {
+                if parsed.criteria_hash == expected_criteria_hash && parsed.step_id == step_id {
+                    out.insert(pid.to_ascii_lowercase(), parsed);
+                }
+            }
+        }
+        out
+    }
+
+    async fn set_verdicts(&self, verdicts: &[CompactProbeVerdict]) {
+        let ttl = Duration::from_secs(PROBE_VERDICT_TTL_SECONDS as u64);
+        for verdict in verdicts {
+            let key =
+                probe_verdict_cache_key(&verdict.monitor_id, &verdict.step_id, &verdict.probe_id);
+            if let Ok(payload) = serde_json::to_string(verdict) {
+                let _ = self.cache.set(&key, payload, ttl).await;
+            }
+        }
+    }
 }
 
 /// Valkey-backed [`ProbeVerdictStore`] matching Node's `MonitorProbeVerdictStore`.
@@ -482,6 +631,15 @@ pub async fn check_probe_agreement(
 
         let (cid, rc, scid, src) = if is_current {
             if let Some(ref hash) = criteria_hash {
+                let peer_monitored_ms = probe
+                    .last_monitoring_log
+                    .as_ref()
+                    .and_then(|log| log.get(&step_id).or_else(|| log.get("default")))
+                    .and_then(|v| v.get("monitoredAt"))
+                    .and_then(Value::as_str)
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.timestamp_millis())
+                    .unwrap_or(0);
                 verdicts_to_cache.push(CompactProbeVerdict {
                     probe_id: probe_id_lower,
                     monitor_id: monitor_id_str.to_ascii_lowercase(),
@@ -492,7 +650,7 @@ pub async fn check_probe_agreement(
                     status_criteria_id: current_status_id.clone(),
                     root_cause: current_root_cause.clone(),
                     status_root_cause: current_status_root_cause.clone(),
-                    checked_at: now.timestamp_millis(),
+                    checked_at: now.timestamp_millis().max(peer_monitored_ms),
                 });
             }
             (

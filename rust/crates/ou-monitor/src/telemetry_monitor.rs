@@ -7,25 +7,36 @@
 //! and infrastructure monitor types and feeds the resulting check payload into
 //! [`PgMonitorEvaluator::evaluate_telemetry_response`].
 
-use crate::criteria::stored_id;
+use crate::criteria::{check_on, stored_id};
 use crate::criteria_types::{is_metric_backed_monitor_type, monitor_type, TELEMETRY_MONITOR_TYPES};
+use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{
     find_step_to_judge, refusals, Evaluation, EvaluationError, PgMonitorEvaluator,
 };
+use crate::evidence_redaction::strip_agent_credentials;
+use crate::heartbeat_state::{HeartbeatArrivalKind, MonitorHeartbeatState};
+use crate::history::ClickHouseMonitorSeriesReader;
 use crate::incoming_jobs::settle;
 use crate::ingest_jobs::{IngestError, IngestJob};
+use crate::metric_formula::{
+    evaluate_metric_formula, evaluate_promql_query, promql_result_to_payload, MetricPoint,
+    NamedMetricSeries,
+};
 use crate::monitor_keys::{MonitorKeyColumn, MonitorKeys, PresentedKey};
+use crate::monitor_log::ClickHouseMonitorLogWriter;
+use crate::records::criteria_of_steps;
 use crate::schedule::resolve_next_ping_at;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_db_ch::ClickHouseClient;
-use ou_jobs::EnqueueJob;
+use ou_jobs::{EnqueueJob, PgJobQueue};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
 use ou_workers::cron::{HandlerError, WorkerJobContext, WorkerJobHandler};
 use ou_workers::queues::QueueName;
 use ou_workers::WorkerRuntime;
 use serde_json::{json, Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -38,6 +49,14 @@ pub const TELEMETRY_MONITOR_EVALUATION_JOB: &str = "telemetry-monitor-evaluation
 pub const EVALUATE_TELEMETRY_MONITOR_JOB: &str = "EvaluateTelemetryMonitor";
 /// Domain cron sweep name for periodic due-monitor evaluation.
 pub const TELEMETRY_MONITOR_SWEEP_JOB: &str = "Monitor:EvaluateTelemetryMonitors";
+/// Domain cron sweep name for stale server monitors (`ServerMonitor:CheckOnlineStatus`).
+pub const SERVER_MONITOR_CHECK_ONLINE_STATUS_JOB: &str = "ServerMonitor:CheckOnlineStatus";
+/// Domain cron sweep name for probe status monitors (`ProbeStatusMonitor:CheckProbeStatus`).
+pub const PROBE_STATUS_MONITOR_CHECK_JOB: &str = "ProbeStatusMonitor:CheckProbeStatus";
+/// Default staleness cutoff in minutes for silent server monitors (`SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES`).
+pub const SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES: i64 = 3;
+/// ClickHouse expression resolving mobile/app install identifier (`STORED_APP_INSTALL_SQL`).
+pub const STORED_APP_INSTALL_SQL: &str = "if(attributes['resource.app.installation.id'] != '', attributes['resource.app.installation.id'], attributes['resource.device.id'])";
 
 /// Ingest job names for Server and Incoming Email monitors on `MonitorIngest`.
 pub mod extra_ingest_jobs {
@@ -47,8 +66,8 @@ pub mod extra_ingest_jobs {
 
 /// Default rolling lookback window when a telemetry step specifies none (5 minutes).
 const DEFAULT_LOOKBACK_SECONDS: i64 = 300;
-/// Maximum metric samples fetched per query config during a single evaluation.
-const MAX_METRIC_SAMPLES: usize = 10_000;
+/// Maximum aggregated buckets fetched per metric query config.
+const MAX_METRIC_BUCKETS: usize = 50_000;
 
 /// Creates an [`EnqueueJob`] on `QueueName::TelemetryMonitorEvaluation` for `monitor_id`.
 pub fn telemetry_evaluation_job(monitor_id: Uuid) -> EnqueueJob {
@@ -88,12 +107,111 @@ impl fmt::Debug for TelemetryMonitorEvaluator {
 impl TelemetryMonitorEvaluator {
     /// Creates a telemetry monitor evaluator backed by PostgreSQL `pool`,
     /// `clickhouse`, and `evaluator`.
-    pub fn new(pool: PgPool, clickhouse: ClickHouseClient, evaluator: PgMonitorEvaluator) -> Self {
+    ///
+    /// Automatically attaches [`ClickHouseMonitorLogWriter`] and
+    /// [`ClickHouseMonitorSeriesReader`] to `evaluator` if not already set,
+    /// ensuring telemetry monitor evaluations persist `MonitorLogV4` rows and
+    /// support over-time series criteria out of the box.
+    pub fn new(
+        pool: PgPool,
+        clickhouse: ClickHouseClient,
+        mut evaluator: PgMonitorEvaluator,
+    ) -> Self {
+        if !evaluator.has_monitor_log_writer() {
+            evaluator = evaluator.with_monitor_log_writer(Arc::new(
+                ClickHouseMonitorLogWriter::new(clickhouse.clone()),
+            ));
+        }
+        if !evaluator.has_series_reader() {
+            evaluator = evaluator.with_series_reader(Arc::new(ClickHouseMonitorSeriesReader::new(
+                clickhouse.clone(),
+            )));
+        }
         Self {
             pool,
             clickhouse,
             evaluator,
         }
+    }
+
+    /// Returns the PostgreSQL pool backing this evaluator.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Returns the underlying [`PgMonitorEvaluator`].
+    pub fn evaluator(&self) -> &PgMonitorEvaluator {
+        &self.evaluator
+    }
+
+    /// Selects up to `limit` due active telemetry/infrastructure monitors, advances
+    /// `telemetryMonitorNextMonitorAt` for each, and enqueues per-monitor evaluation
+    /// jobs onto [`QueueName::TelemetryMonitorEvaluation`] via `ou_jobs::PgJobQueue`
+    /// (matching Node's `enqueueDueTelemetryMonitorEvaluationJobs`).
+    pub async fn enqueue_due_monitors(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> Result<usize, EvaluationError> {
+        let types: Vec<String> = TELEMETRY_MONITOR_TYPES
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let rows = sqlx::query(
+            r#"SELECT m."_id", m."monitoringInterval"
+               FROM "Monitor" m
+               JOIN "Project" p ON p."_id" = m."projectId"
+               WHERE m."monitorType" = ANY($1::text[])
+                 AND m."deletedAt" IS NULL
+                 AND m."isArchived" = false
+                 AND m."disableActiveMonitoring" = false
+                 AND m."disableActiveMonitoringBecauseOfManualIncident" = false
+                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
+                 AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+                 AND (m."telemetryMonitorNextMonitorAt" IS NULL OR m."telemetryMonitorNextMonitorAt" <= $2)
+               ORDER BY m."telemetryMonitorNextMonitorAt" ASC NULLS FIRST, m."_id" ASC
+               LIMIT $3"#,
+        )
+        .bind(&types)
+        .bind(now)
+        .bind(limit.max(1))
+        .fetch_all(&self.pool)
+        .await?;
+
+        let queue = PgJobQueue::new(self.pool.clone());
+        let mut enqueued = 0usize;
+        for row in rows {
+            let monitor_id: Uuid = row.try_get("_id")?;
+            let monitoring_interval: Option<String> = row.try_get("monitoringInterval")?;
+            let fallback_next = now + ChronoDuration::minutes(1);
+            let next_at = resolve_next_ping_at(monitoring_interval.as_deref(), now, fallback_next)
+                .next_ping_at;
+
+            let mut job = telemetry_evaluation_job(monitor_id);
+            job.idempotency_key = Some(format!(
+                "telemetry-eval:{monitor_id}:{}",
+                now.timestamp() / 10
+            ));
+
+            queue.enqueue(&job).await.map_err(|err| {
+                EvaluationError::Locked(format!("failed to enqueue telemetry monitor job: {err}"))
+            })?;
+
+            sqlx::query(
+                r#"UPDATE "Monitor"
+                   SET "telemetryMonitorNextMonitorAt" = $2,
+                       "updatedAt" = CURRENT_TIMESTAMP
+                   WHERE "_id" = $1"#,
+            )
+            .bind(monitor_id)
+            .bind(next_at)
+            .execute(&self.pool)
+            .await?;
+
+            enqueued += 1;
+        }
+        Ok(enqueued)
     }
 
     /// Evaluates one telemetry or infrastructure monitor at `now`, querying ClickHouse
@@ -333,16 +451,29 @@ impl TelemetryMonitorEvaluator {
         let prev_start = start - ChronoDuration::seconds(lookback);
         let baseline_start = start - ChronoDuration::days(7);
 
+        let service_ids = cfg
+            .map(|c| string_list(c.get("telemetryServiceIds")))
+            .unwrap_or_default();
+
         let mut base_filters = vec![format!("projectId = {}", ch_quote(&project_id.to_string()))];
         if let Some(cfg) = cfg {
-            let service_ids = string_list(cfg.get("telemetryServiceIds"));
             if !service_ids.is_empty() {
                 base_filters.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
             }
-            if let Some(ex_type) = non_empty_str(cfg.get("exceptionType")) {
+            let ex_types = string_list(cfg.get("exceptionTypes"));
+            if !ex_types.is_empty() {
+                base_filters.push(format!("exceptionType IN ({})", ch_in_list(&ex_types)));
+            } else if let Some(ex_type) = non_empty_str(cfg.get("exceptionType")) {
                 base_filters.push(format!(
                     "positionCaseInsensitive(ifNull(exceptionType, ''), {}) > 0",
                     ch_quote(ex_type)
+                ));
+            }
+            let excluded_types = string_list(cfg.get("excludedExceptionTypes"));
+            if !excluded_types.is_empty() {
+                base_filters.push(format!(
+                    "ifNull(exceptionType, '') NOT IN ({})",
+                    ch_in_list(&excluded_types)
                 ));
             }
             if let Some(msg) = non_empty_str(cfg.get("message")) {
@@ -356,7 +487,9 @@ impl TelemetryMonitorEvaluator {
         let base_where = base_filters.join(" AND ");
 
         let current_sql = format!(
-            "SELECT count() AS exceptionCount, uniqExactIf(sessionId, sessionId != '') AS sessionCount \
+            "SELECT count() AS exceptionCount, \
+                    uniqExactIf(sessionId, sessionId != '') AS sessionsWithExceptions, \
+                    uniqExactIf({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS installsWithExceptions \
              FROM ExceptionItemV3 WHERE {base_where} AND time >= {} AND time <= {}",
             ch_ts(start),
             ch_ts(now)
@@ -366,9 +499,44 @@ impl TelemetryMonitorEvaluator {
         let exception_count = current_row
             .and_then(|r| json_u64(r.get("exceptionCount")))
             .unwrap_or(0);
-        let session_count = current_row
-            .and_then(|r| json_u64(r.get("sessionCount")))
+        let sessions_with_exceptions_raw = current_row
+            .and_then(|r| json_u64(r.get("sessionsWithExceptions")))
             .unwrap_or(0);
+        let installs_with_exceptions_raw = current_row
+            .and_then(|r| json_u64(r.get("installsWithExceptions")))
+            .unwrap_or(0);
+
+        // Total sessions & installs over the same window from SpanItemV3 (matching
+        // ExceptionMonitorMeasures.readSessions / readInstalls).
+        let mut span_clauses = vec![
+            format!("projectId = {}", ch_quote(&project_id.to_string())),
+            format!("startTime >= {}", ch_ts(start)),
+            format!("startTime <= {}", ch_ts(now)),
+        ];
+        if !service_ids.is_empty() {
+            span_clauses.push(format!("primaryEntityId IN ({})", ch_in_list(&service_ids)));
+        }
+        let span_sql = format!(
+            "SELECT uniqExactIf(sessionId, sessionId != '') AS totalSessions, \
+                    uniqExactIf({STORED_APP_INSTALL_SQL}, {STORED_APP_INSTALL_SQL} != '') AS totalInstalls \
+             FROM SpanItemV3 WHERE {}",
+            span_clauses.join(" AND ")
+        );
+        let span_rows = self.query_rows(&span_sql).await.unwrap_or_default();
+        let span_row = span_rows.first();
+        let total_sessions = span_row
+            .and_then(|r| json_u64(r.get("totalSessions")))
+            .unwrap_or(0);
+        let total_installs = span_row
+            .and_then(|r| json_u64(r.get("totalInstalls")))
+            .unwrap_or(0);
+
+        let sessions_with_exceptions_count = sessions_with_exceptions_raw.min(total_sessions);
+        let sessions_with_exceptions_percent =
+            share_with_exceptions_percent(sessions_with_exceptions_raw, total_sessions);
+        let installs_with_exceptions_count = installs_with_exceptions_raw.min(total_installs);
+        let installs_with_exceptions_percent =
+            share_with_exceptions_percent(installs_with_exceptions_raw, total_installs);
 
         let prev_sql = format!(
             "SELECT count() AS cnt FROM ExceptionItemV3 WHERE {base_where} AND time >= {} AND time < {}",
@@ -377,20 +545,31 @@ impl TelemetryMonitorEvaluator {
         );
         let prev_count = self.query_single_u64(&prev_sql, "cnt").await?;
 
-        let new_sql = format!(
-            "SELECT uniqExact(fingerprint) AS cnt FROM ExceptionItemV3 \
-             WHERE {base_where} AND time >= {} AND time <= {} \
-               AND fingerprint != '' \
-               AND fingerprint NOT IN ( \
-                 SELECT DISTINCT fingerprint FROM ExceptionItemV3 \
-                 WHERE {base_where} AND time >= {} AND time < {} \
-               )",
-            ch_ts(start),
-            ch_ts(now),
-            ch_ts(baseline_start),
-            ch_ts(start)
-        );
-        let new_count = self.query_single_u64(&new_sql, "cnt").await?;
+        // Read new and regressed exception group counts from PostgreSQL `"TelemetryException"`
+        // (matching ExceptionMonitorMeasures.ts). Fall back to ClickHouse distinct fingerprint
+        // diff for newExceptionCount if the project has no Postgres TelemetryException groups.
+        let (pg_has_groups, pg_new_count, regressed_count) = self
+            .query_pg_exception_groups(project_id, cfg, start, now)
+            .await?;
+
+        let new_count = if pg_has_groups {
+            pg_new_count
+        } else {
+            let new_sql = format!(
+                "SELECT uniqExact(fingerprint) AS cnt FROM ExceptionItemV3 \
+                 WHERE {base_where} AND time >= {} AND time <= {} \
+                   AND fingerprint != '' \
+                   AND fingerprint NOT IN ( \
+                     SELECT DISTINCT fingerprint FROM ExceptionItemV3 \
+                     WHERE {base_where} AND time >= {} AND time < {} \
+                   )",
+                ch_ts(start),
+                ch_ts(now),
+                ch_ts(baseline_start),
+                ch_ts(start)
+            );
+            self.query_single_u64(&new_sql, "cnt").await?
+        };
 
         let increase_pct: Option<f64> = if prev_count > 0 {
             Some(((exception_count as f64 - prev_count as f64) / prev_count as f64) * 100.0)
@@ -403,11 +582,129 @@ impl TelemetryMonitorEvaluator {
         Ok(json!({
             "exceptionCount": exception_count,
             "newExceptionCount": new_count,
-            "regressedExceptionCount": 0,
+            "regressedExceptionCount": regressed_count,
             "exceptionCountIncreasePercent": increase_pct,
-            "sessionCount": session_count,
+            "sessionCount": total_sessions,
+            "sessionsWithExceptionsCount": sessions_with_exceptions_count,
+            "sessionsWithExceptionsPercent": sessions_with_exceptions_percent,
+            "installCount": total_installs,
+            "installsWithExceptionsCount": installs_with_exceptions_count,
+            "installsWithExceptionsPercent": installs_with_exceptions_percent,
             "evaluatedAt": now.to_rfc3339(),
         }))
+    }
+
+    async fn query_pg_exception_groups(
+        &self,
+        project_id: Uuid,
+        cfg: Option<&Map<String, Value>>,
+        start: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<(bool, u64, u64), EvaluationError> {
+        let any_row: Option<i32> = sqlx::query_scalar(
+            r#"SELECT 1 FROM "TelemetryException" WHERE "projectId" = $1 AND "deletedAt" IS NULL LIMIT 1"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if any_row.is_none() {
+            return Ok((false, 0, 0));
+        }
+
+        let new_count = self
+            .count_pg_exception_groups(project_id, cfg, "firstSeenAt", start, now, false)
+            .await?;
+        let regressed_count = self
+            .count_pg_exception_groups(project_id, cfg, "regressedAt", start, now, true)
+            .await?;
+        Ok((true, new_count, regressed_count))
+    }
+
+    async fn count_pg_exception_groups(
+        &self,
+        project_id: Uuid,
+        cfg: Option<&Map<String, Value>>,
+        time_column: &'static str,
+        start: DateTime<Utc>,
+        now: DateTime<Utc>,
+        force_unresolved: bool,
+    ) -> Result<u64, EvaluationError> {
+        let mut qb: QueryBuilder<'_, Postgres> = QueryBuilder::new(
+            r#"SELECT COUNT(*)::bigint AS cnt FROM "TelemetryException" WHERE "projectId" = "#,
+        );
+        qb.push_bind(project_id);
+        qb.push(r#" AND "deletedAt" IS NULL AND ""#);
+        qb.push(time_column);
+        qb.push(r#"" >= "#);
+        qb.push_bind(start);
+        qb.push(r#" AND ""#);
+        qb.push(time_column);
+        qb.push(r#"" <= "#);
+        qb.push_bind(now);
+
+        let include_resolved = cfg
+            .and_then(|c| c.get("includeResolved"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let include_archived = cfg
+            .and_then(|c| c.get("includeArchived"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        if force_unresolved || !include_resolved {
+            qb.push(r#" AND COALESCE("isResolved", false) = false"#);
+        }
+        if !include_archived {
+            qb.push(r#" AND COALESCE("isArchived", false) = false"#);
+        }
+
+        if let Some(cfg) = cfg {
+            let service_ids: Vec<Uuid> = string_list(cfg.get("telemetryServiceIds"))
+                .into_iter()
+                .filter_map(|s| Uuid::parse_str(&s).ok())
+                .collect();
+            if !service_ids.is_empty() {
+                qb.push(r#" AND "primaryEntityId" = ANY("#);
+                qb.push_bind(service_ids);
+                qb.push(")");
+            }
+            let ex_types = string_list(cfg.get("exceptionTypes"));
+            if !ex_types.is_empty() {
+                qb.push(r#" AND "exceptionType" = ANY("#);
+                qb.push_bind(ex_types);
+                qb.push(")");
+            } else if let Some(ex_type) = non_empty_str(cfg.get("exceptionType")) {
+                qb.push(r#" AND COALESCE("exceptionType", '') ILIKE "#);
+                qb.push_bind(format!("%{ex_type}%"));
+            }
+            let excluded_types = string_list(cfg.get("excludedExceptionTypes"));
+            if !excluded_types.is_empty() {
+                qb.push(r#" AND ("exceptionType" IS NULL OR NOT ("exceptionType" = ANY("#);
+                qb.push_bind(excluded_types);
+                qb.push(")))");
+            }
+            let environments = string_list(cfg.get("environments"));
+            if !environments.is_empty() {
+                qb.push(r#" AND "environment" = ANY("#);
+                qb.push_bind(environments);
+                qb.push(")");
+            }
+            if cfg.get("unhandledOnly").and_then(Value::as_bool) == Some(true)
+                || cfg
+                    .get("handling")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("unhandled"))
+            {
+                qb.push(r#" AND "unhandled" = true"#);
+            }
+            if let Some(msg) = non_empty_str(cfg.get("message")) {
+                qb.push(r#" AND COALESCE("message", '') ILIKE "#);
+                qb.push_bind(format!("%{msg}%"));
+            }
+        }
+
+        let cnt: i64 = qb.build_query_scalar().fetch_one(&self.pool).await?;
+        Ok(u64::try_from(cnt.max(0)).unwrap_or(0))
     }
 
     async fn query_profiles(
@@ -619,11 +916,43 @@ impl TelemetryMonitorEvaluator {
         let view_config = cfg
             .and_then(|c| c.get("metricViewConfig"))
             .or_else(|| step.get("metricViewConfig"));
+
+        // PromQL metric monitor path (`PromQLMetricMonitor.ts`).
+        let promql_query = view_config
+            .and_then(|vc| {
+                non_empty_str(vc.get("promQLQuery"))
+                    .or_else(|| non_empty_str(vc.get("promqlQuery")))
+            })
+            .or_else(|| {
+                cfg.and_then(|c| {
+                    non_empty_str(c.get("promQLQuery"))
+                        .or_else(|| non_empty_str(c.get("promqlQuery")))
+                })
+            });
+        if let Some(promql) = promql_query {
+            let service_ids = cfg
+                .map(|c| string_list(c.get("telemetryServiceIds")))
+                .unwrap_or_default();
+            let result = evaluate_promql_query(
+                &self.clickhouse,
+                project_id,
+                promql,
+                start,
+                now,
+                &service_ids,
+            )
+            .await
+            .map_err(|err| EvaluationError::Locked(err.to_string()))?;
+            return Ok(promql_result_to_payload(&result, promql, now));
+        }
+
         let query_configs = view_config
             .and_then(|vc| vc.get("queryConfigs"))
             .and_then(Value::as_array);
 
         let mut metric_results = Vec::new();
+        let mut named_series: Vec<NamedMetricSeries> = Vec::new();
+
         if let Some(configs) = query_configs {
             for (idx, qc) in configs.iter().enumerate() {
                 let alias = qc
@@ -631,32 +960,99 @@ impl TelemetryMonitorEvaluator {
                     .and_then(Value::as_str)
                     .map(ToString::to_string)
                     .unwrap_or_else(|| format!("a{idx}"));
-                let filter_data = qc
-                    .pointer("/metricQueryData/filterData")
+                let query_data = qc.get("metricQueryData").and_then(Value::as_object);
+                let filter_data = query_data
+                    .and_then(|qd| qd.get("filterData"))
                     .and_then(Value::as_object);
                 let metric_name = filter_data
                     .and_then(|f| non_empty_str(f.get("metricName")))
                     .or_else(|| qc.get("metricName").and_then(Value::as_str));
+                let agg_type = filter_data
+                    .and_then(|f| {
+                        non_empty_str(f.get("aggegationType"))
+                            .or_else(|| non_empty_str(f.get("aggregationType")))
+                    })
+                    .or_else(|| {
+                        query_data.and_then(|qd| {
+                            non_empty_str(qd.get("aggegationType"))
+                                .or_else(|| non_empty_str(qd.get("aggregationType")))
+                        })
+                    });
+                let group_by = extract_group_by_keys(query_data);
                 let points = match metric_name {
                     Some(name) => {
-                        self.query_metric_points(project_id, name, start, now, filter_data)
-                            .await?
+                        self.query_metric_points_aggregated(
+                            project_id,
+                            name,
+                            start,
+                            now,
+                            lookback,
+                            filter_data,
+                            agg_type,
+                            &group_by,
+                        )
+                        .await?
                     }
                     None => Vec::new(),
                 };
-                metric_results.push(json!({
-                    "alias": alias,
-                    "data": points.into_iter().map(|v| json!({ "value": v })).collect::<Vec<_>>(),
-                }));
+                metric_results.push(series_to_metric_result_json(&alias, &points));
+                named_series.push(NamedMetricSeries {
+                    alias,
+                    points,
+                    is_grouped: !group_by.is_empty(),
+                });
             }
         } else if let Some(metric_name) = cfg.and_then(|c| non_empty_str(c.get("metricName"))) {
+            let agg_type = cfg.and_then(|c| {
+                non_empty_str(c.get("aggegationType"))
+                    .or_else(|| non_empty_str(c.get("aggregationType")))
+            });
+            let group_by = extract_group_by_keys(cfg);
             let points = self
-                .query_metric_points(project_id, metric_name, start, now, cfg)
+                .query_metric_points_aggregated(
+                    project_id,
+                    metric_name,
+                    start,
+                    now,
+                    lookback,
+                    cfg,
+                    agg_type,
+                    &group_by,
+                )
                 .await?;
-            metric_results.push(json!({
-                "alias": "a",
-                "data": points.into_iter().map(|v| json!({ "value": v })).collect::<Vec<_>>(),
-            }));
+            metric_results.push(series_to_metric_result_json("a", &points));
+            named_series.push(NamedMetricSeries {
+                alias: "a".to_string(),
+                points,
+                is_grouped: !group_by.is_empty(),
+            });
+        }
+
+        // Evaluate `formulaConfigs` sequentially so later formulas may reference queries or earlier formulas.
+        if let Some(formula_configs) = view_config
+            .and_then(|vc| vc.get("formulaConfigs"))
+            .and_then(Value::as_array)
+        {
+            for (idx, fc) in formula_configs.iter().enumerate() {
+                let alias = fc
+                    .pointer("/metricAliasData/metricVariable")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("f{idx}"));
+                let formula_expr = fc
+                    .pointer("/metricFormulaData/metricFormula")
+                    .and_then(Value::as_str)
+                    .or_else(|| fc.get("metricFormula").and_then(Value::as_str))
+                    .unwrap_or_default();
+                let points = evaluate_metric_formula(formula_expr, &named_series)
+                    .map_err(|err| EvaluationError::Locked(err.to_string()))?;
+                metric_results.push(series_to_metric_result_json(&alias, &points));
+                named_series.push(NamedMetricSeries {
+                    alias,
+                    points,
+                    is_grouped: false,
+                });
+            }
         }
 
         let mut payload = json!({
@@ -669,14 +1065,20 @@ impl TelemetryMonitorEvaluator {
         Ok(payload)
     }
 
-    async fn query_metric_points(
+    /// Queries ClickHouse `MetricItemV3` using server-side SQL aggregation and time
+    /// bucketing (plus optional `groupBy` attributes) instead of fetching raw unaggregated rows.
+    #[allow(clippy::too_many_arguments)]
+    async fn query_metric_points_aggregated(
         &self,
         project_id: Uuid,
         metric_name: &str,
         start: DateTime<Utc>,
         now: DateTime<Utc>,
+        lookback_secs: i64,
         filter_data: Option<&Map<String, Value>>,
-    ) -> Result<Vec<f64>, EvaluationError> {
+        aggregation_type: Option<&str>,
+        group_by: &[String],
+    ) -> Result<Vec<MetricPoint>, EvaluationError> {
         let mut clauses = vec![
             format!("projectId = {}", ch_quote(&project_id.to_string())),
             format!("name = {}", ch_quote(metric_name)),
@@ -696,18 +1098,55 @@ impl TelemetryMonitorEvaluator {
             push_attribute_clauses(&mut clauses, fd.get("attributes"));
         }
 
+        let agg_expr = ch_metric_agg_expr(aggregation_type);
+        let bucket_secs = metric_bucket_seconds(lookback_secs);
+
+        let mut select_cols = vec![
+            format!(
+                "toUnixTimestamp64Milli(toDateTime64(toStartOfInterval(time, INTERVAL {bucket_secs} second), 3, 'UTC')) AS bucketMs"
+            ),
+            format!("{agg_expr} AS aggVal"),
+        ];
+        let mut group_cols = vec!["bucketMs".to_string()];
+
+        for (idx, attr_key) in group_by.iter().enumerate() {
+            let alias = format!("g_{idx}");
+            select_cols.push(format!("attributes[{}] AS {alias}", ch_quote(attr_key)));
+            group_cols.push(alias);
+        }
+
         let sql = format!(
-            "SELECT value FROM MetricItemV3 WHERE {} ORDER BY time ASC LIMIT {MAX_METRIC_SAMPLES}",
-            clauses.join(" AND ")
+            "SELECT {} FROM MetricItemV3 WHERE {} GROUP BY {} ORDER BY bucketMs ASC LIMIT {MAX_METRIC_BUCKETS}",
+            select_cols.join(", "),
+            clauses.join(" AND "),
+            group_cols.join(", "),
         );
         let rows = self.query_rows(&sql).await?;
-        let mut values = Vec::with_capacity(rows.len());
+        let mut points = Vec::with_capacity(rows.len());
         for row in rows {
-            if let Some(v) = json_f64(row.get("value")).filter(|v| v.is_finite()) {
-                values.push(v);
+            let Some(val) = json_f64(row.get("aggVal")).filter(|v| v.is_finite()) else {
+                continue;
+            };
+            let ts = row
+                .get("bucketMs")
+                .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse::<i64>().ok()))
+                .and_then(DateTime::from_timestamp_millis)
+                .unwrap_or(now)
+                .to_rfc3339();
+            let mut attrs = BTreeMap::new();
+            for (idx, attr_key) in group_by.iter().enumerate() {
+                let alias = format!("g_{idx}");
+                if let Some(s) = row.get(&alias).and_then(Value::as_str) {
+                    attrs.insert(attr_key.clone(), s.to_string());
+                }
             }
+            points.push(MetricPoint {
+                timestamp: ts,
+                value: val,
+                attributes: attrs,
+            });
         }
-        Ok(values)
+        Ok(points)
     }
 
     async fn query_rows(&self, sql: &str) -> Result<Vec<Value>, EvaluationError> {
@@ -792,15 +1231,30 @@ pub fn register_telemetry_monitor_evaluation(
 }
 
 /// Cron-triggered sweep executor registered on [`DomainExecutorRegistry`].
+///
+/// Enqueues per-monitor jobs onto [`QueueName::TelemetryMonitorEvaluation`]
+/// (matching Node's `ScheduleTelemetryMonitorEvaluations` / `enqueueDueTelemetryMonitorEvaluationJobs`)
+/// so evaluations fan out across workers instead of blocking the cron loop inline.
 #[derive(Debug, Clone)]
 pub struct TelemetryMonitorSweepExecutor {
     evaluator: Arc<TelemetryMonitorEvaluator>,
+    inline: bool,
 }
 
 impl TelemetryMonitorSweepExecutor {
-    /// Creates a scheduled sweep executor for due telemetry monitors.
+    /// Creates a scheduled sweep executor that enqueues due telemetry monitors onto
+    /// [`QueueName::TelemetryMonitorEvaluation`].
     pub fn new(evaluator: Arc<TelemetryMonitorEvaluator>) -> Self {
-        Self { evaluator }
+        Self {
+            evaluator,
+            inline: false,
+        }
+    }
+
+    /// Switches between queued fan-out (default: `false`) and inline evaluation (`true`).
+    pub fn with_inline_execution(mut self, inline: bool) -> Self {
+        self.inline = inline;
+        self
     }
 }
 
@@ -811,14 +1265,28 @@ impl DomainJobExecutor for TelemetryMonitorSweepExecutor {
         _spec: &'static JobSpec,
         _ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
+        let now = Utc::now();
+        if self.inline {
+            let count = self
+                .evaluator
+                .evaluate_due_monitors(now, 100)
+                .await
+                .map_err(|err| HandlerError::Failed(err.to_string()))?;
+            return Ok(JobExecutionResult {
+                records_processed: count as u64,
+                summary: format!(
+                    "{TELEMETRY_MONITOR_SWEEP_JOB}: evaluated {count} telemetry monitors"
+                ),
+            });
+        }
         let count = self
             .evaluator
-            .evaluate_due_monitors(Utc::now(), 100)
+            .enqueue_due_monitors(now, 100)
             .await
             .map_err(|err| HandlerError::Failed(err.to_string()))?;
         Ok(JobExecutionResult {
             records_processed: count as u64,
-            summary: format!("{TELEMETRY_MONITOR_SWEEP_JOB}: evaluated {count} telemetry monitors"),
+            summary: format!("{TELEMETRY_MONITOR_SWEEP_JOB}: enqueued {count} telemetry monitors"),
         })
     }
 }
@@ -835,10 +1303,16 @@ pub fn register_telemetry_monitor_executor(
 }
 
 // ============================================================================
-// Server Monitor & Incoming Email Ingest Jobs + Probe Status Evaluator
+// Server Monitor & Incoming Email Ingest Jobs + CheckOnlineStatus + Probe Status
 // ============================================================================
 
 /// Processes queued Server monitor agent reports on `MonitorIngest`.
+///
+/// Unwraps both single-wrapped (`{ secretKey, serverMonitorResponse: { ... } }`)
+/// and double-wrapped (`{ secretKey, serverMonitorResponse: { serverMonitorResponse: { ... } } }`)
+/// envelopes, strips agent credentials (`strip_agent_credentials`), stamps
+/// `requestReceivedAt`/`timeNow`, and runs evaluation inside
+/// [`OnCallPageTiming::run_with_check_received_at`].
 #[derive(Debug, Clone)]
 pub struct ServerMonitorIngestJob {
     evaluator: PgMonitorEvaluator,
@@ -878,10 +1352,10 @@ impl IngestJob for ServerMonitorIngestJob {
         if found.pause_reason.is_some() {
             return Ok(None);
         }
-        let mut payload = data
-            .get("serverMonitorResponse")
-            .cloned()
-            .unwrap_or_else(|| data.clone());
+
+        let now = Utc::now();
+        let unwrapped = unwrap_server_monitor_payload(data);
+        let mut payload = strip_agent_credentials(&unwrapped);
         if let Some(obj) = payload.as_object_mut() {
             obj.insert(
                 "monitorId".to_string(),
@@ -891,18 +1365,243 @@ impl IngestJob for ServerMonitorIngestJob {
                 "projectId".to_string(),
                 Value::String(found.project_id.to_string()),
             );
+            obj.entry("requestReceivedAt".to_string())
+                .or_insert_with(|| Value::String(now.to_rfc3339()));
+            obj.entry("timeNow".to_string())
+                .or_insert_with(|| Value::String(now.to_rfc3339()));
         }
+
+        let ingestion_ts = parse_optional_timestamp(
+            data.get("ingestionTimestamp")
+                .or_else(|| data.get("receivedAt"))
+                .or_else(|| payload.get("requestReceivedAt")),
+        );
+
         let presented = PresentedKey {
             column: MonitorKeyColumn::ServerMonitor,
             key: secret_key,
             secrets: self.keys.secrets(),
         };
-        settle(
+        let eval_res = OnCallPageTiming::run_with_check_received_at(
+            ingestion_ts,
+            now,
             self.evaluator
-                .evaluate_server_monitor(&payload, Some(presented), Utc::now())
-                .await,
+                .evaluate_server_monitor(&payload, Some(presented), now),
         )
+        .await;
+        settle(eval_res)
     }
+}
+
+/// Cron-triggered silent-server sweep executor (`ServerMonitor:CheckOnlineStatus`).
+///
+/// Queries active `Server` monitors whose `serverMonitorRequestReceivedAt` is null or
+/// older than `stale_cutoff_minutes` (default 3 minutes), checks
+/// [`MonitorHeartbeatState::get_latest_arrivals`] to avoid false offline transitions
+/// while PG heartbeat writes are fenced, filters to monitors whose criteria check
+/// `"Is Online"`, and evaluates each through [`PgMonitorEvaluator::evaluate_server_monitor`]
+/// with `onlyCheckRequestReceivedAt = true`.
+#[derive(Debug, Clone)]
+pub struct CheckServerOnlineStatusExecutor {
+    pool: PgPool,
+    evaluator: PgMonitorEvaluator,
+    heartbeat_state: Option<MonitorHeartbeatState>,
+    stale_cutoff_minutes: i64,
+}
+
+impl CheckServerOnlineStatusExecutor {
+    /// Creates a `ServerMonitor:CheckOnlineStatus` sweep executor using the default
+    /// 3-minute staleness cutoff (`SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES`).
+    pub fn new(pool: PgPool, evaluator: PgMonitorEvaluator) -> Self {
+        let heartbeat_state = evaluator.heartbeat_state().cloned();
+        Self {
+            pool,
+            evaluator,
+            heartbeat_state,
+            stale_cutoff_minutes: SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES,
+        }
+    }
+
+    /// Overrides the heartbeat state consulted for live arrivals.
+    pub fn with_heartbeat_state(mut self, state: MonitorHeartbeatState) -> Self {
+        self.heartbeat_state = Some(state);
+        self
+    }
+
+    /// Overrides the staleness cutoff in minutes (minimum 1 minute).
+    pub fn with_stale_cutoff_minutes(mut self, minutes: i64) -> Self {
+        self.stale_cutoff_minutes = minutes.max(1);
+        self
+    }
+
+    /// Evaluates up to `limit` silent active `Server` monitors at `now`.
+    pub async fn check_due_monitors(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> Result<usize, EvaluationError> {
+        let stale_cutoff = now - ChronoDuration::minutes(self.stale_cutoff_minutes);
+        let rows = sqlx::query(
+            r#"SELECT m."_id",
+                      m."projectId",
+                      m."monitorSteps",
+                      m."serverMonitorRequestReceivedAt",
+                      m."createdAt",
+                      m."serverMonitorResponse"
+               FROM "Monitor" m
+               JOIN "Project" p ON p."_id" = m."projectId"
+               WHERE m."monitorType" = $1
+                 AND m."deletedAt" IS NULL
+                 AND m."isArchived" = false
+                 AND m."disableActiveMonitoring" = false
+                 AND m."disableActiveMonitoringBecauseOfManualIncident" = false
+                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
+                 AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+                 AND (
+                     m."serverMonitorRequestReceivedAt" IS NULL
+                     OR m."serverMonitorRequestReceivedAt" <= $2
+                 )
+               ORDER BY m."serverMonitorRequestReceivedAt" ASC NULLS FIRST, m."_id" ASC
+               LIMIT $3"#,
+        )
+        .bind(monitor_type::SERVER)
+        .bind(stale_cutoff)
+        .bind(limit.max(1))
+        .fetch_all(&self.pool)
+        .await?;
+
+        struct Candidate {
+            monitor_id: Uuid,
+            project_id: Uuid,
+            row_received_at: Option<DateTime<Utc>>,
+            created_at: DateTime<Utc>,
+            stored_response: Option<Value>,
+        }
+
+        let mut candidates = Vec::new();
+        for row in rows {
+            let steps: Value = row
+                .try_get::<Option<Value>, _>("monitorSteps")?
+                .unwrap_or(Value::Null);
+            if !should_process_server_monitor(&steps) {
+                continue;
+            }
+            candidates.push(Candidate {
+                monitor_id: row.try_get("_id")?,
+                project_id: row.try_get("projectId")?,
+                row_received_at: row.try_get("serverMonitorRequestReceivedAt")?,
+                created_at: row.try_get("createdAt")?,
+                stored_response: row.try_get("serverMonitorResponse")?,
+            });
+        }
+
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+
+        let candidate_ids: Vec<Uuid> = candidates.iter().map(|c| c.monitor_id).collect();
+        let latest_arrivals = match &self.heartbeat_state {
+            Some(hb) => {
+                hb.get_latest_arrivals(HeartbeatArrivalKind::ServerReport, &candidate_ids)
+                    .await
+            }
+            None => std::collections::HashMap::new(),
+        };
+
+        let mut evaluated = 0usize;
+        for c in candidates {
+            let live_arrival = latest_arrivals.get(&c.monitor_id).copied();
+            if live_arrival.is_some_and(|ts| ts > stale_cutoff) {
+                // Server reported a fresher heartbeat in cache while PG write was fenced.
+                continue;
+            }
+            let stored_received_at = c
+                .stored_response
+                .as_ref()
+                .and_then(|v| parse_optional_timestamp(v.get("requestReceivedAt")));
+            let effective_received_at = live_arrival
+                .or(c.row_received_at)
+                .or(stored_received_at)
+                .unwrap_or(c.created_at);
+            let hostname = c
+                .stored_response
+                .as_ref()
+                .and_then(|v| v.get("hostname"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+
+            let payload = json!({
+                "monitorId": c.monitor_id.to_string(),
+                "projectId": c.project_id.to_string(),
+                "onlyCheckRequestReceivedAt": true,
+                "requestReceivedAt": effective_received_at.to_rfc3339(),
+                "hostname": hostname,
+                "timeNow": now.to_rfc3339(),
+            });
+
+            match self
+                .evaluator
+                .evaluate_server_monitor(&payload, None, now)
+                .await
+            {
+                Ok(_) => evaluated += 1,
+                Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        monitor_id = %c.monitor_id,
+                        error = %err,
+                        "ServerMonitor:CheckOnlineStatus evaluation failed"
+                    );
+                }
+            }
+        }
+
+        Ok(evaluated)
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for CheckServerOnlineStatusExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let count = self
+            .check_due_monitors(Utc::now(), 500)
+            .await
+            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        Ok(JobExecutionResult {
+            records_processed: count as u64,
+            summary: format!(
+                "{SERVER_MONITOR_CHECK_ONLINE_STATUS_JOB}: evaluated {count} stale server monitors"
+            ),
+        })
+    }
+}
+
+/// Registers [`CheckServerOnlineStatusExecutor`] on `registry` under
+/// `"ServerMonitor:CheckOnlineStatus"`.
+pub fn register_server_monitor_executor(
+    registry: &mut DomainExecutorRegistry,
+    executor: Arc<CheckServerOnlineStatusExecutor>,
+) {
+    registry.register_job(SERVER_MONITOR_CHECK_ONLINE_STATUS_JOB, executor);
+}
+
+/// Returns `true` when any criteria on `steps` includes an `"Is Online"` filter
+/// (`CheckOnlineStatus.shouldProcessRequest`).
+pub fn should_process_server_monitor(steps: &Value) -> bool {
+    criteria_of_steps(steps).into_iter().any(|criteria| {
+        criteria
+            .get("filters")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|f| f.get("checkOn").and_then(Value::as_str) == Some(check_on::IS_ONLINE))
+    })
 }
 
 /// Processes queued Incoming Email monitor reports on `MonitorIngest`.
@@ -1068,6 +1767,97 @@ impl ProbeStatusMonitorEvaluator {
             .evaluate_probe_status(monitor_id, &response, now)
             .await
     }
+
+    /// Evaluates up to `limit` active `Probe Status` monitors across active projects
+    /// (`ProbeStatusMonitor:CheckProbeStatus`).
+    pub async fn evaluate_due_monitors(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> Result<usize, EvaluationError> {
+        let monitor_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT m."_id"
+               FROM "Monitor" m
+               JOIN "Project" p ON p."_id" = m."projectId"
+               WHERE m."monitorType" = $1
+                 AND m."deletedAt" IS NULL
+                 AND m."isArchived" = false
+                 AND m."disableActiveMonitoring" = false
+                 AND m."disableActiveMonitoringBecauseOfManualIncident" = false
+                 AND m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent" = false
+                 AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+               ORDER BY m."_id" ASC
+               LIMIT $2"#,
+        )
+        .bind(monitor_type::PROBE_STATUS)
+        .bind(limit.max(1))
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut evaluated = 0usize;
+        for monitor_id in monitor_ids {
+            match self.evaluate_monitor(monitor_id, now).await {
+                Ok(_) => evaluated += 1,
+                Err(EvaluationError::Refused(_) | EvaluationError::NotJudged(_)) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        monitor_id = %monitor_id,
+                        error = %err,
+                        "ProbeStatusMonitor:CheckProbeStatus evaluation failed"
+                    );
+                }
+            }
+        }
+        Ok(evaluated)
+    }
+}
+
+/// Cron-triggered sweep executor for `Probe Status` monitors
+/// (`ProbeStatusMonitor:CheckProbeStatus`).
+#[derive(Debug, Clone)]
+pub struct ProbeStatusMonitorSweepExecutor {
+    evaluator: Arc<ProbeStatusMonitorEvaluator>,
+}
+
+impl ProbeStatusMonitorSweepExecutor {
+    /// Creates a `ProbeStatusMonitor:CheckProbeStatus` sweep executor.
+    pub fn new(evaluator: Arc<ProbeStatusMonitorEvaluator>) -> Self {
+        Self { evaluator }
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for ProbeStatusMonitorSweepExecutor {
+    async fn execute(
+        &self,
+        _spec: &'static JobSpec,
+        _ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        let count = self
+            .evaluator
+            .evaluate_due_monitors(Utc::now(), 500)
+            .await
+            .map_err(|err| HandlerError::Failed(err.to_string()))?;
+        Ok(JobExecutionResult {
+            records_processed: count as u64,
+            summary: format!(
+                "{PROBE_STATUS_MONITOR_CHECK_JOB}: evaluated {count} probe status monitors"
+            ),
+        })
+    }
+}
+
+/// Registers [`ProbeStatusMonitorSweepExecutor`] on `registry` under
+/// `"ProbeStatusMonitor:CheckProbeStatus"`.
+pub fn register_probe_status_monitor_executor(
+    registry: &mut DomainExecutorRegistry,
+    evaluator: Arc<ProbeStatusMonitorEvaluator>,
+) {
+    registry.register_job(
+        PROBE_STATUS_MONITOR_CHECK_JOB,
+        Arc::new(ProbeStatusMonitorSweepExecutor::new(evaluator)),
+    );
 }
 
 // ============================================================================
@@ -1235,6 +2025,135 @@ fn json_f64(v: Option<&Value>) -> Option<f64> {
     match v? {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+/// Computes the 2-decimal percentage of affected sessions/installs, capped at 100%,
+/// returning `None` when `total == 0` (`ExceptionMonitorEvaluation.getShareWithExceptionsPercent`).
+fn share_with_exceptions_percent(affected: u64, total: u64) -> Option<f64> {
+    if total == 0 {
+        return None;
+    }
+    let capped = affected.min(total);
+    let pct = ((capped as f64 / total as f64) * 10_000.0).round() / 100.0;
+    Some(pct)
+}
+
+/// Extracts `groupBy` attribute keys from a metric query config or step config.
+fn extract_group_by_keys(obj: Option<&Map<String, Value>>) -> Vec<String> {
+    let Some(obj) = obj else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    if let Some(gb) = obj.get("groupBy") {
+        match gb {
+            Value::Object(map) => {
+                for (k, v) in map {
+                    if v == &Value::Bool(true) && !k.trim().is_empty() {
+                        if let Some(attr) = k.strip_prefix("attributes.") {
+                            keys.push(attr.to_string());
+                        } else if k != "time" && k != "name" {
+                            keys.push(k.clone());
+                        }
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for item in arr {
+                    if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        keys.push(s.strip_prefix("attributes.").unwrap_or(s).to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(attr) = non_empty_str(obj.get("groupByAttribute")) {
+        let clean = attr.strip_prefix("attributes.").unwrap_or(attr).to_string();
+        if !keys.contains(&clean) {
+            keys.push(clean);
+        }
+    }
+    keys
+}
+
+/// Maps a metric query aggregation type name to its ClickHouse SQL aggregate expression.
+fn ch_metric_agg_expr(agg_type: Option<&str>) -> &'static str {
+    match agg_type.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("sum") => "sum(value)",
+        Some("min" | "minimum" | "minimum value") => "min(value)",
+        Some("max" | "maximum" | "maximum value") => "max(value)",
+        Some("count") => "toFloat64(count())",
+        Some("p50") => "quantile(0.5)(value)",
+        Some("p90") => "quantile(0.9)(value)",
+        Some("p95") => "quantile(0.95)(value)",
+        Some("p99") => "quantile(0.99)(value)",
+        _ => "avg(value)",
+    }
+}
+
+/// Chooses a ClickHouse time bucket width in seconds for `lookback_secs` so
+/// aggregated series stay compact while preserving per-minute resolution on short windows.
+fn metric_bucket_seconds(lookback_secs: i64) -> i64 {
+    if lookback_secs <= 300 {
+        10
+    } else if lookback_secs <= 3600 {
+        60
+    } else if lookback_secs <= 6 * 3600 {
+        300
+    } else {
+        600
+    }
+}
+
+/// Serializes one [`MetricPoint`] series into a `metricResult` JSON element.
+fn series_to_metric_result_json(alias: &str, points: &[MetricPoint]) -> Value {
+    let data: Vec<Value> = points
+        .iter()
+        .map(|p| {
+            let mut obj = Map::new();
+            obj.insert("timestamp".to_string(), Value::String(p.timestamp.clone()));
+            obj.insert("value".to_string(), json!(p.value));
+            if !p.attributes.is_empty() {
+                obj.insert("attributes".to_string(), json!(p.attributes));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+    json!({
+        "alias": alias,
+        "data": data,
+    })
+}
+
+/// Unwraps single-wrapped (`{ secretKey, serverMonitorResponse: { ... } }`) and
+/// double-wrapped (`{ secretKey, serverMonitorResponse: { serverMonitorResponse: { ... } } }`)
+/// server monitor ingest envelopes cleanly (`ProcessServerMonitorIngest.ts`).
+pub fn unwrap_server_monitor_payload(data: &Value) -> Value {
+    let first = data
+        .get("serverMonitorResponse")
+        .filter(|v| v.is_object())
+        .unwrap_or(data);
+    let inner = first
+        .get("serverMonitorResponse")
+        .filter(|v| v.is_object())
+        .unwrap_or(first);
+    inner.clone()
+}
+
+fn parse_optional_timestamp(value: Option<&Value>) -> Option<DateTime<Utc>> {
+    let val = value?;
+    match val {
+        Value::String(s) => DateTime::parse_from_rfc3339(s.trim())
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc)),
+        Value::Number(n) => n.as_i64().and_then(DateTime::from_timestamp_millis),
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+            .map(|dt| dt.with_timezone(&Utc)),
         _ => None,
     }
 }

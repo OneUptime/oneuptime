@@ -1722,23 +1722,42 @@ fn extract_metric_readings(response: &Value, alias: Option<&str>) -> Vec<f64> {
         return out;
     };
 
-    // Match by alias if present on `metricViewConfig.queryConfigs` or on result entries.
+    // Match by alias if present on `metricViewConfig.queryConfigs`,
+    // `metricViewConfig.formulaConfigs`, or directly on result entries.
     let target_index: Option<usize> = alias.and_then(|wanted| {
-        response
+        let wanted = wanted.trim().trim_start_matches('$');
+        let query_configs = response
             .pointer("/metricViewConfig/queryConfigs")
-            .and_then(Value::as_array)
+            .and_then(Value::as_array);
+        query_configs
             .and_then(|configs| {
                 configs.iter().position(|c| {
                     c.pointer("/metricAliasData/metricVariable")
                         .and_then(Value::as_str)
-                        .is_some_and(|a| a.eq_ignore_ascii_case(wanted))
+                        .is_some_and(|a| a.trim_start_matches('$').eq_ignore_ascii_case(wanted))
                 })
+            })
+            .or_else(|| {
+                let offset = query_configs.map_or(0, Vec::len);
+                response
+                    .pointer("/metricViewConfig/formulaConfigs")
+                    .and_then(Value::as_array)
+                    .and_then(|formulas| {
+                        formulas.iter().position(|f| {
+                            f.pointer("/metricAliasData/metricVariable")
+                                .and_then(Value::as_str)
+                                .is_some_and(|a| {
+                                    a.trim_start_matches('$').eq_ignore_ascii_case(wanted)
+                                })
+                        })
+                    })
+                    .map(|idx| offset + idx)
             })
             .or_else(|| {
                 results.iter().position(|r| {
                     r.get("alias")
                         .and_then(Value::as_str)
-                        .is_some_and(|a| a.eq_ignore_ascii_case(wanted))
+                        .is_some_and(|a| a.trim_start_matches('$').eq_ignore_ascii_case(wanted))
                 })
             })
     });

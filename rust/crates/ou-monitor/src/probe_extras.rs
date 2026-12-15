@@ -1,0 +1,874 @@
+//! Probe API operational bookkeeping ported from Node:
+//!
+//! - [`ProbeAuthCache`]: SHA-256 probe key-hash cache (`probe-auth-key-hash:<probeId>`,
+//!   120s TTL, `"revoked"` sentinel with write-only-if-unchanged race protection)
+//!   matching `ProbeService.ts`.
+//! - [`ProbePendingWorkHints`]: Valkey/CacheBackend-backed per-probe pending-work hints
+//!   (`probe-pending-work:<probeId>`, 5-minute TTL, 5-second L1 cache, 250ms fail-open timeout)
+//!   matching `ProbePendingWorkHints.ts`.
+//! - [`ProbeAliveResponse`]: `/alive` extra answers (`pendingWork`, `raisedLogLevel`,
+//!   `selfMonitoring`) matching `API/ProbeIngest/Probe.ts`.
+//! - [`ProbeSchedulingMetrics`]: rolling-window slot wait, refusals, reconnects asked,
+//!   monitor dispatch lag, monitor test wait, and Valkey snapshot publisher
+//!   (`probe-scheduling-metrics`) matching `ProbeSchedulingMetrics.ts`.
+//! - [`ProbeUpdateEffects`]: `ProbeService.onUpdateSuccess` / `onDeleteSuccess` cache
+//!   invalidation and pending-work hint upkeep.
+
+use crate::probe_store::StoredProbe;
+use chrono::{DateTime, Utc};
+use ou_cache::CacheBackend;
+use ou_crypto::timing_safe_equal;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Valkey/Cache namespace for probe auth key-hash caching (`ProbeService.ts`).
+pub const PROBE_AUTH_KEY_HASH_CACHE_NAMESPACE: &str = "probe-auth-key-hash";
+/// Auth cache TTL in seconds (`PROBE_AUTH_KEY_HASH_CACHE_TTL_IN_SECONDS`).
+pub const PROBE_AUTH_KEY_HASH_CACHE_TTL_SECS: u64 = 120;
+/// Revocation sentinel preventing stale in-flight verification from re-caching an old key.
+pub const PROBE_AUTH_KEY_REVOKED_SENTINEL: &str = "revoked";
+/// Cache operation timeout on the probe auth path (`PROBE_CACHE_OPERATION_TIMEOUT_IN_MS`).
+pub const PROBE_CACHE_OP_TIMEOUT: Duration = Duration::from_millis(2000);
+
+/// Prefix for per-probe pending work hints (`PROBE_PENDING_WORK_KEY_PREFIX`).
+pub const PROBE_PENDING_WORK_KEY_PREFIX: &str = "probe-pending-work:";
+/// TTL for pending work hints (`PROBE_PENDING_WORK_TTL_SECONDS`).
+pub const PROBE_PENDING_WORK_TTL_SECS: u64 = 5 * 60;
+/// Process-local L1 cache TTL for pending work hints (`LOCAL_CACHE_TTL_MS`).
+const PENDING_WORK_LOCAL_TTL: Duration = Duration::from_secs(5);
+/// Strict timeout for pending work cache reads (`VALKEY_OP_TIMEOUT_MS`).
+const PENDING_WORK_OP_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Cache namespace for probe scheduling metrics snapshots (`probe-scheduling-metrics`).
+pub const PROBE_SCHEDULING_METRICS_KEY_PREFIX: &str = "probe-scheduling-metrics:";
+/// Rolling window for scheduling metrics (`PROBE_SCHEDULING_METRICS_WINDOW_SECONDS`).
+pub const PROBE_SCHEDULING_METRICS_WINDOW_SECS: u64 = 300;
+/// TTL for replica scheduling metric snapshots in Valkey.
+pub const PROBE_SCHEDULING_METRICS_TTL_SECS: u64 = 120;
+
+const MAX_LOCAL_CACHE_ENTRIES: usize = 50_000;
+
+/// Cached authenticated probe entry (stores only SHA-256 hex digest of key, never raw key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedProbeAuth {
+    pub key_sha256: String,
+    pub id: String,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub is_global_probe: bool,
+}
+
+impl CachedProbeAuth {
+    /// Builds a cache entry from `probe` and the verified `presented_key`.
+    pub fn from_probe(probe: &StoredProbe, presented_key: &str) -> Self {
+        Self {
+            key_sha256: sha256_hex(presented_key),
+            id: probe.id.clone(),
+            project_id: probe.project_id.clone(),
+            name: probe.name.clone(),
+            description: probe.description.clone(),
+            is_global_probe: probe.is_global_probe,
+        }
+    }
+
+    /// Converts back into a [`StoredProbe`].
+    pub fn into_stored_probe(self) -> StoredProbe {
+        StoredProbe {
+            id: self.id,
+            project_id: self.project_id,
+            name: self.name,
+            description: self.description,
+            is_global_probe: self.is_global_probe,
+            last_alive: None,
+        }
+    }
+}
+
+/// Computes lowercase SHA-256 hex digest of `input`.
+pub fn sha256_hex(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Probe authentication cache with L1 in-process TTL cache + optional shared
+/// [`CacheBackend`] (Valkey in HA mode), matching Node's `ProbeService` key-hash
+/// cache with `"revoked"` sentinel race protection.
+#[derive(Clone)]
+pub struct ProbeAuthCache {
+    local: Arc<Mutex<HashMap<String, (Instant, LocalAuthState)>>>,
+    shared: Option<Arc<dyn CacheBackend>>,
+    ttl: Duration,
+}
+
+#[derive(Debug, Clone)]
+enum LocalAuthState {
+    Valid(CachedProbeAuth),
+    Revoked,
+}
+
+impl std::fmt::Debug for ProbeAuthCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeAuthCache")
+            .field("has_shared", &self.shared.is_some())
+            .field("ttl_secs", &self.ttl.as_secs())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ProbeAuthCache {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl ProbeAuthCache {
+    /// Creates a new auth cache backed by an optional shared [`CacheBackend`].
+    pub fn new(shared: Option<Arc<dyn CacheBackend>>) -> Self {
+        Self {
+            local: Arc::new(Mutex::new(HashMap::new())),
+            shared,
+            ttl: Duration::from_secs(PROBE_AUTH_KEY_HASH_CACHE_TTL_SECS),
+        }
+    }
+
+    /// Cache key for `probe_id` (`probe-auth-key-hash-<lowercaseProbeId>`).
+    pub fn cache_key(probe_id: &str) -> String {
+        format!(
+            "{PROBE_AUTH_KEY_HASH_CACHE_NAMESPACE}-{}",
+            probe_id.trim().to_ascii_lowercase()
+        )
+    }
+
+    /// Checks whether `probe_id` + `presented_key` matches a cached non-revoked entry.
+    /// Compares SHA-256 digests in constant time; returns `None` on miss, mismatch,
+    /// or revocation sentinel so the caller falls back to PostgreSQL.
+    pub async fn get_verified(&self, probe_id: &str, presented_key: &str) -> Option<StoredProbe> {
+        let norm_id = probe_id.trim().to_ascii_lowercase();
+        let presented_hash = sha256_hex(presented_key);
+        let now = Instant::now();
+
+        // 1. Check L1 local cache first.
+        {
+            let mut guard = self.local.lock();
+            if let Some((exp, state)) = guard.get(&norm_id) {
+                if *exp > now {
+                    return match state {
+                        LocalAuthState::Valid(entry)
+                            if timing_safe_equal(&entry.key_sha256, &presented_hash) =>
+                        {
+                            Some(entry.clone().into_stored_probe())
+                        }
+                        _ => None,
+                    };
+                }
+                guard.remove(&norm_id);
+            }
+        }
+
+        // 2. Check shared cache (Valkey) with strict timeout, failing open to DB.
+        let shared = self.shared.as_ref()?;
+        let key = Self::cache_key(&norm_id);
+        let raw = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, shared.get(&key))
+            .await
+            .ok()?
+            .ok()??;
+        if raw == PROBE_AUTH_KEY_REVOKED_SENTINEL {
+            self.set_local(&norm_id, LocalAuthState::Revoked, now);
+            return None;
+        }
+        let parsed: CachedProbeAuth = serde_json::from_str(&raw).ok()?;
+        let matched = timing_safe_equal(&parsed.key_sha256, &presented_hash);
+        self.set_local(&norm_id, LocalAuthState::Valid(parsed.clone()), now);
+        matched.then(|| parsed.into_stored_probe())
+    }
+
+    /// Stores a verified probe auth entry, skipping the write if a `"revoked"` sentinel
+    /// was written while DB verification was in flight (write-only-if-unchanged race guard).
+    pub async fn put_verified(&self, probe: &StoredProbe, presented_key: &str) {
+        let norm_id = probe.id.trim().to_ascii_lowercase();
+        let entry = CachedProbeAuth::from_probe(probe, presented_key);
+        let now = Instant::now();
+
+        // Check if locally revoked in flight.
+        {
+            let guard = self.local.lock();
+            if let Some((exp, LocalAuthState::Revoked)) = guard.get(&norm_id) {
+                if *exp > now {
+                    return;
+                }
+            }
+        }
+
+        if let Some(shared) = &self.shared {
+            let key = Self::cache_key(&norm_id);
+            let current = tokio::time::timeout(PROBE_CACHE_OP_TIMEOUT, shared.get(&key))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .flatten();
+            if current.as_deref() == Some(PROBE_AUTH_KEY_REVOKED_SENTINEL) {
+                self.set_local(&norm_id, LocalAuthState::Revoked, now);
+                return;
+            }
+            if let Ok(serialized) = serde_json::to_string(&entry) {
+                let _ = tokio::time::timeout(
+                    PROBE_CACHE_OP_TIMEOUT,
+                    shared.set(&key, serialized, self.ttl),
+                )
+                .await;
+            }
+        }
+
+        self.set_local(&norm_id, LocalAuthState::Valid(entry), now);
+    }
+
+    /// Invalidates `probe_id` by writing the `"revoked"` sentinel (matching
+    /// `ProbeService.onUpdateSuccess` / `onDeleteSuccess` so in-flight auth checks
+    /// cannot re-cache the rotated/deleted key).
+    pub async fn revoke(&self, probe_id: &str) {
+        let norm_id = probe_id.trim().to_ascii_lowercase();
+        let now = Instant::now();
+        self.set_local(&norm_id, LocalAuthState::Revoked, now);
+        if let Some(shared) = &self.shared {
+            let key = Self::cache_key(&norm_id);
+            let _ = tokio::time::timeout(
+                PROBE_CACHE_OP_TIMEOUT,
+                shared.set(&key, PROBE_AUTH_KEY_REVOKED_SENTINEL.to_string(), self.ttl),
+            )
+            .await;
+        }
+    }
+
+    /// Clears the process-local auth cache.
+    pub fn clear_local(&self) {
+        self.local.lock().clear();
+    }
+
+    fn set_local(&self, norm_id: &str, state: LocalAuthState, now: Instant) {
+        let mut guard = self.local.lock();
+        if guard.len() >= MAX_LOCAL_CACHE_ENTRIES && !guard.contains_key(norm_id) {
+            guard.retain(|_, (exp, _)| *exp > now);
+            if guard.len() >= MAX_LOCAL_CACHE_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(norm_id.to_string(), (now + self.ttl, state));
+    }
+}
+
+/// Pending-work feature flags tracked per probe (`ProbePendingWorkFeature`).
+pub mod pending_work_feature {
+    pub const MONITORS: &str = "monitors";
+    pub const MONITOR_TESTS: &str = "monitorTests";
+    pub const NETWORK_DEVICES: &str = "networkDevices";
+    pub const NETWORK_DEVICE_DIAGNOSTICS: &str = "networkDeviceDiagnostics";
+    pub const DISCOVERY_SCANS: &str = "discoveryScans";
+    pub const PACKET_CAPTURES: &str = "packetCaptures";
+}
+
+/// Snapshot of a probe's pending-work hints (`ProbePendingWork`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbePendingWork {
+    pub flags: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub due_at_ms: BTreeMap<String, i64>,
+}
+
+type LocalPendingWorkCache = HashMap<String, (Instant, Option<ProbePendingWork>)>;
+
+/// Cache-backed per-probe pending work hints (`ProbePendingWorkHints.ts`).
+#[derive(Clone)]
+pub struct ProbePendingWorkHints {
+    local: Arc<Mutex<LocalPendingWorkCache>>,
+    shared: Option<Arc<dyn CacheBackend>>,
+}
+
+impl std::fmt::Debug for ProbePendingWorkHints {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbePendingWorkHints")
+            .field("has_shared", &self.shared.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ProbePendingWorkHints {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl ProbePendingWorkHints {
+    /// Creates a pending-work hints store backed by an optional shared [`CacheBackend`].
+    pub fn new(shared: Option<Arc<dyn CacheBackend>>) -> Self {
+        Self {
+            local: Arc::new(Mutex::new(HashMap::new())),
+            shared,
+        }
+    }
+
+    /// Cache key for `probe_id` (`probe-pending-work:<lowercaseProbeId>`).
+    pub fn key_for(probe_id: &str) -> String {
+        format!(
+            "{PROBE_PENDING_WORK_KEY_PREFIX}{}",
+            probe_id.trim().to_ascii_lowercase()
+        )
+    }
+
+    /// Records the outcome of a poll or work creation for `(probe_id, feature)`.
+    /// Never fails; best-effort fail-open.
+    pub async fn record_poll_outcome(
+        &self,
+        probe_id: &str,
+        feature: &str,
+        has_work: bool,
+        next_due_at: Option<DateTime<Utc>>,
+    ) {
+        let norm_id = probe_id.trim().to_ascii_lowercase();
+        let mut current = self.get_hints(&norm_id).await.unwrap_or_default();
+        current.flags.insert(feature.to_string(), has_work);
+        if let Some(due) = next_due_at {
+            current
+                .due_at_ms
+                .insert(feature.to_string(), due.timestamp_millis());
+        } else {
+            current.due_at_ms.remove(feature);
+        }
+
+        let now = Instant::now();
+        self.set_local(&norm_id, Some(current.clone()), now);
+
+        if let Some(shared) = &self.shared {
+            if let Ok(serialized) = serde_json::to_string(&current) {
+                let key = Self::key_for(&norm_id);
+                let _ = tokio::time::timeout(
+                    PENDING_WORK_OP_TIMEOUT,
+                    shared.set(
+                        &key,
+                        serialized,
+                        Duration::from_secs(PROBE_PENDING_WORK_TTL_SECS),
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
+    /// Reads pending-work hints for `probe_id` (5s L1 cache + 250ms fail-open shared read).
+    pub async fn get_hints(&self, probe_id: &str) -> Option<ProbePendingWork> {
+        let norm_id = probe_id.trim().to_ascii_lowercase();
+        let now = Instant::now();
+
+        {
+            let mut guard = self.local.lock();
+            if let Some((exp, cached)) = guard.get(&norm_id) {
+                if *exp > now {
+                    return cached.clone();
+                }
+                guard.remove(&norm_id);
+            }
+        }
+
+        let shared = self.shared.as_ref()?;
+        let key = Self::key_for(&norm_id);
+        let raw = tokio::time::timeout(PENDING_WORK_OP_TIMEOUT, shared.get(&key))
+            .await
+            .ok()?
+            .ok()??;
+        let parsed: ProbePendingWork = serde_json::from_str(&raw).ok()?;
+        self.set_local(&norm_id, Some(parsed.clone()), now);
+        Some(parsed)
+    }
+
+    fn set_local(&self, norm_id: &str, value: Option<ProbePendingWork>, now: Instant) {
+        let mut guard = self.local.lock();
+        if guard.len() >= MAX_LOCAL_CACHE_ENTRIES && !guard.contains_key(norm_id) {
+            guard.retain(|_, (exp, _)| *exp > now);
+            if guard.len() >= MAX_LOCAL_CACHE_ENTRIES {
+                guard.clear();
+            }
+        }
+        guard.insert(norm_id.to_string(), (now + PENDING_WORK_LOCAL_TTL, value));
+    }
+}
+
+/// Extra fields included in `POST /alive` answers when configured (`API/ProbeIngest/Probe.ts`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeAliveResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_work: Option<BTreeMap<String, bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_work_due_at_ms: Option<BTreeMap<String, i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raised_log_level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_monitoring: Option<Value>,
+}
+
+impl ProbeAliveResponse {
+    /// Builds `/alive`'s JSON body (empty `{}` when no extras are active, matching Node).
+    pub fn to_json_value(&self) -> Value {
+        let mut out = Map::new();
+        if let Some(pw) = &self.pending_work {
+            if !pw.is_empty() {
+                out.insert("pendingWork".to_string(), json!(pw));
+            }
+        }
+        if let Some(due) = &self.pending_work_due_at_ms {
+            if !due.is_empty() {
+                out.insert("pendingWorkDueAtMs".to_string(), json!(due));
+            }
+        }
+        if let Some(level) = &self.raised_log_level {
+            if !level.trim().is_empty() {
+                out.insert("raisedLogLevel".to_string(), Value::String(level.clone()));
+            }
+        }
+        if let Some(sm) = &self.self_monitoring {
+            out.insert("selfMonitoring".to_string(), sm.clone());
+        }
+        Value::Object(out)
+    }
+
+    /// Assembles `/alive` extras from `hints`, optional `raised_log_level`, and optional `self_monitoring`.
+    pub async fn build(
+        hints: Option<&ProbePendingWorkHints>,
+        probe_id: &str,
+        raised_log_level: Option<String>,
+        self_monitoring: Option<Value>,
+    ) -> Self {
+        let pw = match hints {
+            Some(h) => h.get_hints(probe_id).await,
+            None => None,
+        };
+        Self {
+            pending_work: pw
+                .as_ref()
+                .map(|p| p.flags.clone())
+                .filter(|m| !m.is_empty()),
+            pending_work_due_at_ms: pw
+                .as_ref()
+                .map(|p| p.due_at_ms.clone())
+                .filter(|m| !m.is_empty()),
+            raised_log_level,
+            self_monitoring,
+        }
+    }
+}
+
+/// Rolling summary statistics for a scheduling metric (`RollingSummary`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollingSummary {
+    pub count: u64,
+    pub p50: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+
+/// Per-lane scheduling metrics snapshot (`ProbeSchedulingLaneMetrics`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSchedulingLaneMetrics {
+    pub slot_wait_ms: RollingSummary,
+    pub refused: u64,
+    pub refused_queue_full: u64,
+    pub refused_waited_too_long: u64,
+    pub reconnects_asked: u64,
+}
+
+/// Replica-level scheduling metrics snapshot published to Valkey (`ProbeSchedulingMetricsSnapshot`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSchedulingMetricsSnapshot {
+    pub replica: String,
+    pub at: i64,
+    pub window_seconds: u64,
+    pub lanes: BTreeMap<String, ProbeSchedulingLaneMetrics>,
+    pub monitors_handed_out: u64,
+    pub dispatch_lag_seconds: RollingSummary,
+    pub monitors_late_by_an_interval: u64,
+    pub monitor_tests_handed_out: u64,
+    pub monitor_test_wait_seconds: RollingSummary,
+}
+
+#[derive(Debug, Default)]
+struct SchedulingMetricsState {
+    slot_waits: HashMap<String, VecDeque<(Instant, f64)>>,
+    refusals_queue_full: HashMap<String, VecDeque<Instant>>,
+    refusals_waited_too_long: HashMap<String, VecDeque<Instant>>,
+    reconnects: HashMap<String, VecDeque<Instant>>,
+    dispatch_lag_secs: VecDeque<(Instant, f64)>,
+    late_by_interval: VecDeque<Instant>,
+    test_wait_secs: VecDeque<(Instant, f64)>,
+}
+
+/// Rolling-window probe scheduling metrics recorder & Valkey snapshot publisher
+/// (`ProbeSchedulingMetrics.ts`).
+#[derive(Debug, Clone)]
+pub struct ProbeSchedulingMetrics {
+    replica: String,
+    window: Duration,
+    state: Arc<Mutex<SchedulingMetricsState>>,
+}
+
+impl ProbeSchedulingMetrics {
+    /// Creates a new scheduling metrics recorder for `replica`.
+    pub fn new(replica: impl Into<String>) -> Self {
+        Self {
+            replica: replica.into(),
+            window: Duration::from_secs(PROBE_SCHEDULING_METRICS_WINDOW_SECS),
+            state: Arc::new(Mutex::new(SchedulingMetricsState::default())),
+        }
+    }
+
+    /// Records how long a probe request waited for a concurrency slot on `lane`.
+    pub fn record_slot_wait(&self, lane: &str, waited_ms: f64) {
+        let now = Instant::now();
+        let mut st = self.state.lock();
+        let q = st.slot_waits.entry(lane.to_string()).or_default();
+        prune_samples(q, now, self.window);
+        q.push_back((now, waited_ms.max(0.0)));
+    }
+
+    /// Records a concurrency refusal on `lane` (`queue_full == true` or `waited_too_long`).
+    pub fn record_refusal(&self, lane: &str, queue_full: bool) {
+        let now = Instant::now();
+        let mut st = self.state.lock();
+        let map = if queue_full {
+            &mut st.refusals_queue_full
+        } else {
+            &mut st.refusals_waited_too_long
+        };
+        let q = map.entry(lane.to_string()).or_default();
+        prune_instants(q, now, self.window);
+        q.push_back(now);
+    }
+
+    /// Records a `"Connection: close"` reconnect ask on `lane`.
+    pub fn record_reconnect_asked(&self, lane: &str) {
+        let now = Instant::now();
+        let mut st = self.state.lock();
+        let q = st.reconnects.entry(lane.to_string()).or_default();
+        prune_instants(q, now, self.window);
+        q.push_back(now);
+    }
+
+    /// Records monitor dispatch lateness for claimed monitors (`recordMonitorsHandedOut`).
+    pub fn record_monitors_handed_out(
+        &self,
+        handed_out_at: DateTime<Utc>,
+        monitors: &[(Option<DateTime<Utc>>, Option<i64>)],
+    ) {
+        let now = Instant::now();
+        let handed_ms = handed_out_at.timestamp_millis();
+        let mut st = self.state.lock();
+        prune_samples(&mut st.dispatch_lag_secs, now, self.window);
+        prune_instants(&mut st.late_by_interval, now, self.window);
+        for &(due_at, interval_ms) in monitors {
+            let Some(due) = due_at else {
+                continue;
+            };
+            let late_ms = (handed_ms - due.timestamp_millis()).max(0);
+            st.dispatch_lag_secs
+                .push_back((now, late_ms as f64 / 1000.0));
+            if interval_ms.is_some_and(|iv| iv > 0 && late_ms >= iv) {
+                st.late_by_interval.push_back(now);
+            }
+        }
+    }
+
+    /// Records monitor test queue wait time (`recordMonitorTestsHandedOut`).
+    pub fn record_monitor_tests_handed_out(
+        &self,
+        handed_out_at: DateTime<Utc>,
+        asked_at: &[DateTime<Utc>],
+    ) {
+        let now = Instant::now();
+        let handed_ms = handed_out_at.timestamp_millis();
+        let mut st = self.state.lock();
+        prune_samples(&mut st.test_wait_secs, now, self.window);
+        for &asked in asked_at {
+            let waited_ms = (handed_ms - asked.timestamp_millis()).max(0);
+            st.test_wait_secs
+                .push_back((now, waited_ms as f64 / 1000.0));
+        }
+    }
+
+    /// Produces a snapshot of all rolling scheduling metrics.
+    pub fn snapshot(&self, now_utc: DateTime<Utc>) -> ProbeSchedulingMetricsSnapshot {
+        let now = Instant::now();
+        let mut st = self.state.lock();
+
+        let mut lane_names: Vec<String> = st
+            .slot_waits
+            .keys()
+            .chain(st.refusals_queue_full.keys())
+            .chain(st.refusals_waited_too_long.keys())
+            .chain(st.reconnects.keys())
+            .cloned()
+            .collect();
+        lane_names.sort();
+        lane_names.dedup();
+
+        let mut lanes = BTreeMap::new();
+        for lane in lane_names {
+            let slot_wait_ms = st
+                .slot_waits
+                .get_mut(&lane)
+                .map(|q| {
+                    prune_samples(q, now, self.window);
+                    summarize(q)
+                })
+                .unwrap_or_default();
+            let refused_queue_full = st
+                .refusals_queue_full
+                .get_mut(&lane)
+                .map(|q| {
+                    prune_instants(q, now, self.window);
+                    q.len() as u64
+                })
+                .unwrap_or(0);
+            let refused_waited_too_long = st
+                .refusals_waited_too_long
+                .get_mut(&lane)
+                .map(|q| {
+                    prune_instants(q, now, self.window);
+                    q.len() as u64
+                })
+                .unwrap_or(0);
+            let reconnects_asked = st
+                .reconnects
+                .get_mut(&lane)
+                .map(|q| {
+                    prune_instants(q, now, self.window);
+                    q.len() as u64
+                })
+                .unwrap_or(0);
+            lanes.insert(
+                lane,
+                ProbeSchedulingLaneMetrics {
+                    slot_wait_ms,
+                    refused: refused_queue_full + refused_waited_too_long,
+                    refused_queue_full,
+                    refused_waited_too_long,
+                    reconnects_asked,
+                },
+            );
+        }
+
+        prune_samples(&mut st.dispatch_lag_secs, now, self.window);
+        prune_instants(&mut st.late_by_interval, now, self.window);
+        prune_samples(&mut st.test_wait_secs, now, self.window);
+
+        let dispatch_lag = summarize(&st.dispatch_lag_secs);
+        let test_wait = summarize(&st.test_wait_secs);
+
+        ProbeSchedulingMetricsSnapshot {
+            replica: self.replica.clone(),
+            at: now_utc.timestamp_millis(),
+            window_seconds: self.window.as_secs(),
+            lanes,
+            monitors_handed_out: dispatch_lag.count,
+            dispatch_lag_seconds: dispatch_lag,
+            monitors_late_by_an_interval: st.late_by_interval.len() as u64,
+            monitor_tests_handed_out: test_wait.count,
+            monitor_test_wait_seconds: test_wait,
+        }
+    }
+
+    /// Publishes this replica's snapshot into `cache` under
+    /// `probe-scheduling-metrics:<replica>` (best-effort; never fails callers).
+    pub async fn publish_to_cache(&self, cache: &dyn CacheBackend, now_utc: DateTime<Utc>) {
+        let snap = self.snapshot(now_utc);
+        if let Ok(payload) = serde_json::to_string(&snap) {
+            let key = format!("{PROBE_SCHEDULING_METRICS_KEY_PREFIX}{}", self.replica);
+            let _ = cache
+                .set(
+                    &key,
+                    payload,
+                    Duration::from_secs(PROBE_SCHEDULING_METRICS_TTL_SECS),
+                )
+                .await;
+        }
+    }
+}
+
+fn prune_samples(q: &mut VecDeque<(Instant, f64)>, now: Instant, window: Duration) {
+    while let Some(&(ts, _)) = q.front() {
+        if now.duration_since(ts) > window {
+            q.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
+fn prune_instants(q: &mut VecDeque<Instant>, now: Instant, window: Duration) {
+    while let Some(&ts) = q.front() {
+        if now.duration_since(ts) > window {
+            q.pop_front();
+        } else {
+            break;
+        }
+    }
+}
+
+fn summarize(q: &VecDeque<(Instant, f64)>) -> RollingSummary {
+    if q.is_empty() {
+        return RollingSummary::default();
+    }
+    let mut vals: Vec<f64> = q.iter().map(|&(_, v)| v).collect();
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let n = vals.len();
+    let pct = |p: f64| -> f64 {
+        let idx = ((p / 100.0) * (n.saturating_sub(1) as f64)).round() as usize;
+        vals[idx.min(n - 1)]
+    };
+    RollingSummary {
+        count: n as u64,
+        p50: pct(50.0),
+        p95: pct(95.0),
+        max: vals[n - 1],
+    }
+}
+
+/// Side-effects corresponding to Node's `ProbeService.onUpdateSuccess` and
+/// `onDeleteSuccess`: invalidates the probe auth cache (via revocation sentinel)
+/// whenever a probe's key, `isGlobalProbe`, `projectId`, or `deletedAt` changes.
+#[derive(Debug, Clone)]
+pub struct ProbeUpdateEffects {
+    auth_cache: ProbeAuthCache,
+}
+
+impl ProbeUpdateEffects {
+    /// Creates an update-effects handler backed by `auth_cache`.
+    pub fn new(auth_cache: ProbeAuthCache) -> Self {
+        Self { auth_cache }
+    }
+
+    /// Runs `ProbeService.onUpdateSuccess` invalidations for the fields updated in `updated_fields`.
+    pub async fn on_update_success(&self, probe_id: &str, updated_fields: &Map<String, Value>) {
+        let invalidates_auth = updated_fields.contains_key("key")
+            || updated_fields.contains_key("isGlobalProbe")
+            || updated_fields.contains_key("projectId")
+            || updated_fields.contains_key("deletedAt");
+        if invalidates_auth {
+            self.auth_cache.revoke(probe_id).await;
+        }
+    }
+
+    /// Runs `ProbeService.onDeleteSuccess` invalidations.
+    pub async fn on_delete_success(&self, probe_id: &str) {
+        self.auth_cache.revoke(probe_id).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ou_cache::LocalCacheBackend;
+
+    #[tokio::test]
+    async fn probe_auth_cache_caches_and_revocation_sentinel_wins() {
+        let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
+        let cache = ProbeAuthCache::new(Some(Arc::clone(&shared)));
+        let probe = StoredProbe {
+            id: "11111111-1111-1111-1111-111111111111".to_string(),
+            project_id: None,
+            name: "US-East".to_string(),
+            description: None,
+            is_global_probe: true,
+            last_alive: None,
+        };
+        cache.put_verified(&probe, "secret-key-1").await;
+        assert!(cache
+            .get_verified(&probe.id, "secret-key-1")
+            .await
+            .is_some());
+        assert!(cache.get_verified(&probe.id, "wrong-key").await.is_none());
+
+        let effects = ProbeUpdateEffects::new(cache.clone());
+        let mut changed = Map::new();
+        changed.insert("key".to_string(), json!("secret-key-2"));
+        effects.on_update_success(&probe.id, &changed).await;
+
+        // Revoked sentinel rejects old key and blocks straggler re-caching.
+        assert!(cache
+            .get_verified(&probe.id, "secret-key-1")
+            .await
+            .is_none());
+        cache.put_verified(&probe, "secret-key-1").await;
+        assert!(cache
+            .get_verified(&probe.id, "secret-key-1")
+            .await
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn pending_work_hints_and_alive_response_roundtrip() {
+        let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
+        let hints = ProbePendingWorkHints::new(Some(Arc::clone(&shared)));
+        let due = Utc::now();
+        hints
+            .record_poll_outcome("probe-a", pending_work_feature::MONITORS, true, Some(due))
+            .await;
+
+        let alive = ProbeAliveResponse::build(
+            Some(&hints),
+            "probe-a",
+            Some("DEBUG".to_string()),
+            Some(json!({"enabled": true})),
+        )
+        .await;
+        let body = alive.to_json_value();
+        assert_eq!(body["pendingWork"]["monitors"], true);
+        assert_eq!(body["raisedLogLevel"], "DEBUG");
+        assert_eq!(body["selfMonitoring"]["enabled"], true);
+
+        let empty = ProbeAliveResponse::build(Some(&hints), "unknown-probe", None, None).await;
+        assert_eq!(empty.to_json_value(), json!({}));
+    }
+
+    #[tokio::test]
+    async fn scheduling_metrics_records_and_publishes_to_cache() {
+        let shared: Arc<dyn CacheBackend> = Arc::new(LocalCacheBackend::new(1024));
+        let metrics = ProbeSchedulingMetrics::new("replica-1");
+        metrics.record_slot_wait("monitor-list", 12.5);
+        metrics.record_slot_wait("monitor-list", 40.0);
+        metrics.record_refusal("monitor-list", true);
+        metrics.record_reconnect_asked("monitor-list");
+        let now = Utc::now();
+        let due_late = now - chrono::Duration::seconds(90);
+        metrics.record_monitors_handed_out(now, &[(Some(due_late), Some(60_000))]);
+        metrics.record_monitor_tests_handed_out(now, &[now - chrono::Duration::seconds(5)]);
+
+        let snap = metrics.snapshot(now);
+        assert_eq!(snap.monitors_handed_out, 1);
+        assert_eq!(snap.monitors_late_by_an_interval, 1);
+        assert_eq!(snap.monitor_tests_handed_out, 1);
+        assert_eq!(snap.lanes["monitor-list"].refused_queue_full, 1);
+        assert_eq!(snap.lanes["monitor-list"].reconnects_asked, 1);
+
+        metrics.publish_to_cache(shared.as_ref(), now).await;
+        let stored = shared
+            .get(&format!("{PROBE_SCHEDULING_METRICS_KEY_PREFIX}replica-1"))
+            .await
+            .ok()
+            .flatten();
+        assert!(stored.is_some());
+    }
+}

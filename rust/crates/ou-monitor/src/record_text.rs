@@ -1,22 +1,20 @@
 //! What Node writes as an incident's or an alert's title, description and
 //! remediation notes from a criteria's templates (`MonitorRecordText.render`):
-//! each `{{path}}` replaced with what the check and the monitor say there
-//! ([`storage_map`], `MonitorTemplateUtil.buildTemplateStorageMap`), as
-//! `VMUtil.replaceValueInPlace` replaces it, and the title kept to 500
-//! characters.
-//!
-//! Two things Node does are not ported, and a template that needs one is
-//! written as its author wrote it: `{{#each}}` loops, and a description or
-//! remediation note whose value Node first neutralizes as Markdown
-//! (`FeedMarkdown.reportedValue`, which ou-markdown has not got): a value
-//! with `<`, `[`, `]` or a run of three backticks or tildes. A value with
-//! none of those is the same neutralized or not, and is written as Node
-//! writes it.
+//! each `{{path}}` and `{{#each path}}...{{/each}}` loop replaced with what the
+//! check and the monitor say there ([`storage_map`],
+//! `MonitorTemplateUtil.buildTemplateStorageMap`), as
+//! `VMUtil.replaceValueInPlace` replaces it, descriptions and remediation notes
+//! neutralized with `FeedMarkdown.reportedValue`
+//! ([`neutralize_reported_value`]), and titles kept to 500 UTF-16 units.
 
 use crate::json::{js_number_text, parse_int};
+use ou_markdown::escape::{neutralize_chat_control_sequences, WORD_JOINER};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::fmt;
+
+/// Maximum `{{#each}}` blocks expanded per expansion (`MAX_EACH_BLOCKS_PER_EXPANSION`).
+const MAX_EACH_BLOCKS_PER_EXPANSION: usize = 100;
 
 /// The longest title Node keeps (`TableColumnType.LongText`), in UTF-16 units.
 pub const MAX_RECORD_TITLE_LENGTH: usize = 500;
@@ -329,7 +327,7 @@ fn dotted_key(current: &Json, paths: &[&str], start: usize) -> Option<(Json, usi
 
 /// `VMUtil.deepFind`: what `path` names in `map` (`a.b`, `list[0]`,
 /// `list[last]`, a key holding dots); `None` where Node finds `undefined`.
-fn deep_find(map: &Json, path: &str) -> Option<Json> {
+pub fn deep_find(map: &Json, path: &str) -> Option<Json> {
     let paths: Vec<&str> = path.split('.').collect();
     let mut current = map.clone();
     let mut i = 0;
@@ -380,63 +378,289 @@ enum Replaced {
     Text(String),
 }
 
-/// Whether a template has a `{{#each}}` loop, which is not ported.
-fn has_loop(template: &str) -> bool {
-    template.contains("{{#each")
+/// What the body of an `{{#each}}` block is rendered against, for one element.
+struct EachLoopScope {
+    lookup_chain: Vec<Json>,
+    each_path_scope: Json,
+    this_element: Option<Json>,
 }
 
-/// `VMUtil.replaceValueInPlace(map, template, false)` for a template with no
-/// `{{#each}}`, with `found` looking each path up; `None` once `found` says
-/// a value cannot be written as Node writes it.
-fn replace_in_place(
+fn find_value_in_chain(chain: &[Json], path: &str) -> Option<Json> {
+    for scope in chain {
+        if let Some(val) = deep_find(scope, path) {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn merge_object_scopes(base: &Json, overlay: &Json) -> Json {
+    let mut entries = match base {
+        Json::Object(e) => e.clone(),
+        _ => Vec::new(),
+    };
+    if let Json::Object(over) = overlay {
+        entries.extend(over.iter().cloned());
+    }
+    object(entries)
+}
+
+fn is_js_whitespace(ch: char) -> bool {
+    ch == '\u{FEFF}' || (ch.is_whitespace() && ch != '\u{85}')
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_'
+}
+
+/// Whether a placeholder's inner text starts with `#each\b`, `/each\b`, or `@index\b`.
+fn is_loop_control_tag(inner: &str) -> bool {
+    for prefix in ["#each", "/each", "@index"] {
+        if let Some(rest) = inner.strip_prefix(prefix) {
+            let boundary = rest.chars().next().is_none_or(|c| !is_word_char(c));
+            if boundary {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Finds the first `{{#each <path>}}` at or after `from`, on a single line
+/// (`TemplatePlaceholders.findEachOpening`).
+fn find_each_opening(text: &str, from: usize) -> Option<Placeholder<'_>> {
+    let mut cursor = from;
+    while let Some(offset) = text[cursor..].find("{{#each") {
+        let start = cursor + offset;
+        let after_kw = start + 7; // "{{#each"
+        let rest_on_line_end = text[after_kw..]
+            .find(is_line_terminator)
+            .map_or(text.len(), |o| after_kw + o);
+        let line_slice = &text[after_kw..rest_on_line_end];
+        let ws_len: usize = line_slice
+            .chars()
+            .take_while(|&c| is_js_whitespace(c) && !is_line_terminator(c))
+            .map(char::len_utf8)
+            .sum();
+        if ws_len == 0 {
+            cursor = after_kw;
+            continue;
+        }
+        let path_start = after_kw + ws_len;
+        match text[path_start..rest_on_line_end].find("}}") {
+            Some(close) => {
+                let end = path_start + close + 2;
+                return Some(Placeholder {
+                    start,
+                    end,
+                    text: &text[start..end],
+                    inner: &text[path_start..path_start + close],
+                });
+            }
+            None => {
+                cursor = rest_on_line_end;
+            }
+        }
+    }
+    None
+}
+
+fn replace_placeholders_in_text(
+    text: &str,
+    skip_loop_tags: bool,
+    lookup: &dyn Fn(&str) -> Option<Json>,
+) -> String {
+    if !text.contains("{{") {
+        return text.to_string();
+    }
+    let all = placeholders(text);
+    if all.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    for ph in all {
+        if skip_loop_tags && is_loop_control_tag(ph.inner) {
+            continue;
+        }
+        out.push_str(&text[pos..ph.start]);
+        match lookup(js_trim(ph.inner)) {
+            Some(value) => out.push_str(&write_text(&value)),
+            None => out.push_str(ph.text),
+        }
+        pos = ph.end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+fn replace_loop_variables(scope: &EachLoopScope, body: &str) -> String {
+    let replace_vars = |chunk: &str| {
+        replace_placeholders_in_text(chunk, true, &|path| {
+            find_value_in_chain(&scope.lookup_chain, path)
+        })
+    };
+    let Some(this_val) = &scope.this_element else {
+        return replace_vars(body);
+    };
+    let written = write_text(this_val);
+    body.split("{{this}}")
+        .map(replace_vars)
+        .collect::<Vec<_>>()
+        .join(&written)
+}
+
+/// Walks `template` once, front to back, expanding `{{#each path}}...{{/each}}` blocks
+/// (`VMUtil.renderEachLoops`).
+fn render_each_loops(
     template: &str,
-    found: &dyn Fn(&str) -> Result<Option<Json>, Unwritable>,
-) -> Result<Replaced, Unwritable> {
+    scope: &EachLoopScope,
+    budget: &mut usize,
+    render_text_chunk: &dyn Fn(&str) -> String,
+) -> String {
+    let mut output = String::new();
+    let mut pending_text = String::new();
+    let mut position = 0;
+
+    while *budget > 0 {
+        let Some(open_match) = find_each_opening(template, position) else {
+            break;
+        };
+        *budget -= 1;
+
+        let block_start = open_match.start;
+        let array_path = js_trim(open_match.inner);
+        let body_start = open_match.end;
+
+        pending_text.push_str(&template[position..block_start]);
+
+        let mut depth = 1usize;
+        let mut search_pos = body_start;
+        let mut body_end: Option<usize> = None;
+        let mut match_end: Option<usize> = None;
+
+        while depth > 0 && search_pos < template.len() {
+            let next_open = template[search_pos..]
+                .find("{{#each ")
+                .map(|o| search_pos + o);
+            let next_close = template[search_pos..]
+                .find("{{/each}}")
+                .map(|o| search_pos + o);
+
+            let Some(close_pos) = next_close else {
+                break;
+            };
+            if let Some(open_pos) = next_open.filter(|&o| o < close_pos) {
+                depth += 1;
+                search_pos = open_pos + 8;
+            } else {
+                depth -= 1;
+                if depth == 0 {
+                    body_end = Some(close_pos);
+                    match_end = Some(close_pos + "{{/each}}".len());
+                }
+                search_pos = close_pos + "{{/each}}".len();
+            }
+        }
+
+        let (Some(b_end), Some(m_end)) = (body_end, match_end) else {
+            position = body_start;
+            continue;
+        };
+        position = m_end;
+
+        let Some(Json::Array(items)) = deep_find(&scope.each_path_scope, array_path) else {
+            continue;
+        };
+
+        let loop_body = &template[body_start..b_end];
+        let mut expanded = String::new();
+
+        for (index, element) in items.iter().enumerate() {
+            let iteration_body = loop_body.replace("{{@index}}", &index.to_string());
+            let is_object_element = matches!(element, Json::Object(_) | Json::Array(_));
+            let iteration_scope = if is_object_element {
+                let mut lookup_chain = Vec::with_capacity(scope.lookup_chain.len() + 1);
+                lookup_chain.push(element.clone());
+                lookup_chain.extend(scope.lookup_chain.iter().cloned());
+                EachLoopScope {
+                    lookup_chain,
+                    each_path_scope: merge_object_scopes(&scope.each_path_scope, element),
+                    this_element: scope.this_element.clone(),
+                }
+            } else {
+                EachLoopScope {
+                    lookup_chain: scope.lookup_chain.clone(),
+                    each_path_scope: scope.each_path_scope.clone(),
+                    this_element: scope.this_element.clone().or_else(|| Some(element.clone())),
+                }
+            };
+
+            let part = if is_object_element {
+                let mut nested_budget = MAX_EACH_BLOCKS_PER_EXPANSION;
+                render_each_loops(
+                    &iteration_body,
+                    &iteration_scope,
+                    &mut nested_budget,
+                    &|chunk| replace_loop_variables(&iteration_scope, chunk),
+                )
+            } else {
+                render_each_loops(&iteration_body, &iteration_scope, budget, &|chunk| {
+                    replace_loop_variables(&iteration_scope, chunk)
+                })
+            };
+            expanded.push_str(&part);
+        }
+
+        if !expanded.is_empty() {
+            output.push_str(&render_text_chunk(&pending_text));
+            output.push_str(&expanded);
+            pending_text.clear();
+        }
+    }
+
+    pending_text.push_str(&template[position..]);
+    output.push_str(&render_text_chunk(&pending_text));
+    output
+}
+
+/// `VMUtil.replaceValueInPlace(map, template, false)` including `{{#each}}` loop expansion.
+fn replace_in_place(template: &str, map: &Json) -> Replaced {
     if !(template.contains("{{") && template.contains("}}")) {
-        return Ok(Replaced::Text(template.to_string()));
+        return Replaced::Text(template.to_string());
     }
     let all = placeholders(template);
     if let Some(first) = all.first().filter(|first| first.text == js_trim(template)) {
-        if let Some(value) = found(js_trim(first.inner))? {
-            return Ok(Replaced::Whole(value));
+        if let Some(value) = deep_find(map, js_trim(first.inner)) {
+            return Replaced::Whole(value);
         }
     }
-    let mut out = String::with_capacity(template.len());
-    let mut position = 0;
-    for placeholder in all {
-        out.push_str(&template[position..placeholder.start]);
-        match found(js_trim(placeholder.inner))? {
-            Some(value) => out.push_str(&write_text(&value)),
-            None => out.push_str(placeholder.text),
-        }
-        position = placeholder.end;
-    }
-    out.push_str(&template[position..]);
-    Ok(Replaced::Text(out))
+    let scope = EachLoopScope {
+        lookup_chain: vec![map.clone()],
+        each_path_scope: map.clone(),
+        this_element: None,
+    };
+    let mut budget = MAX_EACH_BLOCKS_PER_EXPANSION;
+    let rendered = render_each_loops(template, &scope, &mut budget, &|chunk| {
+        replace_placeholders_in_text(chunk, false, &|path| deep_find(map, path))
+    });
+    Replaced::Text(rendered)
 }
-
-/// A value Node would write neutralized as Markdown first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Unwritable;
 
 /// `MonitorTemplateUtil.processTemplateString`: `""` for none, the value of
 /// a template that is one placeholder as `String(value)` (`""` for `null`).
-fn process(
-    template: Option<&str>,
-    found: &dyn Fn(&str) -> Result<Option<Json>, Unwritable>,
-) -> Result<String, Unwritable> {
+fn process(template: Option<&str>, map: &Json) -> String {
     let Some(template) = template.filter(|template| !template.is_empty()) else {
-        return Ok(String::new());
+        return String::new();
     };
-    Ok(match replace_in_place(template, found)? {
+    match replace_in_place(template, map) {
         Replaced::Whole(Json::Null) => String::new(),
         Replaced::Whole(value) => write_text(&value),
         Replaced::Text(text) => text,
-    })
+    }
 }
 
-/// A rendered text, and whether it was left as its author wrote it because
-/// Node's rendering of it is not ported.
+/// A rendered text, and whether it was left as its author wrote it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rendered {
     pub text: String,
@@ -445,16 +669,8 @@ pub struct Rendered {
 
 /// `MonitorTemplateUtil.processTemplateString(template, map)`.
 pub fn render_text(template: Option<&str>, map: &Json) -> Rendered {
-    let template_text = template.unwrap_or_default();
-    if has_loop(template_text) {
-        return Rendered {
-            text: template_text.to_string(),
-            as_written: true,
-        };
-    }
-    let text = process(template, &|path| Ok(deep_find(map, path))).unwrap_or_default();
     Rendered {
-        text,
+        text: process(template, map),
         as_written: false,
     }
 }
@@ -483,29 +699,212 @@ pub fn render_title(template: &str, map: &Json) -> Rendered {
     }
 }
 
-/// Whether Node's `FeedMarkdown.reportedValue` leaves `text` as it is: it
-/// changes only a `<`, a `[` or `]` that could open a link or an image, and
-/// a fence of three backticks or tildes naming a diagram.
-fn unchanged_as_reported(text: &str) -> bool {
-    !(text.contains(['<', '[', ']']) || text.contains("```") || text.contains("~~~"))
+/// Neutralizes an untrusted value reported by a monitored system before placing it
+/// into Markdown (`FeedMarkdown.reportedValue` / `UntrustedMarkdown.neutralizeUntrustedValue`).
+///
+/// Linear-time (`O(n)`) and idempotent:
+/// - breaks Slack chat control sequences (`<@...>`, `<#...>`, `<!...>`);
+/// - breaks Markdown image openers `![` -> `!\u{2060}[`;
+/// - breaks Markdown link tails `](`, `][`, `]:` -> `]\u{2060}...`;
+/// - breaks `mermaid` diagram code fence info strings;
+/// - breaks `<` not followed by whitespace or word joiner (`<\u{2060}`);
+/// - breaks a trailing `]` at the end of the value (`]\u{2060}`).
+pub fn neutralize_reported_value(value: &str) -> String {
+    if value.is_empty() {
+        return String::new();
+    }
+    let after_chat = neutralize_chat_control_sequences(value);
+    let after_brackets = break_image_and_link_openers(&after_chat);
+    let after_diagrams = break_mermaid_fences(&after_brackets);
+    break_angle_and_trailing_bracket(&after_diagrams)
 }
 
-/// Whether Node's neutralized copy of `value` is `value` itself.
-fn unchanged_value(value: &Json) -> bool {
-    match value {
-        Json::String(text) => unchanged_as_reported(text),
-        Json::Array(items) => items.iter().all(unchanged_value),
-        Json::Object(entries) => entries
-            .iter()
-            .all(|(key, value)| unchanged_as_reported(key) && unchanged_value(value)),
-        Json::Null | Json::Bool(_) | Json::Number(_) => true,
+fn break_image_and_link_openers(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut pending = 0;
+    for i in 0..bytes.len() {
+        let next = bytes.get(i + 1).copied();
+        let insert_joiner = matches!(
+            (bytes[i], next),
+            (b'!', Some(b'[')) | (b']', Some(b'(' | b'[' | b':'))
+        );
+        if insert_joiner {
+            out.push_str(&text[pending..=i]);
+            out.push(WORD_JOINER);
+            pending = i + 1;
+        }
+    }
+    if pending == 0 {
+        return text.to_string();
+    }
+    out.push_str(&text[pending..]);
+    out
+}
+
+fn break_mermaid_fences(text: &str) -> String {
+    if !(text.contains("```") || text.contains("~~~")) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while pos < text.len() {
+        let line_end = text[pos..]
+            .find('\n')
+            .map_or(text.len(), |offset| pos + offset + 1);
+        let line = &text[pos..line_end];
+        let content = line.strip_suffix('\n').unwrap_or(line);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let newline = &line[content.len()..];
+
+        if let Some(info_start) = fence_info_start(content) {
+            out.push_str(&content[..info_start]);
+            out.push_str(&insert_joiner_before_mermaid(&content[info_start..]));
+            out.push_str(newline);
+        } else {
+            out.push_str(line);
+        }
+        pos = line_end;
+    }
+    out
+}
+
+/// If `line` opens a Markdown code fence (optional blockquote/list prefixes, up to 3
+/// leading spaces, then `>= 3` backticks or tildes), returns the byte offset of its info string.
+fn fence_info_start(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    // Strip optional blockquote markers (`>`) and leading spaces.
+    loop {
+        let mut spaces = 0;
+        while i < bytes.len() && bytes[i] == b' ' && spaces < 3 {
+            i += 1;
+            spaces += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'>' {
+            i += 1;
+            if i < bytes.len() && bytes[i] == b' ' {
+                i += 1;
+            }
+            continue;
+        }
+        break;
+    }
+    let fence_char = *bytes.get(i)?;
+    if fence_char != b'`' && fence_char != b'~' {
+        return None;
+    }
+    let mut count = 0;
+    while i < bytes.len() && bytes[i] == fence_char {
+        i += 1;
+        count += 1;
+    }
+    if count < 3 {
+        return None;
+    }
+    Some(i)
+}
+
+fn insert_joiner_before_mermaid(info: &str) -> String {
+    const TARGET: &[u8] = b"mermaid";
+    let bytes = info.as_bytes();
+    if bytes.len() < TARGET.len() {
+        return info.to_string();
+    }
+    let mut out = String::with_capacity(info.len());
+    let mut pending = 0;
+    let mut i = 0;
+    while i + TARGET.len() <= bytes.len() {
+        if bytes[i..i + TARGET.len()].eq_ignore_ascii_case(TARGET) {
+            let already_joined = info[..i].ends_with(WORD_JOINER);
+            if !already_joined {
+                out.push_str(&info[pending..i]);
+                out.push(WORD_JOINER);
+                pending = i;
+            }
+            i += TARGET.len();
+        } else {
+            i += 1;
+        }
+    }
+    if pending == 0 {
+        return info.to_string();
+    }
+    out.push_str(&info[pending..]);
+    out
+}
+
+fn break_angle_and_trailing_bracket(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending = 0;
+    for (idx, ch) in text.char_indices() {
+        if ch == '<' {
+            let after = idx + 1;
+            let next_char = text[after..].chars().next();
+            let needs_joiner = match next_char {
+                Some(nc) => !is_js_whitespace(nc) && nc != WORD_JOINER,
+                None => true,
+            };
+            if needs_joiner {
+                out.push_str(&text[pending..after]);
+                out.push(WORD_JOINER);
+                pending = after;
+            }
+        }
+    }
+    let result = if pending == 0 {
+        text.to_string()
+    } else {
+        out.push_str(&text[pending..]);
+        out
+    };
+    if result.ends_with(']') {
+        format!("{result}{WORD_JOINER}")
+    } else {
+        result
     }
 }
 
-/// `MonitorTemplateUtil.processMarkdownTemplateString(template, map)`: the
-/// template as it is unless it has a `{{`; else rendered as Node renders it
-/// when no value it writes is one Node neutralizes, and as written when one
-/// is (see the module's note).
+fn neutralize_json_value(value: &Json) -> Json {
+    match value {
+        Json::String(s) => Json::String(neutralize_reported_value(s)),
+        Json::Array(items) => Json::Array(items.iter().map(neutralize_json_value).collect()),
+        Json::Object(entries) => {
+            let mut kept: Vec<(String, Json)> = Vec::with_capacity(entries.len());
+            for (k, v) in entries {
+                let nk = neutralize_reported_value(k);
+                if kept.iter().any(|(existing, _)| *existing == nk) {
+                    continue;
+                }
+                kept.push((nk, neutralize_json_value(v)));
+            }
+            Json::Object(kept)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Builds the Markdown-neutralized storage map (`MonitorTemplateUtil.buildMarkdownStorageMap`):
+/// trusted Markdown keys (`seriesResourceBlock`, `seriesDebugCommands`, `monitorDescription`)
+/// are preserved as-is, and all other reported values are recursively neutralized with
+/// [`neutralize_reported_value`].
+pub fn markdown_storage_map(map: &Json) -> Json {
+    let Json::Object(entries) = map else {
+        return neutralize_json_value(map);
+    };
+    let mut out = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+        if MARKDOWN_KEYS.contains(&key.as_str()) {
+            out.push((key.clone(), value.clone()));
+        } else {
+            out.push((key.clone(), neutralize_json_value(value)));
+        }
+    }
+    Json::Object(out)
+}
+
+/// `MonitorTemplateUtil.processMarkdownTemplateString(template, map)`: renders
+/// `{{path}}` and `{{#each}}` placeholders using the neutralized Markdown storage map.
 pub fn render_markdown(template: Option<&str>, map: &Json) -> Rendered {
     let Some(template) = template.filter(|template| !template.is_empty()) else {
         return Rendered {
@@ -519,38 +918,10 @@ pub fn render_markdown(template: Option<&str>, map: &Json) -> Rendered {
             as_written: false,
         };
     }
-    let as_written = Rendered {
-        text: template.to_string(),
-        as_written: true,
-    };
-    if has_loop(template) {
-        return as_written;
-    }
-    let found = |path: &str| -> Result<Option<Json>, Unwritable> {
-        let Some(value) = deep_find(map, path) else {
-            return Ok(None);
-        };
-        // The keys the path reads, without the `[index]` that is no key.
-        let keys = path
-            .split('.')
-            .map(|segment| match (segment.find('['), segment.find(']')) {
-                (Some(open), Some(_)) => &segment[..open],
-                _ => segment,
-            });
-        let first = path.split('.').next().unwrap_or_default();
-        let trusted = MARKDOWN_KEYS.contains(&first);
-        if trusted || (keys.into_iter().all(unchanged_as_reported) && unchanged_value(&value)) {
-            Ok(Some(value))
-        } else {
-            Err(Unwritable)
-        }
-    };
-    match process(Some(template), &found) {
-        Ok(text) => Rendered {
-            text,
-            as_written: false,
-        },
-        Err(Unwritable) => as_written,
+    let md_map = markdown_storage_map(map);
+    Rendered {
+        text: process(Some(template), &md_map),
+        as_written: false,
     }
 }
 
@@ -667,6 +1038,51 @@ pub fn storage_map(monitor: &MonitorIdentity, check: &Value) -> Json {
                 }
             }
             copy(&mut entries, "failureCause", check.get("failureCause"));
+        }
+        "Server" => {
+            copy(&mut entries, "hostname", check.get("hostname"));
+            if let Some(ts) = check.get("requestReceivedAt") {
+                entries.push(("requestReceivedAt".to_string(), date_text(ts)));
+            }
+            copy(&mut entries, "failureCause", check.get("failureCause"));
+            if let Some(infra) = check.get("basicInfrastructureMetrics") {
+                if let Some(cpu) = infra.get("cpuMetrics") {
+                    copy(&mut entries, "cpuUsagePercent", cpu.get("percentUsed"));
+                    copy(&mut entries, "cpuCores", cpu.get("cores"));
+                }
+                if let Some(mem) = infra.get("memoryMetrics") {
+                    copy(&mut entries, "memoryUsagePercent", mem.get("percentUsed"));
+                    copy(&mut entries, "memoryFreePercent", mem.get("percentFree"));
+                    copy(&mut entries, "memoryTotalBytes", mem.get("total"));
+                }
+                if let Some(disks) = infra.get("diskMetrics").and_then(Value::as_array) {
+                    let mapped: Vec<Json> = disks
+                        .iter()
+                        .map(|disk| {
+                            let mut fields = Vec::new();
+                            copy(&mut fields, "diskPath", disk.get("diskPath"));
+                            copy(&mut fields, "usagePercent", disk.get("percentUsed"));
+                            copy(&mut fields, "freePercent", disk.get("percentFree"));
+                            copy(&mut fields, "totalBytes", disk.get("total"));
+                            object(fields)
+                        })
+                        .collect();
+                    entries.push(("diskMetrics".to_string(), Json::Array(mapped)));
+                }
+            }
+            if let Some(procs) = check.get("processes").and_then(Value::as_array) {
+                let mapped: Vec<Json> = procs
+                    .iter()
+                    .map(|proc_val| {
+                        let mut fields = Vec::new();
+                        copy(&mut fields, "pid", proc_val.get("pid"));
+                        copy(&mut fields, "name", proc_val.get("name"));
+                        copy(&mut fields, "command", proc_val.get("command"));
+                        object(fields)
+                    })
+                    .collect();
+                entries.push(("processes".to_string(), Json::Array(mapped)));
+            }
         }
         _ => {}
     }
