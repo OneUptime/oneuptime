@@ -8,7 +8,7 @@
 
 use ou_db_ch::{
     append_attribute_filters, ClickHouseClient, ClickHouseError, QuerySettings, Statement,
-    StatementGenerator, QUERY_OR_GROUPS_KEY,
+    StatementGenerator, BOUND_WATCHLIST_OP_TYPE, QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::find_ch_table;
 use serde_json::{json, Map, Value};
@@ -656,5 +656,165 @@ async fn filters_and_buckets_answer_as_node_does() -> TestResult {
     }
 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    Ok(())
+}
+
+/// Live ClickHouse verification of `__BoundWatchlist` predicates on
+/// `SecurityEventItemV1` (exact case-insensitive values, wildcards, IPv4/IPv6
+/// CIDR ranges, array columns, map attributes, negation, and
+/// `ThreatIntelIndicatorItemV1` live subqueries).
+#[tokio::test]
+async fn bound_watchlist_predicates_match_live_clickhouse() -> TestResult {
+    let (db, client) = ou_testkit::or_skip!(ou_db_ch::testing::fresh_clickhouse().await?);
+    let database = db.database();
+
+    let sec_rows = concat!(
+        r#"{"_id":"s1","projectId":"p1","primaryEntityId":"svc-a","time":"2026-05-14 10:00:00.000000000","principalIp":"203.0.113.10","principalHost":"API.Evil.Example","observables":["alpha","bad-ioc"],"attributes":{"client.ip":"198.51.100.77"},"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:00:00"}"#,
+        "\n",
+        r#"{"_id":"s2","projectId":"p1","primaryEntityId":"svc-a","time":"2026-05-14 10:01:00.000000000","principalIp":"198.51.100.42","principalHost":"web.safe.example","observables":["beta"],"attributes":{"client.ip":"192.0.2.9"},"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:01:00"}"#,
+        "\n",
+        r#"{"_id":"s3","projectId":"p1","primaryEntityId":"svc-a","time":"2026-05-14 10:02:00.000000000","principalIp":"192.0.2.50","principalHost":"feed.match.example","observables":["gamma"],"attributes":{"client.ip":"203.0.113.10"},"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:02:00"}"#,
+        "\n"
+    );
+    client
+        .insert_json_each_row_bytes("SecurityEventItemV1Local", sec_rows.as_bytes())
+        .await?;
+
+    let ti_rows = concat!(
+        r#"{"_id":"t1","projectId":"p1","feedId":"feed-1","indicatorType":"domain-name","indicatorValue":"FEED.MATCH.EXAMPLE","validFrom":"2026-01-01 00:00:00.000000000","validUntil":"2099-01-01 00:00:00.000000000","revoked":false,"version":1,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:00:00"}"#,
+        "\n",
+        r#"{"_id":"t2","projectId":"p1","feedId":"feed-1","indicatorType":"domain-name","indicatorValue":"web.safe.example","validFrom":"2026-01-01 00:00:00.000000000","validUntil":"2099-01-01 00:00:00.000000000","revoked":true,"version":2,"retentionDate":"2099-01-01 00:00:00","createdAt":"2026-05-14 10:00:00"}"#,
+        "\n"
+    );
+    client
+        .insert_json_each_row_bytes("ThreatIntelIndicatorItemV1Local", ti_rows.as_bytes())
+        .await?;
+
+    let gen = StatementGenerator::new(
+        find_ch_table("SecurityEventItemV1").ok_or("no SecurityEventItemV1")?,
+        database,
+    );
+
+    // Exact + CIDR on principalIp -> matches s1 (exact) and s2 (CIDR)
+    let exact_cidr = gen.to_where_statement(
+        &as_map(json!({
+            "projectId": "p1",
+            "principalIp": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": ["203.0.113.10"],
+                "patterns": [],
+                "ranges": ["198.51.100.0/24"]
+            }
+        }))?,
+        None,
+    );
+    assert_eq!(
+        read_ids(&client, database, "SecurityEventItemV1", exact_cidr).await?,
+        reads(&["s1", "s2"])
+    );
+
+    // Negated exact + CIDR -> matches only s3
+    let negated = gen.to_where_statement(
+        &as_map(json!({
+            "projectId": "p1",
+            "principalIp": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": true,
+                "exactValues": ["203.0.113.10"],
+                "patterns": [],
+                "ranges": ["198.51.100.0/24"]
+            }
+        }))?,
+        None,
+    );
+    assert_eq!(
+        read_ids(&client, database, "SecurityEventItemV1", negated).await?,
+        reads(&["s3"])
+    );
+
+    // Case-insensitive wildcard on principalHost -> matches s1
+    let wildcard = gen.to_where_statement(
+        &as_map(json!({
+            "projectId": "p1",
+            "principalHost": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": [],
+                "patterns": ["*.evil.example"],
+                "ranges": []
+            }
+        }))?,
+        None,
+    );
+    assert_eq!(
+        read_ids(&client, database, "SecurityEventItemV1", wildcard).await?,
+        reads(&["s1"])
+    );
+
+    // Array column (`observables`) -> matches s1
+    let array_col = gen.to_where_statement(
+        &as_map(json!({
+            "projectId": "p1",
+            "observables": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": ["BAD-IOC"],
+                "patterns": [],
+                "ranges": []
+            }
+        }))?,
+        None,
+    );
+    assert_eq!(
+        read_ids(&client, database, "SecurityEventItemV1", array_col).await?,
+        reads(&["s1"])
+    );
+
+    // Map attribute (`attributes["client.ip"]`) -> matches s1 (CIDR) and s3 (exact)
+    let map_col = gen.to_where_statement(
+        &as_map(json!({
+            "projectId": "p1",
+            "attributes": {
+                "client.ip": {
+                    "_type": BOUND_WATCHLIST_OP_TYPE,
+                    "negated": false,
+                    "exactValues": ["203.0.113.10"],
+                    "patterns": [],
+                    "ranges": ["198.51.100.0/24"]
+                }
+            }
+        }))?,
+        None,
+    );
+    assert_eq!(
+        read_ids(&client, database, "SecurityEventItemV1", map_col).await?,
+        reads(&["s1", "s3"])
+    );
+
+    // ThreatIntelIndicatorItemV1 feed -> matches s3 (case-insensitive) and skips revoked t2!
+    let feed = gen.to_where_statement(
+        &as_map(json!({
+            "projectId": "p1",
+            "principalHost": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": [],
+                "patterns": [],
+                "ranges": [],
+                "threatIntelFeed": {
+                    "projectId": "p1",
+                    "feedId": "feed-1",
+                    "indicatorTypes": ["domain-name"]
+                }
+            }
+        }))?,
+        None,
+    );
+    assert_eq!(
+        read_ids(&client, database, "SecurityEventItemV1", feed).await?,
+        reads(&["s3"])
+    );
+
     Ok(())
 }

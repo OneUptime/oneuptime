@@ -9,7 +9,7 @@ use ou_db_ch::{
     ClickHouseError, CountRequest, FindRequest, LogProjectionRouter, LogProjectionTarget,
     MetricRollupRouter, MetricRouteTarget, MetricRoutingHints, SortOrder, SpanProjectionRouter,
     SpanProjectionTarget, Statement, StatementGenerator, TopKConfig, TopKRankBy,
-    MAX_WILDCARD_PATTERNS, QUERY_OR_GROUPS_KEY,
+    BOUND_WATCHLIST_OP_TYPE, MAX_WILDCARD_PATTERNS, QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::{ch_tables, find_ch_table};
 use serde_json::{json, Map, Value};
@@ -2056,6 +2056,163 @@ fn or_groups_compile_parameterized_sql_and_reject_invalid_shapes(
         metric_route.target
     );
     assert!(metric_route.compiled.statement.sql.contains(" OR "));
+
+    Ok(())
+}
+
+#[test]
+fn bound_watchlist_compiles_exact_patterns_ranges_feeds_arrays_maps_and_negation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sec = find_ch_table("SecurityEventItemV1").ok_or("SecurityEventItemV1 missing")?;
+    let gen = StatementGenerator::new(sec, "oneuptime");
+
+    // 1. Exact values (plan-hidden hex set) + wildcard patterns + CIDR ranges + threat intel feed
+    let q = as_map(json!({
+        "projectId": "p1",
+        "principalIp": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": false,
+            "exactValues": ["203.0.113.10", "203.0.113.11"],
+            "patterns": ["203.0.113.*"],
+            "ranges": ["198.51.100.0/24"],
+            "threatIntelFeed": {
+                "projectId": "p1",
+                "feedId": "feed-1",
+                "indicatorTypes": ["ipv4-addr", "ipv6-addr"]
+            }
+        }
+    }))?;
+    let where_stmt = gen.to_where_statement(&q, None)?;
+    assert!(
+        where_stmt
+            .sql
+            .contains("IN (SELECT arrayJoin(CAST(unhex(identity("),
+        "exact values must be kept out of plan: {}",
+        where_stmt.sql
+    );
+    assert!(
+        where_stmt.sql.contains("LIKE unhex(identity("),
+        "patterns must compile to plan-hidden LIKE: {}",
+        where_stmt.sql
+    );
+    assert!(
+        where_stmt.sql.contains("isIPAddressInRange("),
+        "CIDR ranges must compile to isIPAddressInRange: {}",
+        where_stmt.sql
+    );
+    assert!(
+        where_stmt.sql.contains("ThreatIntelIndicatorItemV1 FINAL"),
+        "threat intel feed must compile to GLOBAL IN subquery: {}",
+        where_stmt.sql
+    );
+    assert!(
+        where_stmt.params.values().any(|v| v == "principalIp"),
+        "column must be bound as Identifier param"
+    );
+
+    // 2. Negated bound watchlist wraps predicate in NOT (...)
+    let neg_q = as_map(json!({
+        "principalIp": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": true,
+            "exactValues": ["203.0.113.10"],
+            "patterns": [],
+            "ranges": []
+        }
+    }))?;
+    let neg_where = gen.to_where_statement(&neg_q, None)?;
+    assert!(neg_where.sql.contains("NOT ("), "{}", neg_where.sql);
+
+    // 3. Empty bound watchlist compiles to 0 (false) / NOT (0) (true when negated)
+    let empty_q = as_map(json!({
+        "principalIp": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": false,
+            "exactValues": [],
+            "patterns": [],
+            "ranges": []
+        }
+    }))?;
+    let empty_where = gen.to_where_statement(&empty_q, None)?;
+    assert!(empty_where.sql.contains("(0)"), "{}", empty_where.sql);
+
+    let empty_neg_q = as_map(json!({
+        "principalIp": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": true,
+            "exactValues": [],
+            "patterns": [],
+            "ranges": []
+        }
+    }))?;
+    let empty_neg_where = gen.to_where_statement(&empty_neg_q, None)?;
+    assert!(
+        empty_neg_where.sql.contains("NOT (0)"),
+        "{}",
+        empty_neg_where.sql
+    );
+
+    // 4. Array column (`observables`) wraps in `arrayExists(__watchlist_element -> ...)`
+    let arr_q = as_map(json!({
+        "observables": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": false,
+            "exactValues": ["ioc-1"],
+            "patterns": [],
+            "ranges": []
+        }
+    }))?;
+    let arr_where = gen.to_where_statement(&arr_q, None)?;
+    assert!(
+        arr_where
+            .sql
+            .contains("arrayExists(__watchlist_element -> "),
+        "{}",
+        arr_where.sql
+    );
+
+    // 5. Map column (`attributes`) matches `attributes[key]` against watchlist
+    let map_q = as_map(json!({
+        "attributes": {
+            "client.ip": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": ["203.0.113.10"],
+                "patterns": [],
+                "ranges": ["198.51.100.0/24"]
+            }
+        }
+    }))?;
+    let map_where = gen.to_where_statement(&map_q, None)?;
+    assert!(
+        map_where.sql.contains("lowerUTF8(") && map_where.sql.contains("["),
+        "{}",
+        map_where.sql
+    );
+    assert!(
+        map_where.sql.contains("isIPAddressInRange("),
+        "{}",
+        map_where.sql
+    );
+    assert!(
+        map_where.params.values().any(|v| v == "attributes"),
+        "map column must be bound as Identifier param"
+    );
+
+    // 6. Unbound OnWatchlist / NotOnWatchlist remain refused with Node's exact words
+    for op in ["OnWatchlist", "NotOnWatchlist"] {
+        let unbound = as_map(json!({
+            "principalIp": { "_type": op, "value": "Blocked IPs" }
+        }))?;
+        let err = gen
+            .to_where_statement(&unbound, None)
+            .err()
+            .ok_or("expected unbound watchlist refusal")?;
+        assert_eq!(
+            err.to_string(),
+            "ClickHouse bad query: A watchlist is matched only in a search of security events."
+        );
+    }
 
     Ok(())
 }

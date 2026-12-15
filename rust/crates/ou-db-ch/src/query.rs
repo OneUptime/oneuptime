@@ -24,6 +24,13 @@ const MAX_OR_GROUP_DEPTH: usize = 4;
 /// (`AND ((branch_0) OR (branch_1) ...)`), used to scope multi-project reads
 /// independently per project (`ModelPermission.addTenantScopeToQuery`).
 pub const QUERY_OR_GROUPS_KEY: &str = "$or";
+/// Server-internal query operator `_type` emitted by `SecurityWatchlistQueryBinder`
+/// when binding `OnWatchlist` / `NotOnWatchlist` on `SecurityEventItemV1`.
+pub const BOUND_WATCHLIST_OP_TYPE: &str = "__BoundWatchlist";
+/// Lambda variable name for array-column watchlist matching (`WATCHLIST_ELEMENT`).
+const WATCHLIST_ELEMENT_VAR: &str = "__watchlist_element";
+/// Max URL bytes per watchlist `exactValues` hex-encoded parameter chunk (`100 KiB`).
+const MAX_WATCHLIST_CHUNK_BYTES: usize = 100 * 1024;
 /// Maximum rows inspected by `exceptionScope` subquery.
 pub const EXCEPTION_SCOPE_MAX_OCCURRENCES: usize = 10_000;
 /// Time slack added around outer query bounds for `exceptionScope` (minutes).
@@ -652,6 +659,7 @@ enum QueryOperatorKind {
     NotWildcard,
     OnWatchlist,
     NotOnWatchlist,
+    BoundWatchlist,
 }
 
 /// The kind of query operator `value` is (`{"_type": ...}`), if it is one.
@@ -683,6 +691,7 @@ fn query_operator_kind(value: &Value) -> Option<QueryOperatorKind> {
         "NotWildcard" => QueryOperatorKind::NotWildcard,
         "OnWatchlist" => QueryOperatorKind::OnWatchlist,
         "NotOnWatchlist" => QueryOperatorKind::NotOnWatchlist,
+        BOUND_WATCHLIST_OP_TYPE => QueryOperatorKind::BoundWatchlist,
         _ => return None,
     })
 }
@@ -1450,6 +1459,12 @@ impl<'a> StatementGenerator<'a> {
             K::OnWatchlist | K::NotOnWatchlist => Err(ClickHouseError::BadQuery(
                 "A watchlist is matched only in a search of security events.".to_string(),
             )),
+            K::BoundWatchlist => {
+                let mut expr = Statement::new();
+                expr.push_column_ref(col.key, table_alias);
+                stmt.push_sql(" AND ");
+                self.append_bound_watchlist(stmt, &expr, obj, is_arr)
+            }
             K::EqualTo => {
                 if !is_arr && raw_val.is_null() {
                     stmt.push_sql(" AND ");
@@ -1932,6 +1947,17 @@ impl<'a> StatementGenerator<'a> {
                                     .to_string(),
                             ));
                         }
+                        BOUND_WATCHLIST_OP_TYPE => {
+                            let mut expr = Statement::new();
+                            append_subscript(&mut expr);
+                            let negated =
+                                obj.get("negated").and_then(Value::as_bool).unwrap_or(false);
+                            if !negated {
+                                append_key_prefilter(stmt, false);
+                            }
+                            stmt.push_sql(" AND ");
+                            return self.append_bound_watchlist(stmt, &expr, obj, false);
+                        }
                         "IsNull" => {
                             stmt.push_sql(" AND ((NOT mapContains(");
                             stmt.push_column_ref(col.key, table_alias);
@@ -2186,6 +2212,185 @@ impl<'a> StatementGenerator<'a> {
         } else {
             stmt.push_sql(" = ");
             stmt.push_text_param(&eq_val, ParamOptions::plain());
+        }
+        Ok(())
+    }
+
+    /// Compiles a server-bound watchlist operator (`__BoundWatchlist`) into
+    /// parameterized ClickHouse SQL matching Node's `SecurityWatchlistMatch.ts`:
+    /// exact values (hex-kept-out-of-plan set chunks), wildcard patterns (`LIKE`),
+    /// IP CIDR ranges (`isIPAddressInRange`), threat intel feeds (`GLOBAL IN`),
+    /// array column wrapping (`arrayExists`), and negation (`NOT (...)`).
+    fn append_bound_watchlist(
+        &self,
+        stmt: &mut Statement,
+        expr: &Statement,
+        obj: &Map<String, Value>,
+        is_array: bool,
+    ) -> Result<(), ClickHouseError> {
+        let negated = obj.get("negated").and_then(Value::as_bool).unwrap_or(false);
+        let exact_values: Vec<String> = obj
+            .get("exactValues")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let patterns: Vec<String> = obj
+            .get("patterns")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ranges: Vec<String> = obj
+            .get("ranges")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let threat_feed = obj.get("threatIntelFeed").and_then(Value::as_object);
+
+        let build_text_match = |target: &Statement| -> Statement {
+            let mut parts: Vec<Statement> = Vec::new();
+
+            // Exact values chunked so no hex parameter exceeds 100 KiB.
+            if !exact_values.is_empty() {
+                let mut current: Vec<String> = Vec::new();
+                let mut current_bytes = 0usize;
+                let flush = |chunk: &mut Vec<String>, parts: &mut Vec<Statement>| {
+                    if chunk.is_empty() {
+                        return;
+                    }
+                    let mut p = Statement::from_sql("lowerUTF8(");
+                    p.append(target);
+                    p.push_sql(") IN ");
+                    p.push_hex_set_param(chunk);
+                    parts.push(p);
+                    chunk.clear();
+                };
+                for val in &exact_values {
+                    let est = val.len() * 2 + 12;
+                    if !current.is_empty() && current_bytes + est > MAX_WATCHLIST_CHUNK_BYTES {
+                        flush(&mut current, &mut parts);
+                        current_bytes = 0;
+                    }
+                    current.push(val.clone());
+                    current_bytes += est;
+                }
+                flush(&mut current, &mut parts);
+            }
+
+            // Wildcard patterns: `lowerUTF8(expr) LIKE <hex-wrapped LIKE pattern>`.
+            for pat in &patterns {
+                let like_pat = glob_to_like_pattern(pat);
+                let mut p = Statement::from_sql("lowerUTF8(");
+                p.append(target);
+                p.push_sql(") LIKE ");
+                p.push_text_param(&like_pat, ParamOptions::keep_out_of_plan());
+                parts.push(p);
+            }
+
+            // IP CIDR ranges: `(isIPv4String(e) OR isIPv6String(e)) AND (isIPAddressInRange(e, cidr) OR ...)`.
+            if !ranges.is_empty() {
+                let mut p = Statement::from_sql("((isIPv4String(");
+                p.append(target);
+                p.push_sql(") OR isIPv6String(");
+                p.append(target);
+                p.push_sql(")) AND (");
+                for (idx, cidr) in ranges.iter().enumerate() {
+                    if idx > 0 {
+                        p.push_sql(" OR ");
+                    }
+                    p.push_sql("isIPAddressInRange(");
+                    p.append(target);
+                    p.push_sql(", ");
+                    p.push_text_param(cidr, ParamOptions::keep_out_of_plan());
+                    p.push_sql(")");
+                }
+                p.push_sql("))");
+                parts.push(p);
+            }
+
+            // Threat intel feed: `lowerUTF8(expr) GLOBAL IN (SELECT lowerUTF8(indicatorValue) ...)`.
+            if let Some(feed) = threat_feed {
+                if let (Some(pid), Some(fid)) = (
+                    feed.get("projectId").and_then(Value::as_str),
+                    feed.get("feedId").and_then(Value::as_str),
+                ) {
+                    let mut p = Statement::from_sql("lowerUTF8(");
+                    p.append(target);
+                    p.push_sql(") GLOBAL IN (SELECT lowerUTF8(indicatorValue) FROM ");
+                    p.push_identifier(&self.database);
+                    p.push_sql(".ThreatIntelIndicatorItemV1 FINAL WHERE projectId = ");
+                    p.push_param(ChParamType::String, pid.to_string());
+                    p.push_sql(" AND feedId = ");
+                    p.push_param(ChParamType::String, fid.to_string());
+                    p.push_sql(" AND revoked = 0 AND validUntil >= now()");
+                    if let Some(types) = feed.get("indicatorTypes").and_then(Value::as_array) {
+                        let type_strs: Vec<String> = types
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(ToString::to_string)
+                            .collect();
+                        if !type_strs.is_empty() {
+                            p.push_sql(" AND indicatorType IN ");
+                            p.push_text_array_param(&type_strs, ParamOptions::plain());
+                        }
+                    }
+                    p.push_sql(")");
+                    parts.push(p);
+                }
+            }
+
+            if parts.is_empty() {
+                Statement::from_sql("0")
+            } else if parts.len() == 1 {
+                parts.remove(0)
+            } else {
+                let mut combined = Statement::from_sql("(");
+                for (idx, part) in parts.iter().enumerate() {
+                    if idx > 0 {
+                        combined.push_sql(" OR ");
+                    }
+                    combined.append(part);
+                }
+                combined.push_sql(")");
+                combined
+            }
+        };
+
+        let inner = if is_array {
+            let elem = Statement::from_sql(WATCHLIST_ELEMENT_VAR);
+            let mut arr_stmt =
+                Statement::from_sql(format!("arrayExists({WATCHLIST_ELEMENT_VAR} -> "));
+            arr_stmt.append(&build_text_match(&elem));
+            arr_stmt.push_sql(", ");
+            arr_stmt.append(expr);
+            arr_stmt.push_sql(")");
+            arr_stmt
+        } else {
+            build_text_match(expr)
+        };
+
+        if negated {
+            stmt.push_sql("NOT (");
+            stmt.append(&inner);
+            stmt.push_sql(")");
+        } else {
+            stmt.push_sql("(");
+            stmt.append(&inner);
+            stmt.push_sql(")");
         }
         Ok(())
     }
