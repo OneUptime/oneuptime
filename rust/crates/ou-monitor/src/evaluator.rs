@@ -23,7 +23,8 @@ use crate::grouping::{
 use crate::incoming_request::{readers_copy, to_storable_json, INCOMING_REQUEST};
 use crate::json::truthy;
 use crate::lock_renewal::{
-    EvaluationLockGuard, LockLeaseRenewer, ValkeyLockRenewer, EVALUATION_LOCK_REFRESH_INTERVAL,
+    DistributedLockRenewer, EvaluationLockGuard, LockLeaseRenewer, ValkeyLockRenewer,
+    EVALUATION_LOCK_REFRESH_INTERVAL,
 };
 use crate::monitor_keys::{MonitorKeyColumn, PresentedKey};
 use crate::monitor_log::{
@@ -426,13 +427,16 @@ impl PgMonitorEvaluator {
         records: MonitorRecords,
         lock: Arc<dyn DistributedLock>,
     ) -> Self {
+        let lock_renewer = lock.supports_extend().then(|| {
+            Arc::new(DistributedLockRenewer::new(Arc::clone(&lock))) as Arc<dyn LockLeaseRenewer>
+        });
         Self {
             pool,
             status,
             records,
             lock,
             monitor_log: None,
-            lock_renewer: None,
+            lock_renewer,
             verdict_store: None,
         }
     }

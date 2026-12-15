@@ -259,3 +259,82 @@ async fn dropping_the_backend_ends_its_subscriptions() -> TestResult {
     assert_eq!(timeout(Duration::from_secs(1), events.recv()).await?, None);
     Ok(())
 }
+
+/// Subsequent increments within a fixed window must NEVER slide the first
+/// increment's expiry forward (lockout / rate-limit window parity with Node).
+#[tokio::test]
+async fn increment_with_expiry_sets_ttl_once_and_never_extends_window() -> TestResult {
+    let cache = LocalCacheBackend::new(100);
+    let ttl = Duration::from_millis(120);
+
+    assert_eq!(cache.increment_with_expiry("attempts:s1", ttl).await?, 1);
+    assert_eq!(cache.get("attempts:s1").await?.as_deref(), Some("1"));
+
+    // Increment again halfway through the window: count advances, expiry must NOT slide.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(cache.increment_with_expiry("attempts:s1", ttl).await?, 2);
+    assert_eq!(cache.get("attempts:s1").await?.as_deref(), Some("2"));
+
+    // Sleep another 80ms (total ~140ms > 120ms original TTL, but < 60 + 120 = 180ms).
+    // If the second increment had extended the TTL, the key would still be alive.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(cache.get("attempts:s1").await?, None);
+
+    // Next increment starts a fresh window at 1.
+    assert_eq!(cache.increment_with_expiry("attempts:s1", ttl).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn increment_by_with_expiry_handles_deltas_and_rejects_non_integers() -> TestResult {
+    let cache = LocalCacheBackend::new(100);
+    let ttl = Duration::from_secs(10);
+
+    assert_eq!(cache.increment_by_with_expiry("bytes", 5, ttl).await?, 5);
+    assert_eq!(cache.increment_by_with_expiry("bytes", 7, ttl).await?, 12);
+    assert_eq!(cache.get("bytes").await?.as_deref(), Some("12"));
+
+    // Overflowing i64 is refused.
+    assert!(cache
+        .increment_by_with_expiry("bytes", u64::MAX, ttl)
+        .await
+        .is_err());
+    assert_eq!(cache.get("bytes").await?.as_deref(), Some("12"));
+
+    // A non-integer value already stored under the key is refused and left untouched.
+    cache.set("not-a-count", "hello".to_string(), ttl).await?;
+    assert!(cache
+        .increment_with_expiry("not-a-count", ttl)
+        .await
+        .is_err());
+    assert_eq!(cache.get("not-a-count").await?.as_deref(), Some("hello"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_increment_with_expiry_counts_every_call() -> TestResult {
+    let cache = Arc::new(LocalCacheBackend::new(100));
+    let ttl = Duration::from_secs(10);
+    let tasks: Vec<_> = (0..8)
+        .map(|_| {
+            let cache = Arc::clone(&cache);
+            tokio::spawn(async move {
+                let mut seen = Vec::with_capacity(25);
+                for _ in 0..25 {
+                    seen.push(cache.increment_with_expiry("race-counter", ttl).await?);
+                }
+                Ok::<Vec<u64>, ou_cache::CacheError>(seen)
+            })
+        })
+        .collect();
+
+    let mut all_counts = Vec::with_capacity(200);
+    for task in tasks {
+        all_counts.extend(timeout(Duration::from_secs(10), task).await???);
+    }
+    all_counts.sort_unstable();
+    let expected: Vec<u64> = (1..=200).collect();
+    assert_eq!(all_counts, expected);
+    assert_eq!(cache.get("race-counter").await?.as_deref(), Some("200"));
+    Ok(())
+}
