@@ -285,3 +285,62 @@ fn a_daily_restriction_is_stored_with_its_window() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn start_and_end_time_wrapper_and_legacy_stored_type_inference_match_node() -> TestResult {
+    // Written payload with StartAndEndTime + DateTime wrappers.
+    let wrapped = json!({
+        "_type": "RestrictionTimes",
+        "value": {
+            "restrictionType": "Daily",
+            "dayRestrictionTimes": {
+                "_type": "StartAndEndTime",
+                "value": {
+                    "startTime": { "_type": "DateTime", "value": "2026-01-05T09:00:00Z" },
+                    "endTime": { "_type": "DateTime", "value": "2026-01-05T17:00:00Z" }
+                }
+            },
+            "weeklyRestrictionTimes": []
+        }
+    });
+    let parsed = RestrictionTimes::from_written_json(&wrapped, None)?;
+    assert_eq!(parsed.restriction_type, RestrictionType::Daily);
+    assert!(parsed.is_within(at("2026-01-05T12:00:00Z")?));
+    assert!(!parsed.is_within(at("2026-01-05T18:00:00Z")?));
+
+    // Stored legacy record missing restrictionType/restictionType -> inferred from windows!
+    let legacy_daily = json!({
+        "_type": "RestrictionTimes",
+        "value": {
+            "dayRestrictionTimes": {
+                "_type": "StartAndEndTime",
+                "value": {
+                    "startTime": "2026-01-05T09:00:00Z",
+                    "endTime": "2026-01-05T17:00:00Z"
+                }
+            }
+        }
+    });
+    let inferred_daily = RestrictionTimes::from_stored_json(&legacy_daily)?;
+    assert_eq!(inferred_daily.restriction_type, RestrictionType::Daily);
+    assert!(inferred_daily.is_within(at("2026-01-05T10:00:00Z")?));
+
+    let legacy_weekly = json!({
+        "_type": "RestrictionTimes",
+        "value": {
+            "weeklyRestrictionTimes": [{
+                "startDay": "Monday",
+                "endDay": "Friday",
+                "startTime": "2026-01-05T09:00:00Z",
+                "endTime": "2026-01-09T17:00:00Z"
+            }]
+        }
+    });
+    let inferred_weekly = RestrictionTimes::from_stored_json(&legacy_weekly)?;
+    assert_eq!(inferred_weekly.restriction_type, RestrictionType::Weekly);
+
+    let legacy_empty = json!({ "_type": "RestrictionTimes", "value": {} });
+    let inferred_none = RestrictionTimes::from_stored_json(&legacy_empty)?;
+    assert_eq!(inferred_none.restriction_type, RestrictionType::None);
+    Ok(())
+}

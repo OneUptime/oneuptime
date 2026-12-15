@@ -43,6 +43,7 @@ pub enum NotificationChannel {
     MicrosoftTeams,
     Mattermost,
     Webhook,
+    CustomChannel,
 }
 
 /// Push DND sound behavior per notification rule.
@@ -582,7 +583,7 @@ pub struct OnCallPageCoverName {
     pub name: Option<String>,
 }
 
-/// Lifecycle status of a user on-call page.
+/// Lifecycle status of a user on-call page (`UserNotificationExecutionStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UserOnCallPageStatus {
     Scheduled,
@@ -590,9 +591,29 @@ pub enum UserOnCallPageStatus {
     Executing,
     Completed,
     Acknowledged,
+    #[serde(rename = "Passed On")]
+    PassedOn,
     Escalated,
     Error,
+    #[serde(rename = "Already Paged")]
     AlreadyPaged,
+}
+
+impl UserOnCallPageStatus {
+    /// Wire/database string stored in `UserOnCallLog.userNotificationExecutionStatus`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "Scheduled",
+            Self::Started => "Started",
+            Self::Executing => "Executing",
+            Self::Completed => "Completed",
+            Self::Acknowledged => "Acknowledged",
+            Self::PassedOn => "Passed On",
+            Self::Escalated => "Escalated",
+            Self::Error => "Error",
+            Self::AlreadyPaged => "Already Paged",
+        }
+    }
 }
 
 /// Lifecycle status of the owning policy execution run.
@@ -871,16 +892,181 @@ pub struct UserNotificationTickInput<'a> {
     pub policy: UserRuleEvaluationPolicy,
 }
 
+/// Project & server settings governing Node's `UserNotificationRuleService.chooseFallbackChannels`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FallbackChannelPolicy {
+    /// Server-wide switch (`GlobalConfig.pushNotificationsTurnedOff`): skips Push when `true`.
+    pub push_notifications_turned_off: bool,
+    /// Workspaces whose project connection is currently broken (Slack/Teams/Mattermost skipped).
+    pub not_working_workspaces: HashSet<WorkspacePlatform>,
+    /// `Project.enableSmsNotifications`.
+    pub enable_sms_notifications: bool,
+    /// `Project.enableCallNotifications`.
+    pub enable_call_notifications: bool,
+    /// `Project.enableWhatsAppNotifications`.
+    pub enable_whatsapp_notifications: bool,
+    /// `Project.enableTelegramNotifications`.
+    pub enable_telegram_notifications: bool,
+}
+
+impl Default for FallbackChannelPolicy {
+    fn default() -> Self {
+        Self {
+            push_notifications_turned_off: false,
+            not_working_workspaces: HashSet::new(),
+            enable_sms_notifications: true,
+            enable_call_notifications: true,
+            enable_whatsapp_notifications: true,
+            enable_telegram_notifications: true,
+        }
+    }
+}
+
+/// Chooses fallback methods for a responder with no matching notification rule,
+/// matching Node's `UserNotificationRuleService.chooseFallbackChannels`:
+///
+/// 1. Every available free channel first:
+///    - `Push` (unless `push_notifications_turned_off`),
+///    - `Email`,
+///    - `Slack`, `MicrosoftTeams`, `Mattermost` (each only when its workspace is working),
+///    - every eligible `CustomChannel`.
+///
+///    If at least one free channel is available, return all of them without touching paid channels.
+/// 2. Otherwise, a single project-enabled paid channel in strict order:
+///    `Sms` -> `Call` -> `WhatsApp` -> `Telegram` (preferring verified, then
+///    admin-added phone when `eval_policy.allow_unverified_admin_added_phone`).
+/// 3. Otherwise, a single `Webhook` method.
+/// 4. Never falls back to the user's unconfigured account email.
+pub fn choose_fallback_methods(
+    project_id: &str,
+    user_id: &str,
+    methods: &[UserNotificationMethod],
+    eval_policy: UserRuleEvaluationPolicy,
+    fallback_policy: &FallbackChannelPolicy,
+) -> Vec<UserNotificationMethod> {
+    let belongs = |m: &&UserNotificationMethod| -> bool {
+        m.project_id == project_id && m.user_id == user_id
+    };
+    let find_verified = |channel: NotificationChannel| -> Option<UserNotificationMethod> {
+        methods
+            .iter()
+            .find(|m| belongs(m) && m.channel == channel && m.is_verified)
+            .cloned()
+    };
+    let find_phone = |channel: NotificationChannel| -> Option<UserNotificationMethod> {
+        find_verified(channel).or_else(|| {
+            if !eval_policy.allow_unverified_admin_added_phone {
+                return None;
+            }
+            methods
+                .iter()
+                .find(|m| {
+                    belongs(m)
+                        && m.channel == channel
+                        && is_method_eligible_for_delivery(m, eval_policy)
+                })
+                .cloned()
+        })
+    };
+
+    let mut chosen: Vec<UserNotificationMethod> = Vec::new();
+
+    if !fallback_policy.push_notifications_turned_off {
+        if let Some(m) = find_verified(NotificationChannel::Push) {
+            chosen.push(m);
+        }
+    }
+    if let Some(m) = find_verified(NotificationChannel::Email) {
+        chosen.push(m);
+    }
+    if !fallback_policy
+        .not_working_workspaces
+        .contains(&WorkspacePlatform::Slack)
+    {
+        if let Some(m) = find_verified(NotificationChannel::Slack) {
+            chosen.push(m);
+        }
+    }
+    if !fallback_policy
+        .not_working_workspaces
+        .contains(&WorkspacePlatform::MicrosoftTeams)
+    {
+        if let Some(m) = find_verified(NotificationChannel::MicrosoftTeams) {
+            chosen.push(m);
+        }
+    }
+    if !fallback_policy
+        .not_working_workspaces
+        .contains(&WorkspacePlatform::Mattermost)
+    {
+        if let Some(m) = find_verified(NotificationChannel::Mattermost) {
+            chosen.push(m);
+        }
+    }
+    for m in methods.iter().filter(|m| {
+        belongs(m)
+            && m.channel == NotificationChannel::CustomChannel
+            && is_method_eligible_for_delivery(m, eval_policy)
+    }) {
+        chosen.push(m.clone());
+    }
+
+    if !chosen.is_empty() {
+        return chosen;
+    }
+
+    if fallback_policy.enable_sms_notifications {
+        if let Some(m) = find_phone(NotificationChannel::Sms) {
+            return vec![m];
+        }
+    }
+    if fallback_policy.enable_call_notifications {
+        if let Some(m) = find_phone(NotificationChannel::Call) {
+            return vec![m];
+        }
+    }
+    if fallback_policy.enable_whatsapp_notifications {
+        if let Some(m) = find_verified(NotificationChannel::WhatsApp) {
+            return vec![m];
+        }
+    }
+    if fallback_policy.enable_telegram_notifications {
+        if let Some(m) = find_verified(NotificationChannel::Telegram) {
+            return vec![m];
+        }
+    }
+    if let Some(m) = find_verified(NotificationChannel::Webhook) {
+        return vec![m];
+    }
+
+    Vec::new()
+}
+
 /// Engine evaluating `UserNotificationRule` rows, opt-outs, ownership guards,
 /// push repeats, atomic claims, and zero-rule fallbacks.
 #[derive(Debug, Default)]
 pub struct UserNotificationRuleEngine;
 
 impl UserNotificationRuleEngine {
-    /// Plan and atomically claim all notifications due on this tick.
+    /// Plan and atomically claim all notifications due on this tick using the
+    /// default [`FallbackChannelPolicy`].
     pub fn plan_due_deliveries(
         input: &UserNotificationTickInput<'_>,
         claim_store: &OnCallRuleClaimStore,
+    ) -> Vec<PlannedUserDelivery> {
+        Self::plan_due_deliveries_with_fallback_policy(
+            input,
+            claim_store,
+            &FallbackChannelPolicy::default(),
+        )
+    }
+
+    /// Plan and atomically claim all notifications due on this tick with explicit
+    /// project/server [`FallbackChannelPolicy`] settings.
+    pub fn plan_due_deliveries_with_fallback_policy(
+        input: &UserNotificationTickInput<'_>,
+        claim_store: &OnCallRuleClaimStore,
+        fallback_policy: &FallbackChannelPolicy,
     ) -> Vec<PlannedUserDelivery> {
         if input.is_acknowledged || !input.project_members.contains(input.user_id) {
             return Vec::new();
@@ -920,9 +1106,7 @@ impl UserNotificationRuleEngine {
             if explicitly_opted_out {
                 return Vec::new();
             }
-            return Self::plan_zero_rule_fallback(input, claim_store)
-                .into_iter()
-                .collect();
+            return Self::plan_zero_rule_fallback(input, claim_store, fallback_policy);
         }
 
         let mut planned = Vec::new();
@@ -993,68 +1177,44 @@ impl UserNotificationRuleEngine {
         planned
     }
 
-    /// The fallback for a person with no rule for the page: once per log, under the
-    /// reserved claim key. The atomic claim alone decides whether it was sent already.
+    /// The fallback for a person with no rule for the page (`chooseFallbackChannels`):
+    /// pages every eligible free channel, or else one permitted paid channel
+    /// (`SMS -> Call -> WhatsApp -> Telegram`), or else one webhook (never account email),
+    /// claimed once per log under [`FALLBACK_CLAIM_KEY`].
     fn plan_zero_rule_fallback(
         input: &UserNotificationTickInput<'_>,
         claim_store: &OnCallRuleClaimStore,
-    ) -> Option<PlannedUserDelivery> {
-        const PRIORITY: &[NotificationChannel] = &[
-            NotificationChannel::Email,
-            NotificationChannel::Sms,
-            NotificationChannel::Call,
-            NotificationChannel::Push,
-            NotificationChannel::WhatsApp,
-            NotificationChannel::Telegram,
-            NotificationChannel::Slack,
-            NotificationChannel::MicrosoftTeams,
-            NotificationChannel::Mattermost,
-            NotificationChannel::Webhook,
-        ];
-
-        // Their first eligible method by channel priority, else their account's email.
-        let method = PRIORITY
-            .iter()
-            .find_map(|channel| {
-                input.methods.iter().find(|m| {
-                    m.project_id == input.project_id
-                        && m.user_id == input.user_id
-                        && m.channel == *channel
-                        && is_method_eligible_for_delivery(m, input.policy)
-                })
-            })
-            .cloned()
-            .or_else(|| {
-                let email = input
-                    .fallback_account_email
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())?;
-                Some(UserNotificationMethod {
-                    id: format!("account-email:{}", input.user_id),
-                    project_id: input.project_id.to_owned(),
-                    user_id: input.user_id.to_owned(),
-                    channel: NotificationChannel::Email,
-                    destination: email.to_owned(),
-                    is_verified: true,
-                    added_by_admin: false,
-                    is_critical_alert_enabled: false,
-                })
-            })?;
+        fallback_policy: &FallbackChannelPolicy,
+    ) -> Vec<PlannedUserDelivery> {
+        let chosen = choose_fallback_methods(
+            input.project_id,
+            input.user_id,
+            input.methods,
+            input.policy,
+            fallback_policy,
+        );
+        if chosen.is_empty() {
+            return Vec::new();
+        }
         if !claim_store.try_claim(input.log_id, FALLBACK_CLAIM_KEY, input.now) {
-            return None;
+            return Vec::new();
         }
 
-        let is_critical_push = method.channel == NotificationChannel::Push
-            && is_critical_push_notification(None, method.is_critical_alert_enabled);
-
-        Some(PlannedUserDelivery {
-            rule_id: None,
-            claim_key: FALLBACK_CLAIM_KEY.to_owned(),
-            execution_number: 0,
-            method,
-            is_critical_push,
-            is_fallback: true,
-        })
+        chosen
+            .into_iter()
+            .map(|method| {
+                let is_critical_push = method.channel == NotificationChannel::Push
+                    && is_critical_push_notification(None, method.is_critical_alert_enabled);
+                PlannedUserDelivery {
+                    rule_id: None,
+                    claim_key: FALLBACK_CLAIM_KEY.to_owned(),
+                    execution_number: 0,
+                    method,
+                    is_critical_push,
+                    is_fallback: true,
+                }
+            })
+            .collect()
     }
 }
 
@@ -1190,7 +1350,170 @@ fn parse_moment_value(val: &Value, field: &str) -> Result<DateTime<Utc>, RuleErr
     )))
 }
 
+fn unwrap_start_and_end_time(val: &Value) -> Option<&Map<String, Value>> {
+    let obj = val.as_object()?;
+    if obj.get("_type").and_then(Value::as_str) == Some("StartAndEndTime") {
+        obj.get("value").and_then(Value::as_object)
+    } else {
+        Some(obj)
+    }
+}
+
+fn is_usable_day_window_json(val: Option<&Value>) -> bool {
+    let Some(day) = val.and_then(unwrap_start_and_end_time) else {
+        return false;
+    };
+    let (Ok(start), Ok(end)) = (
+        parse_moment_value(
+            day.get("startTime").unwrap_or(&Value::Null),
+            "dayRestrictionTimes.startTime",
+        ),
+        parse_moment_value(
+            day.get("endTime").unwrap_or(&Value::Null),
+            "dayRestrictionTimes.endTime",
+        ),
+    ) else {
+        return false;
+    };
+    utc_second_of_day(start) != utc_second_of_day(end)
+}
+
+fn is_usable_weekly_window_json(val: &Value) -> bool {
+    let Some(w) = val.as_object() else {
+        return false;
+    };
+    let (Ok(start), Ok(end)) = (
+        parse_moment_value(
+            w.get("startTime").unwrap_or(&Value::Null),
+            "weeklyRestrictionTimes.startTime",
+        ),
+        parse_moment_value(
+            w.get("endTime").unwrap_or(&Value::Null),
+            "weeklyRestrictionTimes.endTime",
+        ),
+    ) else {
+        return false;
+    };
+    let start_day = w
+        .get("startDay")
+        .and_then(Value::as_str)
+        .and_then(DayOfWeek::parse_str)
+        .unwrap_or_else(|| DayOfWeek::from_chrono(start.weekday()));
+    let end_day = w
+        .get("endDay")
+        .and_then(Value::as_str)
+        .and_then(DayOfWeek::parse_str)
+        .unwrap_or_else(|| DayOfWeek::from_chrono(end.weekday()));
+    utc_second_of_week(start_day, start) != utc_second_of_week(end_day, end)
+}
+
 impl RestrictionTimes {
+    /// Infers the restriction type of a stored record missing both `restrictionType`
+    /// and `restictionType` (`RestrictionTimes.inferRestrictionType`): usable weekly
+    /// windows -> `Weekly`, usable daily window -> `Daily`, else `None`.
+    pub fn infer_restriction_type(value_obj: &Map<String, Value>) -> RestrictionType {
+        if let Some(arr) = value_obj
+            .get("weeklyRestrictionTimes")
+            .and_then(Value::as_array)
+        {
+            if arr.iter().any(is_usable_weekly_window_json) {
+                return RestrictionType::Weekly;
+            }
+        }
+        if is_usable_day_window_json(value_obj.get("dayRestrictionTimes")) {
+            return RestrictionType::Daily;
+        }
+        RestrictionType::None
+    }
+
+    /// Reads a stored `RestrictionTimes` JSON record (`RestrictionTimes.fromJSON`),
+    /// accepting wrapped `{"_type": "RestrictionTimes", "value": ...}` or plain objects,
+    /// unwrapping `StartAndEndTime` and `DateTime` wrappers, and inferring the restriction
+    /// type for legacy stored records missing the key.
+    pub fn from_stored_json(raw: &Value) -> Result<Self, RuleError> {
+        let obj = raw
+            .as_object()
+            .ok_or_else(|| RuleError::Validation("Invalid Restriction Times".to_owned()))?;
+        let value_obj = if obj.get("_type").and_then(Value::as_str) == Some("RestrictionTimes") {
+            obj.get("value")
+                .and_then(Value::as_object)
+                .ok_or_else(|| RuleError::Validation("Invalid Restriction Times".to_owned()))?
+        } else {
+            obj
+        };
+        let explicit = value_obj
+            .get(RESTRICTION_TYPE_KEY)
+            .and_then(Value::as_str)
+            .and_then(RestrictionType::parse_str)
+            .or_else(|| {
+                value_obj
+                    .get(LEGACY_RESTRICTION_TYPE_KEY)
+                    .and_then(Value::as_str)
+                    .and_then(RestrictionType::parse_str)
+            });
+        let restriction_type = explicit.unwrap_or_else(|| Self::infer_restriction_type(value_obj));
+        let day_restriction_times = value_obj
+            .get("dayRestrictionTimes")
+            .and_then(unwrap_start_and_end_time)
+            .and_then(|day| {
+                let start_time = parse_moment_value(
+                    day.get("startTime").unwrap_or(&Value::Null),
+                    "dayRestrictionTimes.startTime",
+                )
+                .ok()?;
+                let end_time = parse_moment_value(
+                    day.get("endTime").unwrap_or(&Value::Null),
+                    "dayRestrictionTimes.endTime",
+                )
+                .ok()?;
+                Some(DailyRestrictionWindow {
+                    start_time,
+                    end_time,
+                })
+            });
+        let weekly_restriction_times = value_obj
+            .get("weeklyRestrictionTimes")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let w = item.as_object()?;
+                        let start_time = parse_moment_value(
+                            w.get("startTime").unwrap_or(&Value::Null),
+                            "weeklyRestrictionTimes.startTime",
+                        )
+                        .ok()?;
+                        let end_time = parse_moment_value(
+                            w.get("endTime").unwrap_or(&Value::Null),
+                            "weeklyRestrictionTimes.endTime",
+                        )
+                        .ok()?;
+                        let start_day = w
+                            .get("startDay")
+                            .and_then(Value::as_str)
+                            .and_then(DayOfWeek::parse_str)
+                            .unwrap_or_else(|| DayOfWeek::from_chrono(start_time.weekday()));
+                        let end_day = w
+                            .get("endDay")
+                            .and_then(Value::as_str)
+                            .and_then(DayOfWeek::parse_str)
+                            .unwrap_or_else(|| DayOfWeek::from_chrono(end_time.weekday()));
+                        Some(WeeklyRestrictionWindow {
+                            start_day,
+                            end_day,
+                            start_time,
+                            end_time,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            restriction_type,
+            day_restriction_times,
+            weekly_restriction_times,
+        })
+    }
     /// Serialize for API responses (includes both `restrictionType` and legacy `restictionType`).
     pub fn to_api_json(&self) -> Value {
         self.to_json(&[RESTRICTION_TYPE_KEY, LEGACY_RESTRICTION_TYPE_KEY])
@@ -1321,7 +1644,7 @@ impl RestrictionTimes {
             RestrictionType::Daily => {
                 let day = value_obj
                     .get("dayRestrictionTimes")
-                    .and_then(Value::as_object)
+                    .and_then(unwrap_start_and_end_time)
                     .ok_or_else(|| {
                         RuleError::Validation(
                             "Daily restriction requires dayRestrictionTimes".to_owned(),
