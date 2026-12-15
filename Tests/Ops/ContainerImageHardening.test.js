@@ -149,21 +149,35 @@ describe("which templates build Node images", () => {
       "Tests/Dockerfile.tpl",
       "packages/BrowserRunner/Dockerfile.tpl",
       "packages/E2E/Dockerfile.tpl",
-      "packages/SipVoiceGateway/Dockerfile.tpl",
       "packages/TestServer/Dockerfile.tpl",
     ]);
   });
 
-  test("and the collector-based agent images and the Rust Home and Nginx images are not among them", () => {
+  test("and the collector-based agent images, SipVoiceGateway (node binary only), and the Rust Home and Nginx images are not among them", () => {
     for (const template of [
       "agents/DockerAgent/Dockerfile.tpl",
       "agents/PodmanAgent/Dockerfile.tpl",
       "packages/Home/Dockerfile.tpl",
       "packages/Nginx/Dockerfile.tpl",
+      "packages/SipVoiceGateway/Dockerfile.tpl",
     ]) {
       expect(TEMPLATES).toContain(template);
       expect(nodeTemplates()).not.toContain(template);
     }
+  });
+
+  test("SipVoiceGateway copies only the node binary onto Debian and ships no npm or global node_modules", () => {
+    const stages = stagesOf("packages/SipVoiceGateway/Dockerfile.tpl", "production");
+    const runtime = stages[stages.length - 1];
+    expect(runtime.from).toMatch(/debian:bookworm-slim$/);
+    expect(runtime.instructions).toContain(
+      "COPY --from=builder /usr/local/bin/node /usr/local/bin/node",
+    );
+    expect(
+      runtime.instructions.some((line) => {
+        return /\/usr\/local\/lib\/node_modules/.test(line);
+      }),
+    ).toBe(false);
   });
 });
 

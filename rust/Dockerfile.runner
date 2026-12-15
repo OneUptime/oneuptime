@@ -44,11 +44,11 @@ RUN apt-get update -qq \
     && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
     && rm -rf /var/lib/apt/lists/*
 
-# Pinned kubectl matching packages/Runner/Dockerfile.tpl (version + per-arch sha256).
+# Pinned kubectl (version + per-arch sha256).
 ARG TARGETARCH
-ARG KUBECTL_VERSION=v1.36.8
-ARG KUBECTL_SHA256_AMD64=ce77dd448bc306a1dee7b5913fa805b2dd1d6039340b8032b17be1b1c0c79f4d
-ARG KUBECTL_SHA256_ARM64=3ad73beb978d0457a1f5368c79dd8bbc0b2205bce24ed74c7a14c305bb7b7beb
+ARG KUBECTL_VERSION=v1.37.4
+ARG KUBECTL_SHA256_AMD64=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
+ARG KUBECTL_SHA256_ARM64=266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871
 RUN set -eu \
     && arch="${TARGETARCH:-amd64}" \
     && case "${arch}" in \
