@@ -410,7 +410,7 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .bind(format!("inc-{}", Uuid::new_v4().simple()))
     .bind(inc_created)
     .bind(inc_sev)
-    .bind(now - ChronoDuration::minutes(30))
+    .bind(now - ChronoDuration::minutes(50))
     .fetch_one(&pool)
     .await?;
 
@@ -427,7 +427,7 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
         r#"INSERT INTO "IncidentSla"
            (version, "projectId", "incidentId", "incidentSlaRuleId",
             "responseDeadline", "resolutionDeadline", status, "slaStartedAt")
-           VALUES (1, $1, $2, $3, $4, $5, 'OnTrack', $6) RETURNING _id"#,
+           VALUES (1, $1, $2, $3, $4, $5, 'On Track', $6) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(open_inc_id)

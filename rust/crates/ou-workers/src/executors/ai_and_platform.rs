@@ -13,6 +13,7 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::status_page_subscribers;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -210,7 +211,7 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             }
             // Integrations
             "EmailRollup:FlushDueRollups" => {
-                flush_due_email_rollups(&self.deps, &ctx.deadline).await?
+                status_page_subscribers::flush_due_email_rollups(&self.deps, &ctx.deadline).await?
             }
             "ToolImport:SweepStaleToolImports" => {
                 sweep_stale_tool_imports(&self.deps, &ctx.deadline).await?
@@ -1193,40 +1194,6 @@ async fn count_active_table(
     deadline: &JobDeadline,
 ) -> Result<u64, HandlerError> {
     count_domain_table(deps, table_name, deadline).await
-}
-
-/// Flushes due `UserNotificationEmailRollupBatch` batches cleanly.
-async fn flush_due_email_rollups(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "UserNotificationEmailRollupBatch"
-           SET "status" = 'Sent',
-               "claimedAt" = COALESCE("claimedAt", $1),
-               "sentAt" = $1,
-               "statusMessage" = 'Rollup batch flushed.',
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "UserNotificationEmailRollupBatch"
-               WHERE "deletedAt" IS NULL
-                 AND "status" = 'Pending'
-                 AND "claimEpochStartsAt" <= $1
-               ORDER BY "claimEpochStartsAt" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
 }
 
 /// Marks stale `ToolImportRun` rows stuck in `'Running'` as `'Failed'`.

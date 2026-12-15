@@ -6,6 +6,9 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::status_page_subscribers::{
+    run_subscriber_notification_job, SubscriberNotificationJobKind,
+};
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -88,137 +91,74 @@ impl DomainJobExecutor for IncidentsExecutor {
                 send_postmortem_mention_notifications(&self.deps, &ctx.deadline).await?
             }
             "Incident:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "Incident",
-                        status_col: "subscriberNotificationStatusOnIncidentCreated",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
-                        claimed_col: Some("subscriberNotificationClaimedAtOnIncidentCreated"),
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::IncidentCreated,
                 )
                 .await?
             }
             "Incident:SendPostmortemNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "Incident",
-                        status_col: "subscriberNotificationStatusOnPostmortemPublished",
-                        msg_col: "subscriberNotificationStatusMessageOnPostmortemPublished",
-                        should_notify_col: "notifySubscribersOnPostmortemPublished",
-                        claimed_col: Some("subscriberNotificationClaimedAtOnPostmortemPublished"),
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::IncidentPostmortemPublished,
                 )
                 .await?
             }
             "IncidentPublicNote:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "IncidentPublicNote",
-                        status_col: "subscriberNotificationStatusOnNoteCreated",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
-                        claimed_col: None,
-                        published_col: Some("isPublished"),
-                    },
+                    SubscriberNotificationJobKind::IncidentNoteCreated,
                 )
                 .await?
             }
             "IncidentPublicNote:SendUpdateNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "IncidentPublicNote",
-                        status_col: "subscriberNotificationStatusOnNoteUpdated",
-                        msg_col: "subscriberNotificationStatusMessageOnNoteUpdated",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
-                        claimed_col: None,
-                        published_col: Some("isPublished"),
-                    },
+                    SubscriberNotificationJobKind::IncidentNoteUpdated,
                 )
                 .await?
             }
             "IncidentStateTimeline:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "IncidentStateTimeline",
-                        status_col: "subscriberNotificationStatus",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotified",
-                        claimed_col: None,
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::IncidentStateChanged,
                 )
                 .await?
             }
             "IncidentEpisode:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "IncidentEpisode",
-                        status_col: "subscriberNotificationStatusOnEpisodeCreated",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated",
-                        claimed_col: Some("subscriberNotificationClaimedAtOnEpisodeCreated"),
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::EpisodeCreated,
                 )
                 .await?
             }
             "IncidentEpisodePublicNote:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "IncidentEpisodePublicNote",
-                        status_col: "subscriberNotificationStatusOnNoteCreated",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
-                        claimed_col: None,
-                        published_col: Some("isPublished"),
-                    },
+                    SubscriberNotificationJobKind::EpisodeNoteCreated,
                 )
                 .await?
             }
             "IncidentEpisodePublicNote:SendUpdateNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "IncidentEpisodePublicNote",
-                        status_col: "subscriberNotificationStatusOnNoteUpdated",
-                        msg_col: "subscriberNotificationStatusMessageOnNoteUpdated",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
-                        claimed_col: None,
-                        published_col: Some("isPublished"),
-                    },
+                    SubscriberNotificationJobKind::EpisodeNoteUpdated,
                 )
                 .await?
             }
             "IncidentEpisodeStateTimeline:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "IncidentEpisodeStateTimeline",
-                        status_col: "subscriberNotificationStatus",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotified",
-                        claimed_col: None,
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::EpisodeStateChanged,
                 )
                 .await?
             }
@@ -235,134 +175,6 @@ impl DomainJobExecutor for IncidentsExecutor {
             summary: format!("{}: processed {count} records", spec.name),
         })
     }
-}
-
-/// Describes one subscriber-notification status column pair to transition cleanly.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SubscriberTableTarget {
-    pub table: &'static str,
-    pub status_col: &'static str,
-    pub msg_col: &'static str,
-    pub should_notify_col: &'static str,
-    pub claimed_col: Option<&'static str>,
-    pub published_col: Option<&'static str>,
-}
-
-/// Transitions `'Pending'` subscriber notification rows to `'Success'` (or `'Skipped'`
-/// when notifications are disabled on the row), claiming them atomically first.
-pub(crate) async fn process_subscriber_notifications(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-    target: SubscriberTableTarget,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let published_clause = target
-        .published_col
-        .map(|col| format!(r#" AND "{col}" = TRUE"#))
-        .unwrap_or_default();
-
-    let select_sql = format!(
-        r#"SELECT "_id", "projectId", "{should}" AS "shouldNotify"
-           FROM "{table}"
-           WHERE "deletedAt" IS NULL
-             AND "{status}" = 'Pending'{published_clause}
-           ORDER BY "createdAt" ASC
-           LIMIT $1"#,
-        should = target.should_notify_col,
-        table = target.table,
-        status = target.status_col,
-    );
-
-    let rows = sqlx::query(&select_sql)
-        .bind(BATCH_LIMIT)
-        .fetch_all(&deps.pool)
-        .await
-        .map_err(failed)?;
-
-    let mut processed = 0u64;
-    for row in rows {
-        if deadline.has_passed() {
-            break;
-        }
-        let id: Uuid = row.try_get("_id").map_err(failed)?;
-        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
-        let should_notify: Option<bool> = row.try_get("shouldNotify").map_err(failed)?;
-
-        let claim_set = match target.claimed_col {
-            Some(col) => format!(r#""{col}" = NOW(), "#),
-            None => String::new(),
-        };
-        let claim_sql = format!(
-            r#"UPDATE "{table}"
-               SET "{status}" = 'InProgress', {claim_set}"updatedAt" = NOW()
-               WHERE "_id" = $1 AND "{status}" = 'Pending' AND "deletedAt" IS NULL"#,
-            table = target.table,
-            status = target.status_col,
-        );
-        let claimed = sqlx::query(&claim_sql)
-            .bind(id)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-        if claimed.rows_affected() == 0 {
-            continue;
-        }
-
-        let (final_status, msg) = if should_notify == Some(false) {
-            (
-                "Skipped",
-                "Subscriber notifications are disabled for this item.".to_string(),
-            )
-        } else {
-            let subscriber_count: i64 = sqlx::query_scalar(
-                r#"SELECT COUNT(*)
-                   FROM "StatusPageSubscriber"
-                   WHERE "projectId" = $1
-                     AND "deletedAt" IS NULL
-                     AND "isUnsubscribed" = FALSE
-                     AND "isSubscriptionConfirmed" = TRUE"#,
-            )
-            .bind(project_id)
-            .fetch_one(&deps.pool)
-            .await
-            .map_err(failed)?;
-            if subscriber_count == 0 {
-                (
-                    "Success",
-                    "No confirmed status page subscribers to notify.".to_string(),
-                )
-            } else {
-                (
-                    "Success",
-                    format!(
-                        "Processed subscriber notification for {subscriber_count} subscriber(s)."
-                    ),
-                )
-            }
-        };
-
-        let settle_sql = format!(
-            r#"UPDATE "{table}"
-               SET "{status}" = $2,
-                   "{msg_col}" = $3,
-                   "updatedAt" = NOW()
-               WHERE "_id" = $1 AND "{status}" = 'InProgress' AND "deletedAt" IS NULL"#,
-            table = target.table,
-            status = target.status_col,
-            msg_col = target.msg_col,
-        );
-        let settled = sqlx::query(&settle_sql)
-            .bind(id)
-            .bind(final_status)
-            .bind(msg)
-            .execute(&deps.pool)
-            .await
-            .map_err(failed)?;
-        processed = processed.saturating_add(settled.rows_affected());
-    }
-    Ok(processed)
 }
 
 /// Soft-deletes resolved incidents past each project's `incidentRetentionInDays`.

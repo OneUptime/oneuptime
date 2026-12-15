@@ -30,6 +30,7 @@ pub mod executors {
     pub mod on_call;
     pub mod owner_notifications;
     pub mod scheduled_maintenance;
+    pub mod status_page_subscribers;
     pub mod status_pages;
     pub mod support;
     pub mod telemetry;

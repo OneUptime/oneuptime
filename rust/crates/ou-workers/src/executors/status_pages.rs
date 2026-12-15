@@ -7,7 +7,10 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
-use crate::executors::incidents::{process_subscriber_notifications, SubscriberTableTarget};
+use crate::executors::status_page_subscribers::{
+    run_subscriber_notification_job, send_scheduled_maintenance_subscriber_reminders,
+    send_status_page_reports, SubscriberNotificationJobKind,
+};
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -17,8 +20,8 @@ use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
 const MAX_STUCK_PER_TABLE: i64 = 100;
-/// `SubscriberNotificationTiming.STUCK_AFTER_IN_MS` (15 minutes).
-const SUBSCRIBER_STUCK_AFTER_MINUTES: i64 = 15;
+/// `SubscriberNotificationTiming.STUCK_AFTER_IN_MS` (`JOB_TIMEOUT_IN_MS` 30m + 10m = 40 minutes).
+const SUBSCRIBER_STUCK_AFTER_MINUTES: i64 = 40;
 
 const INTERRUPTED_RESENDS_MESSAGE: &str =
     "Interrupted: this notification stopped before it finished sending. Retry sends it again to every status page.";
@@ -62,17 +65,10 @@ impl DomainJobExecutor for StatusPagesExecutor {
                 refresh_external_calendars(&self.deps, &ctx.deadline).await?
             }
             "ScheduledMaintenance:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "ScheduledMaintenance",
-                        status_col: "subscriberNotificationStatusOnEventScheduled",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnEventCreated",
-                        claimed_col: None,
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::ScheduledMaintenanceCreated,
                 )
                 .await?
             }
@@ -80,77 +76,42 @@ impl DomainJobExecutor for StatusPagesExecutor {
                 send_scheduled_maintenance_subscriber_reminders(&self.deps, &ctx.deadline).await?
             }
             "ScheduledMaintenancePublicNote:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "ScheduledMaintenancePublicNote",
-                        status_col: "subscriberNotificationStatusOnNoteCreated",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
-                        claimed_col: None,
-                        published_col: Some("isPublished"),
-                    },
+                    SubscriberNotificationJobKind::ScheduledMaintenanceNoteCreated,
                 )
                 .await?
             }
             "ScheduledMaintenancePublicNote:SendUpdateNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "ScheduledMaintenancePublicNote",
-                        status_col: "subscriberNotificationStatusOnNoteUpdated",
-                        msg_col: "subscriberNotificationStatusMessageOnNoteUpdated",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotifiedOnNoteCreated",
-                        claimed_col: None,
-                        published_col: Some("isPublished"),
-                    },
+                    SubscriberNotificationJobKind::ScheduledMaintenanceNoteUpdated,
                 )
                 .await?
             }
             "ScheduledMaintenanceStateTimeline:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "ScheduledMaintenanceStateTimeline",
-                        status_col: "subscriberNotificationStatus",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotified",
-                        claimed_col: None,
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::ScheduledMaintenanceStateChanged,
                 )
                 .await?
             }
             "Announcement:SendNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "StatusPageAnnouncement",
-                        status_col: "subscriberNotificationStatus",
-                        msg_col: "subscriberNotificationStatusMessage",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotified",
-                        claimed_col: None,
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::AnnouncementCreated,
                 )
                 .await?
             }
             "Announcement:SendUpdateNotificationToSubscribers" => {
-                process_subscriber_notifications(
+                run_subscriber_notification_job(
                     &self.deps,
                     &ctx.deadline,
-                    SubscriberTableTarget {
-                        table: "StatusPageAnnouncement",
-                        status_col: "subscriberNotificationStatusOnAnnouncementUpdated",
-                        msg_col: "subscriberNotificationStatusMessageOnAnnouncementUpdated",
-                        should_notify_col: "shouldStatusPageSubscribersBeNotified",
-                        claimed_col: None,
-                        published_col: None,
-                    },
+                    SubscriberNotificationJobKind::AnnouncementUpdated,
                 )
                 .await?
             }
@@ -326,71 +287,6 @@ async fn refresh_external_calendars(
            )"#,
     )
     .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Processes due pre-event reminders on `ScheduledMaintenance`.
-async fn send_scheduled_maintenance_subscriber_reminders(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let res = sqlx::query(
-        r#"UPDATE "ScheduledMaintenance"
-           SET "nextSubscriberNotificationBeforeTheEventAt" = NULL,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "ScheduledMaintenance"
-               WHERE "deletedAt" IS NULL
-                 AND "nextSubscriberNotificationBeforeTheEventAt" IS NOT NULL
-                 AND "nextSubscriberNotificationBeforeTheEventAt" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $2
-           )"#,
-    )
-    .bind(now)
-    .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
-    .await
-    .map_err(failed)?;
-    Ok(res.rows_affected())
-}
-
-/// Processes due periodic `StatusPage` subscriber reports and advances `sendNextReportBy`.
-async fn send_status_page_reports(
-    deps: &ExecutorDeps,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let now = Utc::now();
-    let next_report = now + ChronoDuration::days(7);
-    let res = sqlx::query(
-        r#"UPDATE "StatusPage"
-           SET "sendNextReportBy" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "StatusPage"
-               WHERE "deletedAt" IS NULL
-                 AND "isReportEnabled" = TRUE
-                 AND "sendNextReportBy" IS NOT NULL
-                 AND "sendNextReportBy" <= $1
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
-    )
-    .bind(now)
-    .bind(next_report)
     .bind(BATCH_LIMIT)
     .execute(&deps.pool)
     .await
