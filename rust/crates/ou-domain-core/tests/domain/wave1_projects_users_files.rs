@@ -778,11 +778,6 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
         ),
         (
             Method::GET,
-            format!("/api/status-page-domain/order-ssl/{CDOM_1}").as_str(),
-            None,
-        ),
-        (
-            Method::GET,
             "/api/status-page-domain/server-readiness",
             None,
         ),
@@ -799,6 +794,16 @@ async fn wave1_users_channels_2fa_files_global_config_and_domains() -> TestResul
             "expected 2xx for settings/domain route {path}, got {st}"
         );
     }
+    // Immediate order-ssl on the same domain within the 15-minute window is throttled (429).
+    let (st_throttle, _) = send_req(
+        &fx.app,
+        Method::GET,
+        &format!("/api/status-page-domain/order-ssl/{CDOM_1}"),
+        admin,
+        None,
+    )
+    .await?;
+    assert_eq!(st_throttle, StatusCode::TOO_MANY_REQUESTS);
     // Connecting GitHub and checking for updates are not served yet.
     for (path, message) in [
         (

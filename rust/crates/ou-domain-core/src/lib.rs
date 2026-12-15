@@ -3,6 +3,7 @@
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
 pub mod billing_projects;
+pub mod custom_domains;
 pub mod file_uploads;
 pub mod files_settings;
 pub mod hooks;
@@ -18,6 +19,11 @@ pub mod shown_image_access;
 pub mod state;
 pub mod users;
 
+pub use custom_domains::{
+    CustomDomainCertificateRow, CustomDomainCertificateStatus, CustomDomainDnsCheckResult,
+    CustomDomainVerificationResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
+    LiveDnsChecker, LiveDnsResolver, LiveDomainVerifier,
+};
 pub use infra_jobs::register_executors;
 pub use not_served::NotServed;
 pub use pg_store::PgCoreStore;

@@ -98,6 +98,7 @@ const WRITTEN_TABLES: &[&str] = &[
     "SecurityCaseCustomField",
     "ServiceCustomField",
     "AcmeChallenge",
+    "AcmeCertificate",
     "ShownImage",
     "MonitorStatusTimeline",
     "MonitorProbe",

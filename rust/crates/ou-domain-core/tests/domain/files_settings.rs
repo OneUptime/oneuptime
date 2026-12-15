@@ -6,6 +6,7 @@ use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::{PlanType, UserPermission, UserTenantAccessPermission};
+use ou_domain_core::custom_domains::ORDER_BUDGET_LIMIT_REACHED_MESSAGE;
 use ou_domain_core::files_settings::{
     CLEAR_SAVED_SIGN_IN_SETTINGS_NEEDS_SSO_REQUIRED_MESSAGE, CUSTOM_DOMAINS_NOT_ENABLED_MESSAGE,
     DOMAIN_NOT_CHANGEABLE_MESSAGE, SIGN_OUT_WITHOUT_SSO_NEEDS_SSO_REQUIRED_MESSAGE,
@@ -16,8 +17,7 @@ use ou_domain_core::files_settings::{
 };
 use ou_domain_core::not_served::{
     CERTIFICATE_ORDER_NOT_SERVED_MESSAGE, CERTIFICATE_REISSUE_NOT_SERVED_MESSAGE,
-    CNAME_CHECK_NOT_SERVED_MESSAGE, DNS_CHECK_NOT_SERVED_MESSAGE,
-    GITHUB_INSTALLATIONS_NOT_SERVED_MESSAGE, TXT_CHECK_NOT_SERVED_MESSAGE,
+    GITHUB_INSTALLATIONS_NOT_SERVED_MESSAGE,
 };
 use ou_domain_core::{
     master_api_key_hash, AcmeChallengeRecord, CoreDomainConfig, CustomDomainKind,
@@ -2438,12 +2438,9 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
             .send()
             .await?;
         reply.assert_ok();
-        let ordered = json!({
-            "domainId": DOMAIN, "domain": host, "status": "ordered", "onDemand": true,
-        });
         assert_eq!(
             reply.json,
-            json!({ "verified": true, "domain": host, "certificate": ordered }),
+            json!({ "certificateStatus": "Issuing" }),
             "{base}"
         );
         let stored = stored_domain(&fx, kind).await?;
@@ -2456,13 +2453,35 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
             (true, true, "Active")
         );
 
+        // Second on-demand order within the 15-minute window is throttled with 429.
+        fx.get(&format!("{base}/order-ssl/{DOMAIN}"))
+            .with_api_key()
+            .send()
+            .await?
+            .assert_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "A certificate was ordered for this domain less than 15 minutes ago. Please try again later.",
+            );
+
+        // A freshly verified domain whose window has not been claimed orders immediately.
+        let fresh_id = "d0000000-0000-4000-8000-000000000012";
+        let fresh_host = format!("fresh-{host}");
+        let mut fresh = custom_domain(kind, fresh_id, PROJECT);
+        fresh.full_domain = fresh_host.clone();
+        fresh.is_cname_verified = true;
+        fx.store.insert_custom_domain(fresh);
         let reply = fx
-            .get(&format!("{base}/order-ssl/{DOMAIN}"))
+            .get(&format!("{base}/order-ssl/{fresh_id}"))
             .with_api_key()
             .send()
             .await?;
         reply.assert_ok();
-        assert_eq!(reply.json, ordered);
+        assert_eq!(
+            reply.json,
+            json!({
+                "domainId": fresh_id, "domain": fresh_host, "status": "ordered", "onDemand": true,
+            })
+        );
 
         let reply = fx
             .get(&format!("{base}/reissue-ssl/{}", DOMAIN.to_uppercase()))
@@ -2476,8 +2495,10 @@ async fn a_verified_custom_domain_has_its_certificate_ordered_and_reissued() -> 
         );
         let stored = stored_domain(&fx, kind).await?;
         assert_eq!(stored.certificate_status, "Reissued");
+        // Advance clock by 15 minutes between kinds so per-project 5-order window resets.
+        fx.clock.advance_ms(15 * 60 * 1000);
     }
-    assert_eq!(*orderer.ordered_ids.read(), vec![DOMAIN.to_string(); 9]);
+    assert_eq!(orderer.ordered_ids.read().len(), 9);
     Ok(())
 }
 
@@ -2644,8 +2665,6 @@ async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> Test
                 .assert_error(StatusCode::BAD_REQUEST, DOMAIN_NOT_CHANGEABLE_MESSAGE);
         }
         for (action, message) in [
-            ("verify-cname", CNAME_CHECK_NOT_SERVED_MESSAGE),
-            ("check-dns", DNS_CHECK_NOT_SERVED_MESSAGE),
             (
                 "order-ssl",
                 "Verify the domain's CNAME record before ordering an SSL certificate.",
@@ -2661,6 +2680,16 @@ async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> Test
                 .await?
                 .assert_error(StatusCode::BAD_REQUEST, message);
         }
+        // Live DNS lookup on a reserved .test name finds no CNAME; check-dns answers 200 with isVerified: false.
+        let dns_reply = fx
+            .get(&format!("{base}/check-dns/{DOMAIN}"))
+            .by_owner()
+            .send()
+            .await?;
+        dns_reply.assert_ok();
+        assert_eq!(dns_reply.json["isVerified"], json!(false));
+        assert_eq!(dns_reply.json["records"][0]["type"], json!("CNAME"));
+
         // A domain whose record was verified before (by Node, say).
         let mut verified = stored_domain(&fx, kind).await?;
         assert!(!verified.is_cname_verified, "{base}");
@@ -2687,19 +2716,20 @@ async fn a_server_says_it_does_not_check_dns_or_order_certificates_yet() -> Test
         );
     }
 
+    // Reserved .test domain auto-verifies via check-txt without external DNS (Node's Domain.isTestDomain).
     fx.store.insert_domain(apex(APEX, PROJECT));
     let uri = format!("/api/domain/check-txt/{APEX}");
     fx.get(&uri).by_member().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
         "You do not have permission to verify this domain.",
     );
-    fx.get(&uri)
-        .by_owner()
-        .send()
-        .await?
-        .assert_error(StatusCode::BAD_REQUEST, TXT_CHECK_NOT_SERVED_MESSAGE);
-    let unverified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
-    assert!(!unverified.is_verified);
+    let txt_reply = fx.get(&uri).by_owner().send().await?;
+    txt_reply.assert_ok();
+    assert_eq!(txt_reply.json["isVerified"], json!(true));
+    assert_eq!(txt_reply.json["records"][0]["type"], json!("TXT"));
+    assert_eq!(txt_reply.json["records"][0]["outcome"], json!("Found"));
+    let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
+    assert!(verified.is_verified);
     Ok(())
 }
 
@@ -2752,10 +2782,8 @@ async fn no_certificate_is_ordered_for_a_domain_whose_cname_is_not_verified() ->
     Ok(())
 }
 
-/// Checking a domain's DNS tells what the lookup found against what its
-/// CNAME record must point to. Node's check asks what changing the domain
-/// asks (refused alike, below): the domain's edit permissions in the
-/// project, which a master admin holds in any.
+/// Checking a domain's DNS verifies the record, orders its free certificate,
+/// and returns Node's `{ isVerified, records, certificate }` shape (#13944).
 #[tokio::test]
 async fn whoever_may_change_a_custom_domain_checks_its_dns() -> TestResult {
     let fx = Fixture::new()?;
@@ -2774,11 +2802,94 @@ async fn whoever_may_change_a_custom_domain_checks_its_dns() -> TestResult {
             assert_eq!(
                 reply.json,
                 json!({
-                    "domain": host, "expectedCname": cname, "found": true, "records": [cname],
+                    "isVerified": true,
+                    "records": [{
+                        "type": "CNAME",
+                        "name": host,
+                        "expectedValue": cname,
+                        "foundValues": [cname],
+                        "outcome": "Found",
+                        "checkedAt": "2026-01-01T00:00:00.000Z",
+                    }],
+                    "certificate": {
+                        "certificateStatus": "Issuing",
+                    },
                 })
             );
         }
+        let stored = stored_domain(&fx, kind).await?;
+        assert!(stored.is_cname_verified);
+        assert!(stored.is_ssl_provisioned);
     }
+    Ok(())
+}
+
+/// On-demand certificate ordering enforces per-project (5 per 15-minute window)
+/// and per-domain (1 per 15-minute window) budgets with HTTP 429, while leaving
+/// other projects' budgets untouched and opening again in the next window (#13944).
+#[tokio::test]
+async fn custom_domain_order_ssl_enforces_per_project_and_per_domain_throttles() -> TestResult {
+    let fx = Fixture::new()?;
+    grant(&fx.resolver, OWNER, OTHER_PROJECT, &["ProjectOwner"]);
+    for idx in 1..=6u8 {
+        let id = format!("d0000000-0000-4000-8000-00000000010{idx}");
+        let mut domain = custom_domain(CustomDomainKind::StatusPage, &id, PROJECT);
+        domain.full_domain = format!("s{idx}.acme.test");
+        domain.is_cname_verified = true;
+        fx.store.insert_custom_domain(domain);
+
+        let reply = fx
+            .get(&format!("/api/status-page-domain/order-ssl/{id}"))
+            .by_owner()
+            .send()
+            .await?;
+        if idx <= 5 {
+            reply.assert_ok();
+        } else {
+            reply.assert_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                ORDER_BUDGET_LIMIT_REACHED_MESSAGE,
+            );
+        }
+    }
+
+    // Another project still has its own 5-order window.
+    let other_id = "d0000000-0000-4000-8000-000000000201";
+    let mut other = custom_domain(CustomDomainKind::StatusPage, other_id, OTHER_PROJECT);
+    other.full_domain = "other-s1.acme.test".to_string();
+    other.is_cname_verified = true;
+    fx.store.insert_custom_domain(other);
+    fx.get(&format!("/api/status-page-domain/order-ssl/{other_id}"))
+        .bearer(&fx.owner)
+        .project(OTHER_PROJECT)
+        .send()
+        .await?
+        .assert_ok();
+
+    // Advancing the clock by 15 minutes opens a fresh window so domain 6 succeeds.
+    fx.clock.advance_ms(15 * 60 * 1000);
+    fx.get("/api/status-page-domain/order-ssl/d0000000-0000-4000-8000-000000000106")
+        .by_owner()
+        .send()
+        .await?
+        .assert_ok();
+
+    // Custom uploaded certificates report Uploaded on check-dns and refuse order-ssl.
+    let uploaded_id = "d0000000-0000-4000-8000-000000000301";
+    let mut uploaded = custom_domain(CustomDomainKind::StatusPage, uploaded_id, PROJECT);
+    uploaded.full_domain = "uploaded.acme.test".to_string();
+    uploaded.is_custom_certificate = true;
+    fx.store.insert_custom_domain(uploaded);
+    let reply = fx
+        .get(&format!("/api/status-page-domain/check-dns/{uploaded_id}"))
+        .by_owner()
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json["certificate"],
+        json!({ "certificateStatus": "Uploaded" })
+    );
     Ok(())
 }
 
@@ -2851,16 +2962,16 @@ async fn anybody_signed_in_reads_whether_custom_domains_are_ready() -> TestResul
 }
 
 /// The certificates of a status page's, dashboard's or form's domains, in
-/// the caller's project, for whoever may open it.
+/// Node's `CustomDomainCertificates` shape (`{ domains: [{ domainId, expiresAt?, lastOrderError?, lastOrderFailedAt? }] }`, #14163).
 #[tokio::test]
 async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> TestResult {
     let fx = Fixture::new()?;
-    for (kind, column) in [
+    for (kind, _column) in [
         (CustomDomainKind::StatusPage, "statusPageId"),
         (CustomDomainKind::Dashboard, "dashboardId"),
         (CustomDomainKind::Form, "formId"),
     ] {
-        let (base, host, _) = kind_of(kind);
+        let (base, _host, _) = kind_of(kind);
         let mut domain = custom_domain(kind, DOMAIN, PROJECT);
         domain.is_cname_verified = true;
         domain.certificate_status = "Active".to_string();
@@ -2880,10 +2991,8 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
             assert_eq!(
                 reply.json,
                 json!({
-                    "parentColumn": column,
-                    "certificates": [{
-                        "domainId": DOMAIN, "fullDomain": host, "isCnameVerified": true,
-                        "isSslProvisioned": false, "status": "Active",
+                    "domains": [{
+                        "domainId": DOMAIN,
                     }],
                 })
             );
@@ -2895,10 +3004,7 @@ async fn whoever_may_open_a_project_lists_its_custom_domains_certificates() -> T
             .by_owner()
             .send()
             .await?;
-        assert_eq!(
-            reply.json,
-            json!({ "parentColumn": column, "certificates": [] })
-        );
+        assert_eq!(reply.json, json!({ "domains": [] }));
         for (call, status, message) in [
             (
                 fx.get(&format!("{base}/certificates/not-a-parent"))
@@ -2938,19 +3044,32 @@ fn apex(id: &str, project: &str) -> DomainRecord {
 }
 
 /// A project's domain is verified once its TXT record carries the token,
-/// by its owners, admins or whoever may edit its domains.
+/// answering 200 `{ isVerified, records }` either way (Node's `DomainAPI.check-txt`, #13889).
 #[tokio::test]
 async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
     let (fx, verifier, _) = watched()?;
     fx.store.insert_domain(apex(APEX, PROJECT));
     let uri = format!("/api/domain/check-txt/{APEX}");
+    let expected_token = format!("oneuptime-verification-{APEX}");
     verifier
         .failing_domains
         .write()
         .insert("acme.test".to_string());
-    fx.get(&uri).by_owner().send().await?.assert_error(
-        StatusCode::BAD_REQUEST,
-        "TXT record for acme.test did not match.",
+    let miss = fx.get(&uri).by_owner().send().await?;
+    miss.assert_ok();
+    assert_eq!(
+        miss.json,
+        json!({
+            "isVerified": false,
+            "records": [{
+                "type": "TXT",
+                "name": "acme.test",
+                "expectedValue": expected_token,
+                "foundValues": [],
+                "outcome": "NotFound",
+                "checkedAt": "2026-01-01T00:00:00.000Z",
+            }],
+        })
     );
     let unverified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
     assert!(!unverified.is_verified);
@@ -2967,7 +3086,17 @@ async fn a_projects_domain_is_verified_by_its_txt_record() -> TestResult {
         reply.assert_ok();
         assert_eq!(
             reply.json,
-            json!({ "domain": "acme.test", "isVerified": true })
+            json!({
+                "isVerified": true,
+                "records": [{
+                    "type": "TXT",
+                    "name": "acme.test",
+                    "expectedValue": expected_token,
+                    "foundValues": [expected_token],
+                    "outcome": "Found",
+                    "checkedAt": "2026-01-01T00:00:00.000Z",
+                }],
+            })
         );
     }
     let verified = fx.store.get_domain(APEX).await?.ok_or("no domain")?;
@@ -2991,7 +3120,7 @@ async fn verifying_a_projects_domain_is_refused_to_anybody_who_may_not() -> Test
         (
             fx.get("/api/domain/check-txt/not-a-domain").by_owner(),
             StatusCode::BAD_REQUEST,
-            "Invalid domain ID.",
+            "The domain ID is not valid.",
         ),
         (fx.get(&uri), StatusCode::UNAUTHORIZED, SIGN_IN_FIRST),
         (

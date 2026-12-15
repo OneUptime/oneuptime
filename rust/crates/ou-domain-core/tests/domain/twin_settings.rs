@@ -15,6 +15,7 @@
 //! sent are kept here too, as Node keeps no record of them.
 
 use super::{key, sql, Seed, TwinStore};
+use chrono::{DateTime, Utc};
 use ou_db_pg::{InteractionProps, Slug};
 use ou_domain_core::pg_store::PgCoreStore;
 use ou_domain_core::{
@@ -641,6 +642,38 @@ impl SettingsStore for TwinStore {
             .into_iter()
             .map(|d| self.overlay_domain(d))
             .collect())
+    }
+
+    async fn list_custom_domains_for_parent_as_caller(
+        &self,
+        kind: CustomDomainKind,
+        parent_id: &str,
+        props: &InteractionProps,
+        billing_enabled: bool,
+    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self
+                .memory()
+                .list_custom_domains_for_parent_as_caller(kind, parent_id, props, billing_enabled)
+                .await;
+        };
+        let domains = pg
+            .list_custom_domains_for_parent_as_caller(kind, parent_id, props, billing_enabled)
+            .await?;
+        Ok(domains
+            .into_iter()
+            .map(|d| self.overlay_domain(d))
+            .collect())
+    }
+
+    async fn get_acme_certificate_expiries(
+        &self,
+        domains: &[String],
+    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory().get_acme_certificate_expiries(domains).await;
+        };
+        pg.get_acme_certificate_expiries(domains).await
     }
 
     async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError> {

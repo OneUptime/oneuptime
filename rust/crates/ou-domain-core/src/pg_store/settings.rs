@@ -20,6 +20,7 @@ use super::{
     failed, flag, id_of, nonempty, required_id, text, uuid_text, PgCoreStore,
     GITHUB_CONNECT_STATE_KEY_PREFIX, STORE_UNAVAILABLE_MESSAGE, SYSTEM_ACTOR,
 };
+use crate::custom_domains;
 use crate::shown_image_access;
 use crate::state::{
     AcmeChallengeRecord, CustomDomainKind, CustomDomainRecord, CustomFieldCopier,
@@ -28,11 +29,12 @@ use crate::state::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_db_pg::InteractionProps;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
+use std::collections::HashMap;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -579,6 +581,32 @@ impl SettingsStore for PgCoreStore {
             .map(|row| custom_domain(kind, row))
             .collect::<Result<_, _>>()
             .map_err(failed)
+    }
+
+    async fn list_custom_domains_for_parent_as_caller(
+        &self,
+        kind: CustomDomainKind,
+        parent_id: &str,
+        props: &InteractionProps,
+        billing_enabled: bool,
+    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
+        custom_domains::list_custom_domains_for_parent_pg(
+            self.pool(),
+            self.encryption_secret.as_deref().unwrap_or_default(),
+            self.previous_encryption_secret.as_deref(),
+            billing_enabled,
+            kind,
+            parent_id,
+            props,
+        )
+        .await
+    }
+
+    async fn get_acme_certificate_expiries(
+        &self,
+        domains: &[String],
+    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
+        custom_domains::get_acme_certificate_expiries_pg(self.pool(), domains).await
     }
 
     async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError> {

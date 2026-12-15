@@ -2,6 +2,9 @@
 //! `CustomFieldDefinitionAPI`, `NotificationAPI`, `CustomDomainRoutes` (`StatusPageDomain`,
 //! `DashboardDomain`, `FormDomain`), `DomainAPI`, `AcmeChallengeAPI`, and `GitHubAPI`.
 
+use crate::custom_domains::{
+    self, CustomDomainDnsCheckResult, DnsRecordCheck, DnsRecordCheckOutcome, DnsRecordType,
+};
 use crate::reauthentication;
 use crate::state::{
     CoreDomainState, CustomDomainKind, CustomDomainRecord, GitHubConnectStateRecord,
@@ -2284,26 +2287,19 @@ async fn handle_verify_cname(
 ) -> Result<Json<Value>, DomainError> {
     let (mut domain, cname_target) =
         find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    let check = state
+    let outcome = state
         .domain_verifier
         .verify_cname(&domain.full_domain, &cname_target)
         .await?;
-    if !check.verified {
-        return Err(DomainError::BadData(check.message));
+    if !outcome.verified {
+        return Err(DomainError::BadData(outcome.message));
     }
     domain.is_cname_verified = true;
-    let cert = state
-        .ssl_orderer
-        .order_certificate(&domain.id, &domain.full_domain, true)
-        .await?;
-    domain.is_ssl_provisioned = true;
-    domain.certificate_status = "Active".to_string();
     state.store.upsert_custom_domain(domain.clone()).await?;
-    Ok(Json(json!({
-        "verified": true,
-        "domain": domain.full_domain,
-        "certificate": cert,
-    })))
+    let cert = custom_domains::order_cert_once_cname_is_verified(&state, &mut domain).await?;
+    let body = serde_json::to_value(cert)
+        .map_err(|err| DomainError::Internal(format!("serializing verification result: {err}")))?;
+    Ok(Json(body))
 }
 
 async fn handle_check_dns(
@@ -2313,15 +2309,42 @@ async fn handle_check_dns(
     headers: HeaderMap,
     qp: HashMap<String, String>,
 ) -> Result<Json<Value>, DomainError> {
-    // Node's check asks what changing the domain asks: it writes down what
-    // the check found and orders the certificate once the record is there.
-    let (domain, cname_target) =
+    // Node's check-dns asks what changing the domain asks: verifies CNAME,
+    // writes down `isCnameVerified = true` when found, orders the certificate
+    // (subject to throttling), and answers `{ isVerified, records, certificate? }`.
+    let (mut domain, cname_target) =
         find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
     let diag = state
         .dns_checker
         .check_dns(&domain.full_domain, &cname_target)
         .await?;
-    Ok(Json(diag))
+    let check = custom_domains::dns_check_from_provider_value(
+        &diag,
+        &domain.full_domain,
+        &cname_target,
+        state.now_ms(),
+    );
+    if !check.is_found() {
+        let result = CustomDomainDnsCheckResult {
+            is_verified: false,
+            records: vec![check],
+            certificate: None,
+        };
+        let body = serde_json::to_value(result)
+            .map_err(|err| DomainError::Internal(format!("serializing check-dns result: {err}")))?;
+        return Ok(Json(body));
+    }
+    domain.is_cname_verified = true;
+    state.store.upsert_custom_domain(domain.clone()).await?;
+    let cert = custom_domains::order_cert_once_cname_is_verified(&state, &mut domain).await?;
+    let result = CustomDomainDnsCheckResult {
+        is_verified: true,
+        records: vec![check],
+        certificate: Some(cert),
+    };
+    let body = serde_json::to_value(result)
+        .map_err(|err| DomainError::Internal(format!("serializing check-dns result: {err}")))?;
+    Ok(Json(body))
 }
 
 async fn handle_order_ssl(
@@ -2333,18 +2356,7 @@ async fn handle_order_ssl(
 ) -> Result<Json<Value>, DomainError> {
     let (mut domain, _cname_target) =
         find_domain_caller_may_change(&state, kind, &id, &headers, qp).await?;
-    if !domain.is_cname_verified {
-        return Err(DomainError::BadData(
-            "Verify the domain's CNAME record before ordering an SSL certificate.".to_string(),
-        ));
-    }
-    let cert = state
-        .ssl_orderer
-        .order_certificate(&domain.id, &domain.full_domain, true)
-        .await?;
-    domain.is_ssl_provisioned = true;
-    domain.certificate_status = "Active".to_string();
-    state.store.upsert_custom_domain(domain).await?;
+    let cert = custom_domains::order_ssl_on_demand(&state, &mut domain).await?;
     Ok(Json(cert))
 }
 
@@ -2362,14 +2374,25 @@ async fn handle_reissue_ssl(
             "Verify the domain's CNAME record before reissuing its SSL certificate.".to_string(),
         ));
     }
-    let cert = state
+    let normalized = custom_domains::normalize_dns_name(&domain.full_domain);
+    match state
         .ssl_orderer
         .reissue_certificate(&domain.id, &domain.full_domain)
-        .await?;
-    domain.is_ssl_provisioned = true;
-    domain.certificate_status = "Reissued".to_string();
-    state.store.upsert_custom_domain(domain).await?;
-    Ok(Json(cert))
+        .await
+    {
+        Ok(cert) => {
+            custom_domains::clear_certificate_order_failure(&state, &normalized).await;
+            domain.is_ssl_provisioned = true;
+            domain.certificate_status = "Reissued".to_string();
+            state.store.upsert_custom_domain(domain).await?;
+            Ok(Json(cert))
+        }
+        Err(err) => {
+            custom_domains::record_certificate_order_failure(&state, &normalized, &err.to_string())
+                .await;
+            Err(err)
+        }
+    }
 }
 
 async fn handle_server_readiness(
@@ -2402,25 +2425,10 @@ async fn handle_certificates(
     assert_reads_project_records(&props, &project_id)?;
     let domains = state
         .store
-        .list_custom_domains_for_parent(kind, &pid)
+        .list_custom_domains_for_parent_as_caller(kind, &pid, &props, state.config.billing_enabled)
         .await?;
-    let certs: Vec<Value> = domains
-        .into_iter()
-        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
-        .map(|d| {
-            json!({
-                "domainId": d.id,
-                "fullDomain": d.full_domain,
-                "isCnameVerified": d.is_cname_verified,
-                "isSslProvisioned": d.is_ssl_provisioned,
-                "status": d.certificate_status,
-            })
-        })
-        .collect();
-    Ok(Json(json!({
-        "parentColumn": kind.parent_column(),
-        "certificates": certs,
-    })))
+    let body = custom_domains::build_certificates_response(&state, &domains).await?;
+    Ok(Json(body))
 }
 
 async fn domain_check_txt(
@@ -2429,7 +2437,7 @@ async fn domain_check_txt(
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let domain_id = parse_uuid(&id, "Invalid domain ID.")?;
+    let domain_id = parse_uuid(&id, "The domain ID is not valid.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;
@@ -2445,19 +2453,64 @@ async fn domain_check_txt(
         .await?
         .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
         .ok_or_else(|| DomainError::BadData(DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string()))?;
-    let check = state
-        .domain_verifier
-        .verify_txt(&domain.domain, &domain.verification_token)
-        .await?;
-    if !check.verified {
-        return Err(DomainError::BadData(check.message));
+
+    let normalized_name = custom_domains::normalize_dns_name(&domain.domain);
+    let expected_token = domain.verification_token.trim().to_string();
+
+    if domain.is_verified {
+        let check = DnsRecordCheck {
+            record_type: DnsRecordType::TXT,
+            name: normalized_name,
+            expected_value: expected_token.clone(),
+            found_values: if expected_token.is_empty() {
+                Vec::new()
+            } else {
+                vec![expected_token]
+            },
+            outcome: DnsRecordCheckOutcome::Found,
+            addresses: None,
+            reached_oneuptime: None,
+            http_status: None,
+            lookup_error: None,
+            checked_at: iso_millis(state.now_ms()),
+        };
+        let body = serde_json::to_value(CustomDomainDnsCheckResult {
+            is_verified: true,
+            records: vec![check],
+            certificate: None,
+        })
+        .map_err(|err| DomainError::Internal(format!("serializing check-txt result: {err}")))?;
+        return Ok(Json(body));
     }
-    domain.is_verified = true;
-    state.store.upsert_domain(domain.clone()).await?;
-    Ok(Json(json!({
-        "domain": domain.domain,
-        "isVerified": true,
-    })))
+
+    if expected_token.is_empty() {
+        return Err(DomainError::BadData(
+            "This domain has no verification text. Delete it and add it again.".to_string(),
+        ));
+    }
+
+    let outcome = state
+        .domain_verifier
+        .verify_txt(&domain.domain, &expected_token)
+        .await?;
+    let check = custom_domains::dns_check_from_outcome(
+        DnsRecordType::TXT,
+        &domain.domain,
+        &expected_token,
+        &outcome,
+        state.now_ms(),
+    );
+    if check.is_found() {
+        domain.is_verified = true;
+        state.store.upsert_domain(domain).await?;
+    }
+    let body = serde_json::to_value(CustomDomainDnsCheckResult {
+        is_verified: check.is_found(),
+        records: vec![check],
+        certificate: None,
+    })
+    .map_err(|err| DomainError::Internal(format!("serializing check-txt result: {err}")))?;
+    Ok(Json(body))
 }
 
 async fn get_acme_challenge(

@@ -1,12 +1,14 @@
 //! Storage traits, external provider traits, domain models, and complete
 //! in-memory reference implementations for `ou-domain-core`.
 
+use crate::custom_domains::{normalize_dns_name, LiveDnsChecker, LiveDomainVerifier};
 use crate::not_served::NotServed;
 use crate::reauthentication::{
     CacheReauthenticationStore, InMemoryReauthenticationStore, ReauthenticationStore,
 };
 use crate::DomainError;
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
@@ -1266,6 +1268,51 @@ impl CustomDomainKind {
             Self::StatusPage => &["ProjectOwner", "ProjectAdmin", "EditStatusPageDomain"],
             Self::Dashboard => &["ProjectOwner", "ProjectAdmin", "EditDashboardDomain"],
             Self::Form => &["ProjectOwner", "ProjectAdmin", "EditFormDomain"],
+        }
+    }
+
+    /// Permissions allowed to read custom domains of this kind.
+    pub const fn read_permissions(self) -> &'static [&'static str] {
+        match self {
+            Self::StatusPage => &[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "Viewer",
+                "StatusPageAdmin",
+                "StatusPageMember",
+                "StatusPageViewer",
+                "ReadStatusPageDomain",
+            ],
+            Self::Dashboard => &[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "Viewer",
+                "SettingsAdmin",
+                "SettingsMember",
+                "SettingsViewer",
+                "ReadDashboardDomain",
+                "DashboardAdmin",
+                "DashboardMember",
+                "DashboardViewer",
+            ],
+            Self::Form => &[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "ProjectMember",
+                "Viewer",
+                "IncidentAdmin",
+                "IncidentMember",
+                "IncidentViewer",
+                "ScheduledMaintenanceAdmin",
+                "ScheduledMaintenanceMember",
+                "ScheduledMaintenanceViewer",
+                "ReadForm",
+                "ReadFormDomain",
+                "FormAdmin",
+                "FormViewer",
+            ],
         }
     }
 }
@@ -2577,6 +2624,25 @@ pub trait SettingsStore: Send + Sync {
         kind: CustomDomainKind,
         parent_id: &str,
     ) -> Result<Vec<CustomDomainRecord>, DomainError>;
+    /// Lists custom domains for a parent entity as the caller, applying full
+    /// table, parent, label, owned, and team-block read RBAC (#14163).
+    async fn list_custom_domains_for_parent_as_caller(
+        &self,
+        kind: CustomDomainKind,
+        parent_id: &str,
+        props: &InteractionProps,
+        _billing_enabled: bool,
+    ) -> Result<Vec<CustomDomainRecord>, DomainError> {
+        let domains = self.list_custom_domains_for_parent(kind, parent_id).await?;
+        filter_custom_domains_for_caller(domains, kind, props)
+    }
+    /// Batch-loads `AcmeCertificate.expiresAt` keyed by normalized lowercase domain name.
+    async fn get_acme_certificate_expiries(
+        &self,
+        _domains: &[String],
+    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
+        Ok(HashMap::new())
+    }
     /// Updates a custom domain record.
     async fn upsert_custom_domain(&self, domain: CustomDomainRecord) -> Result<(), DomainError>;
     /// Fetches an apex domain record.
@@ -2917,6 +2983,7 @@ struct InMemoryData {
     custom_field_definitions: HashMap<(String, String), CustomFieldDefinitionEntry>,
     global_config: GlobalConfigState,
     custom_domains: HashMap<(CustomDomainKind, String), CustomDomainRecord>,
+    acme_certificates: HashMap<String, DateTime<Utc>>,
     domains: HashMap<String, DomainRecord>,
     acme_challenges: HashMap<String, AcmeChallengeRecord>,
     github_webhooks: Vec<(String, Value)>,
@@ -3123,6 +3190,14 @@ impl InMemoryCoreStore {
             .write()
             .domains
             .insert(domain.id.to_ascii_lowercase(), domain);
+    }
+
+    /// Seeds an ACME certificate expiry for `domain` synchronously.
+    pub fn insert_acme_certificate(&self, domain: &str, expires_at: DateTime<Utc>) {
+        self.inner
+            .write()
+            .acme_certificates
+            .insert(normalize_dns_name(domain), expires_at);
     }
 
     /// Seeds an ACME challenge synchronously.
@@ -4175,6 +4250,21 @@ impl SettingsStore for InMemoryCoreStore {
         Ok(())
     }
 
+    async fn get_acme_certificate_expiries(
+        &self,
+        domains: &[String],
+    ) -> Result<HashMap<String, DateTime<Utc>>, DomainError> {
+        let guard = self.inner.read();
+        let mut out = HashMap::new();
+        for domain in domains {
+            let norm = normalize_dns_name(domain);
+            if let Some(exp) = guard.acme_certificates.get(&norm) {
+                out.insert(norm, *exp);
+            }
+        }
+        Ok(out)
+    }
+
     async fn get_acme_challenge(
         &self,
         token: &str,
@@ -4999,6 +5089,78 @@ pub struct CoreDomainState {
     pub client_ip: ClientIpResolver,
 }
 
+/// In-memory label/permission filtering for `list_custom_domains_for_parent_as_caller`.
+fn filter_custom_domains_for_caller(
+    domains: Vec<CustomDomainRecord>,
+    kind: CustomDomainKind,
+    props: &InteractionProps,
+) -> Result<Vec<CustomDomainRecord>, DomainError> {
+    let Some(project_id) = props.normalized_tenant_id() else {
+        return Ok(Vec::new());
+    };
+    let in_project: Vec<CustomDomainRecord> = domains
+        .into_iter()
+        .filter(|d| d.project_id.eq_ignore_ascii_case(&project_id))
+        .collect();
+    if props.is_root || props.is_master_admin {
+        return Ok(in_project);
+    }
+    let Some(access) = props.tenant_access(&project_id) else {
+        return Err(DomainError::NotAuthorized(
+            "You are not authorized to access this project's data.".to_string(),
+        ));
+    };
+    let accepted = kind.read_permissions();
+    if access.permissions.iter().any(|row| {
+        row.is_block_row() && !row.has_labels() && accepted.contains(&row.permission.as_str())
+    }) {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to read custom domains.".to_string(),
+        ));
+    }
+    let allow_rows: Vec<_> = access
+        .permissions
+        .iter()
+        .filter(|row| row.is_allow_row() && accepted.contains(&row.permission.as_str()))
+        .collect();
+    if allow_rows.is_empty() {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to read custom domains.".to_string(),
+        ));
+    }
+    let blocked_labels: HashSet<String> = access
+        .permissions
+        .iter()
+        .filter(|row| {
+            row.is_block_row() && row.has_labels() && accepted.contains(&row.permission.as_str())
+        })
+        .flat_map(|row| row.label_ids.iter().map(|l| l.to_ascii_lowercase()))
+        .collect();
+    let project_wide = allow_rows.iter().any(|row| row.is_project_wide());
+    let allowed_labels: HashSet<String> = allow_rows
+        .iter()
+        .flat_map(|row| row.label_ids.iter().map(|l| l.to_ascii_lowercase()))
+        .collect();
+
+    Ok(in_project
+        .into_iter()
+        .filter(|domain| {
+            let domain_labels: Vec<String> = domain
+                .label_ids
+                .iter()
+                .map(|l| l.to_ascii_lowercase())
+                .collect();
+            if domain_labels.iter().any(|l| blocked_labels.contains(l)) {
+                return false;
+            }
+            if project_wide {
+                return true;
+            }
+            domain_labels.iter().any(|l| allowed_labels.contains(l))
+        })
+        .collect())
+}
+
 impl std::fmt::Debug for CoreDomainState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CoreDomainState")
@@ -5118,8 +5280,8 @@ impl CoreDomainState {
             auth,
             store,
             clock: Arc::new(SystemClock),
-            domain_verifier: not_served.clone(),
-            dns_checker: not_served.clone(),
+            domain_verifier: Arc::new(LiveDomainVerifier::new()),
+            dns_checker: Arc::new(LiveDnsChecker::new()),
             ssl_orderer: not_served.clone(),
             ai_converter: not_served.clone(),
             probe_notifier: not_served.clone(),
