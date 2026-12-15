@@ -2089,6 +2089,17 @@ async fn a_recharge_is_refused_to_anybody_else_and_for_any_other_amount() -> Tes
 async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
     let fx = Fixture::new()?;
     let uri = "/api/notification/auto-recharge-state";
+    // Off by default until auto-recharge settings are enabled and positive.
+    let initial = fx.get(uri).by_member().send().await?;
+    initial.assert_ok();
+    assert_eq!(initial.json, json!({ "state": "Off" }));
+
+    let mut project = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
+    project.enable_auto_recharge_sms_or_call_balance = true;
+    project.auto_recharge_sms_or_call_by_balance_in_usd = 20;
+    project.auto_recharge_sms_or_call_when_current_balance_falls_in_usd = 10;
+    fx.store.upsert_project(project).await?;
+
     for call in [
         fx.get(uri).by_member(),
         fx.get(uri).by_master(),
@@ -2098,6 +2109,29 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         reply.assert_ok();
         assert_eq!(reply.json, json!({ "state": "Ready" }));
     }
+
+    // Recording a recent failure marker in cache switches computed state to "Failed".
+    ou_domain_core::billing_projects::mark_auto_recharge_failed(
+        fx.state.cache.as_ref(),
+        ou_domain_core::billing_projects::SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+        PROJECT,
+    )
+    .await;
+    let failed = fx.get(uri).by_owner().send().await?;
+    failed.assert_ok();
+    assert_eq!(failed.json, json!({ "state": "Failed" }));
+
+    // Clearing the marker restores "Ready".
+    ou_domain_core::billing_projects::clear_auto_recharge_failed(
+        fx.state.cache.as_ref(),
+        ou_domain_core::billing_projects::SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+        PROJECT,
+    )
+    .await;
+    let ready = fx.get(uri).by_owner().send().await?;
+    ready.assert_ok();
+    assert_eq!(ready.json, json!({ "state": "Ready" }));
+
     let free = Fixture::build(
         CoreDomainConfig {
             billing_enabled: false,
@@ -2110,18 +2144,6 @@ async fn a_projects_members_read_what_auto_recharge_would_do() -> TestResult {
         (reply.status, reply.json),
         (StatusCode::OK, json!({ "state": "Off" }))
     );
-    for (stored, read) in [
-        ("Failed", "Failed"),
-        ("Off", "Off"),
-        ("Ready", "Ready"),
-        ("Charging", "Off"),
-    ] {
-        let mut project = fx.store.get_project(PROJECT).await?.ok_or("no project")?;
-        project.auto_recharge_state = stored.to_string();
-        fx.store.upsert_project(project).await?;
-        let reply = fx.get(uri).by_owner().send().await?;
-        assert_eq!(reply.json, json!({ "state": read }), "{stored}");
-    }
 
     fx.resolver.add_project(ProjectAuthState {
         project_id: UNKNOWN_PROJECT.to_string(),

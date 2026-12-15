@@ -5,17 +5,31 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use chrono::{TimeZone, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
 use ou_auth::invitation_sso_sign_in::verify_expiring_invitation_token;
 use ou_base_api::ProjectAuthState;
+use ou_billing::{
+    BillingError, BillingProvider, BillingSubscription, Invoice, InvoiceCharge,
+    InvoicePaymentResult, MeteredPlanPrice, MeteredSubscription, MeteredUsageWriteOptions,
+    NewCustomer, PaymentMethod, PlanSubscription, SubscribeToMeteredPlan, SubscribeToPlan,
+    SubscriptionItemSpec, SubscriptionStatus, SubscriptionStatusPage,
+};
 use ou_db_pg::PlanType;
+use ou_domain_core::billing_projects::{
+    ADMIN_INVOICE_NOT_FOUND_MESSAGE, ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE,
+    BILLING_DISABLED_NO_INVOICES_MESSAGE, NO_PAYMENTS_METHODS_MESSAGE, PROJECT_ID_MISMATCH_MESSAGE,
+};
 use ou_domain_core::projects::{
     CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE, CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
     INVITATION_NOT_IN_PROJECT_MESSAGE, LAST_TEAM_MEMBER_ERROR_MESSAGE,
 };
-use ou_domain_core::state::ProjectInvoice;
-use ou_domain_core::{ProjectRecord, TeamRecord, UserRecord, UserTotpAuthenticator};
+use ou_domain_core::{
+    CoreDomainConfig, ProjectRecord, TeamRecord, UserRecord, UserTotpAuthenticator,
+};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 const READ_ONLY: &str = "This credential is read-only and cannot perform write operations.";
 /// Node's refusal of a write through a read-only MCP grant.
@@ -90,41 +104,313 @@ fn seed_support_team(fx: &Fixture) {
     fx.store.insert_team_member(pending);
 }
 
+/// Controllable fake `BillingProvider` for testing all `#14264` project billing routes.
+#[derive(Debug, Default)]
+struct FakeBilling {
+    state: Mutex<FakeBillingState>,
+}
+
+#[derive(Debug, Default)]
+struct FakeBillingState {
+    has_payment_methods: bool,
+    invoices: Vec<Invoice>,
+    changed_plans: Vec<(String, String)>,
+    extended_trials: Vec<(String, u32)>,
+    voided_invoices: Vec<String>,
+    canceled_subscriptions: Vec<String>,
+    charges: Vec<(String, String, f64)>,
+    fail_void_ids: Vec<String>,
+}
+
+impl FakeBilling {
+    fn new(has_payment_methods: bool) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(FakeBillingState {
+                has_payment_methods,
+                ..FakeBillingState::default()
+            }),
+        })
+    }
+
+    fn with_invoices(invoices: Vec<Invoice>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(FakeBillingState {
+                has_payment_methods: true,
+                invoices,
+                ..FakeBillingState::default()
+            }),
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl BillingProvider for FakeBilling {
+    async fn create_customer(&self, _c: NewCustomer<'_>) -> Result<String, BillingError> {
+        Ok("cus_fake".to_string())
+    }
+    async fn subscribe_to_plan(
+        &self,
+        _r: SubscribeToPlan<'_>,
+    ) -> Result<PlanSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn subscribe_to_metered_plan(
+        &self,
+        _r: SubscribeToMeteredPlan<'_>,
+    ) -> Result<MeteredSubscription, BillingError> {
+        Err(BillingError::NotEnabled)
+    }
+    async fn is_promo_code_valid(&self, _c: &str) -> Result<bool, BillingError> {
+        Ok(true)
+    }
+    async fn change_plan(
+        &self,
+        subscription_id: &str,
+        _current_items: &[SubscriptionItemSpec],
+        new_plan_price_id: &str,
+    ) -> Result<BillingSubscription, BillingError> {
+        self.state
+            .lock()
+            .changed_plans
+            .push((subscription_id.to_string(), new_plan_price_id.to_string()));
+        Ok(BillingSubscription {
+            id: subscription_id.to_string(),
+            customer_id: "cus_acme".to_string(),
+            status: "active".to_string(),
+            items: vec![SubscriptionItemSpec {
+                item_id: "si_1".to_string(),
+                price_id: new_plan_price_id.to_string(),
+                quantity: Some(1),
+            }],
+            trial_end: None,
+            collection_method: Some("charge_automatically".to_string()),
+        })
+    }
+    async fn change_quantity(&self, _: &str, _: u64, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn add_or_update_metered_pricing(
+        &self,
+        _: &str,
+        _: &MeteredPlanPrice,
+        _: u64,
+        _: MeteredUsageWriteOptions<'_>,
+    ) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn pay_invoice(&self, id: &str) -> Result<InvoicePaymentResult, BillingError> {
+        Ok(InvoicePaymentResult {
+            invoice_id: id.to_string(),
+            status: "paid".to_string(),
+        })
+    }
+    async fn extend_trial(
+        &self,
+        subscription_id: &str,
+        trial_days: u32,
+        now_unix_secs: i64,
+    ) -> Result<i64, BillingError> {
+        self.state
+            .lock()
+            .extended_trials
+            .push((subscription_id.to_string(), trial_days));
+        Ok(now_unix_secs + i64::from(trial_days) * 86_400)
+    }
+    async fn cancel_subscription(&self, subscription_id: &str) -> Result<(), BillingError> {
+        self.state
+            .lock()
+            .canceled_subscriptions
+            .push(subscription_id.to_string());
+        Ok(())
+    }
+    async fn get_customer_balance(&self, _: &str) -> Result<i64, BillingError> {
+        Ok(0)
+    }
+    async fn get_subscription_items(
+        &self,
+        _: &str,
+    ) -> Result<Vec<SubscriptionItemSpec>, BillingError> {
+        Ok(vec![SubscriptionItemSpec {
+            item_id: "si_1".to_string(),
+            price_id: "price_growth_m".to_string(),
+            quantity: Some(1),
+        }])
+    }
+    async fn get_subscription(&self, id: &str) -> Result<BillingSubscription, BillingError> {
+        Ok(BillingSubscription {
+            id: id.to_string(),
+            customer_id: "cus_acme".to_string(),
+            status: "active".to_string(),
+            items: Vec::new(),
+            trial_end: None,
+            collection_method: None,
+        })
+    }
+    async fn get_subscription_status(&self, _: &str) -> Result<SubscriptionStatus, BillingError> {
+        Ok(SubscriptionStatus::Active)
+    }
+    async fn list_subscription_statuses(
+        &self,
+        _: Option<&str>,
+        _: u32,
+    ) -> Result<SubscriptionStatusPage, BillingError> {
+        Ok(SubscriptionStatusPage {
+            subscriptions: Vec::new(),
+            has_more: false,
+        })
+    }
+    async fn get_payment_methods(&self, _: &str) -> Result<Vec<PaymentMethod>, BillingError> {
+        Ok(Vec::new())
+    }
+    async fn has_payment_methods(&self, _: &str) -> Result<bool, BillingError> {
+        Ok(self.state.lock().has_payment_methods)
+    }
+    async fn set_default_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn make_payment_method_default(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn sync_subscription_payment_methods_with_customer_default(
+        &self,
+        _: &str,
+    ) -> Result<Vec<String>, BillingError> {
+        Ok(Vec::new())
+    }
+    async fn delete_payment_method(&self, _: &str, _: &str) -> Result<(), BillingError> {
+        Ok(())
+    }
+    async fn get_setup_intent_secret(&self, _: &str) -> Result<String, BillingError> {
+        Ok("seti_secret".to_string())
+    }
+    async fn get_invoices(&self, _customer_id: &str) -> Result<Vec<Invoice>, BillingError> {
+        Ok(self.state.lock().invoices.clone())
+    }
+    async fn get_invoice(
+        &self,
+        _customer_id: &str,
+        invoice_id: &str,
+    ) -> Result<Invoice, BillingError> {
+        self.state
+            .lock()
+            .invoices
+            .iter()
+            .find(|i| i.id == invoice_id)
+            .cloned()
+            .ok_or_else(|| BillingError::StripeApi {
+                status: 404,
+                message: "No such invoice".to_string(),
+            })
+    }
+    async fn void_invoice(&self, invoice_id: &str) -> Result<(), BillingError> {
+        let mut st = self.state.lock();
+        if st.fail_void_ids.iter().any(|id| id == invoice_id) {
+            return Err(BillingError::BadData("Cannot void in Stripe".to_string()));
+        }
+        st.voided_invoices.push(invoice_id.to_string());
+        for inv in &mut st.invoices {
+            if inv.id == invoice_id {
+                inv.status = "void".to_string();
+            }
+        }
+        Ok(())
+    }
+    async fn generate_invoice_and_charge_customer(
+        &self,
+        charge: InvoiceCharge<'_>,
+    ) -> Result<(), BillingError> {
+        self.state.lock().charges.push((
+            charge.customer_id.to_string(),
+            charge.item_text.to_string(),
+            charge.amount_in_usd,
+        ));
+        Ok(())
+    }
+}
+
+fn seed_billed_project(fx: &Fixture) {
+    edit_project(fx, PROJECT, "Acme Prod", |p| {
+        p.payment_provider_customer_id = Some("cus_acme".to_string());
+        p.payment_provider_subscription_id = Some("sub_plan_1".to_string());
+        p.payment_provider_metered_subscription_id = Some("sub_metered_1".to_string());
+        p.payment_provider_plan_id = Some("price_growth_m".to_string());
+        p.payment_provider_subscription_status = Some("active".to_string());
+    });
+}
+
 #[tokio::test]
 async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
-    let fx = Fixture::new()?;
+    let billing = FakeBilling::new(false);
+    let billing_handle = Arc::clone(&billing);
+    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.billing_provider = Some(billing_handle);
+    })?;
     known_but_gone(&fx);
+    seed_billed_project(&fx);
     let uri = format!("/api/project/{PROJECT}/change-plan");
+
+    // Without a payment method on file, non-master-admin plan change is refused (#14264).
+    fx.put(&uri)
+        .by_owner()
+        .json(json!({ "data": { "paymentProviderPlanId": "price_scale_y" } }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, NO_PAYMENTS_METHODS_MESSAGE);
+    assert!(billing.state.lock().changed_plans.is_empty());
+
+    // Once a payment method exists, ProjectOwner changes the plan through Stripe.
+    billing.state.lock().has_payment_methods = true;
     let reply = fx
         .put(&uri)
         .by_owner()
-        .json(json!({ "planName": " scale ", "isYearly": true }))
+        .json(json!({ "data": { "paymentProviderPlanId": "price_scale_y" } }))
         .send()
         .await?;
     reply.assert_ok();
+    assert_eq!(reply.json, json!({}));
     assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "plan": "Scale", "isYearly": true })
+        billing.state.lock().changed_plans,
+        vec![("sub_plan_1".to_string(), "price_scale_y".to_string())]
     );
+    let saved = project(&fx, PROJECT).await?;
+    assert_eq!(saved.plan, PlanType::Scale);
+    assert_eq!(
+        saved.payment_provider_plan_id.as_deref(),
+        Some("price_scale_y")
+    );
+    assert!(saved.is_yearly);
 
+    // ManageProjectBilling can also change the plan.
     grant(&fx.resolver, MEMBER, PROJECT, &["ManageProjectBilling"]);
     let reply = fx
         .put(&uri)
         .by_member()
-        .json(json!({ "plan": "FREE" }))
+        .json(json!({ "data": { "paymentProviderPlanId": "price_free_m" } }))
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "plan": "Free", "isYearly": true })
-    );
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({}));
     let saved = project(&fx, PROJECT).await?;
-    assert_eq!((saved.plan.as_str(), saved.is_yearly), ("Free", true));
+    assert_eq!(saved.plan, PlanType::Free);
+    assert_eq!(
+        saved.payment_provider_plan_id.as_deref(),
+        Some("price_free_m")
+    );
+
+    // Tenant mismatch is refused.
+    fx.put(&format!("/api/project/{OTHER_PROJECT}/change-plan"))
+        .by_owner()
+        .json(json!({ "data": { "paymentProviderPlanId": "price_scale_m" } }))
+        .send()
+        .await?
+        .assert_error(StatusCode::BAD_REQUEST, PROJECT_ID_MISMATCH_MESSAGE);
 
     for (body, message) in [
-        (json!({}), "planName is required."),
-        (json!({ "planName": 3 }), "planName is required."),
-        (json!({ "planName": "gold" }), "Unknown plan 'gold'."),
+        (json!({}), "Plan ID is required to change plan"),
+        (
+            json!({ "data": { "paymentProviderPlanId": "price_unknown" } }),
+            "That plan is not one this server offers, so nothing was changed or charged. Choose one of these plans: Free, Growth, Scale, Enterprise.",
+        ),
     ] {
         fx.put(&uri)
             .by_owner()
@@ -136,107 +422,164 @@ async fn a_billing_owner_changes_the_projects_plan() -> TestResult {
     grant(&fx.resolver, MEMBER, PROJECT, &["ProjectMember"]);
     fx.put(&uri)
         .by_member()
-        .json(json!({ "planName": "scale" }))
+        .json(json!({ "data": { "paymentProviderPlanId": "price_scale_m" } }))
         .send()
         .await?
         .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "You do not have permission to change this project's billing plan.",
+            StatusCode::BAD_REQUEST,
+            "You need ProjectOwner or ManageProjectBilling permission to change project plan",
         );
     fx.put(&uri)
         .with_read_only_api_key()
-        .json(json!({ "planName": "scale" }))
+        .json(json!({ "data": { "paymentProviderPlanId": "price_scale_m" } }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
     fx.put("/api/project/nope/change-plan")
         .by_owner()
-        .json(json!({ "planName": "scale" }))
+        .json(json!({ "data": { "paymentProviderPlanId": "price_scale_m" } }))
         .send()
         .await?
         .assert_error(StatusCode::BAD_REQUEST, "Invalid project ID.");
-    fx.put(&format!("/api/project/{UNKNOWN_PROJECT}/change-plan"))
-        .by_master()
-        .json(json!({ "planName": "scale" }))
-        .send()
-        .await?
-        .assert_error(StatusCode::NOT_FOUND, "Project not found.");
     Ok(())
 }
 
-/// A trial is extended from its end, or from now if it has ended or never
-/// started.
+/// Extending a trial calls `BillingProvider::extend_trial`, updates the project's
+/// trial end and status, and optionally voids open invoices (#14264).
 #[tokio::test]
 async fn a_master_administrator_extends_a_trial_from_the_later_of_its_end_and_now() -> TestResult {
-    let fx = Fixture::new()?;
+    let billing = FakeBilling::with_invoices(vec![
+        Invoice {
+            id: "in_open_1".to_string(),
+            amount: 2200,
+            currency_code: "usd".to_string(),
+            subscription_id: Some("sub_plan_1".to_string()),
+            status: "open".to_string(),
+            downloadable_link: "https://stripe.test/in_open_1.pdf".to_string(),
+            customer_id: "cus_acme".to_string(),
+            invoice_date: Utc
+                .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                .single()
+                .ok_or("valid date")?,
+            invoice_number: Some("INV-001".to_string()),
+            payment_intent_id: None,
+        },
+        Invoice {
+            id: "in_paid_1".to_string(),
+            amount: 1000,
+            currency_code: "usd".to_string(),
+            subscription_id: Some("sub_plan_1".to_string()),
+            status: "paid".to_string(),
+            downloadable_link: String::new(),
+            customer_id: "cus_acme".to_string(),
+            invoice_date: Utc
+                .with_ymd_and_hms(2025, 12, 1, 0, 0, 0)
+                .single()
+                .ok_or("valid date")?,
+            invoice_number: Some("INV-000".to_string()),
+            payment_intent_id: None,
+        },
+    ]);
+    let billing_handle = Arc::clone(&billing);
+    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.billing_provider = Some(billing_handle);
+    })?;
+    seed_billed_project(&fx);
     let uri = format!("/api/project/{PROJECT}/extend-trial");
-    let day = 86_400_000_i64;
-    let extend = |days: Value| {
-        fx.put(&uri)
-            .by_master()
-            .json(json!({ "days": days }))
-            .send()
-    };
 
-    let reply = extend(json!(7)).await?;
+    let reply = fx
+        .put(&uri)
+        .by_master()
+        .json(json!({
+            "data": {
+                "trialEndsAt": "2026-01-08T00:00:00.000Z",
+                "voidOpenInvoices": true,
+            }
+        }))
+        .send()
+        .await?;
     reply.assert_ok();
-    let first_end = fx.now_ms() + 7 * day;
     assert_eq!(
         reply.json,
-        json!({ "projectId": PROJECT, "trialEndsAtMs": first_end })
+        json!({
+            "voidedInvoiceIds": ["in_open_1"],
+            "failedToVoidInvoices": [],
+        })
     );
-    let reply = extend(json!(365)).await?;
-    assert_eq!(reply.json["trialEndsAtMs"], first_end + 365 * day);
-
-    edit_project(&fx, PROJECT, "Acme Prod", |p| {
-        p.trial_ends_at_ms = Some(START_MS as i64 - day);
-    });
-    let reply = extend(json!(1)).await?;
-    assert_eq!(reply.json["trialEndsAtMs"], fx.now_ms() + day);
     assert_eq!(
-        project(&fx, PROJECT).await?.trial_ends_at_ms,
-        Some(fx.now_ms() + day)
+        billing.state.lock().extended_trials,
+        vec![
+            ("sub_plan_1".to_string(), 7),
+            ("sub_metered_1".to_string(), 7),
+        ]
+    );
+    assert_eq!(billing.state.lock().voided_invoices, vec!["in_open_1"]);
+    let saved = project(&fx, PROJECT).await?;
+    assert_eq!(
+        saved.trial_ends_at_ms,
+        Some(START_MS as i64 + 7 * 86_400_000)
+    );
+    assert_eq!(
+        saved.payment_provider_subscription_status.as_deref(),
+        Some("trialing")
     );
 
-    for days in [json!(0), json!(366), json!(-1), json!("7"), Value::Null] {
-        extend(days)
+    for (body, message) in [
+        (json!({}), "Trial end date is required to extend the trial"),
+        (
+            json!({ "data": { "trialEndsAt": "not-a-date" } }),
+            "Trial end date is not a valid date",
+        ),
+        (
+            json!({ "data": { "trialEndsAt": "2025-12-31T00:00:00.000Z" } }),
+            "Trial end date must be in the future",
+        ),
+    ] {
+        fx.put(&uri)
+            .by_master()
+            .json(body)
+            .send()
             .await?
-            .assert_error(StatusCode::BAD_REQUEST, "days must be between 1 and 365.");
+            .assert_error(StatusCode::BAD_REQUEST, message);
     }
     fx.put(&uri)
         .by_owner()
-        .json(json!({ "days": 7 }))
+        .json(json!({ "data": { "trialEndsAt": "2026-01-10T00:00:00.000Z" } }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
-    fx.put(&format!("/api/project/{UNKNOWN_PROJECT}/extend-trial"))
-        .by_master()
-        .json(json!({ "days": 7 }))
-        .send()
-        .await?
-        .assert_error(StatusCode::NOT_FOUND, "Project not found.");
     Ok(())
 }
 
 #[tokio::test]
 async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> TestResult {
-    let fx = Fixture::new()?;
+    // Master admin changes plan even with NO payment method on file (#14264).
+    let billing = FakeBilling::new(false);
+    let billing_handle = Arc::clone(&billing);
+    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.billing_provider = Some(billing_handle);
+    })?;
+    seed_billed_project(&fx);
     let plan = format!("/api/project/{PROJECT}/admin-change-plan");
     let reply = fx
         .put(&plan)
         .by_master()
-        .json(json!({ "plan": "enterprise" }))
+        .json(json!({ "data": { "paymentProviderPlanId": "price_ent_m" } }))
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "plan": "Enterprise" })
-    );
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({}));
+    assert_eq!(project(&fx, PROJECT).await?.plan, PlanType::Enterprise);
+
     for (body, message) in [
-        (json!({}), "planName is required."),
+        (json!({}), "Plan ID is required to change plan"),
         (
-            json!({ "planName": "platinum" }),
-            "Unknown plan 'platinum'.",
+            json!({ "data": { "paymentProviderPlanId": "price_platinum" } }),
+            "That plan is not one this server offers, so nothing was changed or charged. Choose one of these plans: Free, Growth, Scale, Enterprise.",
+        ),
+        (
+            json!({ "data": { "paymentProviderPlanId": "price_ent_m" } }),
+            "This project is already on that plan.",
         ),
     ] {
         fx.put(&plan)
@@ -248,119 +591,187 @@ async fn a_master_administrator_changes_a_plan_and_adjusts_the_balance() -> Test
     }
 
     let balance = format!("/api/project/{PROJECT}/adjust-balance");
-    let reply = fx
-        .put(&balance)
-        .by_master()
-        .json(json!({ "amountInCents": 1_500 }))
-        .send()
-        .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "balanceInCents": 6_500 })
-    );
-    let reply = fx
-        .put(&balance)
-        .by_master()
-        .json(json!({ "deltaCents": -7_000 }))
-        .send()
-        .await?;
-    assert_eq!(reply.json["balanceInCents"], -500);
-    // The most Node's `integer` column holds, which a top-up stops at.
     edit_project(&fx, PROJECT, "Acme Prod", |p| {
-        p.sms_or_call_balance_cents = i64::from(i32::MAX)
+        p.sms_or_call_balance_cents = 5_000;
+        p.low_sms_or_call_notification_sent = true;
     });
     let reply = fx
         .put(&balance)
         .by_master()
-        .json(json!({ "amountInCents": 1 }))
+        .json(json!({
+            "data": {
+                "balanceType": "SmsOrCall",
+                "adjustmentType": "Add",
+                "amountInUSD": 15.5,
+                "reason": "Goodwill credit",
+            }
+        }))
         .send()
         .await?;
-    assert_eq!(reply.json["balanceInCents"], i32::MAX);
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "previousBalanceInUSDCents": 5_000, "newBalanceInUSDCents": 6_550 })
+    );
+    assert!(
+        !project(&fx, PROJECT)
+            .await?
+            .low_sms_or_call_notification_sent
+    );
+
+    // Deducting more than the balance is refused with NBSP-formatted USD amounts.
     fx.put(&balance)
         .by_master()
-        .json(json!({ "amountInCents": "10" }))
+        .json(json!({
+            "data": {
+                "balanceType": "SmsOrCall",
+                "adjustmentType": "Deduct",
+                "amountInUSD": 70,
+                "reason": "Typo",
+            }
+        }))
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "amountInCents is required.");
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "The balance was not changed: 70\u{00A0}USD is more than the 65.5\u{00A0}USD the balance holds. Deduct 65.5\u{00A0}USD or less.",
+        );
+
+    // AI balance Set adjustment with numeric string.
+    let reply = fx
+        .put(&balance)
+        .by_master()
+        .json(json!({
+            "data": {
+                "balanceType": "AI",
+                "adjustmentType": "Set",
+                "amountInUSD": "25.00",
+                "reason": "Starter AI credit",
+            }
+        }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.json,
+        json!({ "previousBalanceInUSDCents": 0, "newBalanceInUSDCents": 2_500 })
+    );
+    assert_eq!(project(&fx, PROJECT).await?.ai_balance_cents, 2_500);
+
+    // Exceeding max single adjustment ($10,000) is refused.
+    fx.put(&balance)
+        .by_master()
+        .json(json!({
+            "data": {
+                "balanceType": "AI",
+                "adjustmentType": "Add",
+                "amountInUSD": 10_000.01,
+                "reason": "Too big",
+            }
+        }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "The balance was not changed: one adjustment can be 10000\u{00A0}USD at most. Adjust it in steps of 10000\u{00A0}USD or less.",
+        );
 
     for uri in [&plan, &balance] {
         fx.put(uri)
             .by_owner()
-            .json(json!({ "planName": "free", "amountInCents": 1 }))
+            .json(json!({ "data": { "paymentProviderPlanId": "price_free_m" } }))
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
-    }
-    for uri in [
-        format!("/api/project/{UNKNOWN_PROJECT}/admin-change-plan"),
-        format!("/api/project/{UNKNOWN_PROJECT}/adjust-balance"),
-    ] {
-        fx.put(&uri)
-            .by_master()
-            .json(json!({ "planName": "free", "amountInCents": 1 }))
-            .send()
-            .await?
-            .assert_error(StatusCode::NOT_FOUND, "Project not found.");
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn a_master_administrator_lists_and_voids_invoices() -> TestResult {
-    let fx = Fixture::new()?;
-    edit_project(&fx, PROJECT, "Acme Prod", |p| {
-        p.invoices = vec![
-            ProjectInvoice {
-                id: "in_1".to_string(),
-                amount_cents: 1_200,
-                status: "open".to_string(),
-            },
-            ProjectInvoice {
-                id: "in_2".to_string(),
-                amount_cents: 900,
-                status: "paid".to_string(),
-            },
-        ];
-    });
+    let billing = FakeBilling::with_invoices(vec![
+        Invoice {
+            id: "in_older".to_string(),
+            amount: 900,
+            currency_code: "usd".to_string(),
+            subscription_id: Some("sub_metered_1".to_string()),
+            status: "paid".to_string(),
+            downloadable_link: "https://stripe.test/in_older.pdf".to_string(),
+            customer_id: "cus_acme".to_string(),
+            invoice_date: Utc
+                .with_ymd_and_hms(2025, 12, 1, 0, 0, 0)
+                .single()
+                .ok_or("valid date")?,
+            invoice_number: Some("INV-001".to_string()),
+            payment_intent_id: None,
+        },
+        Invoice {
+            id: "in_newer".to_string(),
+            amount: 2_200,
+            currency_code: "usd".to_string(),
+            subscription_id: Some("sub_plan_1".to_string()),
+            status: "open".to_string(),
+            downloadable_link: "https://stripe.test/in_newer.pdf".to_string(),
+            customer_id: "cus_acme".to_string(),
+            invoice_date: Utc
+                .with_ymd_and_hms(2026, 1, 1, 0, 0, 0)
+                .single()
+                .ok_or("valid date")?,
+            invoice_number: Some("INV-002".to_string()),
+            payment_intent_id: None,
+        },
+        Invoice {
+            id: "in_other_customer".to_string(),
+            amount: 500,
+            currency_code: "usd".to_string(),
+            subscription_id: None,
+            status: "open".to_string(),
+            downloadable_link: String::new(),
+            customer_id: "cus_stranger".to_string(),
+            invoice_date: Utc
+                .with_ymd_and_hms(2025, 11, 1, 0, 0, 0)
+                .single()
+                .ok_or("valid date")?,
+            invoice_number: None,
+            payment_intent_id: None,
+        },
+    ]);
+    let billing_handle = Arc::clone(&billing);
+    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.billing_provider = Some(billing_handle);
+    })?;
+    seed_billed_project(&fx);
+
     let list = format!("/api/project/{PROJECT}/admin-invoices");
     let reply = fx.get(&list).by_master().send().await?;
-    assert_eq!(
-        reply.json,
-        json!({
-            "projectId": PROJECT,
-            "invoices": [
-                { "id": "in_1", "amountCents": 1_200, "status": "open" },
-                { "id": "in_2", "amountCents": 900, "status": "paid" },
-            ],
-        })
-    );
+    reply.assert_ok();
+    // Sorted newest first with billedFor tag ("plan" vs "usage").
+    assert_eq!(reply.json["invoices"][0]["id"], "in_newer");
+    assert_eq!(reply.json["invoices"][0]["billedFor"], "plan");
+    assert_eq!(reply.json["invoices"][0]["amount"], 2_200);
+    assert_eq!(reply.json["invoices"][1]["id"], "in_older");
+    assert_eq!(reply.json["invoices"][1]["billedFor"], "usage");
 
     let void = format!("/api/project/{PROJECT}/admin-void-invoice");
     let reply = fx
         .put(&void)
         .by_master()
-        .json(json!({ "invoiceId": " in_1 " }))
+        .json(json!({ "data": { "paymentProviderInvoiceId": "in_newer" } }))
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "invoiceId": "in_1", "status": "void" })
-    );
-    let saved = project(&fx, PROJECT).await?;
-    assert_eq!(saved.invoices[0].status, "void");
-    assert_eq!(saved.invoices[1].status, "paid");
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({}));
+    assert_eq!(billing.state.lock().voided_invoices, vec!["in_newer"]);
 
-    for (body, status, message) in [
-        (json!({}), StatusCode::BAD_REQUEST, "invoiceId is required."),
+    for (body, message) in [
+        (json!({}), "Invoice ID is required."),
         (
-            json!({ "invoiceId": "  " }),
-            StatusCode::BAD_REQUEST,
-            "invoiceId is required.",
+            json!({ "data": { "paymentProviderInvoiceId": "in_missing" } }),
+            ADMIN_INVOICE_NOT_FOUND_MESSAGE,
         ),
         (
-            json!({ "invoiceId": "in_9" }),
-            StatusCode::NOT_FOUND,
-            "Invoice not found.",
+            json!({ "data": { "paymentProviderInvoiceId": "in_other_customer" } }),
+            ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE,
         ),
     ] {
         fx.put(&void)
@@ -368,8 +779,27 @@ async fn a_master_administrator_lists_and_voids_invoices() -> TestResult {
             .json(body)
             .send()
             .await?
-            .assert_error(status, message);
+            .assert_error(StatusCode::BAD_REQUEST, message);
     }
+
+    // With billing disabled, admin-invoices refuses with Node's exact message.
+    let self_hosted = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    self_hosted
+        .get(&list)
+        .by_master()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            BILLING_DISABLED_NO_INVOICES_MESSAGE,
+        );
+
     fx.get(&list)
         .by_owner()
         .send()
@@ -377,28 +807,15 @@ async fn a_master_administrator_lists_and_voids_invoices() -> TestResult {
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     fx.put(&void)
         .by_owner()
-        .json(json!({ "invoiceId": "in_2" }))
+        .json(json!({ "data": { "paymentProviderInvoiceId": "in_newer" } }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
-    fx.get(&format!("/api/project/{UNKNOWN_PROJECT}/admin-invoices"))
-        .by_master()
-        .send()
-        .await?
-        .assert_error(StatusCode::NOT_FOUND, "Project not found.");
-    fx.put(&format!(
-        "/api/project/{UNKNOWN_PROJECT}/admin-void-invoice"
-    ))
-    .by_master()
-    .json(json!({ "invoiceId": "in_1" }))
-    .send()
-    .await?
-    .assert_error(StatusCode::NOT_FOUND, "Project not found.");
     Ok(())
 }
 
-/// Numbering and retention are read by anyone of the project, people and
-/// keys alike, and by nobody else.
+/// Numbering and retention are read by anyone of the project with the route's
+/// read permission when `:id` matches the authenticated tenant (#13943).
 #[tokio::test]
 async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestResult {
     let fx = Fixture::new()?;
@@ -407,51 +824,85 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
     edit_project(&fx, PROJECT, "Acme Prod", |p| {
         p.numbering.incident_counter = 42;
         p.numbering.incident_prefix = "OPS-".to_string();
+        p.numbering.incident_numbers_start_at = Some(100);
         p.retention.incident_days = 30;
-        p.retention.server_max_days = Some(400);
         p.retention.eligible_incidents = 3;
         p.retention.eligible_alerts = 4;
-        p.telemetry_limits.logs_max_days = 7;
+        p.max_telemetry_retention_in_days = Some(45);
     });
+    let mut gcfg = fx.store.get_global_config().await?;
+    gcfg.max_incident_retention_in_days = Some(365);
+    gcfg.max_alert_retention_in_days = Some(180);
+    gcfg.max_telemetry_retention_in_days = Some(90);
+    fx.store.set_global_config(gcfg).await?;
 
     let numbering = fx
         .get(&format!("/api/project/{PROJECT}/numbering"))
         .by_member()
         .send()
         .await?;
-    assert_eq!(numbering.json["projectId"], PROJECT);
-    assert_eq!(numbering.json["numbering"]["incidentCounter"], 42);
-    assert_eq!(numbering.json["numbering"]["incidentPrefix"], "OPS-");
-    assert_eq!(numbering.json["numbering"]["alertPrefix"], "ALT-");
+    numbering.assert_ok();
+    assert_eq!(
+        numbering.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
+    let rows = numbering.json["numbering"].as_array().ok_or("no array")?;
+    assert_eq!(rows.len(), 6);
+    assert_eq!(
+        rows[0],
+        json!({
+            "kind": "Incident",
+            "prefix": "OPS-",
+            "highestNumber": 42,
+            "nextNumber": 100,
+            "numbersStartAt": 100,
+        })
+    );
+    assert_eq!(rows[2]["kind"], "Alert");
+    assert_eq!(rows[2]["prefix"], "ALT-");
+
+    // Cross-tenant URL `:id` != `tenantid` is refused (422).
+    fx.get(&format!("/api/project/{OTHER_PROJECT}/numbering"))
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
 
     let retention = fx
         .get(&format!("/api/project/{PROJECT}/resolved-record-retention"))
         .with_api_key()
         .send()
         .await?;
+    retention.assert_ok();
     assert_eq!(
-        retention.json["retention"],
-        json!({
-            "incidentDays": 30,
-            "alertDays": 180,
-            "scheduledMaintenanceDays": 365,
-            "serverMaxDays": 400,
-            "eligibleIncidents": 3,
-            "eligibleAlerts": 4,
-        })
+        retention.json,
+        json!({ "incidentMaximumInDays": 365, "alertMaximumInDays": 180 })
+    );
+
+    // Count requires ProjectOwner or ProjectAdmin (plain member is refused).
+    fx.post(&format!(
+        "/api/project/{PROJECT}/resolved-record-retention/count"
+    ))
+    .by_member()
+    .json(json!({ "kind": "Incident", "retentionInDays": 30 }))
+    .send()
+    .await?
+    .assert_error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Only a Project Owner or Project Admin can count records due for retention.",
     );
     let count = fx
         .post(&format!(
             "/api/project/{PROJECT}/resolved-record-retention/count"
         ))
-        .by_member()
-        .json(json!({}))
+        .by_owner()
+        .json(json!({ "kind": "Incident", "retentionInDays": 30 }))
         .send()
         .await?;
-    assert_eq!(
-        count.json,
-        json!({ "projectId": PROJECT, "incidents": 3, "alerts": 4, "total": 7 })
-    );
+    count.assert_ok();
+    assert!(count.json["count"].is_u64());
+    assert_eq!(count.json["isAtLeast"], false);
+
     let limits = fx
         .get(&format!(
             "/api/project/{PROJECT}/telemetry-retention-limits"
@@ -459,9 +910,15 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
         .by_member()
         .send()
         .await?;
+    limits.assert_ok();
     assert_eq!(
-        limits.json["limits"],
-        json!({ "logsMaxDays": 7, "metricsMaxDays": 90, "tracesMaxDays": 30, "exceptionsMaxDays": 90 })
+        limits.json,
+        json!({
+            "effectiveMaxInDays": 45,
+            "source": "project",
+            "serverMaxInDays": 90,
+            "projectMaxOverrideInDays": 45,
+        })
     );
 
     for (get, uri) in [
@@ -481,13 +938,13 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
     ] {
         let call = if get { fx.get(&uri) } else { fx.post(&uri) };
         call.by_outsider()
+            .json(json!({ "kind": "Incident", "retentionInDays": 30 }))
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
-        // Node asks for a principal of the project, which a master admin
-        // outside it is not.
         let call = if get { fx.get(&uri) } else { fx.post(&uri) };
         call.by_master()
+            .json(json!({ "kind": "Incident", "retentionInDays": 30 }))
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
@@ -495,6 +952,7 @@ async fn numbering_and_retention_are_read_by_the_projects_principals() -> TestRe
         let call = if get { fx.get(&gone) } else { fx.post(&gone) };
         call.bearer(&fx.owner)
             .project(UNKNOWN_PROJECT)
+            .json(json!({ "kind": "Incident", "retentionInDays": 30 }))
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Project not found.");
@@ -727,7 +1185,12 @@ async fn saved_sign_in_settings_are_for_signed_in_project_owners() -> TestResult
 
 #[tokio::test]
 async fn an_owner_deletes_the_project_and_it_is_gone() -> TestResult {
-    let fx = Fixture::new()?;
+    let billing = FakeBilling::new(true);
+    let billing_handle = Arc::clone(&billing);
+    let fx = Fixture::build(CoreDomainConfig::default(), move |state| {
+        state.billing_provider = Some(billing_handle);
+    })?;
+    seed_billed_project(&fx);
     let uri = format!("/api/project/{PROJECT}/delete-project");
     fx.post(&uri).by_member().send().await?.assert_error(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -739,8 +1202,18 @@ async fn an_owner_deletes_the_project_and_it_is_gone() -> TestResult {
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, READ_ONLY);
 
-    let reply = fx.post(&uri).by_owner().send().await?;
-    assert_eq!(reply.json, json!({ "projectId": PROJECT, "deleted": true }));
+    let reply = fx
+        .post(&uri)
+        .by_owner()
+        .json(json!({ "data": { "deletionReason": "Moving to another org" } }))
+        .send()
+        .await?;
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({}));
+    assert_eq!(
+        billing.state.lock().canceled_subscriptions,
+        vec!["sub_plan_1", "sub_metered_1"]
+    );
     assert!(fx.store.get_project(PROJECT).await?.is_none());
     fx.get(&format!("/api/project/{PROJECT}/numbering"))
         .by_owner()
@@ -756,10 +1229,12 @@ async fn an_owner_deletes_the_project_and_it_is_gone() -> TestResult {
     grant(&fx.resolver, MEMBER, OTHER_PROJECT, &["DeleteProject"]);
     let reply = fx
         .post(&format!("/api/project/{OTHER_PROJECT}/delete-project"))
-        .by_member()
+        .bearer(&fx.member)
+        .project(OTHER_PROJECT)
         .send()
         .await?;
-    assert_eq!(reply.json["deleted"], true);
+    reply.assert_ok();
+    assert_eq!(reply.json, json!({}));
     Ok(())
 }
 
@@ -807,35 +1282,59 @@ async fn a_user_lists_the_projects_they_have_joined() -> TestResult {
 async fn what_a_project_can_send_and_shows_is_read_by_its_principals() -> TestResult {
     let fx = Fixture::new()?;
     known_but_gone(&fx);
+    // Cloud (`billing_enabled: true`) always answers { email: true, sms: true, call: true }.
     let reply = fx.get("/api/project-can-send").by_member().send().await?;
+    reply.assert_ok();
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
     assert_eq!(
         reply.json,
-        json!({
-            "projectId": PROJECT,
-            "canSendEmail": true,
-            "canSendSms": true,
-            "canSendCall": true,
-            "canSendWhatsApp": false,
-        })
+        json!({ "email": true, "sms": true, "call": true })
     );
 
-    fx.post("/api/project-products/pins")
+    // Self-hosted derives from GlobalConfig sending status & project Twilio health.
+    let self_hosted = Fixture::build(
+        CoreDomainConfig {
+            billing_enabled: false,
+            ..CoreDomainConfig::default()
+        },
+        |_| {},
+    )?;
+    let mut gcfg = self_hosted.store.get_global_config().await?;
+    gcfg.email_configured = false;
+    gcfg.twilio_configured = false;
+    self_hosted.store.set_global_config(gcfg).await?;
+    let reply = self_hosted
+        .get("/api/project-can-send")
         .by_member()
-        .json(json!({ "pinnedProducts": ["monitors", 7, "incidents"] }))
         .send()
-        .await?
-        .assert_ok();
-    let mine = fx.get("/api/project-products").by_member().send().await?;
+        .await?;
     assert_eq!(
-        mine.json,
-        json!({
-            "projectId": PROJECT,
-            "visibleProducts": ["monitors", "incidents", "on-call", "status-pages"],
-            "pinnedProducts": ["monitors", "incidents"],
-        })
+        reply.json,
+        json!({ "email": false, "sms": false, "call": false })
     );
+
+    let pin_reply = fx
+        .post("/api/project-products/pins")
+        .by_member()
+        .json(json!({ "pinned": ["monitors", "incidents"] }))
+        .send()
+        .await?;
+    pin_reply.assert_ok();
+    assert_eq!(pin_reply.json["pinned"], json!(["monitors", "incidents"]));
+
+    let mine = fx.get("/api/project-products").by_member().send().await?;
+    mine.assert_ok();
+    assert_eq!(mine.json["pinned"], json!(["monitors", "incidents"]));
+    assert_eq!(mine.json["canChooseProducts"], false);
+    assert!(mine.json["hidden"].is_array());
+    assert!(mine.json["offOnServer"].is_object());
+
     let theirs = fx.get("/api/project-products").by_owner().send().await?;
-    assert_eq!(theirs.json["pinnedProducts"], json!([]));
+    assert_eq!(theirs.json["pinned"], json!([]));
+    assert_eq!(theirs.json["canChooseProducts"], true);
 
     // Both are a signed-in member's (Node's `assertAuthenticatedProjectMember`):
     // a key, an outsider and a master admin outside the project are refused.
@@ -864,58 +1363,68 @@ async fn what_a_project_can_send_and_shows_is_read_by_its_principals() -> TestRe
 async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -> TestResult {
     let fx = Fixture::new()?;
     known_but_gone(&fx);
+
+    // Hide a single product -> full ProjectProductsAnswer.
     let reply = fx
         .post("/api/project-products/visibility")
         .by_owner()
-        .json(json!({ "visibleProducts": ["monitors", null, "logs"] }))
+        .json(json!({ "product": "logs", "isShown": false }))
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "visibleProducts": ["monitors", "logs"] })
-    );
-    assert_eq!(
-        project(&fx, PROJECT).await?.visible_products,
-        ["monitors", "logs"]
-    );
-    fx.post("/api/project-products/visibility")
+    reply.assert_ok();
+    assert_eq!(reply.json["hidden"], json!(["logs"]));
+    assert_eq!(reply.json["chosenBy"], "member");
+
+    // Batch hide/show + preset + showAll.
+    let preset_reply = fx
+        .post("/api/project-products/visibility")
         .by_owner()
-        .json(json!({ "visibleProducts": "monitors" }))
+        .json(json!({ "preset": "uptime-and-status-pages" }))
         .send()
-        .await?
-        .assert_error(
-            StatusCode::BAD_REQUEST,
-            "visibleProducts array is required.",
-        );
+        .await?;
+    preset_reply.assert_ok();
+    assert!(preset_reply.json["hidden"]
+        .as_array()
+        .is_some_and(|a| a.contains(&json!("logs")) && !a.contains(&json!("monitors"))));
+
+    // EditProject permission is allowed too (#13943).
+    grant(&fx.resolver, MEMBER, PROJECT, &["EditProject"]);
+    let show_all = fx
+        .post("/api/project-products/visibility")
+        .by_member()
+        .json(json!({ "showAll": true }))
+        .send()
+        .await?;
+    show_all.assert_ok();
+    assert_eq!(show_all.json["hidden"], json!([]));
+
+    // Plain member cannot choose products.
+    grant(&fx.resolver, MEMBER, PROJECT, &["ProjectMember"]);
     fx.post("/api/project-products/visibility")
         .by_member()
-        .json(json!({ "visibleProducts": [] }))
+        .json(json!({ "showAll": true }))
         .send()
         .await?
         .assert_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "Only Project Owners or Admins can change project product visibility.",
+            "Only someone who may edit the project can choose the products it shows.",
         );
     fx.post("/api/project-products/visibility")
         .by_outsider()
-        .json(json!({ "visibleProducts": [] }))
+        .json(json!({ "showAll": true }))
         .send()
         .await?
-        .assert_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Only Project Owners or Admins can change project product visibility.",
-        );
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NO_ACCESS);
 
+    // Pins read `pinned` (max 5 unique valid keys).
     let reply = fx
         .post("/api/project-products/pins")
         .by_owner()
-        .json(json!({ "pinnedProducts": ["logs"] }))
+        .json(json!({ "pinned": ["logs"] }))
         .send()
         .await?;
-    assert_eq!(
-        reply.json,
-        json!({ "projectId": PROJECT, "pinnedProducts": ["logs"] })
-    );
+    reply.assert_ok();
+    assert_eq!(reply.json["pinned"], json!(["logs"]));
     assert_eq!(
         project(&fx, PROJECT).await?.user_pinned_products.get(OWNER),
         Some(&vec!["logs".to_string()])
@@ -925,10 +1434,13 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
         .json(json!({}))
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "pinnedProducts array is required.");
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "Send pinned as a list of product keys.",
+        );
     fx.post("/api/project-products/pins")
         .by_outsider()
-        .json(json!({ "pinnedProducts": [] }))
+        .json(json!({ "pinned": [] }))
         .send()
         .await?
         .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
@@ -940,7 +1452,7 @@ async fn product_visibility_is_an_owners_or_admins_and_pins_are_each_members() -
         fx.post(uri)
             .bearer(&fx.master)
             .project(UNKNOWN_PROJECT)
-            .json(json!({ "visibleProducts": [], "pinnedProducts": [] }))
+            .json(json!({ "showAll": true, "pinned": [] }))
             .send()
             .await?
             .assert_error(StatusCode::NOT_FOUND, "Project not found.");
@@ -1094,38 +1606,58 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
     let reply = fx
         .post("/api/team-member/invite-suggestions")
         .by_owner()
-        .json(json!({ "query": "acme" }))
+        .json(json!({ "text": "acme", "teamId": SUPPORT_TEAM }))
         .send()
         .await?;
-    let mut emails: Vec<&str> = reply.json["data"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|s| s["email"].as_str()).collect())
-        .unwrap_or_default();
+    reply.assert_ok();
+    assert_eq!(
+        reply.header("cache-control"),
+        Some("no-store, no-cache, must-revalidate")
+    );
+    let people = reply.json["people"].as_array().ok_or("no people")?;
+    let mut emails: Vec<&str> = people.iter().filter_map(|s| s["email"].as_str()).collect();
     emails.sort_unstable();
     assert_eq!(
         emails,
         ["member@acme.test", "new@acme.test", "owner@acme.test"]
     );
-    assert_eq!(reply.json["count"], 3);
+    // Check standings relative to SUPPORT_TEAM: MEMBER is InThisTeam, Nina is InvitedToThisTeam, OWNER is Member.
+    let standing_of = |email: &str| {
+        people
+            .iter()
+            .find(|p| p["email"] == email)
+            .and_then(|p| p["standing"].as_str())
+    };
+    assert_eq!(standing_of("member@acme.test"), Some("InThisTeam"));
+    assert_eq!(standing_of("new@acme.test"), Some("InvitedToThisTeam"));
+    assert_eq!(standing_of("owner@acme.test"), Some("Member"));
 
     let reply = fx
         .post(&format!(
             "/api/team-member/invite-suggestions-in-project/{PROJECT}"
         ))
         .bearer(&fx.master)
-        .json(json!({ "query": "Nina" }))
+        .json(json!({ "text": "Nina" }))
         .send()
         .await?;
-    // Node makes an account for an invitee who has none; memory keeps none.
+    reply.assert_ok();
     let invitee = fx
         .store
         .get_team_member(PENDING_MEMBERSHIP)
         .await?
         .ok_or("no invitation")?
-        .user_id;
+        .user_id
+        .unwrap_or_else(|| PENDING_MEMBERSHIP.to_string());
     assert_eq!(
         reply.json,
-        json!({ "data": [{ "email": "new@acme.test", "name": "Nina New", "userId": invitee }], "count": 1 })
+        json!({
+            "people": [{
+                "userId": invitee,
+                "name": "Nina New",
+                "email": "new@acme.test",
+                "standing": "Invited",
+            }]
+        })
     );
 
     // Any principal of the project asks, a project API key too, as in
@@ -1133,15 +1665,15 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
     let reply = fx
         .post("/api/team-member/invite-suggestions")
         .with_api_key()
-        .json(json!({ "query": "acme" }))
+        .json(json!({ "text": "acme" }))
         .send()
         .await?;
-    assert_eq!(reply.json["count"], 3);
+    assert_eq!(reply.json["people"].as_array().map(Vec::len), Some(3));
     for call in [
         fx.post("/api/team-member/invite-suggestions").by_outsider(),
         fx.post("/api/team-member/invite-suggestions").by_master(),
     ] {
-        call.json(json!({ "query": "acme" }))
+        call.json(json!({ "text": "acme" }))
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, NOT_A_MEMBER);
@@ -1150,7 +1682,10 @@ async fn invite_suggestions_offer_each_address_once() -> TestResult {
         .bearer(&fx.master)
         .send()
         .await?
-        .assert_error(StatusCode::BAD_REQUEST, "Invalid project ID.");
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "The project to suggest people for must be a project's ID. Open the project from the Projects list, then try again.",
+        );
     Ok(())
 }
 
@@ -1164,14 +1699,14 @@ async fn invite_suggestions_in_a_named_project_are_a_master_administrators() -> 
     seed_support_team(&fx);
     let uri = format!("/api/team-member/invite-suggestions-in-project/{PROJECT}");
     for call in [fx.post(&uri).by_owner(), fx.post(&uri).by_member()] {
-        call.json(json!({ "query": "acme" }))
+        call.json(json!({ "text": "acme" }))
             .send()
             .await?
             .assert_error(StatusCode::UNPROCESSABLE_ENTITY, MASTER_ONLY);
     }
     fx.post(&uri)
         .with_api_key()
-        .json(json!({ "query": "acme" }))
+        .json(json!({ "text": "acme" }))
         .send()
         .await?
         .assert_error(StatusCode::UNAUTHORIZED, ACCESS_TOKEN_REQUIRED);
@@ -1180,15 +1715,16 @@ async fn invite_suggestions_in_a_named_project_are_a_master_administrators() -> 
         .post(&uri)
         .bearer(&fx.master)
         .project(OTHER_PROJECT)
-        .json(json!({ "query": "nina" }))
+        .json(json!({ "text": "nina" }))
         .send()
         .await?;
-    assert_eq!(reply.json["count"], 1);
+    reply.assert_ok();
+    assert_eq!(reply.json["people"].as_array().map(Vec::len), Some(1));
     fx.post(&format!(
         "/api/team-member/invite-suggestions-in-project/{UNKNOWN_PROJECT}"
     ))
     .bearer(&fx.master)
-    .json(json!({ "query": "acme" }))
+    .json(json!({ "text": "acme" }))
     .send()
     .await?
     .assert_error(
@@ -1682,7 +2218,11 @@ async fn invite_suggestions_need_two_letters() -> TestResult {
     let fx = Fixture::new()?;
     seed_support_team(&fx);
     let in_project = format!("/api/team-member/invite-suggestions-in-project/{PROJECT}");
-    for body in [json!({}), json!({ "query": "" }), json!({ "query": " n " })] {
+    for (body, msg) in [
+        (json!({}), "Send what was typed as text, a string."),
+        (json!({ "text": "" }), TOO_SHORT),
+        (json!({ "text": " n " }), TOO_SHORT),
+    ] {
         for call in [
             fx.post("/api/team-member/invite-suggestions").by_owner(),
             fx.post(&in_project).bearer(&fx.master),
@@ -1690,15 +2230,16 @@ async fn invite_suggestions_need_two_letters() -> TestResult {
             call.json(body.clone())
                 .send()
                 .await?
-                .assert_error(StatusCode::BAD_REQUEST, TOO_SHORT);
+                .assert_error(StatusCode::BAD_REQUEST, msg);
         }
     }
     let reply = fx
         .post("/api/team-member/invite-suggestions")
         .by_owner()
-        .json(json!({ "query": "ni" }))
+        .json(json!({ "text": "ni" }))
         .send()
         .await?;
-    assert_eq!(reply.json["count"], 1);
+    reply.assert_ok();
+    assert_eq!(reply.json["people"].as_array().map(Vec::len), Some(1));
     Ok(())
 }

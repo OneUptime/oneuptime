@@ -11,7 +11,7 @@ use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAcc
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
-use ou_billing::{BillingProvider, SubscriptionPlans};
+use ou_billing::{BillingProvider, BillingService, BillingSettings, SubscriptionPlans};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::PlanType;
@@ -352,7 +352,7 @@ pub struct ProjectRecord {
     pub payment_provider_metered_subscription_id: Option<String>,
     /// Payment provider subscription seat count (`paymentProviderSubscriptionSeats`).
     #[serde(default)]
-    pub payment_provider_subscription_seats: i32,
+    pub payment_provider_subscription_seats: Option<i32>,
     /// Flat-fee subscription status (`paymentProviderSubscriptionStatus`).
     #[serde(default)]
     pub payment_provider_subscription_status: Option<String>,
@@ -404,6 +404,36 @@ pub struct ProjectRecord {
     /// Linked GitHub App installation ID (`gitHubAppInstallationId`).
     #[serde(default)]
     pub github_app_installation_id: Option<String>,
+    /// Project default paging ladder (`defaultPagingLadder` JSONB).
+    #[serde(default)]
+    pub default_paging_ladder: Option<Value>,
+    /// Whether the project's own default Twilio config can send SMS.
+    #[serde(default)]
+    pub project_twilio_can_send_sms: bool,
+    /// Whether the project's own default Twilio config can place calls.
+    #[serde(default)]
+    pub project_twilio_can_send_call: bool,
+    /// Products known to have data/records in this project (in-memory store + PG usage).
+    #[serde(default)]
+    pub in_use_products: Vec<String>,
+    /// Whether low SMS/call balance notification was sent to owners.
+    #[serde(default)]
+    pub low_sms_or_call_notification_sent: bool,
+    /// Whether failed SMS/call auto-recharge notification was sent to owners.
+    #[serde(default)]
+    pub failed_sms_or_call_notification_sent: bool,
+    /// Whether SMS/call disabled notification was sent to owners.
+    #[serde(default)]
+    pub not_enabled_sms_or_call_notification_sent: bool,
+    /// Whether low AI balance notification was sent to owners.
+    #[serde(default)]
+    pub low_ai_notification_sent: bool,
+    /// Whether failed AI auto-recharge notification was sent to owners.
+    #[serde(default)]
+    pub failed_ai_notification_sent: bool,
+    /// Whether AI disabled notification was sent to owners.
+    #[serde(default)]
+    pub not_enabled_ai_notification_sent: bool,
 }
 
 impl ProjectRecord {
@@ -428,12 +458,7 @@ impl ProjectRecord {
             retention: ProjectRetentionConfig::default(),
             telemetry_limits: ProjectTelemetryLimits::default(),
             invoices: Vec::new(),
-            visible_products: vec![
-                "monitors".to_string(),
-                "incidents".to_string(),
-                "on-call".to_string(),
-                "status-pages".to_string(),
-            ],
+            visible_products: crate::pg_store::visible_products_of(None),
             user_pinned_products: HashMap::new(),
             sso_providers: Vec::new(),
             oidc_providers: Vec::new(),
@@ -442,7 +467,7 @@ impl ProjectRecord {
             payment_provider_customer_id: None,
             payment_provider_subscription_id: None,
             payment_provider_metered_subscription_id: None,
-            payment_provider_subscription_seats: 1,
+            payment_provider_subscription_seats: None,
             payment_provider_subscription_status: None,
             payment_provider_metered_subscription_status: None,
             billing_marketplace: None,
@@ -460,6 +485,16 @@ impl ProjectRecord {
             max_telemetry_retention_in_days: None,
             product_settings_raw: None,
             github_app_installation_id: None,
+            default_paging_ladder: None,
+            project_twilio_can_send_sms: false,
+            project_twilio_can_send_call: false,
+            in_use_products: Vec::new(),
+            low_sms_or_call_notification_sent: false,
+            failed_sms_or_call_notification_sent: false,
+            not_enabled_sms_or_call_notification_sent: false,
+            low_ai_notification_sent: false,
+            failed_ai_notification_sent: false,
+            not_enabled_ai_notification_sent: false,
         }
     }
 }
@@ -2091,6 +2126,92 @@ pub trait ProjectStore: Send + Sync {
         project_id: &str,
         user_id: &str,
     ) -> Result<bool, DomainError>;
+    /// Records a `DeletedProject` snapshot when a project is deleted (#14264, #13889).
+    async fn record_deleted_project(
+        &self,
+        project: &ProjectRecord,
+        deletion_reason: Option<&str>,
+        deleted_by_user_id: Option<&str>,
+    ) -> Result<(), DomainError> {
+        let _ = (project, deletion_reason, deleted_by_user_id);
+        Ok(())
+    }
+    /// Updates a local `BillingInvoice` row's status (e.g. `"void"`) after provider mutation.
+    async fn update_billing_invoice_status(
+        &self,
+        project_id: &str,
+        payment_provider_invoice_id: &str,
+        status: &str,
+    ) -> Result<(), DomainError> {
+        let _ = (project_id, payment_provider_invoice_id, status);
+        Ok(())
+    }
+    /// Atomically updates a project's SMS/Call or AI balance and optionally resets owner warning flags.
+    async fn set_project_balance_and_reset_flags(
+        &self,
+        project_id: &str,
+        balance_type: &str,
+        new_balance_cents: i64,
+        reset_flags: bool,
+    ) -> Result<(), DomainError> {
+        let Some(mut project) = self.get_project(project_id).await? else {
+            return Ok(());
+        };
+        if balance_type == "AI" {
+            project.ai_balance_cents = new_balance_cents;
+            if reset_flags {
+                project.low_ai_notification_sent = false;
+                project.failed_ai_notification_sent = false;
+                project.not_enabled_ai_notification_sent = false;
+            }
+        } else {
+            project.sms_or_call_balance_cents = new_balance_cents;
+            if reset_flags {
+                project.low_sms_or_call_notification_sent = false;
+                project.failed_sms_or_call_notification_sent = false;
+                project.not_enabled_sms_or_call_notification_sent = false;
+            }
+        }
+        self.upsert_project(project).await
+    }
+    /// Counts resolved Incidents or Alerts due for retention cleanup (capped at 10,000).
+    async fn count_due_resolved_records(
+        &self,
+        project_id: &str,
+        kind: &str,
+        retention_in_days: i64,
+        keep_completed_postmortem: bool,
+        keep_postmortem_status_ids: &[String],
+    ) -> Result<(u64, bool), DomainError> {
+        let _ = (
+            retention_in_days,
+            keep_completed_postmortem,
+            keep_postmortem_status_ids,
+        );
+        let Some(project) = self.get_project(project_id).await? else {
+            return Ok((0, false));
+        };
+        let count = if kind == "Alert" {
+            project.retention.eligible_alerts
+        } else {
+            project.retention.eligible_incidents
+        };
+        Ok((count.min(10_000), count > 10_000))
+    }
+    /// Computes which products currently have data/records in `project_id`.
+    async fn get_project_product_usage(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, bool>, DomainError> {
+        let Some(project) = self.get_project(project_id).await? else {
+            return Ok(HashMap::new());
+        };
+        Ok(project
+            .in_use_products
+            .into_iter()
+            .map(|k| (k, true))
+            .collect())
+    }
 }
 
 /// A password hashed again: the hash and salt it was read with, and its new
@@ -3178,6 +3299,23 @@ impl ProjectStore for InMemoryCoreStore {
                     .as_deref()
                     .is_some_and(|u| u.eq_ignore_ascii_case(&uid))
         }))
+    }
+
+    async fn update_billing_invoice_status(
+        &self,
+        project_id: &str,
+        payment_provider_invoice_id: &str,
+        status: &str,
+    ) -> Result<(), DomainError> {
+        let mut inner = self.inner.write();
+        if let Some(project) = inner.projects.get_mut(&project_id.to_ascii_lowercase()) {
+            for inv in &mut project.invoices {
+                if inv.id == payment_provider_invoice_id {
+                    inv.status = status.to_string();
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -4624,6 +4762,18 @@ impl CoreDomainState {
             client_ip: ClientIpResolver::from_env(env),
             monitor_locks: cache,
         }
+    }
+
+    /// Builds the `ou_billing::BillingService` facade from this state's settings and provider.
+    pub fn billing_service(&self) -> BillingService {
+        BillingService::new(
+            BillingSettings {
+                enabled: self.config.billing_enabled,
+                test_environment: false,
+                watched_table_price_id: String::new(),
+            },
+            self.billing_provider.clone(),
+        )
     }
 
     /// Reads time off `clock` from now on, with the in-memory stores that

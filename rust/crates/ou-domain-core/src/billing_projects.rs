@@ -1,0 +1,1081 @@
+//! Project billing routes (`#14264`, `#13889`) and auto-recharge helpers wired to
+//! `ou_billing::BillingProvider` and Valkey/cache failure state.
+//!
+//! Matches Node's `ProjectAPI`, `ProjectService` (`changePlan`, `extendTrial`,
+//! `adjustBalance`, `deleteOneById`, `onBeforeUpdate` auto-recharge),
+//! `BillingInvoiceService` (`getInvoicesForAdmin`, `voidInvoiceForAdmin`),
+//! and `NotificationService` (`rechargeBalance`, `rechargeIfBalanceIsLow`,
+//! `AutoRechargeStateRequest`).
+
+use crate::state::{CoreDomainState, ProjectRecord};
+use crate::{
+    assert_credential_can_write, assert_master_admin, assert_permitted_in_project, authenticate,
+    holds_any_of, parse_json_object, parse_uuid, DomainError,
+};
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
+use axum::Json;
+use chrono::{DateTime, SecondsFormat, Utc};
+use ou_billing::{BillingError, BillingProvider, InvoiceCharge};
+use ou_cache::CacheBackend;
+use ou_db_pg::PlanType;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Exact refusal when a non-master-admin attempts to change plan with no payment method
+/// (`Errors.BillingService.NO_PAYMENTS_METHODS`).
+pub const NO_PAYMENTS_METHODS_MESSAGE: &str = "Payment Method not added. Please go to Project Settings > Billing and Invoices > Billing and add a payment method.";
+
+/// Exact refusal when billing is disabled on admin-invoices / admin-void-invoice
+/// (`BILLING_DISABLED_NO_INVOICES_MESSAGE`).
+pub const BILLING_DISABLED_NO_INVOICES_MESSAGE: &str =
+    "Billing is not enabled on this server, so projects have no invoices.";
+
+/// Exact refusal when the payment provider has no invoice with the requested ID.
+pub const ADMIN_INVOICE_NOT_FOUND_MESSAGE: &str =
+    "The payment provider has no invoice with this ID. Reload the list, then try again.";
+
+/// Exact refusal when an invoice belongs to a different Stripe customer.
+pub const ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE: &str =
+    "This invoice does not belong to this project.";
+
+/// Exact refusal when URL `:id` does not match the authenticated tenant project.
+pub const PROJECT_ID_MISMATCH_MESSAGE: &str =
+    "Project ID in the URL does not match the project the request is authenticated for";
+
+/// Exact refusal when a non-master-admin tries to pick a custom-pricing plan on a marketplace project.
+pub const CUSTOM_PRICING_MARKETPLACE_MESSAGE: &str =
+    "This plan is arranged with OneUptime's sales team. Please contact sales to move to it.";
+
+/// Exact refusal when billing is disabled on plan/trial changes (`ProjectBillingRefusals.billingNotEnabled`).
+pub const BILLING_NOT_ENABLED_PLAN_MESSAGE: &str =
+    "This server does not bill for projects, so there is no plan or trial to change.";
+
+/// Exact refusal when billing is disabled on balance adjustment (`ProjectBillingRefusals.balanceBillingNotEnabled`).
+pub const BILLING_NOT_ENABLED_BALANCE_MESSAGE: &str =
+    "This server does not bill for projects, so there is no balance to adjust.";
+
+/// Exact refusal when a project has no payment-provider subscription (`ProjectBillingRefusals.noSubscription`).
+pub const NO_SUBSCRIPTION_MESSAGE: &str = "This project has no subscription with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.";
+
+/// Exact refusal when a project has no payment-provider customer (`ProjectBillingRefusals.noCustomer`).
+pub const NO_CUSTOMER_MESSAGE: &str = "This project has no customer record with the payment provider, so nothing was changed or charged. Contact support to set up the project's billing.";
+
+/// Exact refusal when attempting direct `Project.paymentProviderPlanId` updates through CRUD.
+pub const DIRECT_PLAN_UPDATE_REFUSED_MESSAGE: &str =
+    "Project plan cannot be updated directly. Please use the change plan API.";
+
+/// Maximum single manual balance adjustment ($10,000 = 1,000,000 cents).
+pub const MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS: i64 = 1_000_000;
+
+/// Maximum project deletion reason length (Node `MAX_DELETION_REASON_LENGTH`).
+pub const MAX_DELETION_REASON_LENGTH: usize = 5000;
+
+/// Cache key prefix for the invoice-list freshness marker (`INVOICE_LIST_READ_NAMESPACE`).
+pub const INVOICE_LIST_READ_NAMESPACE: &str = "billing-invoice-list-read";
+
+/// Cache key prefix for SMS/Call auto-recharge recent failure cooldown (1 hour).
+pub const SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX: &str = "sms-or-call-auto-recharge-failed-";
+
+/// Cache key prefix for AI credit auto-recharge recent failure cooldown (1 hour).
+pub const AI_AUTO_RECHARGE_FAILED_PREFIX: &str = "ai-auto-recharge-failed-";
+
+/// TTL for auto-recharge failure cooldown markers (1 hour, matching Node).
+pub const AUTO_RECHARGE_FAILURE_TTL: Duration = Duration::from_secs(3600);
+
+/// Formats cents as Node's `getUsdAmountText` (`50.01\u{00A0}USD`, `50\u{00A0}USD`).
+pub fn format_usd_amount_text(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let abs = cents.unsigned_abs();
+    let whole = abs / 100;
+    let rem = abs % 100;
+    if rem == 0 {
+        format!("{sign}{whole}\u{00A0}USD")
+    } else if rem % 10 == 0 {
+        format!("{sign}{whole}.{}\u{00A0}USD", rem / 10)
+    } else {
+        format!("{sign}{whole}.{rem:02}\u{00A0}USD")
+    }
+}
+
+/// Maps `BillingError` from `ou-billing` into a `DomainError`.
+pub fn billing_error_to_domain(err: BillingError) -> DomainError {
+    match err {
+        BillingError::NotEnabled => DomainError::BadData(err.to_string()),
+        BillingError::BadData(msg)
+        | BillingError::PaymentRequired(msg)
+        | BillingError::InvalidInput(msg)
+        | BillingError::InvalidWebhookSignature(msg) => DomainError::BadData(msg),
+        BillingError::ServiceUnavailable(msg) | BillingError::UsageWriteOutcomeUnknown(msg) => {
+            DomainError::ServiceUnavailable(msg)
+        }
+        BillingError::StripeApi { message, .. } => DomainError::BadData(message),
+        BillingError::Api(msg) => DomainError::Internal(msg),
+        BillingError::RequiresAction { .. }
+        | BillingError::SubscriptionStatusCursorMissing { .. } => {
+            DomainError::BadData(err.to_string())
+        }
+    }
+}
+
+fn data_object<'a>(payload: &'a Map<String, Value>) -> &'a Map<String, Value> {
+    payload
+        .get("data")
+        .and_then(Value::as_object)
+        .unwrap_or(payload)
+}
+
+async fn forget_invoice_list_cache(state: &CoreDomainState, project_id: &str) {
+    let Some(cache) = state.cache.as_ref() else {
+        return;
+    };
+    let key = format!(
+        "{INVOICE_LIST_READ_NAMESPACE}-{}",
+        project_id.to_ascii_lowercase()
+    );
+    let _ = cache.delete(&key).await;
+}
+
+/// Computes `AutoRechargeState` (`Off`, `Ready`, `Failed`) for a project's SMS/Call
+/// balance from its Project settings and the cache's failure marker (#13889, #14264).
+pub async fn compute_sms_or_call_auto_recharge_state(
+    state: &CoreDomainState,
+    project: &ProjectRecord,
+) -> &'static str {
+    if !state.config.billing_enabled {
+        return "Off";
+    }
+    if !project.enable_auto_recharge_sms_or_call_balance
+        || project.auto_recharge_sms_or_call_by_balance_in_usd <= 0
+        || project.auto_recharge_sms_or_call_when_current_balance_falls_in_usd <= 0
+    {
+        return "Off";
+    }
+    if let Some(cache) = state.cache.as_ref() {
+        let key = format!(
+            "{SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX}{}",
+            project.id.to_ascii_lowercase()
+        );
+        if matches!(cache.get(&key).await, Ok(Some(_))) {
+            return "Failed";
+        }
+    }
+    "Ready"
+}
+
+/// Records an auto-recharge failure marker in cache for 1 hour.
+pub async fn mark_auto_recharge_failed(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    prefix: &str,
+    project_id: &str,
+) {
+    let Some(cache) = cache else {
+        return;
+    };
+    let key = format!("{prefix}{}", project_id.to_ascii_lowercase());
+    let _ = cache
+        .set(&key, "1".to_string(), AUTO_RECHARGE_FAILURE_TTL)
+        .await;
+}
+
+/// Clears any auto-recharge failure marker in cache after a successful recharge.
+pub async fn clear_auto_recharge_failed(
+    cache: Option<&Arc<dyn CacheBackend>>,
+    prefix: &str,
+    project_id: &str,
+) {
+    let Some(cache) = cache else {
+        return;
+    };
+    let key = format!("{prefix}{}", project_id.to_ascii_lowercase());
+    let _ = cache.delete(&key).await;
+}
+
+/// Charges a customer for a manual SMS/Call balance recharge (`NotificationService.rechargeBalance`)
+/// when billing is enabled and a `BillingProvider` is wired, updating the project's balance
+/// and clearing any auto-recharge failure marker and owner warning flags.
+pub async fn recharge_sms_or_call_balance(
+    state: &CoreDomainState,
+    project_id: &str,
+    amount_in_usd: f64,
+) -> Result<(), DomainError> {
+    let provider = state
+        .billing_service()
+        .provider()
+        .map_err(billing_error_to_domain)?
+        .clone();
+    let project = state
+        .store
+        .get_project(project_id)
+        .await?
+        .ok_or_else(|| DomainError::BadData("Project not found".to_string()))?;
+    let customer_id = project
+        .payment_provider_customer_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData(NO_CUSTOMER_MESSAGE.to_string()))?;
+
+    provider
+        .generate_invoice_and_charge_customer(InvoiceCharge {
+            customer_id,
+            item_text: "SMS & Call Balance Recharge",
+            amount_in_usd,
+        })
+        .await
+        .map_err(billing_error_to_domain)?;
+
+    let added_cents = (amount_in_usd * 100.0).round() as i64;
+    let new_balance = project
+        .sms_or_call_balance_cents
+        .saturating_add(added_cents)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+    state
+        .store
+        .set_project_balance_and_reset_flags(project_id, "SmsOrCall", new_balance, true)
+        .await?;
+    clear_auto_recharge_failed(
+        state.cache.as_ref(),
+        SMS_OR_CALL_AUTO_RECHARGE_FAILED_PREFIX,
+        project_id,
+    )
+    .await;
+    Ok(())
+}
+
+/// Charges a project via `BillingProvider` if its balance is below the configured threshold
+/// (`NotificationService.rechargeIfBalanceIsLow` / `AIBillingService.rechargeIfBalanceIsLow`),
+/// returning the added USD cents if a charge occurred, or `Ok(None)` if no recharge was needed.
+#[allow(clippy::too_many_arguments)]
+pub async fn recharge_if_balance_is_low(
+    provider: &dyn BillingProvider,
+    cache: Option<&Arc<dyn CacheBackend>>,
+    project_id: &str,
+    customer_id: Option<&str>,
+    current_balance_cents: i64,
+    recharge_by_usd: i64,
+    when_falls_below_usd: i64,
+    item_text: &str,
+    failure_prefix: &str,
+    ignore_recent_failure: bool,
+) -> Result<Option<i64>, DomainError> {
+    if recharge_by_usd <= 0 || when_falls_below_usd <= 0 {
+        return Ok(None);
+    }
+    let threshold_cents = when_falls_below_usd.saturating_mul(100);
+    if current_balance_cents >= threshold_cents {
+        return Ok(None);
+    }
+    if !ignore_recent_failure {
+        if let Some(cache) = cache {
+            let key = format!("{failure_prefix}{}", project_id.to_ascii_lowercase());
+            if matches!(cache.get(&key).await, Ok(Some(_))) {
+                return Ok(None);
+            }
+        }
+    }
+    let customer_id = customer_id
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData(NO_CUSTOMER_MESSAGE.to_string()))?;
+
+    let charge_result = provider
+        .generate_invoice_and_charge_customer(InvoiceCharge {
+            customer_id,
+            item_text,
+            amount_in_usd: recharge_by_usd as f64,
+        })
+        .await;
+    match charge_result {
+        Ok(()) => {
+            clear_auto_recharge_failed(cache, failure_prefix, project_id).await;
+            Ok(Some(recharge_by_usd.saturating_mul(100)))
+        }
+        Err(err) => {
+            mark_auto_recharge_failed(cache, failure_prefix, project_id).await;
+            Err(billing_error_to_domain(err))
+        }
+    }
+}
+
+async fn perform_change_plan(
+    state: &CoreDomainState,
+    project_id: &str,
+    payment_provider_plan_id: &str,
+    require_payment_method: bool,
+) -> Result<(), DomainError> {
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData(
+            BILLING_NOT_ENABLED_PLAN_MESSAGE.to_string(),
+        ));
+    }
+    let Some(target_plan) = state.subscription_plans.by_id(payment_provider_plan_id) else {
+        let names: Vec<&str> = state
+            .subscription_plans
+            .plans()
+            .iter()
+            .map(|p| p.name())
+            .collect();
+        let listed = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        return Err(DomainError::BadData(format!(
+            "That plan is not one this server offers, so nothing was changed or charged. Choose one of these plans: {listed}."
+        )));
+    };
+    let new_plan_type = PlanType::parse(target_plan.name())
+        .ok_or_else(|| DomainError::BadData(format!("Unknown plan '{}'.", target_plan.name())))?;
+    let is_yearly = state
+        .subscription_plans
+        .is_yearly_plan(payment_provider_plan_id);
+
+    let mut project = state
+        .store
+        .get_project(project_id)
+        .await?
+        .ok_or_else(|| {
+            DomainError::BadData(format!(
+                "Project {project_id} is not on this server any more, so nothing was changed or charged."
+            ))
+        })?;
+
+    if project.payment_provider_plan_id.as_deref() == Some(payment_provider_plan_id) {
+        return Err(DomainError::BadData(
+            "This project is already on that plan.".to_string(),
+        ));
+    }
+
+    if project.billing_marketplace.is_some() {
+        project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
+        project.plan = new_plan_type;
+        project.is_yearly = is_yearly;
+        state.store.upsert_project(project).await?;
+        return Ok(());
+    }
+
+    let provider = state
+        .billing_service()
+        .provider()
+        .map_err(billing_error_to_domain)?
+        .clone();
+
+    let customer_id = project
+        .payment_provider_customer_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData(NO_CUSTOMER_MESSAGE.to_string()))?;
+
+    if require_payment_method {
+        let has_methods = provider
+            .has_payment_methods(customer_id)
+            .await
+            .map_err(billing_error_to_domain)?;
+        if !has_methods {
+            return Err(DomainError::BadData(
+                NO_PAYMENTS_METHODS_MESSAGE.to_string(),
+            ));
+        }
+    }
+
+    let subscription_id = project
+        .payment_provider_subscription_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData(NO_SUBSCRIPTION_MESSAGE.to_string()))?;
+
+    let current_items = provider
+        .get_subscription_items(subscription_id)
+        .await
+        .map_err(billing_error_to_domain)?;
+
+    let updated = provider
+        .change_plan(subscription_id, &current_items, payment_provider_plan_id)
+        .await
+        .map_err(billing_error_to_domain)?;
+
+    project.payment_provider_plan_id = Some(payment_provider_plan_id.to_string());
+    project.plan = new_plan_type;
+    project.is_yearly = is_yearly;
+    project.payment_provider_subscription_status = Some(updated.status);
+    if let Some(trial_end) = updated.trial_end {
+        project.trial_ends_at_ms = Some(trial_end.saturating_mul(1_000));
+    }
+    state.store.upsert_project(project).await?;
+    Ok(())
+}
+
+/// `PUT /api/project/:id/change-plan` (`ProjectAPI`, #14264).
+pub(crate) async fn change_plan(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
+
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData(
+            BILLING_NOT_ENABLED_PLAN_MESSAGE.to_string(),
+        ));
+    }
+
+    let tenant_matches = props
+        .tenant_id
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case(&project_id));
+    if !tenant_matches {
+        return Err(DomainError::BadData(
+            PROJECT_ID_MISMATCH_MESSAGE.to_string(),
+        ));
+    }
+
+    let data = data_object(&payload);
+    let payment_provider_plan_id = data
+        .get("paymentProviderPlanId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("Plan ID is required to change plan".to_string()))?;
+
+    let project = state
+        .store
+        .get_project(&project_id)
+        .await?
+        .ok_or_else(|| DomainError::BadData("Project not found".to_string()))?;
+
+    let is_master_admin = props.is_master_admin;
+    let has_billing_perm = holds_any_of(
+        &props,
+        &project_id,
+        &["ProjectOwner", "ManageProjectBilling"],
+    );
+    if !has_billing_perm && !is_master_admin {
+        return Err(DomainError::BadData(
+            "You need ProjectOwner or ManageProjectBilling permission to change project plan"
+                .to_string(),
+        ));
+    }
+
+    if project.billing_marketplace.is_some() {
+        if state
+            .subscription_plans
+            .is_custom_pricing_plan(payment_provider_plan_id)
+            && !is_master_admin
+        {
+            return Err(DomainError::BadData(
+                CUSTOM_PRICING_MARKETPLACE_MESSAGE.to_string(),
+            ));
+        }
+    } else if project
+        .payment_provider_customer_id
+        .as_deref()
+        .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(DomainError::BadData(
+            "Payment Provider customer not found".to_string(),
+        ));
+    }
+
+    perform_change_plan(
+        &state,
+        &project_id,
+        payment_provider_plan_id,
+        !is_master_admin,
+    )
+    .await?;
+
+    Ok(Json(json!({})))
+}
+
+/// `PUT /api/project/:id/admin-change-plan` (`ProjectAPI`, #14264).
+pub(crate) async fn admin_change_plan(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData(
+            "Billing is not enabled for this server".to_string(),
+        ));
+    }
+
+    let data = data_object(&payload);
+    let payment_provider_plan_id = data
+        .get("paymentProviderPlanId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("Plan ID is required to change plan".to_string()))?;
+
+    perform_change_plan(&state, &project_id, payment_provider_plan_id, false).await?;
+    Ok(Json(json!({})))
+}
+
+/// `PUT /api/project/:id/extend-trial` (`ProjectAPI`, #14264).
+pub(crate) async fn extend_trial(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData(
+            "Billing is not enabled for this server".to_string(),
+        ));
+    }
+
+    let data = data_object(&payload);
+    let trial_ends_at_raw = data.get("trialEndsAt").ok_or_else(|| {
+        DomainError::BadData("Trial end date is required to extend the trial".to_string())
+    })?;
+    let trial_ends_at_str = trial_ends_at_raw
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("Trial end date is not a valid date".to_string()))?;
+    let parsed_end = DateTime::parse_from_rfc3339(trial_ends_at_str)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|_| DomainError::BadData("Trial end date is not a valid date".to_string()))?;
+
+    let void_open_invoices = match data.get("voidOpenInvoices") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            return Err(DomainError::BadData(
+                "voidOpenInvoices must be a boolean".to_string(),
+            ))
+        }
+    };
+
+    let now_ms = state.now_ms();
+    let now_unix = now_ms / 1_000;
+    let target_ms = parsed_end.timestamp_millis();
+    if target_ms <= now_ms {
+        return Err(DomainError::BadData(
+            "Trial end date must be in the future".to_string(),
+        ));
+    }
+
+    let mut project = state
+        .store
+        .get_project(&project_id)
+        .await?
+        .ok_or_else(|| {
+            DomainError::BadData(format!(
+                "Project {project_id} is not on this server any more, so nothing was changed or charged."
+            ))
+        })?;
+
+    let provider = state
+        .billing_service()
+        .provider()
+        .map_err(billing_error_to_domain)?
+        .clone();
+
+    let subscription_id = project
+        .payment_provider_subscription_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData(NO_SUBSCRIPTION_MESSAGE.to_string()))?
+        .to_string();
+
+    let delta_secs = (target_ms - now_ms + 999) / 1_000;
+    let trial_days = u32::try_from(((delta_secs + 86_399) / 86_400).max(1)).unwrap_or(u32::MAX);
+
+    let new_trial_end_unix = provider
+        .extend_trial(&subscription_id, trial_days, now_unix)
+        .await
+        .map_err(billing_error_to_domain)?;
+
+    if let Some(metered_sub_id) = project
+        .payment_provider_metered_subscription_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let _ = provider
+            .extend_trial(metered_sub_id, trial_days, now_unix)
+            .await;
+    }
+
+    project.trial_ends_at_ms = Some(new_trial_end_unix.saturating_mul(1_000));
+    project.payment_provider_subscription_status = Some("trialing".to_string());
+    if project.payment_provider_metered_subscription_id.is_some() {
+        project.payment_provider_metered_subscription_status = Some("trialing".to_string());
+    }
+    let customer_id = project.payment_provider_customer_id.clone();
+    state.store.upsert_project(project).await?;
+
+    let mut voided_invoice_ids: Vec<String> = Vec::new();
+    let mut failed_to_void: Vec<Value> = Vec::new();
+    let mut void_open_invoices_error: Option<String> = None;
+
+    if void_open_invoices {
+        if let Some(cid) = customer_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            match provider.get_invoices(cid).await {
+                Ok(invoices) => {
+                    for inv in invoices.into_iter().filter(|i| i.status == "open") {
+                        match provider.void_invoice(&inv.id).await {
+                            Ok(()) => {
+                                let _ = state
+                                    .store
+                                    .update_billing_invoice_status(&project_id, &inv.id, "void")
+                                    .await;
+                                voided_invoice_ids.push(inv.id);
+                            }
+                            Err(err) => {
+                                let mut entry = Map::new();
+                                entry.insert("invoiceId".to_string(), json!(inv.id));
+                                if let Some(num) = inv.invoice_number {
+                                    entry.insert("invoiceNumber".to_string(), json!(num));
+                                }
+                                entry.insert("error".to_string(), json!(err.to_string()));
+                                failed_to_void.push(Value::Object(entry));
+                            }
+                        }
+                    }
+                    if !voided_invoice_ids.is_empty() {
+                        forget_invoice_list_cache(&state, &project_id).await;
+                    }
+                }
+                Err(err) => {
+                    void_open_invoices_error = Some(err.to_string());
+                }
+            }
+        }
+    }
+
+    let mut answer = Map::new();
+    answer.insert("voidedInvoiceIds".to_string(), json!(voided_invoice_ids));
+    answer.insert("failedToVoidInvoices".to_string(), json!(failed_to_void));
+    if let Some(err) = void_open_invoices_error {
+        answer.insert("voidOpenInvoicesError".to_string(), json!(err));
+    }
+    Ok(Json(Value::Object(answer)))
+}
+
+/// `PUT /api/project/:id/adjust-balance` (`ProjectAPI`, #14264).
+pub(crate) async fn adjust_balance(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData(
+            BILLING_NOT_ENABLED_BALANCE_MESSAGE.to_string(),
+        ));
+    }
+
+    let data = data_object(&payload);
+    let balance_type = data
+        .get("balanceType")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "SmsOrCall" | "AI"))
+        .ok_or_else(|| {
+            DomainError::BadData("Balance type must be one of: SmsOrCall, AI".to_string())
+        })?;
+
+    let adjustment_type = data
+        .get("adjustmentType")
+        .and_then(Value::as_str)
+        .filter(|s| matches!(*s, "Add" | "Deduct" | "Set"))
+        .ok_or_else(|| {
+            DomainError::BadData("Adjustment type must be one of: Add, Deduct, Set".to_string())
+        })?;
+
+    let amount_usd = match data.get("amountInUSD") {
+        Some(Value::Number(n)) => n
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| DomainError::BadData("Amount is not a valid number".to_string()))?,
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Err(DomainError::BadData(
+                    "Amount is not a valid number".to_string(),
+                ));
+            }
+            trimmed
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| DomainError::BadData("Amount is not a valid number".to_string()))?
+        }
+        _ => {
+            return Err(DomainError::BadData(
+                "Amount is not a valid number".to_string(),
+            ))
+        }
+    };
+
+    let reason = data
+        .get("reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            DomainError::BadData("A reason is required to adjust the balance".to_string())
+        })?;
+    let _ = reason;
+
+    let amount_cents = (amount_usd * 100.0).round() as i64;
+    if amount_cents < 0 {
+        return Err(DomainError::BadData(
+            "The amount is below zero, so the balance was not changed. Enter a positive amount, and choose Deduct to take it away."
+                .to_string(),
+        ));
+    }
+    if adjustment_type != "Set" && amount_cents == 0 {
+        return Err(DomainError::BadData(
+            "The amount is zero, so there is nothing to add or deduct. Enter an amount above zero."
+                .to_string(),
+        ));
+    }
+    if amount_cents > MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS {
+        let limit = format_usd_amount_text(MAX_BALANCE_ADJUSTMENT_IN_USD_CENTS);
+        return Err(DomainError::BadData(format!(
+            "The balance was not changed: one adjustment can be {limit} at most. Adjust it in steps of {limit} or less."
+        )));
+    }
+
+    let project = state
+        .store
+        .get_project(&project_id)
+        .await?
+        .ok_or_else(|| {
+            DomainError::BadData(format!(
+                "Project {project_id} is not on this server any more, so nothing was changed or charged."
+            ))
+        })?;
+
+    let previous_balance = if balance_type == "AI" {
+        project.ai_balance_cents
+    } else {
+        project.sms_or_call_balance_cents
+    };
+
+    let new_balance = match adjustment_type {
+        "Add" => previous_balance
+            .saturating_add(amount_cents)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)),
+        "Deduct" => {
+            let next = previous_balance.saturating_sub(amount_cents);
+            if next < 0 {
+                let amt_text = format_usd_amount_text(amount_cents);
+                let bal_text = format_usd_amount_text(previous_balance);
+                return Err(DomainError::BadData(format!(
+                    "The balance was not changed: {amt_text} is more than the {bal_text} the balance holds. Deduct {bal_text} or less."
+                )));
+            }
+            next
+        }
+        _ => amount_cents,
+    };
+
+    let reset_flags = new_balance > previous_balance;
+    state
+        .store
+        .set_project_balance_and_reset_flags(&project_id, balance_type, new_balance, reset_flags)
+        .await?;
+
+    Ok(Json(json!({
+        "previousBalanceInUSDCents": previous_balance,
+        "newBalanceInUSDCents": new_balance,
+    })))
+}
+
+/// `GET /api/project/:id/admin-invoices` (`ProjectAPI`, #14264).
+pub(crate) async fn admin_invoices(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, DomainError> {
+    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
+    assert_master_admin(&props)?;
+
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData(
+            BILLING_DISABLED_NO_INVOICES_MESSAGE.to_string(),
+        ));
+    }
+
+    let project = state.store.get_project(&project_id).await?.ok_or_else(|| {
+        DomainError::BadData("This project no longer exists. It may have been deleted.".to_string())
+    })?;
+
+    let Some(customer_id) = project
+        .payment_provider_customer_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    else {
+        return Ok(Json(json!({ "invoices": [] })));
+    };
+
+    let provider = state
+        .billing_service()
+        .provider()
+        .map_err(billing_error_to_domain)?
+        .clone();
+
+    let mut invoices = provider
+        .get_invoices(customer_id)
+        .await
+        .map_err(billing_error_to_domain)?;
+    invoices.sort_by(|a, b| b.invoice_date.cmp(&a.invoice_date));
+
+    let formatted: Vec<Value> = invoices
+        .into_iter()
+        .map(|inv| {
+            let billed_for = match inv.subscription_id.as_deref() {
+                Some(sub) if project.payment_provider_subscription_id.as_deref() == Some(sub) => {
+                    Some("plan")
+                }
+                Some(sub)
+                    if project.payment_provider_metered_subscription_id.as_deref() == Some(sub) =>
+                {
+                    Some("usage")
+                }
+                _ => None,
+            };
+            let mut obj = Map::new();
+            obj.insert("id".to_string(), json!(inv.id));
+            if let Some(num) = inv.invoice_number.filter(|s| !s.trim().is_empty()) {
+                obj.insert("invoiceNumber".to_string(), json!(num));
+            }
+            obj.insert(
+                "invoiceDate".to_string(),
+                json!(inv
+                    .invoice_date
+                    .to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+            obj.insert("amount".to_string(), json!(inv.amount));
+            obj.insert("currencyCode".to_string(), json!(inv.currency_code));
+            obj.insert("status".to_string(), json!(inv.status));
+            if !inv.downloadable_link.trim().is_empty() {
+                obj.insert("downloadableLink".to_string(), json!(inv.downloadable_link));
+            }
+            if let Some(bf) = billed_for {
+                obj.insert("billedFor".to_string(), json!(bf));
+            }
+            Value::Object(obj)
+        })
+        .collect();
+
+    Ok(Json(json!({ "invoices": formatted })))
+}
+
+fn is_valid_provider_invoice_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 255 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// `PUT /api/project/:id/admin-void-invoice` (`ProjectAPI`, #14264).
+pub(crate) async fn admin_void_invoice(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+    let payload = parse_json_object(&body)?;
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_master_admin(&props)?;
+
+    if !state.config.billing_enabled {
+        return Err(DomainError::BadData(
+            BILLING_DISABLED_NO_INVOICES_MESSAGE.to_string(),
+        ));
+    }
+
+    let data = data_object(&payload);
+    let invoice_id = data
+        .get("paymentProviderInvoiceId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| DomainError::BadData("Invoice ID is required.".to_string()))?;
+
+    if !is_valid_provider_invoice_id(invoice_id) {
+        return Err(DomainError::BadData(
+            "Invalid payment provider invoice ID.".to_string(),
+        ));
+    }
+
+    let project = state.store.get_project(&project_id).await?.ok_or_else(|| {
+        DomainError::BadData("This project no longer exists. It may have been deleted.".to_string())
+    })?;
+
+    let customer_id = project
+        .payment_provider_customer_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData(NO_CUSTOMER_MESSAGE.to_string()))?;
+
+    let provider = state
+        .billing_service()
+        .provider()
+        .map_err(billing_error_to_domain)?
+        .clone();
+
+    let invoice = match provider.get_invoice(customer_id, invoice_id).await {
+        Ok(inv) => inv,
+        Err(BillingError::StripeApi { status: 404, .. }) => {
+            return Err(DomainError::BadData(
+                ADMIN_INVOICE_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        }
+        Err(BillingError::BadData(ref msg))
+            if msg.to_ascii_lowercase().contains("no such invoice")
+                || msg.to_ascii_lowercase().contains("not found") =>
+        {
+            return Err(DomainError::BadData(
+                ADMIN_INVOICE_NOT_FOUND_MESSAGE.to_string(),
+            ));
+        }
+        Err(err) => return Err(billing_error_to_domain(err)),
+    };
+
+    if !invoice.customer_id.is_empty() && invoice.customer_id != customer_id {
+        return Err(DomainError::BadData(
+            ADMIN_INVOICE_OF_ANOTHER_PROJECT_MESSAGE.to_string(),
+        ));
+    }
+
+    if !matches!(invoice.status.as_str(), "open" | "uncollectible") {
+        return Err(DomainError::BadData(format!(
+            "Invoice cannot be voided because its status is '{}'. Only open or uncollectible invoices can be voided.",
+            invoice.status
+        )));
+    }
+
+    provider
+        .void_invoice(invoice_id)
+        .await
+        .map_err(billing_error_to_domain)?;
+
+    let _ = state
+        .store
+        .update_billing_invoice_status(&project_id, invoice_id, "void")
+        .await;
+    forget_invoice_list_cache(&state, &project_id).await;
+
+    Ok(Json(json!({})))
+}
+
+/// `POST /api/project/:id/delete-project` (`ProjectAPI`, #13889, #14264).
+pub(crate) async fn delete_project(
+    State(state): State<Arc<CoreDomainState>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(qp): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> Result<Json<Value>, DomainError> {
+    let project_id = parse_uuid(&id, "Invalid project ID.")?;
+    let payload = if body.is_empty() {
+        Map::new()
+    } else {
+        parse_json_object(&body)?
+    };
+    let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
+    assert_credential_can_write(&props)?;
+
+    let tenant_matches = props
+        .tenant_id
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case(&project_id));
+    if !tenant_matches {
+        return Err(DomainError::BadData(
+            PROJECT_ID_MISMATCH_MESSAGE.to_string(),
+        ));
+    }
+
+    assert_permitted_in_project(
+        &props,
+        &project_id,
+        &["ProjectOwner", "DeleteProject"],
+        "Only Project Owners can delete a project.",
+    )?;
+
+    let deletion_reason: Option<String> = data_object(&payload)
+        .get("deletionReason")
+        .and_then(Value::as_str)
+        .map(|s| {
+            s.replace('\0', "")
+                .trim()
+                .chars()
+                .take(MAX_DELETION_REASON_LENGTH)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty());
+
+    let mut project = state
+        .store
+        .get_project(&project_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("Project not found.".to_string()))?;
+
+    if state.config.billing_enabled {
+        if let Some(provider) = state.billing_service().provider_if_enabled() {
+            if let Some(sub_id) = project
+                .payment_provider_subscription_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                provider
+                    .cancel_subscription(sub_id)
+                    .await
+                    .map_err(billing_error_to_domain)?;
+            }
+            if let Some(metered_id) = project
+                .payment_provider_metered_subscription_id
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                provider
+                    .cancel_subscription(metered_id)
+                    .await
+                    .map_err(billing_error_to_domain)?;
+            }
+        }
+        state
+            .store
+            .record_deleted_project(
+                &project,
+                deletion_reason.as_deref(),
+                props.user_id.as_deref(),
+            )
+            .await?;
+    }
+
+    project.is_deleted = true;
+    state.store.upsert_project(project).await?;
+    Ok(Json(json!({})))
+}

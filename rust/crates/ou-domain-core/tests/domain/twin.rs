@@ -54,7 +54,7 @@ const COPY_WAIT_SECONDS: u64 = 240;
 
 /// Every table the store and the seeds write, rows that refer to others
 /// first: what a test leaves behind.
-const WRITTEN_TABLES: [&str; 64] = [
+const WRITTEN_TABLES: [&str; 71] = [
     "UserNotificationRule",
     "UserNotificationSetting",
     "UserEmail",
@@ -76,9 +76,13 @@ const WRITTEN_TABLES: [&str; 64] = [
     "StatusPage",
     "Dashboard",
     "Form",
+    "IncidentStateTimeline",
     "Incident",
     "IncidentState",
     "IncidentSeverity",
+    "AlertStateTimeline",
+    "Alert",
+    "AlertState",
     "IncidentCustomField",
     "AlertCustomField",
     "ScheduledMaintenanceCustomField",
@@ -110,6 +114,9 @@ const WRITTEN_TABLES: [&str; 64] = [
     "ProjectUserPreference",
     "ProjectSSO",
     "ProjectOIDC",
+    "ProjectCallSMSConfig",
+    "BillingInvoice",
+    "DeletedProject",
     "ApiKey",
     "UserSession",
     "UserTotpAuth",
@@ -945,6 +952,117 @@ impl ProjectStore for TwinStore {
                     .is_active_project_member(project_id, user_id)
                     .await
             }
+        }
+    }
+
+    async fn record_deleted_project(
+        &self,
+        project: &ProjectRecord,
+        deletion_reason: Option<&str>,
+        deleted_by_user_id: Option<&str>,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.record_deleted_project(project, deletion_reason, deleted_by_user_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .record_deleted_project(project, deletion_reason, deleted_by_user_id)
+                    .await
+            }
+        }
+    }
+
+    async fn update_billing_invoice_status(
+        &self,
+        project_id: &str,
+        payment_provider_invoice_id: &str,
+        status: &str,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.update_billing_invoice_status(project_id, payment_provider_invoice_id, status)
+                    .await
+            }
+            None => {
+                self.memory
+                    .update_billing_invoice_status(project_id, payment_provider_invoice_id, status)
+                    .await
+            }
+        }
+    }
+
+    async fn set_project_balance_and_reset_flags(
+        &self,
+        project_id: &str,
+        balance_type: &str,
+        new_balance_cents: i64,
+        reset_flags: bool,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.set_project_balance_and_reset_flags(
+                    project_id,
+                    balance_type,
+                    new_balance_cents,
+                    reset_flags,
+                )
+                .await
+            }
+            None => {
+                self.memory
+                    .set_project_balance_and_reset_flags(
+                        project_id,
+                        balance_type,
+                        new_balance_cents,
+                        reset_flags,
+                    )
+                    .await
+            }
+        }
+    }
+
+    async fn count_due_resolved_records(
+        &self,
+        project_id: &str,
+        kind: &str,
+        retention_in_days: i64,
+        keep_completed_postmortem: bool,
+        keep_postmortem_status_ids: &[String],
+    ) -> Result<(u64, bool), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.count_due_resolved_records(
+                    project_id,
+                    kind,
+                    retention_in_days,
+                    keep_completed_postmortem,
+                    keep_postmortem_status_ids,
+                )
+                .await
+            }
+            None => {
+                self.memory
+                    .count_due_resolved_records(
+                        project_id,
+                        kind,
+                        retention_in_days,
+                        keep_completed_postmortem,
+                        keep_postmortem_status_ids,
+                    )
+                    .await
+            }
+        }
+    }
+
+    async fn get_project_product_usage(
+        &self,
+        project_id: &str,
+    ) -> Result<HashMap<String, bool>, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.get_project_product_usage(project_id).await,
+            None => self.memory.get_project_product_usage(project_id).await,
         }
     }
 }

@@ -2,6 +2,7 @@
 //! Wave 2 (`#13740` — Monitors, Probes, PacketCapture, Network Devices/Sites/Traffic,
 //! Infrastructure & Cloud Inventory) domain logic and Axum HTTP routers (`ou-domain-core`).
 
+pub mod billing_projects;
 pub mod file_uploads;
 pub mod files_settings;
 pub mod hooks;

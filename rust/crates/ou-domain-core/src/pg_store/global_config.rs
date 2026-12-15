@@ -81,7 +81,9 @@ impl GlobalConfigStore for PgCoreStore {
                "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
                "disableUserProjectCreation", "disablePushNotifications",
                "letProjectsChooseCallVoice", "requireSsoForLogin", "disableMagicLinkLogin",
-               "requireTwoFactorAuthForMasterAdmins"
+               "requireTwoFactorAuthForMasterAdmins",
+               "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
+               "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting"
                FROM "GlobalConfig" WHERE "_id" = $1"#,
         )
         .bind(Uuid::nil())
@@ -106,6 +108,11 @@ impl GlobalConfigStore for PgCoreStore {
             config.disable_magic_link_login = flag(&row, "disableMagicLinkLogin")?;
             config.require_two_factor_auth_for_master_admins =
                 flag(&row, "requireTwoFactorAuthForMasterAdmins")?;
+            config.max_incident_retention_in_days = row.try_get("maxIncidentRetentionInDays")?;
+            config.max_alert_retention_in_days = row.try_get("maxAlertRetentionInDays")?;
+            config.max_telemetry_retention_in_days = row.try_get("maxTelemetryRetentionInDays")?;
+            config.suggest_server_accounts_when_inviting =
+                flag(&row, "suggestServerAccountsWhenInviting")?;
             Ok(config)
         };
         read().map_err(failed)
@@ -138,8 +145,11 @@ impl GlobalConfigStore for PgCoreStore {
                "isMasterApiKeyEnabled", "masterApiKeyCreatedAt", "masterApiKeyCreatedByUserId",
                "disableUserProjectCreation", "disablePushNotifications",
                "letProjectsChooseCallVoice", "requireSsoForLogin", "disableMagicLinkLogin",
-               "requireTwoFactorAuthForMasterAdmins", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, now(), now())
+               "requireTwoFactorAuthForMasterAdmins",
+               "maxIncidentRetentionInDays", "maxAlertRetentionInDays",
+               "maxTelemetryRetentionInDays", "suggestServerAccountsWhenInviting",
+               "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 1, now(), now())
                ON CONFLICT ("_id") DO UPDATE SET "masterApiKey" = EXCLUDED."masterApiKey",
                "masterApiKeyHint" = EXCLUDED."masterApiKeyHint",
                "isMasterApiKeyEnabled" = EXCLUDED."isMasterApiKeyEnabled",
@@ -152,6 +162,10 @@ impl GlobalConfigStore for PgCoreStore {
                "disableMagicLinkLogin" = EXCLUDED."disableMagicLinkLogin",
                "requireTwoFactorAuthForMasterAdmins" =
                EXCLUDED."requireTwoFactorAuthForMasterAdmins",
+               "maxIncidentRetentionInDays" = EXCLUDED."maxIncidentRetentionInDays",
+               "maxAlertRetentionInDays" = EXCLUDED."maxAlertRetentionInDays",
+               "maxTelemetryRetentionInDays" = EXCLUDED."maxTelemetryRetentionInDays",
+               "suggestServerAccountsWhenInviting" = EXCLUDED."suggestServerAccountsWhenInviting",
                "version" = g."version" + 1, "updatedAt" = now()"#,
         )
         .bind(Uuid::nil())
@@ -166,6 +180,10 @@ impl GlobalConfigStore for PgCoreStore {
         .bind(cfg.require_sso_for_login)
         .bind(cfg.disable_magic_link_login)
         .bind(cfg.require_two_factor_auth_for_master_admins)
+        .bind(cfg.max_incident_retention_in_days)
+        .bind(cfg.max_alert_retention_in_days)
+        .bind(cfg.max_telemetry_retention_in_days)
+        .bind(cfg.suggest_server_accounts_when_inviting)
         .execute(&mut *tx)
         .await
         .map_err(failed)?;

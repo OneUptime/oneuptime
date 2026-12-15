@@ -13,7 +13,7 @@ use crate::{
     assert_master_admin, assert_master_admin_or_master_api_key, assert_permitted_in_project,
     assert_reads_project_records, assert_tenant_scoped, authenticate, generate_random_secret_uuid,
     holds_any_of, holds_any_project_permission, is_project_member, master_api_key_hash,
-    no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
+    no_cache_json, no_store_json, parse_json_object, parse_uuid, secret_hint, DomainError,
 };
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -1397,6 +1397,10 @@ async fn notification_recharge(
     if !state.config.billing_enabled {
         return Err(DomainError::BadData("Billing is not enabled".to_string()));
     }
+    if state.billing_provider.is_some() {
+        crate::billing_projects::recharge_sms_or_call_balance(&state, &project_id, amount).await?;
+        return Ok(Json(json!({})));
+    }
     Err(DomainError::BadData(
         RECHARGE_CANNOT_BE_PAID_MESSAGE.to_string(),
     ))
@@ -1459,7 +1463,7 @@ async fn notification_auto_recharge_state(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_credentials_present(&props)?;
     let project_id = props
@@ -1472,18 +1476,16 @@ async fn notification_auto_recharge_state(
         ));
     }
     if !state.config.billing_enabled {
-        return Ok(Json(json!({ "state": "Off" })));
+        return Ok(no_cache_json(json!({ "state": "Off" })));
     }
     let project = state
         .store
         .get_project(&project_id)
         .await?
         .ok_or_else(|| DomainError::BadData("Project not found".to_string()))?;
-    let normalized = match project.auto_recharge_state.as_str() {
-        "Off" | "Ready" | "Failed" => project.auto_recharge_state,
-        _ => "Off".to_string(),
-    };
-    Ok(Json(json!({ "state": normalized })))
+    let computed =
+        crate::billing_projects::compute_sms_or_call_auto_recharge_state(&state, &project).await;
+    Ok(no_cache_json(json!({ "state": computed })))
 }
 
 // ============================================================================
