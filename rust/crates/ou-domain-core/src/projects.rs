@@ -17,10 +17,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::invitation_sso_sign_in::{
+    sign_expiring_invitation_token, INVITATION_SSO_SIGN_IN_EXPIRY_DAYS,
+};
 use ou_db_pg::PlanType;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use uuid::Uuid;
 
 /// Exact message returned when clearing saved sign-in settings without managed SSO enabled.
 pub const CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE: &str = "This project does not manage its people's sign-in with SSO, so their passwords and second steps still sign them in. Turn on Require SSO to Sign In and Manage Sign-In with SSO first.";
@@ -32,6 +38,11 @@ pub const CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE: &str =
 /// Exact message returned when trying to remove or leave as the last accepted member of a required team.
 pub const LAST_TEAM_MEMBER_ERROR_MESSAGE: &str =
     "This team must have at least one accepted member. Add another member before removing the last one.";
+
+/// Exact message returned when looking up an invitation link by project + email
+/// for an address no longer invited to that project (`INVITATION_NOT_IN_PROJECT_MESSAGE`).
+pub const INVITATION_NOT_IN_PROJECT_MESSAGE: &str =
+    "This person is not invited to this project any more, so there is no invitation link to send. Invite them again from the project's Users page.";
 
 /// Exact message refusing a member search or invite suggestion of fewer than
 /// two letters (Node's `readProjectMemberSearchText`).
@@ -1159,39 +1170,128 @@ async fn invitation_link(
 ) -> Result<Response, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    let project_id = assert_tenant_scoped(&props)?;
     // The link claims the account at the invited address, so it is a master
     // administrator's to hand out and nobody else's - not even a project
-    // owner's (Node's TeamMemberAPI: MasterAdminAuthorization).
+    // owner's (Node's TeamMemberAPI: MasterAdminAuthorization, works with or
+    // without a tenant header).
     assert_master_admin(&props)?;
-    let member_id = payload
+
+    let team_member_id = payload
         .get("teamMemberId")
         .and_then(Value::as_str)
-        .ok_or_else(|| DomainError::BadData("teamMemberId is required.".to_string()))?;
-    let member_uuid = parse_uuid(member_id, "Invalid teamMemberId.")?;
-    let member = state
+        .map(str::trim)
+        .unwrap_or("");
+    let requested_project_id = payload
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let requested_email = payload
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+
+    let member = if team_member_id.is_empty()
+        && !requested_project_id.is_empty()
+        && Uuid::parse_str(requested_project_id).is_ok()
+        && !requested_email.is_empty()
+        && requested_email.contains('@')
+    {
+        let project_id = parse_uuid(requested_project_id, "Invalid projectId.")?;
+        let user = state
+            .store
+            .find_user_by_email(requested_email)
+            .await?
+            .ok_or_else(|| DomainError::BadData(INVITATION_NOT_IN_PROJECT_MESSAGE.to_string()))?;
+        let members = state
+            .store
+            .list_team_members_in_project(&project_id)
+            .await?;
+        let pending = members.iter().find(|m| {
+            m.user_id
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(&user.id))
+                && !m.has_accepted_invitation
+        });
+        let accepted = members.iter().find(|m| {
+            m.user_id
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(&user.id))
+                && m.has_accepted_invitation
+        });
+        pending
+            .or(accepted)
+            .cloned()
+            .ok_or_else(|| DomainError::BadData(INVITATION_NOT_IN_PROJECT_MESSAGE.to_string()))?
+    } else {
+        if team_member_id.is_empty() {
+            return Err(DomainError::BadData(
+                "Team member ID is required.".to_string(),
+            ));
+        }
+        let member_uuid = parse_uuid(team_member_id, "Team member ID is required.")?;
+        state
+            .store
+            .get_team_member(&member_uuid)
+            .await?
+            .ok_or_else(|| DomainError::BadData("This invitation was not found.".to_string()))?
+    };
+
+    let user_id = member
+        .user_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("This invitation was not found.".to_string()))?;
+    let user = state
         .store
-        .get_team_member(&member_uuid)
+        .get_user(user_id)
         .await?
-        .filter(|m| m.project_id.eq_ignore_ascii_case(&project_id))
-        .ok_or_else(|| DomainError::NotFound("Team member invitation not found.".to_string()))?;
-    if member.has_accepted_invitation {
-        return Err(DomainError::BadData(
-            "This invitation has already been accepted.".to_string(),
-        ));
-    }
-    // On this server's own address: its configured protocol and host.
-    let link = format!(
-        "{}{}/accounts/register?invitationToken={}",
+        .filter(|u| !u.email.trim().is_empty())
+        .ok_or_else(|| DomainError::BadData("This invitation was not found.".to_string()))?;
+
+    let is_registered = user.password_hash.as_deref().is_some_and(|h| !h.is_empty());
+    let is_accepted = member.has_accepted_invitation;
+    let email = user.email.trim().to_ascii_lowercase();
+    let origin = format!(
+        "{}{}",
         state.config.http_protocol.as_prefix(),
-        state.config.host,
-        member.invitation_token
+        state.config.host
     );
+
+    let link = if is_registered {
+        format!("{origin}/accounts")
+    } else {
+        let token = Uuid::new_v4().to_string();
+        let now_ms = state.now_ms();
+        let expires_at_ms =
+            now_ms.saturating_add(INVITATION_SSO_SIGN_IN_EXPIRY_DAYS.saturating_mul(86_400_000));
+        state
+            .store
+            .save_registration_token(&user.id, &email, &token, expires_at_ms)
+            .await?;
+        let expires_at_unix = expires_at_ms / 1_000;
+        let signing_key =
+            TokenSigningKey::from_encryption_secret(Some(&state.config.encryption_secret));
+        let signature = sign_expiring_invitation_token(
+            &signing_key,
+            &token,
+            &member.project_id,
+            expires_at_unix,
+        );
+        let encoded_email = utf8_percent_encode(&email, NON_ALPHANUMERIC);
+        format!(
+            "{origin}/accounts/register?email={encoded_email}&token={token}&expires={expires_at_unix}&signature={signature}"
+        )
+    };
+
     Ok(no_store_json(
         StatusCode::OK,
         json!({
-            "teamMemberId": member.id,
-            "invitationLink": link,
+            "link": link,
+            "isRegistered": is_registered,
+            "isAccepted": is_accepted,
+            "email": email,
         }),
     ))
 }

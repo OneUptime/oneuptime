@@ -27,11 +27,12 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ou_auth::account_links::{hash_link_token, RESET_PASSWORD_LINK_EXPIRY_DAYS};
-use ou_auth::account_mail::{AccountMail, AccountMailKind, PRODUCT_NAME};
+use ou_auth::account_mail::{AccountMail, AccountMailError, AccountMailKind, PRODUCT_NAME};
 use ou_auth::crypto_tokens::{
     generate_backup_codes, verify_totp_code, TwoFactorRequirementAccount,
 };
 use ou_crypto::{generate_password_salt, hash_password, timing_safe_equal};
+use ou_db_pg::{InteractionProps, UserType};
 use rand::Rng;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -93,6 +94,28 @@ pub const MASTER_ADMIN_TWO_FACTOR_STAYS_REQUIRED_MESSAGE: &str = "This server re
 /// What clearing somebody's sign-in answers when its confirmation of a
 /// master admin's is not true or false.
 pub const CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE: &str = "Say whether you confirm clearing a master admin's sign-in settings with true or false (isMasterAdminConfirmed).";
+
+/// Refusal when a master admin asks to email a set-first-password link while
+/// the server cannot send email (`SET_PASSWORD_LINK_CANNOT_BE_EMAILED_MESSAGE`, #13890).
+pub const SET_PASSWORD_LINK_CANNOT_BE_EMAILED_MESSAGE: &str =
+    "This server cannot send email yet. Set up email under Settings > Emails.";
+
+/// Refusal when a master admin asks to email a password reset link while
+/// the server cannot send email (`PASSWORD_RESET_LINK_CANNOT_BE_EMAILED_MESSAGE`, #13890).
+pub const PASSWORD_RESET_LINK_CANNOT_BE_EMAILED_MESSAGE: &str = "This server cannot send email yet, so no password reset link was emailed. Set up email under Settings > Emails, or set their password yourself.";
+
+/// Refusal when a master admin tries to clear their own local sign-in settings.
+pub const CLEAR_OWN_LOCAL_SIGN_IN_MESSAGE: &str =
+    "You cannot clear your own sign-in settings here. Change them in User Profile, under Security.";
+
+/// Refusal when clearing a master admin's local sign-in without explicit confirmation.
+pub const CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE: &str = "This person is a master admin. Confirm that you mean to clear a master admin's sign-in settings, then try again.";
+
+/// Refusal when an API key or delegated MCP token tries to manage backup codes.
+pub const BACKUP_CODES_SESSION_ONLY_MESSAGE: &str = "API keys and delegated tokens cannot manage two-factor backup codes. Sign in to your session instead.";
+
+/// Refusal when an anonymous request accesses backup codes.
+pub const BACKUP_CODES_UNAUTHENTICATED_MESSAGE: &str = "You are not authenticated. Please sign in.";
 
 /// Mounts all User, 2FA, Notification, ApiKey, and ChannelVerification routes.
 pub(crate) fn routes() -> Router<Arc<CoreDomainState>> {
@@ -713,21 +736,117 @@ async fn is_two_factor_required_for(
         || two_factor_is_required_of(state, two_factor_account(user)).await?)
 }
 
+fn verified_two_factor_method_count(user: &UserRecord) -> usize {
+    let apps = user
+        .totp_authenticators
+        .iter()
+        .filter(|app| app.is_verified)
+        .count();
+    let keys = user
+        .webauthn_credentials
+        .iter()
+        .filter(|key| key.is_verified)
+        .count();
+    apps + keys
+}
+
+fn two_factor_auth_status_str(enabled_or_required: bool, verified_count: usize) -> &'static str {
+    if !enabled_or_required {
+        "NotEnabled"
+    } else if verified_count > 0 {
+        "EnabledConfigured"
+    } else {
+        "EnabledPendingSetup"
+    }
+}
+
+async fn clear_two_factor_wrong_codes(state: &CoreDomainState, user_id: &str) {
+    let Some(cache) = state.cache.as_ref() else {
+        return;
+    };
+    let normalized = user_id.trim().to_ascii_lowercase();
+    for kind in ["authenticator-code", "backup-code"] {
+        let key = format!("identity:two-factor-wrong-codes:{{{normalized}}}:{kind}");
+        if let Err(err) = cache.delete(&key).await {
+            tracing::warn!(error = %err, key = %key, "Failed to clear two-factor wrong-code counter");
+        }
+    }
+}
+
 async fn sign_in_management(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let uid = assert_authenticated_user(&props)?;
     let user = require_user(&state, &uid).await?;
-    Ok(Json(json!({
-        "userId": user.id,
-        "email": user.email,
-        "hasLocalSignIn": user.has_local_sign_in,
-        "hasPassword": user.password_hash.is_some(),
-        "enableTwoFactorAuth": user.enable_two_factor_auth,
-        "passkeyCount": user.webauthn_credentials.len(),
+    if user.is_master_admin {
+        return Ok(no_cache_json(json!({
+            "isManagedBySso": false,
+            "ssoProviderNames": [],
+            "localSignInProjectNames": [],
+        })));
+    }
+    if state.store.get_global_config().await?.require_sso_for_login {
+        return Ok(no_cache_json(json!({
+            "isManagedBySso": true,
+            "ssoProviderNames": [],
+            "localSignInProjectNames": [],
+        })));
+    }
+    let memberships = state.store.list_team_members_for_user(&user.id).await?;
+    let project_ids: HashSet<String> = memberships
+        .into_iter()
+        .map(|m| m.project_id.to_ascii_lowercase())
+        .collect();
+    let mut sso_provider_names: Vec<String> = Vec::new();
+    let mut local_sign_in_project_names: Vec<String> = Vec::new();
+    let mut managing_projects = 0usize;
+    for pid in project_ids {
+        let Some(project) = state
+            .store
+            .get_project(&pid)
+            .await?
+            .filter(|p| !p.is_deleted)
+        else {
+            continue;
+        };
+        if project.require_sso_for_login && project.manage_sign_in_with_sso {
+            managing_projects += 1;
+            for provider in project
+                .sso_providers
+                .iter()
+                .chain(project.oidc_providers.iter())
+            {
+                if provider.get("isEnabled").and_then(Value::as_bool) == Some(true) {
+                    if let Some(name) = provider
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !sso_provider_names.iter().any(|existing| existing == name) {
+                            sso_provider_names.push(name.to_string());
+                        }
+                    }
+                }
+            }
+        } else if !project.name.trim().is_empty()
+            && !local_sign_in_project_names
+                .iter()
+                .any(|existing| existing == project.name.trim())
+        {
+            local_sign_in_project_names.push(project.name.trim().to_string());
+        }
+    }
+    sso_provider_names.sort();
+    local_sign_in_project_names.sort();
+    let is_managed_by_sso = managing_projects > 0 && local_sign_in_project_names.is_empty();
+    Ok(no_cache_json(json!({
+        "isManagedBySso": is_managed_by_sso,
+        "ssoProviderNames": sso_provider_names,
+        "localSignInProjectNames": local_sign_in_project_names,
     })))
 }
 
@@ -735,18 +854,16 @@ async fn two_factor_auth_status(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let uid = assert_authenticated_user(&props)?;
     let user = require_user(&state, &uid).await?;
     let required = is_two_factor_required_for(&state, &user).await?;
-    Ok(Json(json!({
-        "userId": user.id,
-        "enableTwoFactorAuth": user.enable_two_factor_auth,
-        "isTwoFactorAuthRequired": required,
-        "totpVerified": user.totp_authenticators.iter().any(|app| app.is_verified),
-        "backupCodesRemaining": user.backup_code_hashes.len(),
-        "passkeyCount": user.webauthn_credentials.len(),
+    let verified_count = verified_two_factor_method_count(&user);
+    let status = two_factor_auth_status_str(required, verified_count);
+    Ok(no_cache_json(json!({
+        "status": status,
+        "verifiedMethodCount": verified_count,
     })))
 }
 
@@ -916,9 +1033,7 @@ async fn admin_remove_user_from_project(
     let project_id = parse_uuid(project_id_raw, "Invalid projectId.")?;
     let removed = remove_user_memberships_in_project(&state, &project_id, &target_uid).await?;
     Ok(Json(json!({
-        "userId": target_uid,
-        "projectId": project_id,
-        "removedMemberships": removed,
+        "numberOfMembershipsDeleted": removed,
     })))
 }
 
@@ -927,20 +1042,42 @@ async fn admin_authentication_status(
     Path(user_id): Path<String>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let target_uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     assert_master_admin(&props)?;
     let user = require_user(&state, &target_uid).await?;
-    Ok(Json(json!({
-        "userId": user.id,
-        "hasPassword": user.password_hash.is_some(),
-        "hasLocalSignIn": user.has_local_sign_in,
-        "enableTwoFactorAuth": user.enable_two_factor_auth,
-        "isTwoFactorAuthRequired": is_two_factor_required_for(&state, &user).await?,
-        "backupCodesRemaining": user.backup_code_hashes.len(),
-        "passkeyCount": user.webauthn_credentials.len(),
-        "sessionsWithoutSso": user.sessions_without_sso,
+    let has_password =
+        user.password_hash.as_deref().is_some_and(|h| !h.is_empty()) && !user.is_password_generated;
+    let two_factor_required = is_two_factor_required_for(&state, &user).await?;
+    let verified_count = verified_two_factor_method_count(&user);
+    let two_factor_status = two_factor_auth_status_str(two_factor_required, verified_count);
+    let has_pending_reset = user
+        .reset_password_token_hash
+        .as_deref()
+        .is_some_and(|h| !h.is_empty())
+        && user
+            .reset_password_expires_at_ms
+            .is_some_and(|exp| exp > state.now_ms());
+    let sign_in_managed_by: Option<&'static str> = if user.is_master_admin {
+        None
+    } else if state.store.get_global_config().await?.require_sso_for_login {
+        Some("server")
+    } else if sso_manages_sign_in_of(&state, &user).await? {
+        Some("projects")
+    } else {
+        None
+    };
+    Ok(no_cache_json(json!({
+        "hasPassword": has_password,
+        "isEmailVerified": user.is_email_verified,
+        "isTwoFactorAuthEnabled": two_factor_required,
+        "twoFactorAuthStatus": two_factor_status,
+        "verifiedTwoFactorAuthMethodCount": verified_count,
+        "unusedTwoFactorBackupCodeCount": user.backup_code_hashes.len(),
+        "hasPendingPasswordResetLink": has_pending_reset,
+        "isMasterAdmin": user.is_master_admin,
+        "signInManagedBy": sign_in_managed_by,
     })))
 }
 
@@ -970,19 +1107,22 @@ async fn admin_set_password(
     let hashed = hash_password(password, &salt, &state.config.encryption_secret)?;
     user.password_salt = Some(salt);
     user.password_hash = Some(hashed);
+    user.is_password_generated = false;
     user.has_local_sign_in = true;
+    user.reset_password_token_hash = None;
+    user.reset_password_expires_at_ms = None;
     state.store.upsert_user(user).await?;
-    Ok(Json(json!({
-        "userId": target_uid,
-        "passwordUpdated": true,
-    })))
+    state
+        .store
+        .revoke_all_user_sessions(&target_uid, "Password changed by admin")
+        .await?;
+    Ok(Json(json!({})))
 }
 
 /// A master admin emails somebody a link to choose their own password
-/// (Node's `UserService.sendPasswordResetLink`): the link `/forgot-password`
-/// sends - to reset a password, for a day - or, for an account with no
-/// password yet, one to set its first, for a week. It answers where the link
-/// went.
+/// (Node's `UserService.sendPasswordResetLink`, #13890): checks that email is
+/// configured before minting a token, sends fallibly via `AccountMailer::try_send`,
+/// and rolls back the stored reset token if delivery fails.
 async fn admin_send_password_reset_link(
     State(state): State<Arc<CoreDomainState>>,
     Path(user_id): Path<String>,
@@ -1003,6 +1143,25 @@ async fn admin_send_password_reset_link(
         .password_hash
         .as_deref()
         .is_some_and(|hash| !hash.is_empty());
+    let not_configured_message = if has_password {
+        PASSWORD_RESET_LINK_CANNOT_BE_EMAILED_MESSAGE
+    } else {
+        SET_PASSWORD_LINK_CANNOT_BE_EMAILED_MESSAGE
+    };
+    let mailer_configured = state.account_mailer.is_email_configured().await;
+    let known_not_set_up = match mailer_configured {
+        Some(false) => true,
+        Some(true) => false,
+        None => state
+            .store
+            .get_global_config()
+            .await
+            .ok()
+            .is_some_and(|cfg| cfg.email_set_up_problem.is_some()),
+    };
+    if known_not_set_up {
+        return Err(DomainError::BadData(not_configured_message.to_string()));
+    }
     let (kind, mail_kind, subject) = if has_password {
         (
             PasswordLink::ResetPassword,
@@ -1016,17 +1175,42 @@ async fn admin_send_password_reset_link(
             format!("Set Your Password for {PRODUCT_NAME}"),
         )
     };
+    let prev_reset_hash = user.reset_password_token_hash.clone();
+    let prev_reset_expires = user.reset_password_expires_at_ms;
     let link = mint_password_link(&state, &mut user, kind);
     state.store.upsert_user(user.clone()).await?;
-    state
+    if let Err(mail_err) = state
         .account_mailer
-        .send(AccountMail {
+        .try_send(AccountMail {
             kind: mail_kind,
             to: user.email.clone(),
             subject,
             link: Some(link),
         })
-        .await;
+        .await
+    {
+        // Best-effort rollback so no dangling reset token remains after delivery failure.
+        user.reset_password_token_hash = prev_reset_hash;
+        user.reset_password_expires_at_ms = prev_reset_expires;
+        if let Err(rollback_err) = state.store.upsert_user(user).await {
+            tracing::warn!(
+                error = %rollback_err,
+                user_id = %target_uid,
+                "Failed to roll back password reset token after email delivery failure"
+            );
+        }
+        let message = match mail_err {
+            AccountMailError::NotConfigured => not_configured_message.to_string(),
+            AccountMailError::DeliveryFailed(reason) => {
+                if has_password {
+                    format!("The password reset email was not sent. {reason}")
+                } else {
+                    format!("The email with a link to set their password was not sent. {reason}")
+                }
+            }
+        };
+        return Err(DomainError::BadData(message));
+    }
     Ok(Json(json!({ "email": user.email })))
 }
 
@@ -1132,6 +1316,12 @@ async fn admin_set_two_factor_auth_required(
     }
     user.enable_two_factor_auth = required;
     state.store.upsert_user(user).await?;
+    if required {
+        state
+            .store
+            .revoke_all_user_sessions(&target_uid, "Two-factor authentication required")
+            .await?;
+    }
     Ok(Json(json!({})))
 }
 
@@ -1146,16 +1336,19 @@ async fn admin_reset_two_factor_auth(
     assert_master_admin(&props)?;
     reauthentication::assert_session_confirmed(&state, &props).await?;
     let mut user = require_user(&state, &target_uid).await?;
-    user.enable_two_factor_auth = false;
+    // Node leaves `enableTwoFactorAuth` unchanged while deleting all 2FA credentials.
     user.totp_authenticators.clear();
     user.backup_code_hashes.clear();
+    user.backup_codes_total_count = 0;
     user.backup_codes_generated_at_ms = None;
     user.webauthn_credentials.clear();
     state.store.upsert_user(user).await?;
-    Ok(Json(json!({
-        "userId": target_uid,
-        "twoFactorReset": true,
-    })))
+    state
+        .store
+        .revoke_all_user_sessions(&target_uid, "Two-factor authentication reset")
+        .await?;
+    clear_two_factor_wrong_codes(&state, &target_uid).await;
+    Ok(Json(json!({})))
 }
 
 async fn admin_clear_local_sign_in(
@@ -1175,19 +1368,63 @@ async fn admin_clear_local_sign_in(
             CLEAR_LOCAL_SIGN_IN_CONFIRMATION_NOT_BOOLEAN_MESSAGE.to_string(),
         ));
     }
+    let is_master_admin_confirmed = confirmation.and_then(Value::as_bool).unwrap_or(false);
     reauthentication::assert_session_confirmed(&state, &props).await?;
+    if props
+        .user_id
+        .as_deref()
+        .is_some_and(|caller| caller.eq_ignore_ascii_case(&target_uid))
+    {
+        return Err(DomainError::BadData(
+            CLEAR_OWN_LOCAL_SIGN_IN_MESSAGE.to_string(),
+        ));
+    }
     let mut user = require_user(&state, &target_uid).await?;
+    if user.is_master_admin && !is_master_admin_confirmed {
+        return Err(DomainError::BadData(
+            CLEAR_MASTER_ADMIN_CONFIRMATION_REQUIRED_MESSAGE.to_string(),
+        ));
+    }
+    let had_password =
+        user.password_hash.as_deref().is_some_and(|h| !h.is_empty()) && !user.is_password_generated;
+    let had_password_reset_link = user
+        .reset_password_token_hash
+        .as_deref()
+        .is_some_and(|h| !h.is_empty())
+        && user
+            .reset_password_expires_at_ms
+            .is_some_and(|exp| exp > state.now_ms());
+    let had_two_factor = user.enable_two_factor_auth;
+    let authenticator_app_count = user.totp_authenticators.len();
+    let passkey_and_security_key_count = user.webauthn_credentials.len();
+    let backup_code_count = user.backup_code_hashes.len();
+    let sessions_ended = user.sessions_without_sso;
+
     user.password_hash = None;
     user.password_salt = None;
+    user.is_password_generated = false;
     user.has_local_sign_in = false;
+    user.reset_password_token_hash = None;
+    user.reset_password_expires_at_ms = None;
     user.enable_two_factor_auth = false;
     user.totp_authenticators.clear();
     user.backup_code_hashes.clear();
+    user.backup_codes_total_count = 0;
+    user.backup_codes_generated_at_ms = None;
     user.webauthn_credentials.clear();
+    user.sessions_without_sso = 0;
     state.store.upsert_user(user).await?;
+    clear_two_factor_wrong_codes(&state, &target_uid).await;
     Ok(Json(json!({
-        "userId": target_uid,
-        "cleared": true,
+        "cleared": {
+            "hasPassword": had_password,
+            "hasPasswordResetLink": had_password_reset_link,
+            "isTwoFactorAuthEnabled": had_two_factor,
+            "authenticatorAppCount": authenticator_app_count,
+            "passkeyAndSecurityKeyCount": passkey_and_security_key_count,
+            "backupCodeCount": backup_code_count,
+        },
+        "sessionsEnded": sessions_ended,
     })))
 }
 
@@ -1244,6 +1481,7 @@ async fn validate_totp(
     if user.backup_code_hashes.is_empty() {
         let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
         let (shown, hashes): (Vec<String>, Vec<String>) = generated.into_iter().unzip();
+        user.backup_codes_total_count = hashes.len();
         user.backup_code_hashes = hashes;
         user.backup_codes_generated_at_ms = Some(state.now_ms());
         backup_codes = shown;
@@ -1298,25 +1536,53 @@ pub(crate) async fn assert_may_change_local_sign_in(
     Ok(())
 }
 
+fn assert_backup_code_session(props: &InteractionProps) -> Result<String, DomainError> {
+    if props.user_type == UserType::Api
+        || props.api_key_id.is_some()
+        || props.api_key_name.is_some()
+        || props.mcp_oauth_grant_id.is_some()
+    {
+        return Err(DomainError::NotAuthenticated(
+            BACKUP_CODES_SESSION_ONLY_MESSAGE.to_string(),
+        ));
+    }
+    props
+        .user_id
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| {
+            DomainError::NotAuthenticated(BACKUP_CODES_UNAUTHENTICATED_MESSAGE.to_string())
+        })
+}
+
 async fn generate_user_backup_codes(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let uid = assert_authenticated_user(&props)?;
-    assert_credential_can_write(&props)?;
+    let uid = assert_backup_code_session(&props)?;
     let mut user = require_user(&state, &uid).await?;
+    assert_may_change_local_sign_in(&state, &user).await?;
+    // Node requires reauthentication only when replacing existing unused backup codes.
+    if !user.backup_code_hashes.is_empty() {
+        reauthentication::assert_confirmed(&state, &props, ReauthenticationPurpose::OwnSignIn)
+            .await?;
+    }
+    let replaced_code_count = user
+        .backup_codes_total_count
+        .max(user.backup_code_hashes.len());
     let generated = generate_backup_codes(&user.id, &state.config.encryption_secret);
     let plain_codes: Vec<String> = generated.iter().map(|(plain, _)| plain.clone()).collect();
     user.backup_code_hashes = generated.into_iter().map(|(_, h)| h).collect();
+    user.backup_codes_total_count = user.backup_code_hashes.len();
     user.backup_codes_generated_at_ms = Some(state.now_ms());
     state.store.upsert_user(user).await?;
     Ok(no_store_json(
         StatusCode::OK,
         json!({
-            "backupCodes": plain_codes,
-            "count": plain_codes.len(),
+            "codes": plain_codes,
+            "replacedCodeCount": replaced_code_count,
         }),
     ))
 }
@@ -1325,14 +1591,16 @@ async fn backup_codes_status(
     State(state): State<Arc<CoreDomainState>>,
     headers: HeaderMap,
     Query(qp): Query<HashMap<String, String>>,
-) -> Result<Json<Value>, DomainError> {
+) -> Result<Response, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let uid = assert_authenticated_user(&props)?;
+    let uid = assert_backup_code_session(&props)?;
     let user = require_user(&state, &uid).await?;
-    Ok(Json(json!({
-        "hasBackupCodes": !user.backup_code_hashes.is_empty(),
-        "remainingCount": user.backup_code_hashes.len(),
-        "generatedAtMs": user.backup_codes_generated_at_ms,
+    let unused = user.backup_code_hashes.len();
+    let total = user.backup_codes_total_count.max(unused);
+    Ok(no_cache_json(json!({
+        "total": total,
+        "unused": unused,
+        "generatedAt": user.backup_codes_generated_at_ms.and_then(iso_millis),
     })))
 }
 
@@ -1420,11 +1688,16 @@ async fn reduce_routine_emails(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
-    let uid = assert_authenticated_user(&props)?;
-    let mut user = require_user(&state, &uid).await?;
-    user.reduce_routine_emails = true;
-    state.store.upsert_user(user).await?;
-    Ok(Json(json!({ "reduced": true })))
+    let project_id = assert_tenant_scoped(&props)?;
+    let uid = assert_authenticated_project_member(&props, &project_id)?;
+    let count = state
+        .store
+        .reduce_routine_emails_for_project(&project_id, &uid)
+        .await?;
+    Ok(Json(json!({
+        "success": true,
+        "routineEventTypeCount": count,
+    })))
 }
 
 async fn admin_list_notification_methods(

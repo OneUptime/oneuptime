@@ -5,11 +5,13 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::invitation_sso_sign_in::verify_expiring_invitation_token;
 use ou_base_api::ProjectAuthState;
 use ou_db_pg::PlanType;
 use ou_domain_core::projects::{
     CLEAR_PROJECT_SIGN_IN_NEEDS_MANAGED_SSO_MESSAGE, CLEAR_PROJECT_SIGN_IN_OWNERS_ONLY_MESSAGE,
-    LAST_TEAM_MEMBER_ERROR_MESSAGE,
+    INVITATION_NOT_IN_PROJECT_MESSAGE, LAST_TEAM_MEMBER_ERROR_MESSAGE,
 };
 use ou_domain_core::state::ProjectInvoice;
 use ou_domain_core::{ProjectRecord, TeamRecord, UserRecord, UserTotpAuthenticator};
@@ -1346,22 +1348,83 @@ async fn pending_invitations_across_projects_are_for_master_administrators() -> 
 async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResult {
     let fx = Fixture::new()?;
     seed_support_team(&fx);
+    // Unclaimed invitee user for PENDING_MEMBERSHIP.
+    let mut pending = fx
+        .store
+        .get_team_member(PENDING_MEMBERSHIP)
+        .await?
+        .ok_or("no pending")?;
+    pending.user_id = Some(OUTSIDER.to_string());
+    pending.email = "outsider@else.test".to_string();
+    fx.store.upsert_team_member(pending).await?;
+
+    // Registered user for MEMBER_MEMBERSHIP.
+    let mut registered_member = fx.store.get_user(MEMBER).await?.ok_or("no member")?;
+    registered_member.password_hash = Some("hashed-pw".to_string());
+    fx.store.upsert_user(registered_member).await?;
+
     let uri = "/api/team-member/invitation-link";
+    // Works for master admin even without a tenantid header (Admin Dashboard flow).
     let reply = fx
         .post(uri)
-        .by_master()
+        .bearer(&fx.master)
         .json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
         .send()
         .await?;
     reply.assert_ok();
     assert_eq!(reply.header("cache-control"), Some("no-store"));
+    assert_eq!(reply.json["isRegistered"], false);
+    assert_eq!(reply.json["isAccepted"], false);
+    assert_eq!(reply.json["email"], "outsider@else.test");
+    let link = reply.json["link"].as_str().ok_or("missing link")?;
+    let parsed = url::Url::parse(link)?;
+    assert_eq!(parsed.path(), "/accounts/register");
+    let qp: std::collections::HashMap<String, String> = parsed.query_pairs().into_owned().collect();
     assert_eq!(
-        reply.json,
+        qp.get("email").map(String::as_str),
+        Some("outsider@else.test")
+    );
+    let token = qp.get("token").ok_or("missing token")?;
+    let expires: i64 = qp.get("expires").ok_or("missing expires")?.parse()?;
+    let signature = qp.get("signature").ok_or("missing signature")?;
+    let signing_key =
+        TokenSigningKey::from_encryption_secret(Some(&fx.state.config.encryption_secret));
+    assert!(verify_expiring_invitation_token(
+        &signing_key,
+        token,
+        PROJECT,
+        expires,
+        signature,
+        fx.now_ms() / 1_000,
+    ));
+
+    // Also works by { projectId, email } (ServerEmailLog "Get Invitation Link" flow).
+    let by_email = fx
+        .post(uri)
+        .bearer(&fx.master)
+        .json(json!({ "projectId": PROJECT, "email": "outsider@else.test" }))
+        .send()
+        .await?;
+    by_email.assert_ok();
+    assert_eq!(by_email.json["isRegistered"], false);
+    assert_eq!(by_email.json["isAccepted"], false);
+    assert_eq!(by_email.json["email"], "outsider@else.test");
+
+    // A registered member gets the sign-in link with isRegistered=true, isAccepted=true.
+    let registered_reply = fx
+        .post(uri)
+        .bearer(&fx.master)
+        .json(json!({ "teamMemberId": MEMBER_MEMBERSHIP }))
+        .send()
+        .await?;
+    registered_reply.assert_ok();
+    assert_eq!(
+        registered_reply.json,
         json!({
-            "teamMemberId": PENDING_MEMBERSHIP,
-            "invitationLink": format!(
-                "http://localhost/accounts/register?invitationToken=invite-{PENDING_MEMBERSHIP}"
-            ),
+            "link": "http://localhost/accounts",
+            "isRegistered": true,
+            "isAccepted": true,
+            "email": "member@acme.test",
         })
     );
 
@@ -1369,22 +1432,22 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
         (
             json!({}),
             StatusCode::BAD_REQUEST,
-            "teamMemberId is required.",
+            "Team member ID is required.",
         ),
         (
             json!({ "teamMemberId": "x" }),
             StatusCode::BAD_REQUEST,
-            "Invalid teamMemberId.",
+            "Team member ID is required.",
         ),
         (
             json!({ "teamMemberId": "0e000000-0000-4000-8000-0000000000ff" }),
-            StatusCode::NOT_FOUND,
-            "Team member invitation not found.",
+            StatusCode::BAD_REQUEST,
+            "This invitation was not found.",
         ),
         (
-            json!({ "teamMemberId": MEMBER_MEMBERSHIP }),
+            json!({ "projectId": OTHER_PROJECT, "email": "outsider@else.test" }),
             StatusCode::BAD_REQUEST,
-            "This invitation has already been accepted.",
+            INVITATION_NOT_IN_PROJECT_MESSAGE,
         ),
     ] {
         fx.post(uri)
@@ -1394,13 +1457,6 @@ async fn an_invitation_link_is_a_master_administrators_to_hand_out() -> TestResu
             .await?
             .assert_error(status, message);
     }
-    fx.post(uri)
-        .bearer(&fx.master)
-        .project(OTHER_PROJECT)
-        .json(json!({ "teamMemberId": PENDING_MEMBERSHIP }))
-        .send()
-        .await?
-        .assert_error(StatusCode::NOT_FOUND, "Team member invitation not found.");
     // The link claims the account at the invited address: nobody but a
     // master administrator gets it, not even the project's owner or a key.
     for call in [fx.post(uri).by_owner(), fx.post(uri).by_member()] {

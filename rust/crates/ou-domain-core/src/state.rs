@@ -7,10 +7,11 @@ use crate::reauthentication::{
 };
 use crate::DomainError;
 use async_trait::async_trait;
-use ou_auth::account_mail::{AccountMailer, UndeliveredAccountMailer};
+use ou_auth::account_mail::{AccountMailer, InMemoryAccountMailer, UndeliveredAccountMailer};
 use ou_auth::passkeys::{CacheChallengeStore, ChallengeStore, InMemoryChallengeStore};
 use ou_auth::HttpProtocol;
 use ou_base_api::AuthResolver;
+use ou_billing::{BillingProvider, SubscriptionPlans};
 use ou_cache::{AtomicCacheBackend, CacheBackend, DistributedLock, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::PlanType;
@@ -149,10 +150,37 @@ pub struct ProjectNumbering {
     pub scheduled_maintenance_prefix: String,
     /// Incident episode counter.
     pub incident_episode_counter: u64,
+    /// Incident episode prefix.
+    #[serde(default)]
+    pub incident_episode_prefix: String,
     /// Alert episode counter.
     pub alert_episode_counter: u64,
+    /// Alert episode prefix.
+    #[serde(default)]
+    pub alert_episode_prefix: String,
     /// Security case counter.
     pub security_case_counter: u64,
+    /// Security case prefix.
+    #[serde(default)]
+    pub security_case_prefix: String,
+    /// Starting number for incidents (`incidentNumbersStartAt`).
+    #[serde(default)]
+    pub incident_numbers_start_at: Option<u64>,
+    /// Starting number for incident episodes (`incidentEpisodeNumbersStartAt`).
+    #[serde(default)]
+    pub incident_episode_numbers_start_at: Option<u64>,
+    /// Starting number for alerts (`alertNumbersStartAt`).
+    #[serde(default)]
+    pub alert_numbers_start_at: Option<u64>,
+    /// Starting number for alert episodes (`alertEpisodeNumbersStartAt`).
+    #[serde(default)]
+    pub alert_episode_numbers_start_at: Option<u64>,
+    /// Starting number for scheduled maintenance (`scheduledMaintenanceNumbersStartAt`).
+    #[serde(default)]
+    pub scheduled_maintenance_numbers_start_at: Option<u64>,
+    /// Starting number for security cases (`securityCaseNumbersStartAt`).
+    #[serde(default)]
+    pub security_case_numbers_start_at: Option<u64>,
 }
 
 impl Default for ProjectNumbering {
@@ -165,8 +193,17 @@ impl Default for ProjectNumbering {
             scheduled_maintenance_counter: 1,
             scheduled_maintenance_prefix: "SM-".to_string(),
             incident_episode_counter: 1,
+            incident_episode_prefix: String::new(),
             alert_episode_counter: 1,
+            alert_episode_prefix: String::new(),
             security_case_counter: 1,
+            security_case_prefix: String::new(),
+            incident_numbers_start_at: None,
+            incident_episode_numbers_start_at: None,
+            alert_numbers_start_at: None,
+            alert_episode_numbers_start_at: None,
+            scheduled_maintenance_numbers_start_at: None,
+            security_case_numbers_start_at: None,
         }
     }
 }
@@ -301,6 +338,72 @@ pub struct ProjectRecord {
     pub oidc_providers: Vec<Value>,
     /// Project onboarding configuration.
     pub onboarding_config: Value,
+    /// Payment provider plan ID (`paymentProviderPlanId`).
+    #[serde(default)]
+    pub payment_provider_plan_id: Option<String>,
+    /// Payment provider customer ID (`paymentProviderCustomerId`).
+    #[serde(default)]
+    pub payment_provider_customer_id: Option<String>,
+    /// Payment provider flat-fee subscription ID (`paymentProviderSubscriptionId`).
+    #[serde(default)]
+    pub payment_provider_subscription_id: Option<String>,
+    /// Payment provider metered subscription ID (`paymentProviderMeteredSubscriptionId`).
+    #[serde(default)]
+    pub payment_provider_metered_subscription_id: Option<String>,
+    /// Payment provider subscription seat count (`paymentProviderSubscriptionSeats`).
+    #[serde(default)]
+    pub payment_provider_subscription_seats: i32,
+    /// Flat-fee subscription status (`paymentProviderSubscriptionStatus`).
+    #[serde(default)]
+    pub payment_provider_subscription_status: Option<String>,
+    /// Metered subscription status (`paymentProviderMeteredSubscriptionStatus`).
+    #[serde(default)]
+    pub payment_provider_metered_subscription_status: Option<String>,
+    /// Cloud marketplace billing provider (`billingMarketplace`), if any.
+    #[serde(default)]
+    pub billing_marketplace: Option<String>,
+    /// AI credit balance in USD cents (`aiCurrentBalanceInUSDCents`).
+    #[serde(default)]
+    pub ai_balance_cents: i64,
+    /// Whether SMS notifications are enabled (`enableSmsNotifications`).
+    #[serde(default)]
+    pub enable_sms_notifications: bool,
+    /// Whether Call notifications are enabled (`enableCallNotifications`).
+    #[serde(default)]
+    pub enable_call_notifications: bool,
+    /// Whether WhatsApp notifications are enabled (`enableWhatsAppNotifications`).
+    #[serde(default)]
+    pub enable_whatsapp_notifications: bool,
+    /// Whether SMS/Call auto-recharge is enabled (`enableAutoRechargeSmsOrCallBalance`).
+    #[serde(default)]
+    pub enable_auto_recharge_sms_or_call_balance: bool,
+    /// SMS/Call auto-recharge top-up amount in USD (`autoRechargeSmsOrCallByBalanceInUSD`).
+    #[serde(default)]
+    pub auto_recharge_sms_or_call_by_balance_in_usd: i64,
+    /// SMS/Call auto-recharge threshold in USD (`autoRechargeSmsOrCallWhenCurrentBalanceFallsInUSD`).
+    #[serde(default)]
+    pub auto_recharge_sms_or_call_when_current_balance_falls_in_usd: i64,
+    /// Whether AI balance auto-recharge is enabled (`enableAutoRechargeAiBalance`).
+    #[serde(default)]
+    pub enable_auto_recharge_ai_balance: bool,
+    /// AI balance auto-recharge top-up amount in USD (`autoAiRechargeByBalanceInUSD`).
+    #[serde(default)]
+    pub auto_ai_recharge_by_balance_in_usd: i64,
+    /// AI balance auto-recharge threshold in USD (`autoRechargeAiWhenCurrentBalanceFallsInUSD`).
+    #[serde(default)]
+    pub auto_recharge_ai_when_current_balance_falls_in_usd: i64,
+    /// Whether admin-added unverified phone numbers may receive notifications (`allowUnverifiedAdminPhoneNotifications`).
+    #[serde(default)]
+    pub allow_unverified_admin_phone_notifications: bool,
+    /// Project-level telemetry retention max override (`maxTelemetryRetentionInDays`).
+    #[serde(default)]
+    pub max_telemetry_retention_in_days: Option<i32>,
+    /// Raw `productSettings` JSONB column from `Project`.
+    #[serde(default)]
+    pub product_settings_raw: Option<Value>,
+    /// Linked GitHub App installation ID (`gitHubAppInstallationId`).
+    #[serde(default)]
+    pub github_app_installation_id: Option<String>,
 }
 
 impl ProjectRecord {
@@ -335,6 +438,28 @@ impl ProjectRecord {
             sso_providers: Vec::new(),
             oidc_providers: Vec::new(),
             onboarding_config: json!({ "enabled": true, "steps": ["profile", "notifications"] }),
+            payment_provider_plan_id: None,
+            payment_provider_customer_id: None,
+            payment_provider_subscription_id: None,
+            payment_provider_metered_subscription_id: None,
+            payment_provider_subscription_seats: 1,
+            payment_provider_subscription_status: None,
+            payment_provider_metered_subscription_status: None,
+            billing_marketplace: None,
+            ai_balance_cents: 0,
+            enable_sms_notifications: true,
+            enable_call_notifications: true,
+            enable_whatsapp_notifications: true,
+            enable_auto_recharge_sms_or_call_balance: false,
+            auto_recharge_sms_or_call_by_balance_in_usd: 0,
+            auto_recharge_sms_or_call_when_current_balance_falls_in_usd: 0,
+            enable_auto_recharge_ai_balance: false,
+            auto_ai_recharge_by_balance_in_usd: 0,
+            auto_recharge_ai_when_current_balance_falls_in_usd: 0,
+            allow_unverified_admin_phone_notifications: false,
+            max_telemetry_retention_in_days: None,
+            product_settings_raw: None,
+            github_app_installation_id: None,
         }
     }
 }
@@ -499,6 +624,12 @@ pub struct UserRecord {
     pub reduce_routine_emails: bool,
     /// Active session count (non-SSO).
     pub sessions_without_sso: u32,
+    /// Whether the user's email address is verified (`isEmailVerified`).
+    #[serde(default)]
+    pub is_email_verified: bool,
+    /// Total non-deleted 2FA backup codes (used + unused) for `GET /user-two-factor-backup-code/status`.
+    #[serde(default)]
+    pub backup_codes_total_count: usize,
 }
 
 impl std::fmt::Debug for UserRecord {
@@ -553,6 +684,8 @@ impl std::fmt::Debug for UserRecord {
             .field("profile_picture_mime", &self.profile_picture_mime)
             .field("reduce_routine_emails", &self.reduce_routine_emails)
             .field("sessions_without_sso", &self.sessions_without_sso)
+            .field("is_email_verified", &self.is_email_verified)
+            .field("backup_codes_total_count", &self.backup_codes_total_count)
             .finish()
     }
 }
@@ -584,6 +717,8 @@ impl UserRecord {
             profile_picture_mime: None,
             reduce_routine_emails: false,
             sessions_without_sso: 1,
+            is_email_verified: false,
+            backup_codes_total_count: 0,
         }
     }
 }
@@ -893,6 +1028,36 @@ pub struct GlobalConfigState {
     /// Whether every master admin with a password must sign in with
     /// two-factor authentication (`requireTwoFactorAuthForMasterAdmins`).
     pub require_two_factor_auth_for_master_admins: bool,
+    /// Raw `serverSetupChoices` JSONB column from `GlobalConfig`.
+    #[serde(default)]
+    pub server_setup_choices_raw: Option<Value>,
+    /// Raw `serverProducts` JSONB column from `GlobalConfig`.
+    #[serde(default)]
+    pub server_products_raw: Option<Value>,
+    /// Raw `serverSendingHealth` JSONB column from `GlobalConfig`.
+    #[serde(default)]
+    pub server_sending_health: Option<Value>,
+    /// Server max incident retention in days (`maxIncidentRetentionInDays`).
+    #[serde(default)]
+    pub max_incident_retention_in_days: Option<i32>,
+    /// Server max alert retention in days (`maxAlertRetentionInDays`).
+    #[serde(default)]
+    pub max_alert_retention_in_days: Option<i32>,
+    /// Server max telemetry retention in days (`maxTelemetryRetentionInDays`).
+    #[serde(default)]
+    pub max_telemetry_retention_in_days: Option<i32>,
+    /// Whether to suggest server accounts when inviting (`suggestServerAccountsWhenInviting`).
+    #[serde(default)]
+    pub suggest_server_accounts_when_inviting: bool,
+    /// Email setup problem string when known not set up (`ServerChannelSetup.getEmailSetUpProblem`).
+    #[serde(default)]
+    pub email_set_up_problem: Option<String>,
+    /// SMS setup problem string when known not set up.
+    #[serde(default)]
+    pub sms_set_up_problem: Option<String>,
+    /// Call setup problem string when known not set up.
+    #[serde(default)]
+    pub call_set_up_problem: Option<String>,
 }
 
 impl Default for GlobalConfigState {
@@ -929,6 +1094,16 @@ impl Default for GlobalConfigState {
             require_sso_for_login: false,
             disable_magic_link_login: false,
             require_two_factor_auth_for_master_admins: false,
+            server_setup_choices_raw: None,
+            server_products_raw: None,
+            server_sending_health: None,
+            max_incident_retention_in_days: None,
+            max_alert_retention_in_days: None,
+            max_telemetry_retention_in_days: None,
+            suggest_server_accounts_when_inviting: false,
+            email_set_up_problem: None,
+            sms_set_up_problem: None,
+            call_set_up_problem: None,
         }
     }
 }
@@ -1991,6 +2166,47 @@ pub trait UserStore: Send + Sync {
     async fn get_api_key(&self, id: &str) -> Result<Option<ApiKeyRecord>, DomainError>;
     /// Inserts or updates an API key (hash-only!).
     async fn upsert_api_key(&self, key: ApiKeyRecord) -> Result<(), DomainError>;
+    /// Fetches a user by normalized email address.
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
+        let needle = email.trim().to_ascii_lowercase();
+        Ok(self
+            .list_users()
+            .await?
+            .into_iter()
+            .find(|u| u.email.trim().to_ascii_lowercase() == needle))
+    }
+    /// Revokes all live sessions of `user_id` with `reason`, returning the count ended.
+    async fn revoke_all_user_sessions(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, DomainError> {
+        let _ = (user_id, reason);
+        Ok(0)
+    }
+    /// Persists an unclaimed-user registration token in `EmailVerificationToken`
+    /// (`UserRegistrationToken.generateRegistrationToken`, #13904).
+    async fn save_registration_token(
+        &self,
+        user_id: &str,
+        email: &str,
+        token: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), DomainError> {
+        let _ = (user_id, email, token, expires_at_ms);
+        Ok(())
+    }
+    /// Disables routine notification emails in `UserNotificationSetting` for
+    /// `(project_id, user_id)` across all 33 routine event types, returning the
+    /// routine event type count (`RoutineEmailSettingsService.reduceRoutineEmails`).
+    async fn reduce_routine_emails_for_project(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, DomainError> {
+        let _ = (project_id, user_id);
+        Ok(33)
+    }
 }
 
 /// Where people are reached: verified channels, Telegram, workspace channels
@@ -2448,6 +2664,12 @@ struct InMemoryData {
     acme_challenges: HashMap<String, AcmeChallengeRecord>,
     github_webhooks: Vec<(String, Value)>,
     github_connect_states: HashMap<String, GitHubConnectStateRecord>,
+    /// Registration tokens written by `save_registration_token` (`token -> (user_id, email, expires_at_ms)`).
+    registration_tokens: HashMap<String, (String, String, i64)>,
+    /// Per-project routine email reductions (`(project_id, user_id)`).
+    reduced_routine_emails: HashSet<(String, String)>,
+    /// Revoked all-session counts recorded per user (`user_id -> Vec<reason>`).
+    revoked_all_sessions: HashMap<String, Vec<String>>,
     monitors: HashMap<String, MonitorRecord>,
     monitor_timelines: HashMap<String, Vec<MonitorStatusTimelineRow>>,
     monitor_statuses: HashMap<String, MonitorStatusRecord>,
@@ -2529,6 +2751,29 @@ impl InMemoryCoreStore {
             .read()
             .revoked_sessions
             .contains(&session_id.to_ascii_lowercase())
+    }
+
+    /// Returns stored registration token entry `(user_id, email, expires_at_ms)` if present.
+    pub fn registration_token(&self, token: &str) -> Option<(String, String, i64)> {
+        self.inner.read().registration_tokens.get(token).cloned()
+    }
+
+    /// Returns whether routine emails were reduced for `(project_id, user_id)`.
+    pub fn has_reduced_routine_emails(&self, project_id: &str, user_id: &str) -> bool {
+        self.inner.read().reduced_routine_emails.contains(&(
+            project_id.to_ascii_lowercase(),
+            user_id.to_ascii_lowercase(),
+        ))
+    }
+
+    /// Returns recorded `revoke_all_user_sessions` reasons for `user_id`.
+    pub fn revoked_all_sessions_reasons(&self, user_id: &str) -> Vec<String> {
+        self.inner
+            .read()
+            .revoked_all_sessions
+            .get(&user_id.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Seeds the server's settings synchronously.
@@ -3054,6 +3299,73 @@ impl UserStore for InMemoryCoreStore {
             .api_keys
             .insert(key.id.to_ascii_lowercase(), key);
         Ok(())
+    }
+
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
+        let needle = email.trim().to_ascii_lowercase();
+        Ok(self
+            .inner
+            .read()
+            .users
+            .values()
+            .find(|u| u.email.trim().to_ascii_lowercase() == needle)
+            .cloned())
+    }
+
+    async fn revoke_all_user_sessions(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, DomainError> {
+        let key = user_id.to_ascii_lowercase();
+        let mut inner = self.inner.write();
+        inner
+            .revoked_all_sessions
+            .entry(key.clone())
+            .or_default()
+            .push(reason.to_string());
+        let ended = if let Some(user) = inner.users.get_mut(&key) {
+            let prev = user.sessions_without_sso;
+            user.sessions_without_sso = 0;
+            prev
+        } else {
+            0
+        };
+        Ok(ended)
+    }
+
+    async fn save_registration_token(
+        &self,
+        user_id: &str,
+        email: &str,
+        token: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), DomainError> {
+        self.inner.write().registration_tokens.insert(
+            token.to_string(),
+            (
+                user_id.to_ascii_lowercase(),
+                email.trim().to_ascii_lowercase(),
+                expires_at_ms,
+            ),
+        );
+        Ok(())
+    }
+
+    async fn reduce_routine_emails_for_project(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, DomainError> {
+        let mut inner = self.inner.write();
+        inner.reduced_routine_emails.insert((
+            project_id.to_ascii_lowercase(),
+            user_id.to_ascii_lowercase(),
+        ));
+        if let Some(user) = inner.users.get_mut(&user_id.to_ascii_lowercase()) {
+            user.reduce_routine_emails = true;
+        }
+        Ok(33)
     }
 }
 
@@ -4060,6 +4372,52 @@ impl NetworkInventoryStore for InMemoryCoreStore {
     }
 }
 
+/// GitHub App OAuth & API credentials read from the environment (`GITHUB_APP_*`).
+#[derive(Clone, Default)]
+pub struct GitHubAppConfig {
+    /// GitHub App numeric ID (`GITHUB_APP_ID`).
+    pub app_id: Option<String>,
+    /// GitHub App display/slug name (`GITHUB_APP_NAME`).
+    pub app_name: Option<String>,
+    /// GitHub App OAuth client ID (`GITHUB_APP_CLIENT_ID`).
+    pub client_id: Option<String>,
+    /// GitHub App OAuth client secret (`GITHUB_APP_CLIENT_SECRET`).
+    pub client_secret: Option<String>,
+    /// GitHub App RSA private key PEM or base64-encoded PEM (`GITHUB_APP_PRIVATE_KEY`).
+    pub private_key: Option<String>,
+}
+
+impl std::fmt::Debug for GitHubAppConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubAppConfig")
+            .field("app_id", &self.app_id)
+            .field("app_name", &self.app_name)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "private_key",
+                &self.private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+impl GitHubAppConfig {
+    /// Reads `GITHUB_APP_*` credentials from `env`.
+    pub fn from_env(env: &EnvSource) -> Self {
+        Self {
+            app_id: env.get_non_empty("GITHUB_APP_ID"),
+            app_name: env.get_non_empty("GITHUB_APP_NAME"),
+            client_id: env.get_non_empty("GITHUB_APP_CLIENT_ID"),
+            client_secret: env.get_non_empty("GITHUB_APP_CLIENT_SECRET"),
+            private_key: env.get_non_empty("GITHUB_APP_PRIVATE_KEY"),
+        }
+    }
+}
+
 /// Shared runtime state injected into all Wave 1 & Wave 2 Axum handlers.
 pub struct CoreDomainState {
     /// Core runtime configuration.
@@ -4089,6 +4447,23 @@ pub struct CoreDomainState {
     pub controller_prober: Arc<dyn ControllerProber>,
     /// Cloud connection & Resource AI Agent client.
     pub cloud_client: Arc<dyn CloudConnectionClient>,
+    /// Payment provider (`ou-billing`) for plan changes, trials, invoices, and recharges.
+    pub billing_provider: Option<Arc<dyn BillingProvider>>,
+    /// Configured subscription plans (`SUBSCRIPTION_PLAN_*`).
+    pub subscription_plans: SubscriptionPlans,
+    /// Shared cache (Valkey or in-process) for auto-recharge cooldowns, certificate
+    /// order failures/throttling, two-factor wrong-code resets, and webhook deduplication.
+    pub cache: Option<Arc<dyn CacheBackend>>,
+    /// Atomic cache handle paired with [`Self::cache`].
+    pub atomic_cache: Option<Arc<dyn AtomicCacheBackend>>,
+    /// GitHub App OAuth & API credentials (`GITHUB_APP_*`).
+    pub github_app: GitHubAppConfig,
+    /// Starting value of `SERVER_PRODUCTS` environment variable.
+    pub server_products_env: String,
+    /// Whether `DISABLE_TELEMETRY_INGESTION` is enabled.
+    pub disable_telemetry_ingestion: bool,
+    /// Optional `GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE` override.
+    pub env_let_projects_choose_call_voice: Option<bool>,
     /// The locks a monitor's status changes are made under, one at a time:
     /// Node's semaphore in Valkey (`Semaphore.lock`), so a change made here
     /// waits for one Node is making; in-process when no Valkey is set up.
@@ -4121,6 +4496,25 @@ impl CoreDomainState {
         store: Arc<dyn CoreStore>,
     ) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        let local_cache = Arc::new(LocalCacheBackend::new(MONITOR_LOCKS_KEPT));
+        let default_plans = SubscriptionPlans::from_env([
+            (
+                "SUBSCRIPTION_PLAN_FREE",
+                "Free,price_free_m,price_free_y,0,0,1,0",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_GROWTH",
+                "Growth,price_growth_m,price_growth_y,22,220,2,14",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_SCALE",
+                "Scale,price_scale_m,price_scale_y,99,990,3,14",
+            ),
+            (
+                "SUBSCRIPTION_PLAN_ENTERPRISE",
+                "Enterprise,price_ent_m,price_ent_y,-1,-1,4,14",
+            ),
+        ]);
         Self {
             config,
             auth,
@@ -4139,10 +4533,18 @@ impl CoreDomainState {
             ai_converter: Arc::new(InMemoryAiQueryConverter),
             probe_notifier: Arc::new(InMemoryProbeNotifier),
             github_client: Arc::new(InMemoryGitHubClient),
-            account_mailer: Arc::new(UndeliveredAccountMailer),
+            account_mailer: Arc::new(InMemoryAccountMailer::new()),
             controller_prober: Arc::new(InMemoryControllerProber),
             cloud_client: Arc::new(InMemoryCloudConnectionClient),
-            monitor_locks: Arc::new(LocalCacheBackend::new(MONITOR_LOCKS_KEPT)),
+            billing_provider: None,
+            subscription_plans: default_plans,
+            cache: Some(Arc::clone(&local_cache) as Arc<dyn CacheBackend>),
+            atomic_cache: Some(Arc::clone(&local_cache) as Arc<dyn AtomicCacheBackend>),
+            github_app: GitHubAppConfig::default(),
+            server_products_env: String::new(),
+            disable_telemetry_ingestion: false,
+            env_let_projects_choose_call_voice: None,
+            monitor_locks: local_cache,
         }
     }
 
@@ -4169,6 +4571,28 @@ impl CoreDomainState {
         C: CacheBackend + AtomicCacheBackend + DistributedLock + std::fmt::Debug + 'static,
     {
         let not_served = Arc::new(NotServed);
+        let plan_vars: Vec<(&str, String)> = [
+            "SUBSCRIPTION_PLAN_FREE",
+            "SUBSCRIPTION_PLAN_BASIC",
+            "SUBSCRIPTION_PLAN_GROWTH",
+            "SUBSCRIPTION_PLAN_SCALE",
+            "SUBSCRIPTION_PLAN_ENTERPRISE",
+        ]
+        .into_iter()
+        .filter_map(|k| env.get_non_empty(k).map(|v| (k, v)))
+        .collect();
+        let subscription_plans = SubscriptionPlans::from_env(plan_vars);
+        let server_products_env = env.get_non_empty("SERVER_PRODUCTS").unwrap_or_default();
+        let disable_telemetry_ingestion = env
+            .get_non_empty("DISABLE_TELEMETRY_INGESTION")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+        let env_let_projects_choose_call_voice = env
+            .get_non_empty("GLOBAL_TWILIO_LET_PROJECTS_CHOOSE_CALL_VOICE")
+            .and_then(|v| match v.trim().to_ascii_lowercase().as_str() {
+                "true" => Some(true),
+                "false" => Some(false),
+                _ => None,
+            });
         Self {
             config,
             auth,
@@ -4183,11 +4607,16 @@ impl CoreDomainState {
             account_mailer: Arc::new(UndeliveredAccountMailer),
             controller_prober: not_served.clone(),
             cloud_client: not_served,
+            billing_provider: None,
+            subscription_plans,
+            cache: Some(Arc::clone(&cache) as Arc<dyn CacheBackend>),
+            atomic_cache: Some(Arc::clone(&cache) as Arc<dyn AtomicCacheBackend>),
+            github_app: GitHubAppConfig::from_env(env),
+            server_products_env,
+            disable_telemetry_ingestion,
+            env_let_projects_choose_call_voice,
             challenges: Arc::new(CacheChallengeStore::new(Arc::clone(&cache))),
-            reauthentication: Arc::new(CacheReauthenticationStore::new(
-                cache.clone(),
-                cache.clone(),
-            )),
+            reauthentication: Arc::new(CacheReauthenticationStore::new(Arc::clone(&cache))),
             identity_rate_limit: Arc::new(IdentityRateLimit::new(
                 Arc::new(CacheRateLimitStore::new(Arc::clone(&cache))),
                 IdentityRateLimitConfig::from_env(env),

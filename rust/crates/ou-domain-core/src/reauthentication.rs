@@ -40,7 +40,7 @@ use ou_auth::reauthentication::{
     KIND_REQUIRED_MESSAGE, NO_PASSKEY_MESSAGE,
 };
 use ou_auth::AuthError;
-use ou_cache::{CacheBackend, CacheError, DistributedLock};
+use ou_cache::{AtomicCacheBackend, CacheBackend, CacheError};
 use ou_db_pg::InteractionProps;
 use ou_security::{Clock, IdentityRateLimitBucket, RateLimitDecision};
 use parking_lot::Mutex;
@@ -228,14 +228,13 @@ impl ReauthenticationStore for InMemoryReauthenticationStore {
 /// A [`ReauthenticationStore`] over the cache Node keeps confirmations and
 /// attempts in: Valkey with `VALKEY_HOST` (`ou_cache::ValkeyCacheBackend`,
 /// whose keys and values these are, so a confirmation either release kept is
-/// read by the other), else this process's cache. A count is written as
-/// Node's `INCR` leaves it, a plain number, counted under a lock of the
-/// cache's so two attempts at once count two; each attempt keeps the count
-/// for `ttl` from then, where Node's script keeps it for `ttl` from the
-/// first (the cache answers no key's time left).
+/// read by the other), else this process's cache. Counts use
+/// [`AtomicCacheBackend::increment_with_expiry`] (`INCRBY` + fixed-window
+/// `PEXPIRE` on first creation only), so concurrent attempts are counted
+/// atomically and subsequent failures never extend the window.
 pub struct CacheReauthenticationStore {
     cache: Arc<dyn CacheBackend>,
-    lock: Arc<dyn DistributedLock>,
+    atomic: Arc<dyn AtomicCacheBackend>,
 }
 
 impl std::fmt::Debug for CacheReauthenticationStore {
@@ -245,24 +244,34 @@ impl std::fmt::Debug for CacheReauthenticationStore {
     }
 }
 
-/// How long a count's lock is held at most, should its holder never let go.
-const COUNTING_LOCK_TTL: Duration = Duration::from_secs(5);
-/// How often a count waits for another's lock before it gives up.
-const COUNTING_LOCK_TRIES: u32 = 100;
-/// How long a count waits between tries for the lock.
-const COUNTING_LOCK_WAIT: Duration = Duration::from_millis(20);
-
 impl CacheReauthenticationStore {
-    /// The store over `cache`, counting under `lock`'s leases (the same
-    /// backend's, as `ValkeyCacheBackend` and `LocalCacheBackend` are both).
-    pub fn new(cache: Arc<dyn CacheBackend>, lock: Arc<dyn DistributedLock>) -> Self {
-        Self { cache, lock }
+    /// The store over `cache`, using its atomic fixed-window increment
+    /// (`ValkeyCacheBackend`, `LocalCacheBackend`, or `AppCache`).
+    pub fn new<C>(cache: Arc<C>) -> Self
+    where
+        C: CacheBackend + AtomicCacheBackend + 'static,
+    {
+        Self {
+            cache: Arc::clone(&cache) as Arc<dyn CacheBackend>,
+            atomic: cache,
+        }
+    }
+
+    /// The store over separate [`CacheBackend`] and [`AtomicCacheBackend`]
+    /// trait objects.
+    pub fn from_parts(cache: Arc<dyn CacheBackend>, atomic: Arc<dyn AtomicCacheBackend>) -> Self {
+        Self { cache, atomic }
     }
 }
 
 /// A cache that could not be read or written, as the caller hears of it.
 fn cache_failed(err: CacheError) -> DomainError {
-    DomainError::ServiceUnavailable(err.to_string())
+    const NOT_INT: &str = "ERR value is not an integer or out of range";
+    let text = err.to_string();
+    if text.contains(NOT_INT) {
+        return DomainError::ServiceUnavailable(NOT_INT.to_string());
+    }
+    DomainError::ServiceUnavailable(text)
 }
 
 #[async_trait]
@@ -276,41 +285,10 @@ impl ReauthenticationStore for CacheReauthenticationStore {
     }
 
     async fn increment(&self, key: &str, ttl: Duration) -> Result<u64, DomainError> {
-        let lock_key = format!("{key}:counting");
-        let mut lease = None;
-        for _ in 0..COUNTING_LOCK_TRIES {
-            lease = self
-                .lock
-                .acquire(&lock_key, COUNTING_LOCK_TTL)
-                .await
-                .map_err(cache_failed)?;
-            if lease.is_some() {
-                break;
-            }
-            tokio::time::sleep(COUNTING_LOCK_WAIT).await;
-        }
-        let Some(lease) = lease else {
-            return Err(DomainError::ServiceUnavailable(
-                "The attempt could not be counted.".to_string(),
-            ));
-        };
-        let counted = async {
-            let count = match self.cache.get(key).await.map_err(cache_failed)? {
-                Some(value) => value.trim().parse::<u64>().map_err(not_an_integer)? + 1,
-                None => 1,
-            };
-            self.cache
-                .set(key, count.to_string(), ttl)
-                .await
-                .map_err(cache_failed)?;
-            Ok(count)
-        }
-        .await;
-        // The lease ends with its time should letting go fail.
-        if let Err(err) = self.lock.release(&lease).await {
-            tracing::warn!(error = %err, "A reauthentication count's lock was not released.");
-        }
-        counted
+        self.atomic
+            .increment_with_expiry(key, ttl)
+            .await
+            .map_err(cache_failed)
     }
 
     async fn delete(&self, key: &str) -> Result<(), DomainError> {

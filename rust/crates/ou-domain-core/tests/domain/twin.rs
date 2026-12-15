@@ -54,8 +54,9 @@ const COPY_WAIT_SECONDS: u64 = 240;
 
 /// Every table the store and the seeds write, rows that refer to others
 /// first: what a test leaves behind.
-const WRITTEN_TABLES: [&str; 62] = [
+const WRITTEN_TABLES: [&str; 64] = [
     "UserNotificationRule",
+    "UserNotificationSetting",
     "UserEmail",
     "UserSMS",
     "UserCall",
@@ -114,6 +115,7 @@ const WRITTEN_TABLES: [&str; 62] = [
     "UserTotpAuth",
     "UserTwoFactorBackupCode",
     "UserWebAuthn",
+    "EmailVerificationToken",
     "Project",
     "User",
     "File",
@@ -319,7 +321,7 @@ impl TwinStore {
             .and_then(|w| w.users.get(&key(&user.id)).cloned())
         {
             user.is_two_factor_auth_required = seeded.is_two_factor_auth_required;
-            user.reduce_routine_emails = seeded.reduce_routine_emails;
+            user.reduce_routine_emails = user.reduce_routine_emails || seeded.reduce_routine_emails;
             user.has_local_sign_in = seeded.has_local_sign_in;
         }
         user
@@ -956,6 +958,16 @@ impl UserStore for TwinStore {
         Ok(pg.get_user(user_id).await?.map(|u| self.overlay_user(u)))
     }
 
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<UserRecord>, DomainError> {
+        let Some(pg) = self.pg().await? else {
+            return self.memory.find_user_by_email(email).await;
+        };
+        Ok(pg
+            .find_user_by_email(email)
+            .await?
+            .map(|u| self.overlay_user(u)))
+    }
+
     async fn list_users(&self) -> Result<Vec<UserRecord>, DomainError> {
         let Some(pg) = self.pg().await? else {
             return self.memory.list_users().await;
@@ -1026,6 +1038,60 @@ impl UserStore for TwinStore {
         match self.pg().await? {
             Some(pg) => pg.revoke_live_session(user_id, session_id).await,
             None => self.memory.revoke_live_session(user_id, session_id).await,
+        }
+    }
+
+    async fn revoke_all_user_sessions(
+        &self,
+        user_id: &str,
+        reason: &str,
+    ) -> Result<u32, DomainError> {
+        match self.pg().await? {
+            Some(pg) => pg.revoke_all_user_sessions(user_id, reason).await,
+            None => self.memory.revoke_all_user_sessions(user_id, reason).await,
+        }
+    }
+
+    async fn save_registration_token(
+        &self,
+        user_id: &str,
+        email: &str,
+        token: &str,
+        expires_at_ms: i64,
+    ) -> Result<(), DomainError> {
+        match self.pg().await? {
+            Some(pg) => {
+                pg.save_registration_token(user_id, email, token, expires_at_ms)
+                    .await
+            }
+            None => {
+                self.memory
+                    .save_registration_token(user_id, email, token, expires_at_ms)
+                    .await
+            }
+        }
+    }
+
+    async fn reduce_routine_emails_for_project(
+        &self,
+        project_id: &str,
+        user_id: &str,
+    ) -> Result<usize, DomainError> {
+        if let Some(mut written) = self.written() {
+            if let Some(u) = written.users.get_mut(&key(user_id)) {
+                u.reduce_routine_emails = true;
+            }
+        }
+        match self.pg().await? {
+            Some(pg) => {
+                pg.reduce_routine_emails_for_project(project_id, user_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .reduce_routine_emails_for_project(project_id, user_id)
+                    .await
+            }
         }
     }
 
