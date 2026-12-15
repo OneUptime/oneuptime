@@ -1690,6 +1690,8 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
             passed_on_user_ids: Vec::new(),
             is_test_page: false,
             started_by_user_id: Some(ADA.to_string()),
+            walks_escalation: false,
+            is_observer_page: false,
         })
         .await?;
     oncall_store

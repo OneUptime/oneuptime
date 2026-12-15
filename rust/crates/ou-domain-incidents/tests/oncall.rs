@@ -28,11 +28,11 @@ use ou_domain_incidents::schedule_math::{
 };
 use ou_domain_incidents::state::{
     schedule_layers_state_of, EscalationRuleRecord, HolidayCalendarRecord, InMemoryOnCallStore,
-    IncidentsDomainState, ManualClock, OnCallPolicyRecord, OnCallRuleKind, OnCallRuleRecord,
-    OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore, OnCallTimeLogRecord,
-    ReadinessMethodRecord, RecordingNotificationDispatcher, StoredScheduleLayer,
-    StoredScheduleLayerUser, StoredUserOverride, TeamRecord, UserReadinessProfile,
-    PAGE_NOT_WRITTEN_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
+    IncidentRecord, IncidentsDomainState, ManualClock, MonitorSummary, OnCallPolicyRecord,
+    OnCallRuleKind, OnCallRuleRecord, OnCallRuleWhenToPage, OnCallScheduleRecord, OnCallStore,
+    OnCallTimeLogRecord, ReadinessMethodRecord, RecordingNotificationDispatcher, StateDefinition,
+    StateTimelineRecordKind, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
+    TeamRecord, UserReadinessProfile, PAGE_NOT_WRITTEN_MESSAGE, READ_ONLY_CREDENTIAL_MESSAGE,
 };
 use ou_domain_incidents::state::{
     DomainClock, DomainError, FireDrillRecord, NotificationDispatcher, PagingLadderStep,
@@ -451,6 +451,62 @@ impl World {
                 last_read_error: None,
                 last_read_http_status: None,
                 next_read_at: None,
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Seeds `MONITOR` with a criteria matching `DRILL_KEY` that pages `policies` (`#13876`).
+    async fn drill_monitor(&self, policies: &[&str]) -> TestResult {
+        const SEV: &str = "77777777-7777-4777-8777-777777777799";
+        let policy_vals: Vec<Value> = policies
+            .iter()
+            .map(|p| json!({ "_type": "ObjectID", "value": p }))
+            .collect();
+        self.state
+            .incidents_store
+            .upsert_monitor(MonitorSummary {
+                id: MONITOR.to_string(),
+                project_id: PROJ.to_string(),
+                name: "Checkout API".to_string(),
+                monitor_type: "API".to_string(),
+                status_page_ids: Vec::new(),
+                on_call_policy_ids: policies.iter().map(|s| s.to_string()).collect(),
+                default_severity_id: Some(SEV.to_string()),
+                monitor_group_ids: Vec::new(),
+                monitor_steps: Some(json!({
+                    "_type": "MonitorSteps",
+                    "value": {
+                        "monitorStepsInstanceArray": [{
+                            "_type": "MonitorStep",
+                            "value": {
+                                "id": "step-1",
+                                "monitorCriteria": {
+                                    "_type": "MonitorCriteria",
+                                    "value": {
+                                        "monitorCriteriaInstanceArray": [{
+                                            "_type": "MonitorCriteriaInstance",
+                                            "value": {
+                                                "id": "c1c1c1c1-0000-4000-8000-000000000001",
+                                                "name": "Offline",
+                                                "filterCondition": "Any",
+                                                "filters": [],
+                                                "createIncidents": true,
+                                                "incidents": [{
+                                                    "id": "",
+                                                    "title": "Checkout API is offline",
+                                                    "incidentSeverityId": { "_type": "ObjectID", "value": SEV },
+                                                    "onCallPolicyIds": policy_vals,
+                                                }],
+                                                "alerts": []
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        }]
+                    }
+                })),
             })
             .await?;
         Ok(())
@@ -1089,6 +1145,7 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
     w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[THIRD]).await?;
     w.foreign_policy().await?;
+    w.drill_monitor(&[POLICY]).await?;
 
     // A Viewer may not edit the policy, so tests and previews none of it.
     let test = json!({ "onCallDutyPolicyId": POLICY });
@@ -1102,8 +1159,7 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(message_of(&body), TEST_POLICY_NOT_ALLOWED);
-    let drill =
-        json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY] });
+    let drill = json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY });
     let (status, body) = w
         .post(
             "/on-call-test-page/fire-drill/start",
@@ -1130,11 +1186,13 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(message_of(&body), NOT_AUTHORIZED);
+    // A monitor referencing a foreign policy cannot be drilled even by a Project Admin, and nothing pages.
+    w.drill_monitor(&[POLICY, FOREIGN_POLICY]).await?;
     let (status, body) = w
         .post(
             "/on-call-test-page/fire-drill/start",
             Who::Admin,
-            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
+            drill.clone(),
         )
         .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -1143,7 +1201,8 @@ async fn a_policy_is_tested_by_who_may_edit_it_and_only_in_its_project() -> Test
     assert!(w.store.list_execution_logs(OTHER_PROJ).await?.is_empty());
     assert!(w.dispatcher.sent().is_empty());
 
-    // A project member may edit policies, so tests one, and drills it.
+    // A project member may edit policies, so tests one, and drills it once the monitor only references own-project policies.
+    w.drill_monitor(&[POLICY]).await?;
     let (status, body) = w
         .post("/on-call-test-page/page-policy", Who::Member, test)
         .await?;
@@ -2525,11 +2584,12 @@ async fn a_fire_drill_s_pages_never_merge() -> TestResult {
             next_in_rotation_schedule_ids: Vec::new(),
         })
         .await?;
+    w.drill_monitor(&[POLICY, FOREIGN_POLICY]).await?;
     let (status, body) = w
         .post(
             "/on-call-test-page/fire-drill/start",
             Who::Admin,
-            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY] }),
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2965,9 +3025,9 @@ async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
     let page = response.into_body().collect().await?.to_bytes();
     let page = String::from_utf8(page.to_vec())?;
     assert!(page.contains(&format!(
-        "<form method=\"POST\" action=\"/user-notification-log-timeline/acknowledge/{}\"><input type=\"hidden\" name=\"pageToken\" value=\"{token}\">",
+        "<form method=\"POST\" action=\"/api/user-notification-log-timeline/acknowledge/{}\"><input type=\"hidden\" name=\"pageToken\" value=\"{token}\">",
         item.id
-    )));
+    )), "missing /api acknowledge form action: {page}");
     let still = w.run(&run.id).await?;
     assert_eq!(still.status, OnCallDutyPolicyStatus::Executing);
     assert!(still.acknowledged_at.is_none());
@@ -3028,14 +3088,22 @@ async fn opening_an_acknowledge_link_acknowledges_nothing() -> TestResult {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(w.run(&run.id).await?.acknowledged_at.is_none());
 
-    // Its button acknowledges, the page's token in its form.
+    // Its button acknowledges, the page's token in its form: returns branded HTML confirmation.
     let (status, body) = w.post_form(&uri, format!("pageToken={token}")).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["acknowledged"], true);
-    // Pressed again, it changes nothing more.
+    let body_html = body.as_str().ok_or("expected HTML confirmation")?;
+    assert!(
+        body_html.contains("Acknowledged") && body_html.contains("data-testid=\"status-check\""),
+        "{body_html}"
+    );
+    // Pressed again, it renders already-acknowledged HTML and changes nothing more.
     let (status, again) = w.post_form(&uri, format!("pageToken={token}")).await?;
     assert_eq!(status, StatusCode::OK, "{again}");
-    assert_eq!(again["status"], body["status"]);
+    let again_html = again.as_str().ok_or("expected HTML already-acknowledged")?;
+    assert!(
+        again_html.contains("Already acknowledged") && !again_html.contains("<form"),
+        "{again_html}"
+    );
     let acknowledged = w.run(&run.id).await?;
     assert_eq!(
         acknowledged.status,
@@ -4172,27 +4240,49 @@ async fn previews_read_who_a_page_or_drill_would_reach() -> TestResult {
         })
         .await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.drill_monitor(&[POLICY, FOREIGN_POLICY, empty, MISSING])
+        .await?;
     let (status, body) = w
         .post(
             "/on-call-test-page/fire-drill/preview",
             Who::Admin,
             json!({
                 "monitorId": MONITOR,
-                "onCallDutyPolicyIds": [POLICY, FOREIGN_POLICY, empty, MISSING],
             }),
         )
         .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["monitorId"], MONITOR);
+    assert_eq!(body["monitorName"], "Checkout API");
+    assert_eq!(body["eventKey"], DRILL_KEY);
     assert_eq!(
-        body,
-        json!({
-            "monitorId": MONITOR,
-            "eventKey": "monitor-down",
-            "policies": [
-                { "policyId": POLICY, "policyName": "Primary", "firstLevelUserIds": [MEMBER] },
-                { "policyId": empty, "policyName": "Empty", "firstLevelUserIds": [] },
-            ],
-        })
+        body["policies"],
+        json!([
+            {
+                "policyId": POLICY,
+                "policyName": "Primary",
+                "mayTest": true,
+                "firstLevelUserIds": [MEMBER],
+                "walkLevels": [],
+            },
+            {
+                "policyId": FOREIGN_POLICY,
+                "policyName": "",
+                "mayTest": false,
+            },
+            {
+                "policyId": empty,
+                "policyName": "Empty",
+                "mayTest": true,
+                "firstLevelUserIds": [],
+                "walkLevels": [],
+            },
+            {
+                "policyId": MISSING,
+                "policyName": "",
+                "mayTest": false,
+            },
+        ])
     );
     Ok(())
 }
@@ -4604,29 +4694,38 @@ async fn a_key_press_of_2_escalates_the_page_from_the_call() -> TestResult {
 
 async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> TestResult {
     let w = world().await?;
-    for (method, uri) in [
+    for (method, uri, expects_html) in [
         (
             Method::GET,
             format!("/user-notification-log-timeline/acknowledge-page/{MISSING}"),
+            true,
         ),
         (
             Method::POST,
             format!("/user-notification-log-timeline/acknowledge/{MISSING}"),
+            false,
         ),
         (
             Method::GET,
             format!("/user-notification-log-timeline/pass-on-page/{MISSING}"),
+            true,
         ),
         (
             Method::POST,
             format!("/user-notification-log-timeline/pass-on/{MISSING}"),
+            false,
         ),
     ] {
         let (status, body) = w
             .send(method, &uri, Who::Anonymous, Some(json!({})))
             .await?;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(message_of(&body), "Notification timeline item not found.");
+        if expects_html {
+            let html = body.as_str().ok_or("expected refusal HTML")?;
+            assert!(html.contains("This page is not available"), "{html}");
+        } else {
+            assert_eq!(message_of(&body), "Notification timeline item not found.");
+        }
     }
 
     w.policy(0).await?;
@@ -4767,7 +4866,7 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
         .await?;
     assert_eq!(status, StatusCode::OK);
     assert!(page.as_str().ok_or("not a page")?.contains(&format!(
-        "<form method=\"POST\" action=\"/user-notification-log-timeline/pass-on/{}\">",
+        "<form method=\"POST\" action=\"/api/user-notification-log-timeline/pass-on/{}\"",
         member.id
     )));
     // Without it, the page draws no button and the press escalates nothing.
@@ -4804,11 +4903,16 @@ async fn page_links_answer_an_unknown_item_and_pass_on_by_keypad_or_button() -> 
         Some(RULE_1)
     );
 
-    // The button escalates with the page's token: posted as its form, to the next level.
+    // The button escalates with the page's token: posted as its form, to the next level,
+    // returning a branded HTML confirmation page.
     let (status, body) = w.post_form(&pass_on, format!("pageToken={token}")).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["passedOn"], true);
-    assert_eq!(body["advance"]["executedRuleId"], RULE_2);
+    let body_html = body.as_str().ok_or("expected HTML confirmation")?;
+    assert!(body_html.contains("Escalated"), "{body_html}");
+    assert_eq!(
+        w.run(&run.id).await?.last_executed_escalation_rule_id.as_deref(),
+        Some(RULE_2)
+    );
 
     // Sent as JSON, to the level it names.
     let third = item(THIRD).await?;
@@ -5142,8 +5246,9 @@ async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResul
     let w = world().await?;
     w.policy(0).await?;
     w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.drill_monitor(&[POLICY]).await?;
     let start = "/on-call-test-page/fire-drill/start";
-    let drill = |monitor: Value, key: Value| json!({ "monitorId": monitor, "eventKey": key, "onCallDutyPolicyIds": [POLICY] });
+    let drill = |monitor: Value, key: Value| json!({ "monitorId": monitor, "eventKey": key });
     for monitor in [json!(null), json!(""), json!("not-an-id"), json!(7)] {
         let (status, body) = w
             .post(start, Who::Admin, drill(monitor, json!(DRILL_KEY)))
@@ -5173,16 +5278,19 @@ async fn a_fire_drill_starts_for_a_failure_named_as_node_reads_it() -> TestResul
         (status, last),
         (StatusCode::OK, json!({ "fireDrill": null }))
     );
-    // A policy named by something other than its id is none.
+    // An eventKey no longer on the monitor is refused with FAILURE_CHANGED, and nothing pages.
     let (status, body) = w
         .post(
             start,
             Who::Admin,
-            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "onCallDutyPolicyIds": [7] }),
+            json!({ "monitorId": MONITOR, "eventKey": "stale:Incident::0" }),
         )
         .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(message_of(&body), "Invalid policy ID.");
+    assert_eq!(
+        message_of(&body),
+        "This monitor's criteria or on-call rules changed since the fire drill was opened, so nothing was paged. Open the fire drill again to see what it pages now."
+    );
     assert!(w.store.list_execution_logs(PROJ).await?.is_empty());
 
     // The key and the monitor's id trimmed.
@@ -5506,6 +5614,356 @@ async fn keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_heal
     Ok(())
 }
 
+/// Regression test for #13876 (HTML link pages):
+/// - Branded HTML pages with record title/number/description, XSS escaping, Dashboard link,
+///   `/api/user-notification-log-timeline/...` form actions, and `Referrer-Policy: no-referrer`.
+/// - Pass-on page with escalation level choices (`targetEscalationRuleId`), form POST returning
+///   branded HTML confirmation, and last-level warning.
+/// - Already-acknowledged page showing who acknowledged with check icon and no form.
+/// - Observer page ("Mark as seen") that never acknowledges the execution log or incident.
+async fn link_pages_render_branded_html_record_details_levels_already_acked_and_observer_pages(
+) -> TestResult {
+    let w = world().await?;
+    w.state
+        .set_public_base_url("https://status.example.com");
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+    w.rule(RULE_3, 3, 10, &[ADMIN]).await?;
+
+    // Seed an incident with a number, description, and XSS-sensitive title.
+    let created_state = "91919191-1111-4111-8111-111111111111";
+    w.state
+        .incidents_store
+        .upsert_state(
+            StateTimelineRecordKind::Incident,
+            StateDefinition {
+                id: created_state.to_string(),
+                project_id: PROJ.to_string(),
+                name: "Investigating".to_string(),
+                order: Some(1),
+                is_created_state: true,
+                is_acknowledged_state: false,
+                is_resolved_state: false,
+            },
+        )
+        .await?;
+    let (inc_sevs, _) = w.state.incidents_store.list_project_severities(PROJ).await?;
+    let sev_id = inc_sevs.first().map(|(id, _)| id.clone());
+    w.state
+        .incidents_store
+        .upsert_incident(IncidentRecord {
+            id: INCIDENT.to_string(),
+            project_id: PROJ.to_string(),
+            title: "DB <script>alert(1)</script> Latency".to_string(),
+            description: "Primary replica lag exceeded 30s".to_string(),
+            current_incident_state_id: created_state.to_string(),
+            incident_severity_id: sev_id,
+            incident_number: 42,
+            incident_number_with_prefix: "INC-42".to_string(),
+            declared_at: Some(t0()),
+            created_at: t0(),
+            root_cause: None,
+            postmortem_note: String::new(),
+            postmortem_attachment_ids: Vec::new(),
+            status_page_ids: Vec::new(),
+            status_pages_notified_on_creation: Vec::new(),
+            monitor_ids: Vec::new(),
+            label_ids: Vec::new(),
+            service_ids: Vec::new(),
+            is_visible_on_status_page: false,
+            privacy: Default::default(),
+        })
+        .await?;
+
+    let run = w.start(INCIDENT).await?;
+    let item = first_message(&w, &run.id, MEMBER).await?;
+    let token = w.page_token(&item.id)?;
+
+    // 1. Acknowledge page shows branded HTML, escaped title, INC-42 badge, Dashboard link,
+    // `/api` form action, AND embedded pass-on block with escalation level choices (L2, L3).
+    let (status, ack_page) = w
+        .get(
+            &format!(
+                "/user-notification-log-timeline/acknowledge-page/{}?pageToken={token}",
+                item.id
+            ),
+            Who::Anonymous,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let html = ack_page.as_str().ok_or("expected HTML")?;
+    assert!(html.contains("OneUptime"), "{html}");
+    assert!(html.contains("INC-42"), "{html}");
+    assert!(html.contains("DB &lt;script&gt;alert(1)&lt;/script&gt; Latency"), "{html}");
+    assert!(!html.contains("<script>alert(1)</script>"), "XSS not escaped: {html}");
+    assert!(
+        html.contains(&format!(
+            "href=\"https://status.example.com/dashboard/{PROJ}/incidents/{INCIDENT}\""
+        )),
+        "missing dashboard link: {html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "action=\"/api/user-notification-log-timeline/acknowledge/{}\"",
+            item.id
+        )),
+        "missing /api ack action: {html}"
+    );
+    assert!(html.contains("data-testid=\"pass-on\""), "{html}");
+    assert!(html.contains("data-testid=\"pass-on-levels\""), "{html}");
+    assert!(html.contains(RULE_2) && html.contains(RULE_3), "{html}");
+
+    // 2. Pass-on page offers level choices and Acknowledge-instead button; form POST jumps to RULE_3.
+    let (status, po_page) = w
+        .get(
+            &format!(
+                "/user-notification-log-timeline/pass-on-page/{}?pageToken={token}",
+                item.id
+            ),
+            Who::Anonymous,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let po_html = po_page.as_str().ok_or("expected HTML")?;
+    assert!(po_html.contains("Escalate Incident INC-42?"), "{po_html}");
+    assert!(po_html.contains("data-testid=\"pass-on-levels\""), "{po_html}");
+    assert!(po_html.contains("data-testid=\"acknowledge-instead\""), "{po_html}");
+
+    let (status, po_post) = w
+        .post_form(
+            &format!("/user-notification-log-timeline/pass-on/{}", item.id),
+            format!("pageToken={token}&targetEscalationRuleId={RULE_3}"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let po_post_html = po_post.as_str().ok_or("expected HTML")?;
+    assert!(po_post_html.contains("Escalated"), "{po_post_html}");
+    assert!(po_post_html.contains("Level 3"), "{po_post_html}");
+    assert_eq!(
+        w.run(&run.id).await?.last_executed_escalation_rule_id.as_deref(),
+        Some(RULE_3)
+    );
+
+    // 3. Last-level responder (ADMIN) sees warning on pass-on page, then acknowledges via form POST.
+    let admin_item = first_message(&w, &run.id, ADMIN).await?;
+    let admin_token = w.page_token(&admin_item.id)?;
+    let (status, last_po) = w
+        .get(
+            &format!(
+                "/user-notification-log-timeline/pass-on-page/{}?pageToken={admin_token}",
+                admin_item.id
+            ),
+            Who::Anonymous,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        last_po
+            .as_str()
+            .ok_or("expected HTML")?
+            .contains("data-testid=\"pass-on-warning\""),
+        "{last_po}"
+    );
+    let (status, ack_post) = w
+        .post_form(
+            &format!("/user-notification-log-timeline/acknowledge/{}", admin_item.id),
+            format!("pageToken={admin_token}"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let ack_post_html = ack_post.as_str().ok_or("expected HTML")?;
+    assert!(ack_post_html.contains("Acknowledged"), "{ack_post_html}");
+    assert!(ack_post_html.contains("data-testid=\"status-check\""), "{ack_post_html}");
+
+    // 4. Opening acknowledge-page AFTER ack shows already-acknowledged state with NO form.
+    let (status, already) = w
+        .get(
+            &format!(
+                "/user-notification-log-timeline/acknowledge-page/{}?pageToken={token}",
+                item.id
+            ),
+            Who::Anonymous,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let already_html = already.as_str().ok_or("expected HTML")?;
+    assert!(already_html.contains("Already acknowledged"), "{already_html}");
+    assert!(already_html.contains("data-testid=\"status-check\""), "{already_html}");
+    assert!(!already_html.contains("<form"), "already-acked page must have no form: {already_html}");
+
+    // 5. Observer page renders "Mark as seen", no pass-on block, and POST marks seen without acknowledging the run!
+    let (obs_run, _) = w
+        .state
+        .escalation_engine
+        .start_execution_with_options(
+            StartExecutionRequest {
+                project_id: PROJ.to_string(),
+                on_call_duty_policy_id: POLICY.to_string(),
+                record_kind: TriggeredRecordKind::Incident,
+                record_id: INCIDENT.to_string(),
+                trigger_title: "Observer incident".to_string(),
+                is_test_page: false,
+            },
+            false,
+            true,
+        )
+        .await?;
+    let mut obs_item = first_message(&w, &obs_run.id, MEMBER).await?;
+    obs_item.is_observer = true;
+    w.store.upsert_user_on_call_log_timeline(obs_item.clone()).await?;
+    let obs_token = w.page_token(&obs_item.id)?;
+
+    let (status, obs_page) = w
+        .get(
+            &format!(
+                "/user-notification-log-timeline/acknowledge-page/{}?pageToken={obs_token}",
+                obs_item.id
+            ),
+            Who::Anonymous,
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let obs_html = obs_page.as_str().ok_or("expected HTML")?;
+    assert!(obs_html.contains("Mark as seen"), "{obs_html}");
+    assert!(obs_html.contains("does not acknowledge"), "{obs_html}");
+    assert!(!obs_html.contains("data-testid=\"pass-on\""), "{obs_html}");
+
+    let (status, obs_post) = w
+        .post_form(
+            &format!("/user-notification-log-timeline/acknowledge/{}", obs_item.id),
+            format!("pageToken={obs_token}"),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK);
+    let obs_post_html = obs_post.as_str().ok_or("expected HTML")?;
+    assert!(obs_post_html.contains("Marked as seen"), "{obs_post_html}");
+    assert!(obs_post_html.contains("is not acknowledged by this"), "{obs_post_html}");
+    assert!(
+        w.run(&obs_run.id).await?.acknowledged_at.is_none(),
+        "observer Mark as seen must NEVER acknowledge the execution log"
+    );
+    Ok(())
+}
+
+/// Regression test for #13876 (Monitor-driven Fire Drill):
+/// - Policies are derived strictly from monitor criteria + project on-call rules (forged request
+///   `onCallDutyPolicyIds` are ignored).
+/// - Preview annotates `mayTest` per caller (Admin=true with first-level & walkLevels; Viewer=false
+///   with no responder leak).
+/// - Empty monitor criteria return NOTHING_TO_PAGE.
+/// - `walksEscalation: false` stops after Level 1; `walksEscalation: true` walks to Level 2.
+async fn fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_walks_escalation(
+) -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    w.rule(RULE_1, 1, 10, &[MEMBER]).await?;
+    w.rule(RULE_2, 2, 10, &[THIRD]).await?;
+
+    // Monitor with no policies -> NOTHING_TO_PAGE.
+    w.drill_monitor(&[]).await?;
+    let (status, empty_resp) = w
+        .post(
+            "/on-call-test-page/fire-drill/preview",
+            Who::Admin,
+            json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [POLICY] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{empty_resp}");
+    assert!(
+        message_of(&empty_resp).contains("Nothing this monitor opens pages an on-call policy"),
+        "{empty_resp}"
+    );
+
+    // Seed monitor with POLICY on criteria + verify preview annotates mayTest & walkLevels.
+    w.drill_monitor(&[POLICY]).await?;
+    let (status, admin_prev) = w
+        .post(
+            "/on-call-test-page/fire-drill/preview",
+            Who::Admin,
+            json!({ "monitorId": MONITOR, "onCallDutyPolicyIds": [FOREIGN_POLICY] }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{admin_prev}");
+    assert_eq!(admin_prev["eventKey"], DRILL_KEY);
+    assert_eq!(admin_prev["events"].as_array().map(Vec::len), Some(1));
+    assert_eq!(admin_prev["policies"][0]["policyId"], POLICY);
+    assert_eq!(admin_prev["policies"][0]["mayTest"], true);
+    assert_eq!(admin_prev["policies"][0]["firstLevelUserIds"], json!([MEMBER]));
+    assert_eq!(admin_prev["policies"][0]["walkLevels"][0]["ruleId"], RULE_2);
+    assert_eq!(admin_prev["policies"][0]["walkLevels"][0]["userIds"], json!([THIRD]));
+
+    // Viewer can read monitor & policies, so preview succeeds with mayTest=false and omits responders!
+    let (status, viewer_prev) = w
+        .post(
+            "/on-call-test-page/fire-drill/preview",
+            Who::Viewer,
+            json!({ "monitorId": MONITOR }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{viewer_prev}");
+    assert_eq!(viewer_prev["policies"][0]["policyId"], POLICY);
+    assert_eq!(viewer_prev["policies"][0]["mayTest"], false);
+    assert!(viewer_prev["policies"][0].get("firstLevelUserIds").is_none());
+
+    // Start with walksEscalation=false -> Level 1 only; advancing past wait settles without paging Level 2.
+    let (status, no_walk) = w
+        .post(
+            "/on-call-test-page/fire-drill/start",
+            Who::Admin,
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "walksEscalation": false }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{no_walk}");
+    assert_eq!(no_walk["walksEscalation"], false);
+    let run_no_walk_id = no_walk["runs"][0]["executionLogId"]
+        .as_str()
+        .ok_or("no run id")?
+        .to_string();
+    assert_eq!(
+        w.run(&run_no_walk_id)
+            .await?
+            .last_executed_escalation_rule_id
+            .as_deref(),
+        Some(RULE_1)
+    );
+    w.clock.advance(Duration::minutes(11));
+    let after_no_walk = w
+        .state
+        .escalation_engine
+        .advance_execution(&run_no_walk_id, None, false)
+        .await?;
+    assert_eq!(after_no_walk.status, OnCallDutyPolicyStatus::ExecutionCompleted);
+    assert!(
+        after_no_walk.paged_user_ids.is_empty(),
+        "walksEscalation=false must NOT page Level 2"
+    );
+
+    // Start with walksEscalation=true -> Level 1 then advancing past wait DOES walk to Level 2 (THIRD)!
+    let (status, walk) = w
+        .post(
+            "/on-call-test-page/fire-drill/start",
+            Who::Admin,
+            json!({ "monitorId": MONITOR, "eventKey": DRILL_KEY, "walksEscalation": true }),
+        )
+        .await?;
+    assert_eq!(status, StatusCode::OK, "{walk}");
+    assert_eq!(walk["walksEscalation"], true);
+    let run_walk_id = walk["runs"][0]["executionLogId"]
+        .as_str()
+        .ok_or("no walk run id")?
+        .to_string();
+    w.clock.advance(Duration::minutes(11));
+    let after_walk = w
+        .state
+        .escalation_engine
+        .advance_execution(&run_walk_id, None, false)
+        .await?;
+    assert_eq!(after_walk.executed_rule_id.as_deref(), Some(RULE_2));
+    assert_eq!(after_walk.paged_user_ids, vec![THIRD.to_string()]);
+    Ok(())
+}
+
 ou_domain_incidents::twin_tests!(
     a_test_page_is_acknowledged_only_by_its_own_person_signed_in,
     a_test_page_is_written_before_it_is_sent_and_says_whom_it_reached,
@@ -5581,4 +6039,6 @@ ou_domain_incidents::twin_tests!(
     a_layer_reads_its_calendar_s_holidays_in_its_schedule_s_zone,
     readiness_wire_shape_caching_refresh_pagination_and_batch_throttle,
     keypad_acknowledge_cas_concurrency_race_with_escalation_and_twilio_health,
+    link_pages_render_branded_html_record_details_levels_already_acked_and_observer_pages,
+    fire_drill_derives_policies_from_monitor_marks_may_test_and_honours_walks_escalation,
 );

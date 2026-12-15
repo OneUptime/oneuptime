@@ -19,10 +19,10 @@ use ou_domain_incidents::schedule_math::{
     WeeklyRestriction,
 };
 use ou_domain_incidents::state::{
-    EscalationRuleRecord, HolidayCalendarRecord, OnCallPolicyRecord, OnCallScheduleRecord,
-    OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord, ReadinessMethodRecord,
-    StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride, TeamRecord,
-    UserReadinessProfile,
+    EscalationRuleRecord, HolidayCalendarRecord, MonitorSummary, OnCallPolicyRecord,
+    OnCallScheduleRecord, OnCallTimeLogRecord, PagingLadderStep, ReadinessCoverageCellRecord,
+    ReadinessMethodRecord, StoredScheduleLayer, StoredScheduleLayerUser, StoredUserOverride,
+    TeamRecord, UserReadinessProfile,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -746,7 +746,7 @@ async fn escalation_engine_cas_skips_off_hours_merged_pages_and_observer_seen() 
 
 async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
     let (auth, admin_jwt, member_jwt) = build_auth_resolver()?;
-    let (state, _inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
+    let (state, inc_store, oncall_store, dispatcher, _transcripts, clock, _members) =
         ou_domain_incidents::testing::bundle(auth, "enc-secret");
     let admin = Some((admin_jwt.as_str(), false));
     let member = Some((member_jwt.as_str(), false));
@@ -945,6 +945,51 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
             200,
         )),
     );
+    inc_store
+        .upsert_monitor(MonitorSummary {
+            id: MON_1.to_string(),
+            project_id: PROJ_ID.to_string(),
+            name: "Checkout Monitor".to_string(),
+            monitor_type: "API".to_string(),
+            status_page_ids: Vec::new(),
+            on_call_policy_ids: vec![POL_ID.to_string()],
+            default_severity_id: Some("11111111-1111-4111-8111-111111111199".to_string()),
+            monitor_group_ids: Vec::new(),
+            monitor_steps: Some(json!({
+                "_type": "MonitorSteps",
+                "value": {
+                    "monitorStepsInstanceArray": [{
+                        "_type": "MonitorStep",
+                        "value": {
+                            "id": "step-1",
+                            "monitorCriteria": {
+                                "_type": "MonitorCriteria",
+                                "value": {
+                                    "monitorCriteriaInstanceArray": [{
+                                        "_type": "MonitorCriteriaInstance",
+                                        "value": {
+                                            "id": "c",
+                                            "name": "Offline",
+                                            "filterCondition": "Any",
+                                            "filters": [],
+                                            "createIncidents": true,
+                                            "incidents": [{
+                                                "id": "t",
+                                                "title": "Checkout down",
+                                                "incidentSeverityId": { "_type": "ObjectID", "value": "11111111-1111-4111-8111-111111111199" },
+                                                "onCallPolicyIds": [{ "_type": "ObjectID", "value": POL_ID }],
+                                            }],
+                                            "alerts": []
+                                        }
+                                    }]
+                                }
+                            }
+                        }
+                    }]
+                }
+            })),
+        })
+        .await?;
 
     let app = ou_domain_incidents::build_router(Arc::clone(&state));
     assert!(mobile_oncall_contract_routes().len() >= 9);

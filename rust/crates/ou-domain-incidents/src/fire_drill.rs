@@ -9,10 +9,11 @@
 //! failures yet; what a drill does with them is here, for them to call once it is.
 
 use crate::incidents_api::is_uuid_text;
-use crate::state::DomainError;
+use crate::state::{DomainError, MonitorSummary, OnCallRuleRecord};
 use crate::twilio::js_trim;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 
 /// The longest failure key a drill is asked for by, in UTF-16 units
 /// (`OnCallTestPageAPI.FIRE_DRILL_EVENT_KEY_MAX_LENGTH`).
@@ -428,5 +429,295 @@ pub fn fire_drill_policy_too_soon_message(policy_name: &str, wait_in_seconds: f6
         format!("An on-call policy of this fire drill was tested a moment ago, so the fire drill was not started. Wait {wait}, then run it again.")
     } else {
         format!("On-call policy {policy_name} was tested a moment ago, so the fire drill was not started. Wait {wait}, then run it again.")
+    }
+}
+
+/// Extracts a UUID string from either a raw JSON string or Node's `{ "_type": "ObjectID", "value": "..." }` wrapper.
+fn extract_json_id(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        let trimmed = js_trim(s);
+        return (!trimmed.is_empty()).then(|| trimmed.to_lowercase());
+    }
+    val.get("value")
+        .and_then(Value::as_str)
+        .map(js_trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+}
+
+fn extract_json_id_list(val: Option<&Value>) -> Vec<String> {
+    let Some(arr) = val.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in arr {
+        if let Some(id) = extract_json_id(item) {
+            if seen.insert(id.clone()) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// Inputs used to project a [`MonitorSummary`] into Node's [`WhoIsToldResult`] for Fire Drill
+/// (`WhoIsToldService.getForMonitor`, `#13876`).
+#[derive(Debug)]
+pub struct MonitorWhoIsToldContext<'a> {
+    /// Policy names indexed by lowercase policy UUID (only policies belonging to this project).
+    pub policy_names: &'a HashMap<String, String>,
+    /// Whether the caller may read on-call policies (`is_hidden = !can_read_policies`).
+    pub can_read_policies: bool,
+    /// Incident severity names by lowercase severity UUID.
+    pub incident_severity_names: &'a HashMap<String, String>,
+    /// Fallback incident severity UUID when a criteria incident omits one (project's first).
+    pub default_incident_severity_id: Option<&'a str>,
+    /// Alert severity names by lowercase severity UUID.
+    pub alert_severity_names: &'a HashMap<String, String>,
+    /// Fallback alert severity UUID when a criteria alert omits one (project's first).
+    pub default_alert_severity_id: Option<&'a str>,
+    /// Project `IncidentOnCallRule` rows (enabled rules add their policies to matching criteria).
+    pub incident_on_call_rules: &'a [OnCallRuleRecord],
+    /// Project `AlertOnCallRule` rows (enabled rules add their policies to matching criteria).
+    pub alert_on_call_rules: &'a [OnCallRuleRecord],
+}
+
+/// Builds a [`WhoIsToldResult`] directly from a monitor's `monitorSteps` criteria (and matching
+/// project on-call rules), falling back to `monitor.on_call_policy_ids` when `monitor_steps` is
+/// absent (`#13876`). Policies are strictly derived from the monitor and project rules, never from
+/// request payloads.
+pub fn build_who_is_told_from_monitor(
+    monitor: &MonitorSummary,
+    ctx: &MonitorWhoIsToldContext<'_>,
+) -> WhoIsToldResult {
+    let build_policies = |raw_ids: Vec<String>, rules: &[OnCallRuleRecord]| -> Vec<WhoIsToldPolicy> {
+        let mut seen = HashSet::new();
+        let mut ordered = Vec::new();
+        for id in raw_ids {
+            let lower = id.to_lowercase();
+            if seen.insert(lower.clone()) {
+                ordered.push(lower);
+            }
+        }
+        for rule in rules {
+            if !rule.is_enabled {
+                continue;
+            }
+            for pid in &rule.on_call_duty_policy_ids {
+                let lower = pid.to_lowercase();
+                if seen.insert(lower.clone()) {
+                    ordered.push(lower);
+                }
+            }
+        }
+        ordered
+            .into_iter()
+            .filter_map(|id| {
+                // Only include policies that actually exist in this project (or retain foreign IDs
+                // as hidden so cross-project policy references are never silently leaked).
+                let name = ctx.policy_names.get(&id).cloned();
+                match name {
+                    Some(policy_name) => Some(WhoIsToldPolicy {
+                        id,
+                        name: if ctx.can_read_policies {
+                            policy_name
+                        } else {
+                            String::new()
+                        },
+                        is_hidden: !ctx.can_read_policies,
+                    }),
+                    None => Some(WhoIsToldPolicy {
+                        id,
+                        name: String::new(),
+                        is_hidden: true,
+                    }),
+                }
+            })
+            .collect()
+    };
+
+    let mut criteria_out = Vec::new();
+
+    if let Some(steps_root) = monitor.monitor_steps.as_ref() {
+        let step_instances = steps_root
+            .pointer("/value/monitorStepsInstanceArray")
+            .or_else(|| steps_root.get("monitorStepsInstanceArray"))
+            .and_then(Value::as_array);
+        if let Some(steps) = step_instances {
+            for (step_idx, step) in steps.iter().enumerate() {
+                let step_val = step.get("value").unwrap_or(step);
+                let criteria_arr = step_val
+                    .pointer("/monitorCriteria/value/monitorCriteriaInstanceArray")
+                    .or_else(|| step_val.pointer("/monitorCriteria/monitorCriteriaInstanceArray"))
+                    .and_then(Value::as_array);
+                let Some(instances) = criteria_arr else {
+                    continue;
+                };
+                for (crit_idx, crit) in instances.iter().enumerate() {
+                    let crit_val = crit.get("value").unwrap_or(crit);
+                    if crit_val.get("isEnabled").and_then(Value::as_bool) == Some(false) {
+                        continue;
+                    }
+                    let crit_id = crit_val
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(js_trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("step-{step_idx}-criteria-{crit_idx}"));
+                    let crit_name = crit_val
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(js_trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Offline")
+                        .to_string();
+
+                    let mut events = Vec::new();
+
+                    // Incidents opened by this criteria.
+                    let creates_incidents = crit_val
+                        .get("createIncidents")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    if creates_incidents {
+                        if let Some(incidents) = crit_val.get("incidents").and_then(Value::as_array) {
+                            for inc in incidents {
+                                let inc_id = inc
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .map(js_trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
+                                let title = inc
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .map(js_trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("{} is offline", monitor.name));
+                                let severity_id = inc
+                                    .get("incidentSeverityId")
+                                    .and_then(extract_json_id)
+                                    .or_else(|| monitor.default_severity_id.as_ref().map(|s| s.to_lowercase()))
+                                    .or_else(|| ctx.default_incident_severity_id.map(str::to_lowercase));
+                                let severity_name = severity_id
+                                    .as_deref()
+                                    .and_then(|sid| ctx.incident_severity_names.get(sid))
+                                    .cloned()
+                                    .unwrap_or_else(|| "Critical".to_string());
+                                let raw_policies = extract_json_id_list(inc.get("onCallPolicyIds"));
+                                let policies = build_policies(raw_policies, ctx.incident_on_call_rules);
+                                events.push(WhoIsToldEvent {
+                                    kind: FireDrillRecordKind::Incident,
+                                    id: inc_id,
+                                    severity_id,
+                                    title,
+                                    severity_name,
+                                    policies,
+                                    is_hidden: Some(false),
+                                    declares: None,
+                                });
+                            }
+                        }
+                    }
+
+                    // Alerts opened by this criteria.
+                    let creates_alerts = crit_val
+                        .get("createAlerts")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    if creates_alerts {
+                        if let Some(alerts) = crit_val.get("alerts").and_then(Value::as_array) {
+                            for alert in alerts {
+                                let alert_id = alert
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .map(js_trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
+                                let title = alert
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .map(js_trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("{} alert", monitor.name));
+                                let severity_id = alert
+                                    .get("alertSeverityId")
+                                    .and_then(extract_json_id)
+                                    .or_else(|| ctx.default_alert_severity_id.map(str::to_lowercase))
+                                    .or_else(|| monitor.default_severity_id.as_ref().map(|s| s.to_lowercase()))
+                                    .or_else(|| ctx.default_incident_severity_id.map(str::to_lowercase));
+                                let severity_name = severity_id
+                                    .as_deref()
+                                    .and_then(|sid| ctx.alert_severity_names.get(sid))
+                                    .cloned()
+                                    .unwrap_or_else(|| "Critical".to_string());
+                                let raw_policies = extract_json_id_list(alert.get("onCallPolicyIds"));
+                                let policies = build_policies(raw_policies, ctx.alert_on_call_rules);
+                                events.push(WhoIsToldEvent {
+                                    kind: FireDrillRecordKind::Alert,
+                                    id: alert_id,
+                                    severity_id,
+                                    title,
+                                    severity_name,
+                                    policies,
+                                    is_hidden: Some(false),
+                                    declares: None,
+                                });
+                            }
+                        }
+                    }
+
+                    if !events.is_empty() {
+                        criteria_out.push(WhoIsToldCriteria {
+                            id: crit_id,
+                            name: crit_name,
+                            events,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback for lightweight MonitorSummary rows constructed without `monitor_steps`.
+    if criteria_out.is_empty() && !monitor.on_call_policy_ids.is_empty() {
+        let severity_id = monitor
+            .default_severity_id
+            .as_ref()
+            .map(|s| s.to_lowercase())
+            .or_else(|| ctx.default_incident_severity_id.map(str::to_lowercase));
+        let severity_name = severity_id
+            .as_deref()
+            .and_then(|sid| ctx.incident_severity_names.get(sid))
+            .cloned()
+            .unwrap_or_else(|| "Critical".to_string());
+        let policies = build_policies(
+            monitor.on_call_policy_ids.clone(),
+            ctx.incident_on_call_rules,
+        );
+        criteria_out.push(WhoIsToldCriteria {
+            id: "c".to_string(),
+            name: "Monitor Offline".to_string(),
+            events: vec![WhoIsToldEvent {
+                kind: FireDrillRecordKind::Incident,
+                id: Some("t".to_string()),
+                severity_id,
+                title: format!("{} is offline", monitor.name),
+                severity_name,
+                policies,
+                is_hidden: Some(false),
+                declares: None,
+            }],
+        });
+    }
+
+    WhoIsToldResult {
+        monitor_id: monitor.id.to_lowercase(),
+        monitor_name: monitor.name.clone(),
+        criteria: criteria_out,
     }
 }

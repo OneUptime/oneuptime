@@ -1153,6 +1153,10 @@ pub struct MonitorSummary {
     pub default_severity_id: Option<String>,
     /// Monitor group IDs containing this monitor.
     pub monitor_group_ids: Vec<String>,
+    /// Raw Node `MonitorSteps` JSONB (criteria, incidents, alerts, severities, and on-call policies,
+    /// used by monitor-driven Fire Drill in `#13876`).
+    #[serde(default)]
+    pub monitor_steps: Option<Value>,
 }
 
 /// Status page subscriber summary (for `subscriber-audience` and `public-note-reach`).
@@ -2478,6 +2482,14 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     async fn list_monitors(&self, project_id: &str) -> Result<Vec<MonitorSummary>, DomainError>;
     /// Upserts a monitor summary.
     async fn upsert_monitor(&self, monitor: MonitorSummary) -> Result<(), DomainError>;
+    /// Lists `(id, name)` pairs for the project's incident severities and alert severities
+    /// (ordered by `order`, used by monitor-driven Fire Drill `#13876`).
+    async fn list_project_severities(
+        &self,
+        _project_id: &str,
+    ) -> Result<(Vec<(String, String)>, Vec<(String, String)>), DomainError> {
+        Ok((Vec::new(), Vec::new()))
+    }
 
     /// Lists status pages in a project.
     async fn list_status_pages(

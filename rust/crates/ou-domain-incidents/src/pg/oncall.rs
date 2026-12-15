@@ -1118,6 +1118,10 @@ struct ExecutionLogRow {
     passed_on_user_ids: Vec<String>,
     test_page_record_kind: Option<String>,
     created_by_user_id: Option<String>,
+    #[serde(default)]
+    walks_escalation: bool,
+    #[serde(default)]
+    is_observer_page: bool,
 }
 
 fn record_kind_of(name: &str) -> TriggeredRecordKind {
@@ -1179,6 +1183,8 @@ impl ExecutionLogRow {
             passed_on_user_ids: self.passed_on_user_ids,
             is_test_page,
             started_by_user_id: self.created_by_user_id,
+            walks_escalation: self.walks_escalation,
+            is_observer_page: self.is_observer_page,
         })
     }
 }
@@ -1211,7 +1217,9 @@ const EXECUTION_LOG_SELECT: &str = r#"SELECT jsonb_build_object('id', e."_id",
             FROM "OnCallDutyPolicyExecutionLogTimeline" t
             WHERE t."onCallDutyPolicyExecutionLogId" = e."_id" AND t."status" = 'Passed On'
             AND t."alertSentToUserId" IS NOT NULL AND t."deletedAt" IS NULL), '[]'::jsonb),
-        'testPageRecordKind', e."testPageRecordKind", 'createdByUserId', e."createdByUserId")
+        'testPageRecordKind', e."testPageRecordKind", 'createdByUserId', e."createdByUserId",
+        'walksEscalation', COALESCE(e."testPageWalksEscalation", false),
+        'isObserverPage', COALESCE(e."isObserverPage", false))
     FROM "OnCallDutyPolicyExecutionLog" e"#;
 
 #[derive(Deserialize)]
@@ -2738,9 +2746,10 @@ impl OnCallStore for PgOnCallStore {
                    "lastEscalationRuleExecutedAt", "executeNextEscalationRuleInMinutes",
                    "onCallPolicyExecutionRepeatCount", "pagingStartsAt", "acknowledgedByUserId",
                    "acknowledgedAt", "createdAt", "testPageRecordKind", "pageMessage",
-                   "createdByUserId", "version", "createdByActorType", "updatedAt"{column})
+                   "createdByUserId", "testPageWalksEscalation", "isObserverPage",
+                   "version", "createdByActorType", "updatedAt"{column})
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-                   $19, 1, '{SYSTEM_ACTOR}', now(){value})
+                   $19, $20, $21, 1, '{SYSTEM_ACTOR}', now(){value})
                ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
                    "onCallDutyPolicyId" = EXCLUDED."onCallDutyPolicyId",
                    "statusMessage" = EXCLUDED."statusMessage",
@@ -2753,6 +2762,8 @@ impl OnCallStore for PgOnCallStore {
                    "acknowledgedByUserId" = EXCLUDED."acknowledgedByUserId",
                    "acknowledgedAt" = EXCLUDED."acknowledgedAt",
                    "createdByUserId" = EXCLUDED."createdByUserId",
+                   "testPageWalksEscalation" = EXCLUDED."testPageWalksEscalation",
+                   "isObserverPage" = EXCLUDED."isObserverPage",
                    "version" = "OnCallDutyPolicyExecutionLog"."version" + 1, "updatedAt" = now()"#
         );
         let query = sqlx::query(&sql)
@@ -2780,7 +2791,9 @@ impl OnCallStore for PgOnCallStore {
             .bind(is_test_page.then_some("Incident"))
             .bind(is_test_page.then(|| fit(&log.trigger_title, 500)))
             .bind(optional_id(Some(&log.record_id))?)
-            .bind(optional_id(log.started_by_user_id.as_deref())?);
+            .bind(optional_id(log.started_by_user_id.as_deref())?)
+            .bind(log.walks_escalation)
+            .bind(log.is_observer_page);
         query.execute(&self.pool).await.map_err(failed)?;
         Ok(())
     }

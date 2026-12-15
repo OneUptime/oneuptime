@@ -256,6 +256,12 @@ pub struct ExecutionLogRecord {
     /// run a record started.
     #[serde(default)]
     pub started_by_user_id: Option<String>,
+    /// Whether a test page / fire drill walks every escalation level (`testPageWalksEscalation`, `#13876`).
+    #[serde(default)]
+    pub walks_escalation: bool,
+    /// Whether this run pages responders strictly as observers (`isObserverPage`, `#13876`).
+    #[serde(default)]
+    pub is_observer_page: bool,
 }
 
 /// One `OnCallDutyPolicyExecutionLogTimeline` row.
@@ -819,6 +825,17 @@ impl EscalationEngine {
         &self,
         req: StartExecutionRequest,
     ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
+        self.start_execution_with_options(req, false, false).await
+    }
+
+    /// Starts a policy execution with explicit `walks_escalation` (for test pages / fire drills,
+    /// `#13876`) and `is_observer_page` flags.
+    pub async fn start_execution_with_options(
+        &self,
+        req: StartExecutionRequest,
+        walks_escalation: bool,
+        is_observer_page: bool,
+    ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
         let now = self.clock.now();
         let policy = self
             .oncall_store
@@ -854,6 +871,8 @@ impl EscalationEngine {
                     passed_on_user_ids: Vec::new(),
                     is_test_page: req.is_test_page,
                     started_by_user_id: None,
+                    walks_escalation: false,
+                    is_observer_page,
                 };
                 self.oncall_store.upsert_execution_log(log.clone()).await?;
                 let outcome = AdvanceOutcome {
@@ -893,6 +912,8 @@ impl EscalationEngine {
             passed_on_user_ids: Vec::new(),
             is_test_page: req.is_test_page,
             started_by_user_id: None,
+            walks_escalation: req.is_test_page && walks_escalation,
+            is_observer_page,
         };
         self.oncall_store.upsert_execution_log(log.clone()).await?;
 
@@ -1020,11 +1041,22 @@ impl EscalationEngine {
         let mut pass_reached = cur_log.last_executed_escalation_rule_id.is_some();
 
         // The levels after the run's place (`OnCallRunLevel`), surviving mid-run edits.
-        let mut candidates: Vec<EscalationRuleRecord> = next_rules_after(
-            &rules,
-            cur_log.last_executed_escalation_rule_order,
-            cur_log.last_executed_escalation_rule_id.as_deref(),
-        );
+        // A test page with `walks_escalation == false` (#13876) only pages its first reachable
+        // level; once that level's wait expires it settles cleanly to ExecutionCompleted without
+        // escalating to later levels.
+        let mut candidates: Vec<EscalationRuleRecord> =
+            if cur_log.is_test_page
+                && !cur_log.walks_escalation
+                && cur_log.last_executed_escalation_rule_id.is_some()
+            {
+                Vec::new()
+            } else {
+                next_rules_after(
+                    &rules,
+                    cur_log.last_executed_escalation_rule_order,
+                    cur_log.last_executed_escalation_rule_id.as_deref(),
+                )
+            };
 
         // A level picked by the person passing on: the later levels before it are skipped,
         // each with its line. One that is not a later level any more is no pick, and the run
@@ -1083,8 +1115,12 @@ impl EscalationEngine {
                 });
             }
             // The end of the pass: one that reached somebody starts again, while the policy
-            // repeats; one that reached nobody is not repeated.
-            if !pass_reached || rules.is_empty() || !may_repeat(&policy, &cur_log) {
+            // repeats; one that reached nobody is not repeated. Test pages never repeat.
+            if !pass_reached
+                || rules.is_empty()
+                || cur_log.is_test_page
+                || !may_repeat(&policy, &cur_log)
+            {
                 break;
             }
             cur_log.executed_policy_repeats += 1;
@@ -1664,6 +1700,30 @@ impl EscalationEngine {
         match self.read_pass_on_state(execution_log_id, &uid).await? {
             Ok((log, _)) => Ok(Some(self.predict_pass_on(&log, &uid, true).await?)),
             Err(_) => Ok(None),
+        }
+    }
+
+    /// Preview of passing on a page that preserves the exact [`PassOnRefusal`] when refused
+    /// (used by the HTML `pass-on-page` renderer, `#13876`).
+    pub async fn pass_on_preview_outcome(
+        &self,
+        execution_log_id: &str,
+        user_id: &str,
+    ) -> Result<PassOnOutcome, DomainError> {
+        let uid = user_id.to_lowercase();
+        match self.read_pass_on_state(execution_log_id, &uid).await? {
+            Ok((log, _)) => {
+                let result = self.predict_pass_on(&log, &uid, true).await?;
+                Ok(PassOnOutcome {
+                    execution_log_id: Some(log.id),
+                    passed_on: false,
+                    result: Some(result),
+                    refusal: None,
+                    sentence: None,
+                    advance: None,
+                })
+            }
+            Err(refusal) => Ok(PassOnOutcome::refused(Some(execution_log_id), refusal)),
         }
     }
 

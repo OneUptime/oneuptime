@@ -1088,6 +1088,7 @@ async fn a_monitor_s_criteria_name_its_policies_and_severity_as_node_s_do() -> T
             on_call_policy_ids: vec![POLICY.to_uppercase()],
             default_severity_id: Some(SEV1.to_string()),
             monitor_group_ids: Vec::new(),
+            monitor_steps: None,
         })
         .await?;
     let listed = store.list_monitors(PROJECT).await?;
@@ -1140,6 +1141,7 @@ async fn a_monitor_s_criteria_name_its_policies_and_severity_as_node_s_do() -> T
             on_call_policy_ids: vec!["not-a-policy".to_string()],
             default_severity_id: None,
             monitor_group_ids: Vec::new(),
+            monitor_steps: None,
         })
         .await;
     assert!(refused.is_err());

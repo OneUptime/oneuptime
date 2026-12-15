@@ -39,11 +39,16 @@ use crate::escalation::{
     SENDING_NOTIFICATION_TO_USER_MESSAGE,
 };
 use crate::fire_drill::{
-    read_fire_drill_event_key, read_object_id, ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE,
-    ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
+    build_who_is_told_from_monitor, failure_to_preview, failure_to_start, fire_drill_event,
+    fire_drill_failures, fire_drill_policies, fire_drill_severity_id, read_fire_drill_event_key,
+    read_object_id, MonitorWhoIsToldContext, WhoIsToldResult,
+    ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE, ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
 };
 use crate::incidents_api::{is_uuid_text, TableAccess, MONITOR_READ};
-use crate::page_links::{is_valid_page_link_token, PAGE_LINK_TOKEN_PARAM};
+use crate::link_pages::{
+    handle_acknowledge_post, handle_pass_on_post, render_acknowledge_page, render_pass_on_page,
+};
+use crate::page_links::PAGE_LINK_TOKEN_PARAM;
 use crate::schedule_layers_save::{
     parse_save_layers_request, plan_save_layers, unchanged_request, ScheduleLayersSavePlan,
 };
@@ -53,14 +58,15 @@ use crate::schedule_math::{
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
     assert_credential_can_write, assert_credentials_present, assert_tenant_scoped,
-    authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of, DomainError, FireDrillRecord, IncidentsDomainState,
-    OnCallPolicyRecord, OnCallScheduleRecord, PagingLadderStep, ProjectReadinessSettings,
+    authenticate_http, holds_any_permission, json_no_cache, parse_uuid, schedule_layers_state_of,
+    DomainError, FireDrillRecord, IncidentsDomainState, OnCallPolicyRecord, OnCallRuleKind,
+    OnCallScheduleRecord, PagingLadderStep, ProjectReadinessSettings,
     ReadinessCoverageCellRecord, ReadinessMethodRecord, StoredScheduleLayer,
     StoredScheduleLayerUser, TeamRecord, UserReadinessProfile, SCHEDULE_LAYERS_CONFLICT_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -347,17 +353,6 @@ async fn resolve_auth(
     .await
 }
 
-fn html_response(status: StatusCode, body: String) -> Response {
-    let mut resp = (status, body).into_response();
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/html; charset=utf-8"),
-    );
-    resp.headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
-}
-
 // ============================================================================
 // 1. OnCallDutyPolicyAPI
 // ============================================================================
@@ -424,6 +419,11 @@ async fn current_on_duty_escalation_policies(
 // ============================================================================
 
 /// `OnCallDutyPolicySchedule` read permissions.
+const ONCALL_POLICY_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::ON_CALL_DUTY_POLICY,
+    DatabaseRequestType::Read,
+);
+
 const ONCALL_SCHEDULE_READ: TableAccess = TableAccess::from_ir(
     ir_table_permissions::ON_CALL_DUTY_POLICY_SCHEDULE,
     DatabaseRequestType::Read,
@@ -2514,16 +2514,8 @@ struct PagePolicyRequest {
     on_call_duty_policy_id: String,
     #[serde(default)]
     message: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FireDrillRequest {
-    monitor_id: String,
     #[serde(default)]
-    event_key: Option<String>,
-    #[serde(default)]
-    on_call_duty_policy_ids: Vec<String>,
+    walks_escalation: bool,
 }
 
 /// Whether the caller may act on a member other than themselves - send them a test page, or
@@ -2680,6 +2672,8 @@ async fn test_page_person(
         passed_on_user_ids: Vec::new(),
         is_test_page: true,
         started_by_user_id: Some(caller_id.clone()),
+        walks_escalation: false,
+        is_observer_page: false,
     };
     state.oncall_store.upsert_execution_log(run.clone()).await?;
 
@@ -2787,16 +2781,20 @@ async fn test_page_policy(
     let pol = policy_to_test(&state, &props, &project_id, &pid, TEST_POLICY_NOT_ALLOWED).await?;
     let (log, outcome) = state
         .escalation_engine
-        .start_execution(StartExecutionRequest {
-            project_id,
-            on_call_duty_policy_id: pol.id,
-            record_kind: TriggeredRecordKind::TestPage,
-            record_id: Uuid::new_v4().to_string(),
-            trigger_title: body
-                .message
-                .unwrap_or_else(|| "Policy Test Page".to_string()),
-            is_test_page: true,
-        })
+        .start_execution_with_options(
+            StartExecutionRequest {
+                project_id,
+                on_call_duty_policy_id: pol.id,
+                record_kind: TriggeredRecordKind::TestPage,
+                record_id: Uuid::new_v4().to_string(),
+                trigger_title: body
+                    .message
+                    .unwrap_or_else(|| "Policy Test Page".to_string()),
+                is_test_page: true,
+            },
+            body.walks_escalation,
+            false,
+        )
         .await?;
     let log = record_sender(&state, log, &caller_id).await?;
 
@@ -2807,18 +2805,101 @@ async fn test_page_policy(
     })))
 }
 
+/// Reads a monitor's failures and the on-call policies each failure pages directly from the
+/// monitor's criteria (`monitorSteps`) and the project's on-call rules (`WhoIsToldService.getForMonitor`,
+/// `#13876`). Policies are never taken from the request payload.
+async fn read_monitor_who_is_told(
+    state: &IncidentsDomainState,
+    props: &InteractionProps,
+    project_id: &str,
+    monitor_id: &str,
+) -> Result<WhoIsToldResult, DomainError> {
+    let monitor = state
+        .incidents_store
+        .get_monitor(monitor_id)
+        .await?
+        .filter(|m| m.project_id.eq_ignore_ascii_case(project_id))
+        .ok_or_else(|| DomainError::NotFound("Monitor not found.".to_string()))?;
+
+    let policies = state.oncall_store.list_policies(project_id).await?;
+    let policy_names: HashMap<String, String> = policies
+        .into_iter()
+        .map(|p| (p.id.to_lowercase(), p.name))
+        .collect();
+    let can_read_policies = ONCALL_POLICY_READ.is_held(props, project_id);
+
+    let (incident_sevs, alert_sevs) = state
+        .incidents_store
+        .list_project_severities(project_id)
+        .await?;
+    let default_incident_sev_id = incident_sevs.first().map(|(id, _)| id.as_str());
+    let default_alert_sev_id = alert_sevs.first().map(|(id, _)| id.as_str());
+    let incident_sev_names: HashMap<String, String> = incident_sevs
+        .iter()
+        .map(|(id, name)| (id.to_lowercase(), name.clone()))
+        .collect();
+    let alert_sev_names: HashMap<String, String> = alert_sevs
+        .iter()
+        .map(|(id, name)| (id.to_lowercase(), name.clone()))
+        .collect();
+
+    let incident_rules = state
+        .oncall_store
+        .list_on_call_rules(project_id, OnCallRuleKind::Incident)
+        .await?;
+    let alert_rules = state
+        .oncall_store
+        .list_on_call_rules(project_id, OnCallRuleKind::Alert)
+        .await?;
+
+    let ctx = MonitorWhoIsToldContext {
+        policy_names: &policy_names,
+        can_read_policies,
+        incident_severity_names: &incident_sev_names,
+        default_incident_severity_id: default_incident_sev_id,
+        alert_severity_names: &alert_sev_names,
+        default_alert_severity_id: default_alert_sev_id,
+        incident_on_call_rules: &incident_rules,
+        alert_on_call_rules: &alert_rules,
+    };
+    Ok(build_who_is_told_from_monitor(&monitor, &ctx))
+}
+
+/// `POST /on-call-test-page/fire-drill/preview`: derives the monitor's drillable failures and
+/// their policies from the monitor's criteria and project rules via `fire_drill.rs` (`#13876`),
+/// marking each policy with whether the caller may test it (`mayTest`) and resolving first-level
+/// and escalation-walk targets only for policies the caller may test.
 async fn fire_drill_preview(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
-    Json(body): Json<FireDrillRequest>,
+    body: Option<Json<Value>>,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
     let (project_id, _caller_id) = assert_authenticated_project_member(&props)?;
     assert_credential_can_write(&props)?;
     // `WhoIsToldService.getForMonitor`: the monitor is read with the caller's props.
     MONITOR_READ.assert_held(&props, &project_id, "read")?;
-    let mid = parse_uuid(&body.monitor_id, "Invalid monitor ID.")?;
-    let event_key = body.event_key.unwrap_or_else(|| "monitor-down".to_string());
+    let body = body.map_or(Value::Null, |Json(body)| body);
+    let mid = read_object_id(body.get("monitorId"), "monitorId")?;
+    let requested_key = read_fire_drill_event_key(body.get("eventKey"));
+
+    let who_is_told = read_monitor_who_is_told(&state, &props, &project_id, &mid).await?;
+    let failures = fire_drill_failures(&who_is_told);
+    let failure = failure_to_preview(&failures, requested_key.as_deref())?;
+    let _severity_id = fire_drill_severity_id(failure.event)?;
+
+    let can_edit_policies = holds_any_permission(&props, &project_id, POLICY_EDIT_PERMS);
+    let project_policies: HashMap<String, OnCallPolicyRecord> = state
+        .oncall_store
+        .list_policies(&project_id)
+        .await?
+        .into_iter()
+        .map(|p| (p.id.to_lowercase(), p))
+        .collect();
+    let annotated = fire_drill_policies(failure.event, &mut |pid| {
+        can_edit_policies && project_policies.contains_key(&pid.to_lowercase())
+    });
+
     let now = state.clock.now();
     let overrides: Vec<UserOverrideRecord> = state
         .oncall_store
@@ -2829,46 +2910,71 @@ async fn fire_drill_preview(
         .collect();
     let empty = HashSet::new();
 
-    let mut policy_previews = Vec::new();
-    for raw_pid in &body.on_call_duty_policy_ids {
-        let pid = parse_uuid(raw_pid, "Invalid policy ID.")?;
-        if let Some(pol) = state.oncall_store.get_policy(&pid).await? {
-            if !pol.project_id.eq_ignore_ascii_case(&project_id) {
-                continue;
-            }
-            let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
-            let first_targets = if let Some(r) = rules.first() {
-                state
-                    .escalation_engine
-                    .resolve_rule_targets(&pol, r, &overrides, &empty, now)
-                    .await?
-                    .0
-            } else {
-                Vec::new()
-            };
+    let mut policy_previews = Vec::with_capacity(annotated.len());
+    for entry in annotated {
+        if !entry.may_test {
             policy_previews.push(json!({
-                "policyId": pol.id,
-                "policyName": pol.name,
-                "firstLevelUserIds": first_targets,
+                "policyId": entry.policy_id,
+                "policyName": entry.policy_name,
+                "mayTest": false,
+            }));
+            continue;
+        }
+        let Some(pol) = project_policies.get(&entry.policy_id.to_lowercase()) else {
+            policy_previews.push(json!({
+                "policyId": entry.policy_id,
+                "policyName": entry.policy_name,
+                "mayTest": false,
+            }));
+            continue;
+        };
+        let rules = state.oncall_store.list_escalation_rules(&pol.id).await?;
+        let first_targets = if let Some(r) = rules.first() {
+            state
+                .escalation_engine
+                .resolve_rule_targets(pol, r, &overrides, &empty, now)
+                .await?
+                .0
+        } else {
+            Vec::new()
+        };
+        let mut walk_levels = Vec::new();
+        for rule in rules.iter().skip(1) {
+            let (targets, _) = state
+                .escalation_engine
+                .resolve_rule_targets(pol, rule, &overrides, &empty, now)
+                .await?;
+            walk_levels.push(json!({
+                "ruleId": rule.id,
+                "ruleName": rule.name,
+                "order": rule.order,
+                "escalateAfterInMinutes": rule.escalate_after_in_minutes,
+                "userIds": targets,
             }));
         }
+        policy_previews.push(json!({
+            "policyId": entry.policy_id,
+            "policyName": entry.policy_name,
+            "mayTest": true,
+            "firstLevelUserIds": first_targets,
+            "walkLevels": walk_levels,
+        }));
     }
 
+    let events: Vec<_> = failures.iter().map(fire_drill_event).collect();
     Ok(json_no_cache(&json!({
         "monitorId": mid,
-        "eventKey": event_key,
+        "monitorName": who_is_told.monitor_name,
+        "events": events,
+        "eventKey": failure.key,
         "policies": policy_previews,
     })))
 }
 
-/// `POST /on-call-test-page/fire-drill/start`: refused while On-Call is off, for a member who
-/// may make changes, with the monitor and the failure to drill (`eventKey`) read as Node reads
-/// them.
-///
-/// Node pages the policies the failure pages, read afresh from "When this goes down"
-/// (`OnCallFireDrillService.start`, `fire_drill`); that is not ported, so the policies are
-/// still the ones the request names (`onCallDutyPolicyIds`), each one the caller may test,
-/// and each policy's test pages its first level (`walksEscalation` is not read).
+/// `POST /on-call-test-page/fire-drill/start`: reads the monitor's failures afresh from its
+/// criteria (`WhoIsToldService.getForMonitor` + `fire_drill.rs`, `#13876`), verifies the caller
+/// may test EVERY policy the failure pages (all-or-nothing), and starts one test run per policy
+/// honouring `walksEscalation`.
 async fn fire_drill_start(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -2884,42 +2990,57 @@ async fn fire_drill_start(
     let event_key = read_fire_drill_event_key(body.get("eventKey")).ok_or_else(|| {
         DomainError::BadData(ON_CALL_FIRE_DRILL_EVENT_KEY_MISSING_MESSAGE.to_string())
     })?;
+    let walks_escalation = body
+        .get("walksEscalation")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     MONITOR_READ.assert_held(&props, &project_id, "read")?;
+
+    let who_is_told = read_monitor_who_is_told(&state, &props, &project_id, &mid).await?;
+    let failures = fire_drill_failures(&who_is_told);
+    let failure = failure_to_start(&failures, &event_key)?;
+    let _severity_id = fire_drill_severity_id(failure.event)?;
+
     // Every policy may be tested before any is: a drill never pages some of its policies and
     // is refused the rest.
-    let mut policies = Vec::new();
-    for raw_pid in body
-        .get("onCallDutyPolicyIds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let pid = parse_uuid(raw_pid.as_str().unwrap_or(""), "Invalid policy ID.")?;
+    let mut policies = Vec::with_capacity(failure.event.policies.len());
+    for pol_ref in &failure.event.policies {
         policies.push(
             policy_to_test(
                 &state,
                 &props,
                 &project_id,
-                &pid,
+                &pol_ref.id,
                 ON_CALL_FIRE_DRILL_NOT_ALLOWED_MESSAGE,
             )
             .await?,
         );
     }
-    let mut exec_ids = Vec::new();
+
+    let mut exec_ids = Vec::with_capacity(policies.len());
+    let mut runs = Vec::with_capacity(policies.len());
     for pol in policies {
         let (log, _) = state
             .escalation_engine
-            .start_execution(StartExecutionRequest {
-                project_id: project_id.clone(),
-                on_call_duty_policy_id: pol.id,
-                record_kind: TriggeredRecordKind::TestPage,
-                record_id: mid.clone(),
-                trigger_title: format!("Fire Drill ({event_key})"),
-                is_test_page: true,
-            })
+            .start_execution_with_options(
+                StartExecutionRequest {
+                    project_id: project_id.clone(),
+                    on_call_duty_policy_id: pol.id.clone(),
+                    record_kind: TriggeredRecordKind::TestPage,
+                    record_id: mid.clone(),
+                    trigger_title: format!("Fire Drill ({event_key})"),
+                    is_test_page: true,
+                },
+                walks_escalation,
+                false,
+            )
             .await?;
         let log = record_sender(&state, log, &caller_id).await?;
+        runs.push(json!({
+            "policyId": pol.id,
+            "policyName": pol.name,
+            "executionLogId": log.id,
+        }));
         exec_ids.push(log.id);
     }
 
@@ -2933,7 +3054,18 @@ async fn fire_drill_start(
         execution_log_ids: exec_ids,
     };
     state.oncall_store.add_fire_drill(drill.clone()).await?;
-    Ok(json_no_cache(&drill))
+    Ok(json_no_cache(&json!({
+        "fireDrillId": drill.id,
+        "runs": runs,
+        "walksEscalation": walks_escalation,
+        "id": drill.id,
+        "projectId": drill.project_id,
+        "monitorId": drill.monitor_id,
+        "eventKey": drill.event_key,
+        "startedByUserId": drill.started_by_user_id,
+        "startedAt": drill.started_at,
+        "executionLogIds": drill.execution_log_ids,
+    })))
 }
 
 async fn fire_drill_last(
@@ -3087,12 +3219,6 @@ async fn test_page_result(
 // 9. UserOnCallLogTimelineAPI (DTMF keypad ack/escalate + web pages)
 // ============================================================================
 
-/// `getOnCallAcknowledgeLinkRefusedSentence`: a link without the page's own token.
-const ACKNOWLEDGE_LINK_REFUSED: &str = "This link cannot acknowledge the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
-
-/// `getOnCallPassOnRefusalSentence(InvalidLink)`: a link without the page's own token.
-const PASS_ON_LINK_REFUSED: &str = "This link cannot escalate the page: it is not valid, or it has expired. Use the link in the newest message you were paged with.";
-
 /// What a key press and a link's button post, as Express reads either body: a form - as
 /// Twilio and a page's button send it, each value as posted - or JSON. Only text values
 /// count; any other body is no fields at all.
@@ -3157,163 +3283,53 @@ async fn timeline_call_gather_input(
     Ok(answer_keypad_press(&state, &press).await?.into_response())
 }
 
-/// The notification a page link names (`UserOnCallLogTimelineAPI.readNotification`).
-async fn read_linked_notification(
-    state: &IncidentsDomainState,
-    item_id: &str,
-) -> Result<UserOnCallLogTimelineRecord, DomainError> {
-    let tid = parse_uuid(item_id, "Invalid notification timeline item ID.")?;
-    state
-        .oncall_store
-        .get_user_on_call_log_timeline(&tid)
-        .await?
-        .ok_or_else(|| DomainError::NotFound("Notification timeline item not found.".to_string()))
-}
-
-/// Whether `token` is the page's own: one this server signed for the links of `item`'s
-/// messages, and not expired (`OnCallPageLinkToken.isValid`). Knowing a notification's id
-/// is not enough to answer its page.
-fn is_page_token_of(
-    state: &IncidentsDomainState,
-    item: &UserOnCallLogTimelineRecord,
-    token: Option<&str>,
-) -> bool {
-    is_valid_page_link_token(
-        token,
-        &item.id,
-        state.token_signing_key(),
-        state.clock.now(),
-    )
-}
-
-/// A page a link opens. Opening it changes nothing - mail scanners open every link - so only
-/// its button, a form, acts; and the button carries the link's token on, the proof the press
-/// is the person's own. A link without the page's token draws no button: it says why
-/// (`renderAcknowledgePage`, `renderPassOnQuestion`). The address, token and all, is kept
-/// out of `Referer` (`setNoReferrerHeader`).
-///
-/// Only a token that verified is written into the page, and a verified token is base64url
-/// and dots alone, so nothing a link carries is drawn as markup.
-fn link_page(
-    heading: &str,
-    item: &UserOnCallLogTimelineRecord,
-    action: &str,
-    button: &str,
-    page_token: Option<&str>,
-    refusal: &str,
-) -> Response {
-    let answer = match page_token {
-        Some(token) => format!(
-            "<form method=\"POST\" action=\"/user-notification-log-timeline/{action}/{}\"><input type=\"hidden\" name=\"{PAGE_LINK_TOKEN_PARAM}\" value=\"{token}\"><button type=\"submit\">{button}</button></form>",
-            item.id
-        ),
-        None => format!("<p>{refusal}</p>"),
-    };
-    let mut response = html_response(
-        StatusCode::OK,
-        format!(
-            "<!doctype html><html><body><h1>{heading}</h1><p>Notification {}</p>{answer}</body></html>",
-            item.id
-        ),
-    );
-    response.headers_mut().insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    response
-}
-
-/// `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId`: the page a
-/// message's Acknowledge link opens, with its `pageToken`.
+/// `GET .../acknowledge-page/:itemId` and `GET .../acknowledge/:itemId`: the branded HTML page
+/// a message's Acknowledge link opens, with its `pageToken` (`link_pages::render_acknowledge_page`,
+/// `#13876`).
 async fn timeline_acknowledge_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
-    let item = read_linked_notification(&state, &item_id).await?;
-    let token = query
-        .get(PAGE_LINK_TOKEN_PARAM)
-        .map(String::as_str)
-        .filter(|token| is_page_token_of(&state, &item, Some(token)));
-    Ok(link_page(
-        "Acknowledge Page",
-        &item,
-        "acknowledge",
-        "Acknowledge",
-        token,
-        ACKNOWLEDGE_LINK_REFUSED,
-    ))
+    let token = query.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
+    render_acknowledge_page(&state, &item_id, token).await
 }
 
-/// `POST .../acknowledge/:itemId`: the Acknowledge button. It acknowledges the page only with
-/// the page's own token in what it posts (`acknowledgeFromLink`, `OnCallAcknowledgeLink`);
-/// a press without one acknowledges nothing.
+/// `POST .../acknowledge/:itemId`: the Acknowledge (or observer Mark as seen) button.
+/// Validates `pageToken`, uses atomic CAS, and returns a branded HTML confirmation page for
+/// browser form posts (or JSON for JSON API clients, `#13876`).
 async fn timeline_acknowledge(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    let item = read_linked_notification(&state, &item_id).await?;
     let fields = posted_fields(&headers, &body);
-    let token = fields.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
-    if !is_page_token_of(&state, &item, token) {
-        return Err(DomainError::Forbidden(ACKNOWLEDGE_LINK_REFUSED.to_string()));
-    }
-    let updated = state
-        .escalation_engine
-        .acknowledge_execution(&item.execution_log_id, &item.user_id)
-        .await?;
-    Ok(json_no_cache(&json!({
-        "acknowledged": true,
-        "executionLogId": updated.id,
-        "status": updated.status,
-    })))
+    handle_acknowledge_post(&state, &item_id, &headers, &fields).await
 }
 
-/// `GET .../pass-on-page/:itemId`: the page a message's Escalate link opens, with its
-/// `pageToken`.
+/// `GET .../pass-on-page/:itemId`: the branded HTML page a message's Escalate link opens, with
+/// escalation level choices, warnings, record details, and an Acknowledge-instead form (`#13876`).
 async fn timeline_pass_on_page(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, DomainError> {
-    let item = read_linked_notification(&state, &item_id).await?;
-    let token = query
-        .get(PAGE_LINK_TOKEN_PARAM)
-        .map(String::as_str)
-        .filter(|token| is_page_token_of(&state, &item, Some(token)));
-    Ok(link_page(
-        "Pass On Page",
-        &item,
-        "pass-on",
-        "Pass On",
-        token,
-        PASS_ON_LINK_REFUSED,
-    ))
+    let token = query.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
+    render_pass_on_page(&state, &item_id, token).await
 }
 
 /// `POST .../pass-on/:itemId`: the Escalate button, to the level `targetEscalationRuleId`
-/// names or the next. It escalates only with the page's own token in what it posts
-/// (`OnCallPageLinkToken.isValid`); a press without one escalates nothing.
+/// names or the next. Validates `pageToken` and returns a branded HTML confirmation page for
+/// browser form posts (or JSON for JSON API clients, `#13876`).
 async fn timeline_pass_on(
     State(state): State<Arc<IncidentsDomainState>>,
     Path(item_id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    let item = read_linked_notification(&state, &item_id).await?;
     let fields = posted_fields(&headers, &body);
-    let token = fields.get(PAGE_LINK_TOKEN_PARAM).map(String::as_str);
-    if !is_page_token_of(&state, &item, token) {
-        return Err(DomainError::Forbidden(PASS_ON_LINK_REFUSED.to_string()));
-    }
-    let target = fields.get("targetEscalationRuleId").map(String::as_str);
-    let outcome = state
-        .escalation_engine
-        .pass_on_execution(&item.execution_log_id, &item.user_id, target)
-        .await?;
-    Ok(json_no_cache(&outcome))
+    handle_pass_on_post(&state, &item_id, &headers, &fields).await
 }
 
 // ============================================================================

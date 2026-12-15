@@ -994,6 +994,7 @@ async fn the_incidents_store_keeps_one_of_each_and_lists_in_a_stable_order() -> 
         on_call_policy_ids: Vec::new(),
         default_severity_id: None,
         monitor_group_ids: Vec::new(),
+        monitor_steps: None,
     };
     store
         .upsert_monitor(monitor("81111111-1111-4111-8111-111111111111", PROJ))
@@ -1197,6 +1198,8 @@ fn execution_log(id: &str, created_at: chrono::DateTime<Utc>) -> ExecutionLogRec
         is_test_page: false,
         started_by_user_id: None,
         execute_next_escalation_rule_in_minutes: 0,
+        walks_escalation: false,
+        is_observer_page: false,
     }
 }
 

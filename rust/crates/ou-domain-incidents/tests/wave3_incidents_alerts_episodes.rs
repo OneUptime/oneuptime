@@ -892,6 +892,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             on_call_policy_ids: Vec::new(),
             default_severity_id: Some(SEV_1.to_string()),
             status_page_ids: vec![SP_1.to_string()],
+            monitor_steps: None,
         })
         .await?;
     inc_store

@@ -2621,6 +2621,43 @@ impl IncidentsStore for PgIncidentsStore {
         decode_all(self.all(&sql, id).await?)
     }
 
+    async fn list_project_severities(
+        &self,
+        project_id: &str,
+    ) -> Result<(Vec<(String, String)>, Vec<(String, String)>), DomainError> {
+        let Some(pid) = uuid_of(project_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let incident_rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name" FROM "IncidentSeverity"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "name" ASC"#,
+        )
+        .bind(pid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let alert_rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name" FROM "AlertSeverity"
+               WHERE "projectId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "order" ASC, "name" ASC"#,
+        )
+        .bind(pid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok((
+            incident_rows
+                .into_iter()
+                .map(|(id, name)| (id.to_string(), name))
+                .collect(),
+            alert_rows
+                .into_iter()
+                .map(|(id, name)| (id.to_string(), name))
+                .collect(),
+        ))
+    }
+
     /// Writes the monitor's name and type, the status pages it is shown on
     /// (`StatusPageResource`), its monitor groups (`MonitorGroupResource`), and the on-call
     /// policies and severity its incidents are declared with, in its criteria
@@ -4097,7 +4134,8 @@ fn monitor_select(filter: &str) -> String {
                    'lax $.**.incidents[*].incidentSeverityId.value') v LIMIT 1),
                'monitorGroupIds', COALESCE((SELECT jsonb_agg(DISTINCT g."monitorGroupId")
                    FROM "MonitorGroupResource" g WHERE g."monitorId" = m."_id"
-                   AND g."deletedAt" IS NULL), '[]'::jsonb))
+                   AND g."deletedAt" IS NULL), '[]'::jsonb),
+               'monitorSteps', m."monitorSteps")
            FROM "Monitor" m WHERE {filter} AND m."deletedAt" IS NULL"#
     )
 }
@@ -4115,6 +4153,9 @@ fn monitor_steps_json(monitor: &MonitorSummary) -> Result<Value, DomainError> {
         .iter()
         .map(|id| object_id(id))
         .collect::<Result<_, _>>()?;
+    if let Some(ref raw_steps) = monitor.monitor_steps {
+        return Ok(raw_steps.clone());
+    }
     let mut incident = json!({
         "id": Uuid::new_v4().to_string(),
         "title": format!("{} is offline", monitor.name),
@@ -4141,6 +4182,7 @@ fn monitor_steps_json(monitor: &MonitorSummary) -> Result<Value, DomainError> {
                                 "_type": "MonitorCriteriaInstance",
                                 "value": {
                                     "id": Uuid::new_v4().to_string(),
+                                    "name": "Offline",
                                     "filterCondition": "Any",
                                     "filters": [],
                                     "createIncidents": true,

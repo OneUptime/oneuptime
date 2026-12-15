@@ -72,7 +72,7 @@ const DEFAULT_PROMPT_TIMEOUT_IN_SECONDS: u32 = 5;
 
 // What a notification's status moves on from when it is acknowledged
 // (`ACKNOWLEDGEMENT_MOVES_ON_FROM`): whatever its send or its provider wrote.
-const ACKNOWLEDGEMENT_MOVES_ON_FROM: &[&str] =
+pub const ACKNOWLEDGEMENT_MOVES_ON_FROM: &[&str] =
     &["Sending", "Sent", "Error", "Not Answered", "Passed On"];
 
 // "OneUptime" as a voice says it: two words.
@@ -639,7 +639,7 @@ fn format_pass_on_time(at: DateTime<Utc>) -> String {
 /// What escalating came to, as the call says it (`getOnCallPassOnSentence` and
 /// `describeOnCallPassOnResultInLanguage`, `#13929`): names the target level, who is paged next,
 /// who is still paged, and when the policy moves on next.
-fn pass_on_result_sentence(result: &PassOnResult, translator: &ServerTranslator) -> String {
+pub fn pass_on_result_sentence(result: &PassOnResult, translator: &ServerTranslator) -> String {
     let level = format_pass_on_level(result.rule.as_ref(), result.rule_count, translator);
     match result.outcome {
         PassOnOutcomeKind::NextRulePaged => match level {

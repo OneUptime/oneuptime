@@ -205,6 +205,7 @@ fn monitor(id: &str, project_id: &str, status_page_ids: &[&str]) -> MonitorSumma
         on_call_policy_ids: Vec::new(),
         default_severity_id: None,
         monitor_group_ids: Vec::new(),
+        monitor_steps: None,
     }
 }
 
@@ -4844,6 +4845,8 @@ async fn who_was_told_joins_on_call_execution_logs_into_dashboard_contract() -> 
             passed_on_user_ids: Vec::new(),
             is_test_page: false,
             started_by_user_id: None,
+            walks_escalation: false,
+            is_observer_page: false,
         })
         .await?;
     w.oncall

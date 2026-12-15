@@ -9,6 +9,7 @@ pub mod fire_drill;
 pub mod grouping;
 pub mod hooks;
 pub mod incidents_api;
+pub mod link_pages;
 pub mod live_ai;
 pub mod live_notifications;
 pub mod live_transcripts;
