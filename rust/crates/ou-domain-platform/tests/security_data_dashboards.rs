@@ -22,6 +22,7 @@ use ou_domain_platform::state::{
     SloMultiMonitorMode, SloRecord, SloStatus, SloWindowType,
 };
 use serde_json::{json, Map, Value};
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -240,7 +241,10 @@ async fn security_blocklist_feed_formats_constant_fallback_protection_and_24h_ro
             id: feed_id.clone(),
             project_id: project_id.clone(),
             name: "Edge Firewalls".to_string(),
-            secret_hash: Some(hash_blocklist_secret(initial_secret)),
+            secret_hash: Some(hash_blocklist_secret(
+                initial_secret,
+                &state.config.encryption_secret,
+            )),
             previous_secret_hash: None,
             previous_secret_expires_at: None,
             source_ip_allowlist: vec!["192.0.2.10".to_string()],
@@ -2401,7 +2405,10 @@ async fn a_blocklist_feed_without_its_secret_and_with_an_uncommented_entry() -> 
             id: feed_id.clone(),
             project_id: project_id.clone(),
             name: "Edge".to_string(),
-            secret_hash: Some(hash_blocklist_secret(secret)),
+            secret_hash: Some(hash_blocklist_secret(
+                secret,
+                &state.config.encryption_secret,
+            )),
             previous_secret_hash: None,
             previous_secret_expires_at: None,
             source_ip_allowlist: vec![],
@@ -2501,7 +2508,10 @@ async fn a_blocklist_feed_answers_through_a_store_that_fails() -> TestResult {
             id: feed_id.clone(),
             project_id: project_id.clone(),
             name: "Edge".to_string(),
-            secret_hash: Some(hash_blocklist_secret(&secret)),
+            secret_hash: Some(hash_blocklist_secret(
+                &secret,
+                &state.config.encryption_secret,
+            )),
             previous_secret_hash: None,
             previous_secret_expires_at: None,
             source_ip_allowlist: Vec::new(),
@@ -2648,5 +2658,149 @@ async fn dashboard_resource_list_and_home_overview_contract() -> TestResult {
     )
     .await?;
     assert_eq!(bad_part.status, StatusCode::BAD_REQUEST);
+    Ok(())
+}
+
+/// Blocklist feed secrets are hashed with `ENCRYPTION_SECRET` (matching Node's
+/// `PresentedKey.hash` / `HashedString.computeHash`), never with an unkeyed
+/// SHA-256 digest, and remain accepted across `ENCRYPTION_SECRET` rotation.
+#[tokio::test]
+async fn blocklist_feed_secret_uses_encryption_secret_keyed_hash_and_rotation() -> TestResult {
+    // Build a state with both current and previous encryption secrets set.
+    let store = Arc::new(InMemoryPlatformStore::new());
+    let cfg = ou_domain_platform::state::PlatformConfig {
+        encryption_secret: "current-encryption-secret".to_string(),
+        previous_encryption_secret: Some("previous-encryption-secret".to_string()),
+        ..ou_domain_platform::state::PlatformConfig::default()
+    };
+    let state = Arc::new(PlatformDomainState::with_components(
+        cfg,
+        Arc::clone(&store) as Arc<dyn PlatformStore>,
+        Arc::new(ou_domain_platform::state::InMemoryDataSourceExecutor::default()),
+        Arc::new(ou_domain_platform::state::InMemoryOAuthProvider),
+        Arc::new(ou_domain_platform::state::InMemoryHealthProbe::default()),
+        Arc::new(ou_domain_platform::state::InMemoryImporterClient::default()),
+    ));
+
+    let project_id = Uuid::new_v4().to_string();
+    let secret = "node-created-blocklist-feed-secret";
+
+    // 1. Feed with an unkeyed SHA-256 hash MUST be rejected.
+    let unkeyed_feed_id = Uuid::new_v4().to_string();
+    let unkeyed_hash = hex::encode(Sha256::digest(secret.as_bytes()));
+    assert_ne!(
+        hash_blocklist_secret(secret, &state.config.encryption_secret),
+        unkeyed_hash
+    );
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: unkeyed_feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "Unkeyed".to_string(),
+            secret_hash: Some(unkeyed_hash),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: vec![BlocklistFeedEntry {
+                address: "203.0.113.7".to_string(),
+                is_ipv6: false,
+                comment: None,
+                active: true,
+            }],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+
+    // 2. Feed hashed with Node's keyed formula under current ENCRYPTION_SECRET works.
+    let keyed_feed_id = Uuid::new_v4().to_string();
+    let node_keyed_hash = ou_crypto::legacy_hash_bare(secret, "current-encryption-secret");
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: keyed_feed_id.clone(),
+            project_id: project_id.clone(),
+            name: "Keyed Current".to_string(),
+            secret_hash: Some(node_keyed_hash),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: vec![BlocklistFeedEntry {
+                address: "203.0.113.8".to_string(),
+                is_ipv6: false,
+                comment: None,
+                active: true,
+            }],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+
+    // 3. Feed hashed under previous ENCRYPTION_SECRET stays valid during rotation.
+    let rotated_feed_id = Uuid::new_v4().to_string();
+    let previous_keyed_hash = ou_crypto::legacy_hash_bare(secret, "previous-encryption-secret");
+    state
+        .store
+        .upsert_blocklist_feed(SecurityBlocklistFeedRecord {
+            id: rotated_feed_id.clone(),
+            project_id,
+            name: "Keyed Previous".to_string(),
+            secret_hash: Some(previous_keyed_hash),
+            previous_secret_hash: None,
+            previous_secret_expires_at: None,
+            source_ip_allowlist: Vec::new(),
+            entries: vec![BlocklistFeedEntry {
+                address: "203.0.113.9".to_string(),
+                is_ipv6: false,
+                comment: None,
+                active: true,
+            }],
+            protected_addresses: HashSet::new(),
+            protection_check_unavailable: false,
+            fetch_count: 0,
+            last_fetched_at: None,
+        })
+        .await?;
+
+    let router = common::router(state);
+    let bearer = format!("Bearer {secret}");
+
+    let unkeyed_resp = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{unkeyed_feed_id}/blocklist.txt"),
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await?;
+    assert_eq!(unkeyed_resp.status, StatusCode::UNAUTHORIZED);
+
+    let keyed_resp = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{keyed_feed_id}/blocklist.txt"),
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await?;
+    assert_eq!(keyed_resp.status, StatusCode::OK);
+    assert_eq!(keyed_resp.text()?, "203.0.113.8\n");
+
+    let rotated_resp = send(
+        &router,
+        Method::GET,
+        &format!("/api/blocklist-feed/{rotated_feed_id}/blocklist.txt"),
+        &[("authorization", &bearer)],
+        None,
+    )
+    .await?;
+    assert_eq!(rotated_resp.status, StatusCode::OK);
+    assert_eq!(rotated_resp.text()?, "203.0.113.9\n");
+
     Ok(())
 }

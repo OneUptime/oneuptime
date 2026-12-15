@@ -609,10 +609,84 @@ fn has_valid_master_password_cookie(
         })
 }
 
+/// Extracts a string or `{"_type": "ObjectID", "value": "..."}` claim from a verified JWT.
+fn status_page_jwt_id_claim(claims: &Map<String, Value>, key: &str) -> Option<String> {
+    match claims.get(key)? {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Value::Object(obj) => obj
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        _ => None,
+    }
+}
+
+/// Verifies a signed private status page user session cookie (`user-token-{statusPageId}`)
+/// issued by `ou-auth` or legacy Node and checks that the session is still live in the store
+/// (`StatusPageService.findSignedInSession`).
+async fn has_valid_private_user_session_cookie(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    status_page_id: &str,
+) -> Result<bool, PlatformError> {
+    let cookie_name = format!("user-token-{status_page_id}");
+    let Some(token) = extract_cookie_value(headers, &cookie_name) else {
+        return Ok(false);
+    };
+    let Ok(claims) =
+        verify_hs256_jwt::<Map<String, Value>>(&token, &state.config.token_signing_key)
+    else {
+        return Ok(false);
+    };
+
+    let now_ts = state.config.now().timestamp();
+    if let Some(exp) = claims.get("exp").and_then(Value::as_i64) {
+        if exp <= now_ts {
+            return Ok(false);
+        }
+    } else {
+        return Ok(false);
+    }
+
+    let Some(claimed_page) = status_page_jwt_id_claim(&claims, "statusPageId") else {
+        return Ok(false);
+    };
+    if !claimed_page.eq_ignore_ascii_case(status_page_id) {
+        return Ok(false);
+    }
+
+    let Some(session_id) = status_page_jwt_id_claim(&claims, "sessionId") else {
+        return Ok(false);
+    };
+    let Some(user_id) = status_page_jwt_id_claim(&claims, "userId") else {
+        return Ok(false);
+    };
+
+    match claims.get("purpose") {
+        Some(Value::String(p)) if p == "status-page-session" => {}
+        None => {}
+        _ => return Ok(false),
+    }
+
+    state
+        .store
+        .has_active_status_page_private_session(status_page_id, &session_id, &user_id)
+        .await
+}
+
 /// A status page its caller may read (`StatusPageService.hasReadAccess`):
-/// one that is there and not archived, and public, or private with its master
-/// password's cookie. A private page refuses everyone else: private users'
-/// sessions are not held here yet.
+/// one that is there and not archived, and public, or private with a live
+/// private user session cookie (`user-token-{id}`, checked first) or its
+/// master password cookie (`status-page-master-password-{id}`).
 pub(crate) async fn resolve_readable_status_page(
     state: &PlatformDomainState,
     headers: &HeaderMap,
@@ -620,6 +694,9 @@ pub(crate) async fn resolve_readable_status_page(
 ) -> Result<StatusPageRecord, PlatformError> {
     let page = resolve_status_page(state, id_or_domain).await?;
     if page.is_public {
+        return Ok(page);
+    }
+    if has_valid_private_user_session_cookie(state, headers, &page.id).await? {
         return Ok(page);
     }
     if page.master_password.is_some() {

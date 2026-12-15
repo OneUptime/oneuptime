@@ -16,6 +16,7 @@
 use crate::js;
 use crate::monitor_probe::is_probable_monitor;
 use crate::monitor_steps_identity::assign_monitor_steps_ids;
+use crate::owner_picks::{check_owners_picked_on_create, OwnerPicks};
 use crate::service_references::check_create_for_table;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
@@ -259,10 +260,15 @@ pub fn selected_probe_ids_from_misc_data(
     Some(out)
 }
 
-/// Returns `true` for a global probe that is `"Disconnected"` and whose
-/// `lastAlive` is older than 24 hours (`MonitorProbeSelectionUtil.isGoneGlobalProbe`).
+/// Returns `true` for a global probe that is disconnected (`"disconnected"` in
+/// Postgres, matching `ProbeConnectionStatus.Disconnected`) and whose `lastAlive`
+/// is older than 24 hours (`MonitorProbeSelectionUtil.isGoneGlobalProbe`).
 pub fn is_gone_global_probe(row: &PgRow, now: DateTime<Utc>) -> bool {
-    if row.get("connectionStatus").and_then(Value::as_str) != Some("Disconnected") {
+    if !row
+        .get("connectionStatus")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.eq_ignore_ascii_case("disconnected"))
+    {
         return false;
     }
     let Some(last_alive) = parse_timestamp(row.get("lastAlive")) else {
@@ -506,6 +512,28 @@ impl ModelHooks for MonitorHooks {
             }
         }
 
+        // Manual monitors are measured immediately upon creation (`MonitorFirstMeasured`).
+        if monitor_type == "Manual"
+            && create_by
+                .data
+                .get("firstMeasuredAt")
+                .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "firstMeasuredAt".to_string(),
+                Value::String(Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)),
+            );
+        }
+
+        check_owners_picked_on_create(
+            ctx,
+            MONITOR_OWNER_PICKS,
+            &create_by.data,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )
+        .await?;
+
         Ok(OnCreate::new(create_by))
     }
 
@@ -515,13 +543,6 @@ impl ModelHooks for MonitorHooks {
         on_create: &mut OnCreate,
         created: PgRow,
     ) -> Result<PgRow, DbError> {
-        let Some(monitor_type) = extract_str(created.get("monitorType")) else {
-            return Ok(created);
-        };
-        if !is_probable_monitor(&monitor_type) {
-            return Ok(created);
-        }
-
         let Some(project_id) = created
             .get("projectId")
             .and_then(ou_db_pg::relation_id::read)
@@ -532,50 +553,114 @@ impl ModelHooks for MonitorHooks {
         let Some(monitor_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
             return Ok(created);
         };
-        let Some(monitor_probe_table) = find_table("MonitorProbe") else {
-            return Ok(created);
-        };
 
-        let selected = selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
-        let probe_ids = match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
-            Ok(ids) => ids,
-            Err(err) => {
-                tracing::error!(
-                    project_id = %project_id,
-                    monitor_id = %monitor_id,
-                    error = %err,
-                    "Add probes failed in MonitorHooks::on_create_success"
-                );
-                return Ok(created);
-            }
-        };
+        // 1. Attach picked or default auto-enabled probes for probable monitors.
+        if let Some(monitor_type) = extract_str(created.get("monitorType")) {
+            if is_probable_monitor(&monitor_type) {
+                if let Some(monitor_probe_table) = find_table("MonitorProbe") {
+                    let selected =
+                        selected_probe_ids_from_misc_data(&on_create.create_by.misc_data_props);
+                    match resolve_probe_ids_for_new_monitor(ctx, &project_id, selected).await {
+                        Ok(probe_ids) => {
+                            for probe_id in probe_ids {
+                                let mut mp_data = PgRow::new();
+                                mp_data.insert(
+                                    "projectId".to_string(),
+                                    Value::String(project_id.clone()),
+                                );
+                                mp_data.insert(
+                                    "monitorId".to_string(),
+                                    Value::String(monitor_id.clone()),
+                                );
+                                mp_data
+                                    .insert("probeId".to_string(), Value::String(probe_id.clone()));
+                                mp_data.insert("isEnabled".to_string(), Value::Bool(true));
 
-        for probe_id in probe_ids {
-            let mut mp_data = PgRow::new();
-            mp_data.insert("projectId".to_string(), Value::String(project_id.clone()));
-            mp_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
-            mp_data.insert("probeId".to_string(), Value::String(probe_id.clone()));
-            mp_data.insert("isEnabled".to_string(), Value::Bool(true));
+                                let mut mp_create = CreateBy::new(mp_data, root_props());
+                                mp_create
+                                    .misc_data_props
+                                    .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
 
-            let mut mp_create = CreateBy::new(mp_data, root_props());
-            mp_create
-                .misc_data_props
-                .insert("createdWithItsMonitor".to_string(), Value::Bool(true));
-
-            if let Err(err) = ctx
-                .service
-                .create_with(monitor_probe_table, mp_create)
-                .await
-            {
-                tracing::error!(
-                    project_id = %project_id,
-                    monitor_id = %monitor_id,
-                    probe_id = %probe_id,
-                    error = %err,
-                    "Failed to attach probe in MonitorHooks::on_create_success"
-                );
+                                if let Err(err) = ctx
+                                    .service
+                                    .create_with(monitor_probe_table, mp_create)
+                                    .await
+                                {
+                                    tracing::error!(
+                                        project_id = %project_id,
+                                        monitor_id = %monitor_id,
+                                        probe_id = %probe_id,
+                                        error = %err,
+                                        "Failed to attach probe in MonitorHooks::on_create_success"
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                monitor_id = %monitor_id,
+                                error = %err,
+                                "Add probes failed in MonitorHooks::on_create_success"
+                            );
+                        }
+                    }
+                }
             }
         }
+
+        // 2. Write the initial MonitorStatusTimeline row matching Node's MonitorService.onCreateSuccess.
+        if let Some(status_id) = created
+            .get("currentMonitorStatusId")
+            .and_then(ou_db_pg::relation_id::read)
+        {
+            if let Some(timeline_table) = find_table("MonitorStatusTimeline") {
+                let starts_at = parse_timestamp(created.get("createdAt"))
+                    .unwrap_or_else(Utc::now)
+                    .to_rfc3339_opts(SecondsFormat::Millis, true);
+                let mut tl_data = PgRow::new();
+                tl_data.insert("projectId".to_string(), Value::String(project_id.clone()));
+                tl_data.insert("monitorId".to_string(), Value::String(monitor_id.clone()));
+                tl_data.insert("monitorStatusId".to_string(), Value::String(status_id));
+                tl_data.insert("startsAt".to_string(), Value::String(starts_at));
+                tl_data.insert("isOwnerNotified".to_string(), Value::Bool(true));
+                tl_data.insert(
+                    "rootCause".to_string(),
+                    Value::String(
+                        "This status was created when the monitor was created.".to_string(),
+                    ),
+                );
+                if let Some(user_id) = on_create.create_by.props.user_id.clone().or_else(|| {
+                    created
+                        .get("createdByUserId")
+                        .and_then(ou_db_pg::relation_id::read)
+                }) {
+                    tl_data.insert("createdByUserId".to_string(), Value::String(user_id));
+                }
+                if let Err(err) = ctx
+                    .service
+                    .create_with(timeline_table, CreateBy::new(tl_data, root_no_hooks()))
+                    .await
+                {
+                    tracing::error!(
+                        project_id = %project_id,
+                        monitor_id = %monitor_id,
+                        error = %err,
+                        "Initial MonitorStatusTimeline insert failed in MonitorHooks::on_create_success"
+                    );
+                }
+            }
+        }
+
+        // 3. Attach owners picked on the create form (`miscDataProps.ownerUsers` / `ownerTeams`).
+        attach_picked_owners(
+            ctx,
+            &project_id,
+            &monitor_id,
+            MONITOR_OWNER_PICKS,
+            &on_create.create_by.misc_data_props,
+        )
+        .await;
 
         Ok(created)
     }
@@ -2618,6 +2703,380 @@ impl ModelHooks for CustomDomainHooks {
 const WORKFLOWS_RUN_AS_INSTEAD_KEY: &str = "workflowsRunAs";
 const WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY: &str = "workflowsRunAsCustomRoleId";
 
+const MONITOR_OWNER_PICKS: OwnerPicks<'static> = OwnerPicks {
+    owner_user_table: "MonitorOwnerUser",
+    owner_team_table: "MonitorOwnerTeam",
+    record_column: "monitorId",
+};
+
+const STATUS_PAGE_OWNER_PICKS: OwnerPicks<'static> = OwnerPicks {
+    owner_user_table: "StatusPageOwnerUser",
+    owner_team_table: "StatusPageOwnerTeam",
+    record_column: "statusPageId",
+};
+
+const ADD_RECOMMENDED_BAR_COLOR_RULES_MISC_DATA_KEY: &str = "addRecommendedBarColorRules";
+const RECOMMENDED_STATUS_PAGE_BAR_COLOR_RULES: &[(f64, &str)] = &[
+    (100.0, "#22c55e"),
+    (99.0, "#fde047"),
+    (95.0, "#c2410c"),
+    (0.0, "#7f1d1d"),
+];
+
+async fn attach_picked_owners(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    record_id: &str,
+    picks: OwnerPicks<'_>,
+    misc_data_props: &Map<String, Value>,
+) {
+    let user_ids = dedupe_reference_ids(misc_data_props.get("ownerUsers"));
+    if !user_ids.is_empty() {
+        if let Some(owner_user_table) = find_table(picks.owner_user_table) {
+            for user_id in user_ids {
+                let mut row = PgRow::new();
+                row.insert(
+                    "projectId".to_string(),
+                    Value::String(project_id.to_string()),
+                );
+                row.insert(
+                    picks.record_column.to_string(),
+                    Value::String(record_id.to_string()),
+                );
+                row.insert("userId".to_string(), Value::String(user_id.clone()));
+                row.insert("isOwnerNotified".to_string(), Value::Bool(false));
+                if let Err(err) = ctx
+                    .service
+                    .create_with(owner_user_table, CreateBy::new(row, root_props()))
+                    .await
+                {
+                    tracing::warn!(
+                        table = picks.owner_user_table,
+                        project_id,
+                        record_id,
+                        user_id,
+                        error = %err,
+                        "Failed to attach picked owner user"
+                    );
+                }
+            }
+        }
+    }
+
+    let team_ids = dedupe_reference_ids(misc_data_props.get("ownerTeams"));
+    if !team_ids.is_empty() {
+        if let Some(owner_team_table) = find_table(picks.owner_team_table) {
+            for team_id in team_ids {
+                let mut row = PgRow::new();
+                row.insert(
+                    "projectId".to_string(),
+                    Value::String(project_id.to_string()),
+                );
+                row.insert(
+                    picks.record_column.to_string(),
+                    Value::String(record_id.to_string()),
+                );
+                row.insert("teamId".to_string(), Value::String(team_id.clone()));
+                row.insert("isOwnerNotified".to_string(), Value::Bool(false));
+                if let Err(err) = ctx
+                    .service
+                    .create_with(owner_team_table, CreateBy::new(row, root_props()))
+                    .await
+                {
+                    tracing::warn!(
+                        table = picks.owner_team_table,
+                        project_id,
+                        record_id,
+                        team_id,
+                        error = %err,
+                        "Failed to attach picked owner team"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `StatusPage` hooks (`StatusPageService`):
+/// - On create: defaults `downtimeMonitorStatuses` to every non-operational `MonitorStatus` of
+///   the project so new status pages count outages accurately (`#14443`), fills default bar color,
+///   theme (`System`), visual theme (`Modern`), and subscriber footer text, and checks picked
+///   `miscDataProps.ownerUsers` / `ownerTeams`.
+/// - On create success: seeds recommended `StatusPageHistoryChartBarColorRule` rows when
+///   `miscDataProps.addRecommendedBarColorRules == true` (all-or-none) and attaches picked owners.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StatusPageHooks;
+
+#[async_trait]
+impl ModelHooks for StatusPageHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let Some(project_id) = project_id_of(&create_by.data, &create_by.props) else {
+            return Err(DbError::BadData(
+                "The status page has no project.".to_string(),
+            ));
+        };
+
+        check_owners_picked_on_create(
+            ctx,
+            STATUS_PAGE_OWNER_PICKS,
+            &create_by.data,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )
+        .await?;
+
+        if create_by
+            .data
+            .get("downtimeMonitorStatuses")
+            .is_none_or(Value::is_null)
+        {
+            if let Some(status_table) = find_table("MonitorStatus") {
+                let mut q = Map::new();
+                q.insert("projectId".to_string(), Value::String(project_id));
+                let mut sel = Map::new();
+                sel.insert("_id".to_string(), Value::Bool(true));
+                sel.insert("isOperationalState".to_string(), Value::Bool(true));
+
+                let rows = ctx
+                    .service
+                    .find_by(
+                        status_table,
+                        q,
+                        Some(&sel),
+                        None,
+                        0,
+                        LIMIT_PER_PROJECT,
+                        &root_no_hooks(),
+                        false,
+                    )
+                    .await?
+                    .rows;
+                let non_operational: Vec<Value> = rows
+                    .into_iter()
+                    .filter(|row| {
+                        row.get("isOperationalState").and_then(Value::as_bool) != Some(true)
+                    })
+                    .filter_map(|row| row.get("_id").and_then(ou_db_pg::relation_id::read))
+                    .map(Value::String)
+                    .collect();
+                create_by.data.insert(
+                    "downtimeMonitorStatuses".to_string(),
+                    Value::Array(non_operational),
+                );
+            }
+        }
+
+        if create_by
+            .data
+            .get("defaultBarColor")
+            .is_none_or(Value::is_null)
+        {
+            create_by.data.insert(
+                "defaultBarColor".to_string(),
+                Value::String("#2ab57d".to_string()),
+            );
+        }
+
+        if create_by.data.get("theme").is_none_or(Value::is_null) {
+            create_by
+                .data
+                .insert("theme".to_string(), Value::String("System".to_string()));
+        }
+
+        if create_by.data.get("visualTheme").is_none_or(Value::is_null) {
+            create_by.data.insert(
+                "visualTheme".to_string(),
+                Value::String("Modern".to_string()),
+            );
+        }
+
+        if !create_by
+            .data
+            .contains_key("enableCustomSubscriberEmailNotificationFooterText")
+        {
+            create_by.data.insert(
+                "enableCustomSubscriberEmailNotificationFooterText".to_string(),
+                Value::Bool(false),
+            );
+        }
+
+        if is_missing_str(create_by.data.get("subscriberEmailNotificationFooterText")) {
+            let page_label = extract_str(create_by.data.get("pageTitle"))
+                .or_else(|| extract_str(create_by.data.get("name")))
+                .unwrap_or_else(|| "Status Page".to_string());
+            create_by.data.insert(
+                "subscriberEmailNotificationFooterText".to_string(),
+                Value::String(format!(
+                    "This is an automated email sent to you because you are subscribed to {page_label}"
+                )),
+            );
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let Some(project_id) = created
+            .get("projectId")
+            .and_then(ou_db_pg::relation_id::read)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id())
+        else {
+            return Ok(created);
+        };
+        let Some(status_page_id) = created.get("_id").and_then(ou_db_pg::relation_id::read) else {
+            return Ok(created);
+        };
+
+        if on_create
+            .create_by
+            .misc_data_props
+            .get(ADD_RECOMMENDED_BAR_COLOR_RULES_MISC_DATA_KEY)
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            if let Some(rule_table) = find_table("StatusPageHistoryChartBarColorRule") {
+                let mut created_rule_ids: Vec<String> = Vec::new();
+                let mut failed = false;
+                for (idx, (pct, color)) in
+                    RECOMMENDED_STATUS_PAGE_BAR_COLOR_RULES.iter().enumerate()
+                {
+                    let mut rule = PgRow::new();
+                    rule.insert("projectId".to_string(), Value::String(project_id.clone()));
+                    rule.insert(
+                        "statusPageId".to_string(),
+                        Value::String(status_page_id.clone()),
+                    );
+                    rule.insert("uptimePercentGreaterThanOrEqualTo".to_string(), json!(pct));
+                    rule.insert("barColor".to_string(), Value::String((*color).to_string()));
+                    rule.insert("order".to_string(), json!((idx + 1) as i64));
+
+                    match ctx
+                        .service
+                        .create_with(rule_table, CreateBy::new(rule, root_props()))
+                        .await
+                    {
+                        Ok(res) => {
+                            if let Some(id) =
+                                res.record.get("_id").and_then(ou_db_pg::relation_id::read)
+                            {
+                                created_rule_ids.push(id);
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                project_id = %project_id,
+                                status_page_id = %status_page_id,
+                                error = %err,
+                                "Error adding recommended bar color rules in StatusPageHooks::on_create_success"
+                            );
+                            failed = true;
+                            break;
+                        }
+                    }
+                }
+                if failed {
+                    for rule_id in created_rule_ids {
+                        let mut dq = Map::new();
+                        dq.insert("_id".to_string(), Value::String(rule_id));
+                        let _ = ctx
+                            .service
+                            .delete_by(rule_table, DeleteBy::new(dq, root_props()))
+                            .await;
+                    }
+                }
+            }
+        }
+
+        attach_picked_owners(
+            ctx,
+            &project_id,
+            &status_page_id,
+            STATUS_PAGE_OWNER_PICKS,
+            &on_create.create_by.misc_data_props,
+        )
+        .await;
+
+        Ok(created)
+    }
+}
+
+fn name_workflows(workflow_names: &[String], workflow_count: usize) -> String {
+    let shown: Vec<String> = workflow_names
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .take(5)
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    let more = workflow_count.saturating_sub(shown.len());
+
+    if shown.is_empty() {
+        return if workflow_count == 1 {
+            "A workflow".to_string()
+        } else {
+            format!("{workflow_count} workflows")
+        };
+    }
+
+    let mut listed = shown;
+    if more > 0 {
+        listed.push(format!("{more} more"));
+    }
+    let list = match listed.as_slice() {
+        [only] => only.clone(),
+        [head @ .., last] => format!("{} and {last}", head.join(", ")),
+        [] => String::new(),
+    };
+
+    if workflow_count == 1 {
+        format!("The workflow {list}")
+    } else {
+        format!("The workflows {list}")
+    }
+}
+
+fn custom_role_delete_workflows_message(
+    role_names: &[String],
+    workflow_names: &[String],
+    workflow_count: usize,
+) -> String {
+    let is_one = workflow_count == 1;
+    let role_name = if role_names.len() == 1 {
+        role_names[0].trim()
+    } else {
+        ""
+    };
+    let role = if role_names.len() > 1 {
+        "the custom roles being deleted".to_string()
+    } else if !role_name.is_empty() {
+        format!("the custom role \"{role_name}\"")
+    } else {
+        "this custom role".to_string()
+    };
+    let deleting = if role_names.len() > 1 {
+        "Deleting them"
+    } else {
+        "Deleting the role"
+    };
+    let runs = if is_one { "runs" } else { "run" };
+    let pronoun = if is_one { "it" } else { "them" };
+    let it_runs = if is_one { "it runs" } else { "they run" };
+
+    format!(
+        "{} {runs} as {role}. {deleting} would stop {pronoun} until someone changes what {it_runs} as, so say what {it_runs} as instead: choose it as you delete the role in the Dashboard, or send miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_KEY} as \"Default\", or as \"CustomRole\" with miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY} naming another custom role you could give a team.",
+        name_workflows(workflow_names, workflow_count),
+    )
+}
+
 #[derive(Debug, Clone)]
 struct DeletedRoleWorkflowsPlan {
     workflow_ids: Vec<Uuid>,
@@ -2723,6 +3182,7 @@ impl ModelHooks for CustomRoleHooks {
         }
 
         let mut workflow_ids: Vec<Uuid> = Vec::new();
+        let mut workflow_names: Vec<String> = Vec::new();
         let mut workflow_projects: HashSet<String> = HashSet::new();
         let mut seen_wf: HashSet<Uuid> = HashSet::new();
         for row in &wf_rows {
@@ -2730,6 +3190,14 @@ impl ModelHooks for CustomRoleHooks {
                 if let Ok(uuid) = Uuid::parse_str(id_str) {
                     if seen_wf.insert(uuid) {
                         workflow_ids.push(uuid);
+                        if let Some(name) = row
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            workflow_names.push(name.to_string());
+                        }
                     }
                 }
             }
@@ -2750,13 +3218,10 @@ impl ModelHooks for CustomRoleHooks {
             .filter(|s| !s.is_empty());
 
         let Some(instead) = raw_instead else {
-            let role_label = if role_names.len() == 1 {
-                format!("the custom role \"{}\"", role_names[0])
-            } else {
-                "this custom role".to_string()
-            };
-            return Err(DbError::BadData(format!(
-                "Workflows run as {role_label}. Deleting the role would stop them until someone changes what they run as, so say what they run as instead: send miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_KEY} as \"Default\", or as \"CustomRole\" with miscDataProps.{WORKFLOWS_RUN_AS_INSTEAD_ROLE_KEY} naming another custom role you could give a team."
+            return Err(DbError::BadData(custom_role_delete_workflows_message(
+                &role_names,
+                &workflow_names,
+                workflow_ids.len(),
             )));
         };
 
@@ -3018,15 +3483,19 @@ mod tests {
         };
 
         assert!(is_gone_global_probe(
+            &make("disconnected", Some(stale.clone())),
+            now
+        ));
+        assert!(is_gone_global_probe(
             &make("Disconnected", Some(stale.clone())),
             now
         ));
         assert!(!is_gone_global_probe(
-            &make("Disconnected", Some(recent)),
+            &make("disconnected", Some(recent)),
             now
         ));
-        assert!(!is_gone_global_probe(&make("Disconnected", None), now));
-        assert!(!is_gone_global_probe(&make("Connected", Some(stale)), now));
+        assert!(!is_gone_global_probe(&make("disconnected", None), now));
+        assert!(!is_gone_global_probe(&make("connected", Some(stale)), now));
     }
 
     #[test]
@@ -3235,5 +3704,57 @@ mod tests {
         assert!(validate_expires_at(Some(&json!("2020-01-01T00:00:00Z"))).is_err());
         let future = (Utc::now() + ChronoDuration::hours(24)).to_rfc3339();
         assert!(validate_expires_at(Some(&json!(future))).is_ok());
+    }
+
+    #[test]
+    fn custom_role_delete_workflows_message_matches_node_grammar() {
+        let single = custom_role_delete_workflows_message(
+            &["Deployer".to_string()],
+            &["Nightly Release".to_string()],
+            1,
+        );
+        assert!(
+            single.starts_with(
+                "The workflow \"Nightly Release\" runs as the custom role \"Deployer\". Deleting the role would stop it until someone changes what it runs as,"
+            ),
+            "unexpected single message: {single}"
+        );
+
+        let pair = custom_role_delete_workflows_message(
+            &["Deployer".to_string()],
+            &["First".to_string(), "Second".to_string()],
+            2,
+        );
+        assert!(
+            pair.starts_with(
+                "The workflows \"First\" and \"Second\" run as the custom role \"Deployer\". Deleting the role would stop them"
+            ),
+            "unexpected pair message: {pair}"
+        );
+
+        let truncated = custom_role_delete_workflows_message(
+            &["Role A".to_string(), "Role B".to_string()],
+            &[
+                "W1".to_string(),
+                "W2".to_string(),
+                "W3".to_string(),
+                "W4".to_string(),
+                "W5".to_string(),
+                "W6".to_string(),
+            ],
+            6,
+        );
+        assert!(
+            truncated.starts_with(
+                "The workflows \"W1\", \"W2\", \"W3\", \"W4\", \"W5\" and 1 more run as the custom roles being deleted. Deleting them would stop them"
+            ),
+            "unexpected truncated message: {truncated}"
+        );
+
+        let unnamed_one = custom_role_delete_workflows_message(&[], &[], 1);
+        assert!(unnamed_one.starts_with("A workflow runs as this custom role."));
+
+        let unnamed_many = custom_role_delete_workflows_message(&[], &[], 3);
+        assert!(unnamed_many.starts_with("3 workflows run as this custom role."));
     }
 }

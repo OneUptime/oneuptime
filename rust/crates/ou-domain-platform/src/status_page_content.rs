@@ -2240,38 +2240,23 @@ pub(crate) async fn shown_overview(
         }
     }
 
-    // Compute overallStatus across monitored resources & groups.
+    // Compute overallStatus honoring per-group statusAggregation / offlineThresholdPercent
+    // rules (Node's `StatusPageGroupStatusAggregationUtil.getOverallMonitorStatus`), and
+    // returning null when every resource on the page is unmonitored.
     let not_monitored_set: HashSet<&str> = not_monitored_resource_ids
         .iter()
         .map(String::as_str)
         .collect();
-    let mut worst_overall: Option<(usize, Uuid)> = None;
-    for res in &resources {
-        if not_monitored_set.contains(text(res, "_id")) {
-            continue;
-        }
-        let sid_opt = related(res, "monitor")
-            .and_then(|mon| id(mon, "currentMonitorStatusId"))
-            .or_else(|| {
-                id(res, "monitorGroupId")
-                    .and_then(|gid| group_current_status_uuid.get(&gid).copied())
-            });
-        if let Some(sid) = sid_opt {
-            let rank = status_rank.get(&sid).copied().unwrap_or(0);
-            if worst_overall.is_none_or(|(cur, _)| rank > cur) {
-                worst_overall = Some((rank, sid));
-            }
-        }
-    }
-    let overall_status_json = worst_overall
-        .and_then(|(_, sid)| status_by_id.get(&sid).copied())
-        .or_else(|| {
-            monitor_statuses
-                .iter()
-                .find(|s| flag(s, "isOperationalState"))
-        })
-        .map(|s| row_json(&MONITOR_STATUS_SELECT, s))
-        .unwrap_or(Value::Null);
+    let overall_status_json = compute_overall_status_for_page(
+        &resource_groups,
+        &resources,
+        &monitor_statuses,
+        &status_by_id,
+        &group_current_status_uuid,
+        &not_monitored_set,
+    )
+    .map(|s| row_json(&MONITOR_STATUS_SELECT, s))
+    .unwrap_or(Value::Null);
 
     // Strip internal not-monitored-yet fields (`firstMeasuredAt`, `monitorType`) from resource monitors.
     for res in &mut resources {
@@ -3191,4 +3176,521 @@ pub(crate) async fn incident_postmortem_attachment(
     .await?
     .ok_or_else(attachment_not_found)?;
     Ok(attachment_response(&file, &headers))
+}
+
+// ============================================================================
+// StatusPageGroupStatusAggregationUtil (Node parity for overallStatus)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupStatusAggregation {
+    WorstStatus,
+    PartialOutage,
+    Threshold,
+    BestStatus,
+}
+
+fn parse_group_status_aggregation(raw: Option<&Value>) -> GroupStatusAggregation {
+    let unwrapped = match raw {
+        Some(Value::Object(obj)) => obj.get("value"),
+        other => other,
+    };
+    match unwrapped.and_then(Value::as_str).map(str::trim) {
+        Some("Partial Outage") => GroupStatusAggregation::PartialOutage,
+        Some("Threshold") => GroupStatusAggregation::Threshold,
+        Some("Best Status") => GroupStatusAggregation::BestStatus,
+        _ => GroupStatusAggregation::WorstStatus,
+    }
+}
+
+fn resolve_offline_threshold_percent(raw: Option<&Value>) -> usize {
+    let unwrapped = match raw {
+        Some(Value::Object(obj)) => obj.get("value"),
+        other => other,
+    };
+    let parsed = match unwrapped {
+        Some(Value::Number(n)) => n.as_f64(),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                trimmed.parse::<f64>().ok()
+            }
+        }
+        _ => None,
+    };
+    match parsed.filter(|v| v.is_finite()) {
+        Some(v) => (v.round() as i64).clamp(1, 100) as usize,
+        None => 50,
+    }
+}
+
+fn status_priority(status: &NodeRow) -> f64 {
+    number(status, "priority")
+        .filter(|p| p.is_finite())
+        .unwrap_or(0.0)
+}
+
+fn compare_status_severity(
+    a: &NodeRow,
+    b: &NodeRow,
+    index_by_id: &HashMap<Uuid, usize>,
+) -> std::cmp::Ordering {
+    let pa = status_priority(a);
+    let pb = status_priority(b);
+    match pa.total_cmp(&pb) {
+        std::cmp::Ordering::Equal => {
+            let ia = id(a, "_id").and_then(|u| index_by_id.get(&u).copied());
+            let ib = id(b, "_id").and_then(|u| index_by_id.get(&u).copied());
+            ia.cmp(&ib)
+        }
+        ord => ord,
+    }
+}
+
+fn min_offline_priority(monitor_statuses: &[NodeRow]) -> Option<f64> {
+    let marked: Vec<f64> = monitor_statuses
+        .iter()
+        .filter(|s| flag(s, "isOfflineState") && !flag(s, "isOperationalState"))
+        .map(status_priority)
+        .collect();
+    if let Some(min_p) = marked.into_iter().reduce(f64::min) {
+        return Some(min_p);
+    }
+
+    let named: Vec<f64> = monitor_statuses
+        .iter()
+        .filter(|s| {
+            !flag(s, "isOperationalState") && text(s, "name").trim().eq_ignore_ascii_case("offline")
+        })
+        .map(status_priority)
+        .collect();
+    if let Some(min_p) = named.into_iter().reduce(f64::min) {
+        return Some(min_p);
+    }
+
+    monitor_statuses
+        .iter()
+        .filter(|s| !flag(s, "isOperationalState"))
+        .map(status_priority)
+        .reduce(f64::max)
+}
+
+fn is_offline_status(status: &NodeRow, monitor_statuses: &[NodeRow]) -> bool {
+    if flag(status, "isOperationalState") {
+        return false;
+    }
+    if flag(status, "isOfflineState") {
+        return true;
+    }
+    let Some(min_offline) = min_offline_priority(monitor_statuses) else {
+        return false;
+    };
+    status_priority(status) >= min_offline
+}
+
+fn resolve_partial_outage_status<'a>(
+    monitor_statuses: &'a [NodeRow],
+    index_by_id: &HashMap<Uuid, usize>,
+) -> Option<&'a NodeRow> {
+    let min_offline = min_offline_priority(monitor_statuses)?;
+    let candidates: Vec<&'a NodeRow> = monitor_statuses
+        .iter()
+        .filter(|s| {
+            !flag(s, "isArchived")
+                && !flag(s, "isOperationalState")
+                && !flag(s, "isOfflineState")
+                && status_priority(s) < min_offline
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0]);
+    }
+    if let Some(found) = candidates.iter().copied().find(|s| {
+        text(s, "name")
+            .trim()
+            .eq_ignore_ascii_case("partial outage")
+    }) {
+        return Some(found);
+    }
+    if let Some(found) = candidates
+        .iter()
+        .copied()
+        .find(|s| text(s, "name").trim().eq_ignore_ascii_case("degraded"))
+    {
+        return Some(found);
+    }
+    let non_maintenance: Vec<&'a NodeRow> = candidates
+        .iter()
+        .copied()
+        .filter(|s| !text(s, "name").to_ascii_lowercase().contains("maintenance"))
+        .collect();
+    let pool = if non_maintenance.is_empty() {
+        &candidates
+    } else {
+        &non_maintenance
+    };
+    pool.iter()
+        .copied()
+        .max_by(|a, b| compare_status_severity(a, b, index_by_id))
+}
+
+fn aggregate_monitor_statuses<'a>(
+    statuses: &[&'a NodeRow],
+    monitor_statuses: &'a [NodeRow],
+    index_by_id: &HashMap<Uuid, usize>,
+    method: GroupStatusAggregation,
+    offline_threshold_percent: usize,
+) -> Option<&'a NodeRow> {
+    let first = *statuses.first()?;
+    let mut worst = first;
+    let mut best = first;
+    for &candidate in &statuses[1..] {
+        if compare_status_severity(candidate, worst, index_by_id).is_gt() {
+            worst = candidate;
+        }
+        if compare_status_severity(candidate, best, index_by_id).is_lt() {
+            best = candidate;
+        }
+    }
+
+    match method {
+        GroupStatusAggregation::WorstStatus => return Some(worst),
+        GroupStatusAggregation::BestStatus => return Some(best),
+        GroupStatusAggregation::PartialOutage | GroupStatusAggregation::Threshold => {}
+    }
+
+    let mut non_offline: Vec<&'a NodeRow> = Vec::new();
+    let mut offline_count: usize = 0;
+    for &status in statuses {
+        if is_offline_status(status, monitor_statuses) {
+            offline_count += 1;
+        } else {
+            non_offline.push(status);
+        }
+    }
+    if offline_count == 0 {
+        return Some(worst);
+    }
+
+    let threshold = match method {
+        GroupStatusAggregation::PartialOutage => 100,
+        GroupStatusAggregation::Threshold => offline_threshold_percent,
+        _ => 100,
+    };
+    if offline_count.saturating_mul(100) >= threshold.saturating_mul(statuses.len()) {
+        return Some(worst);
+    }
+
+    let Some(partial) = resolve_partial_outage_status(monitor_statuses, index_by_id) else {
+        return Some(worst);
+    };
+
+    let mut downgraded = partial;
+    for candidate in non_offline {
+        if compare_status_severity(candidate, downgraded, index_by_id).is_gt() {
+            downgraded = candidate;
+        }
+    }
+    Some(downgraded)
+}
+
+fn compute_overall_status_for_page<'a>(
+    resource_groups: &'a [NodeRow],
+    resources: &'a [NodeRow],
+    monitor_statuses: &'a [NodeRow],
+    status_by_id: &HashMap<Uuid, &'a NodeRow>,
+    group_current_status_uuid: &HashMap<Uuid, Uuid>,
+    not_monitored_set: &HashSet<&str>,
+) -> Option<&'a NodeRow> {
+    // When every resource on the page is unmonitored, overall status is null (not Operational).
+    if !resources.is_empty()
+        && resources
+            .iter()
+            .all(|res| not_monitored_set.contains(text(res, "_id")))
+    {
+        return None;
+    }
+    if monitor_statuses.is_empty() {
+        return None;
+    }
+
+    let index_by_id: HashMap<Uuid, usize> = monitor_statuses
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| id(s, "_id").map(|sid| (sid, idx)))
+        .collect();
+
+    let group_by_id: HashMap<Uuid, &'a NodeRow> = resource_groups
+        .iter()
+        .filter_map(|g| id(g, "_id").map(|gid| (gid, g)))
+        .collect();
+
+    let mut children_by_parent: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    let mut root_group_ids: Vec<Uuid> = Vec::new();
+    for g in resource_groups {
+        let Some(gid) = id(g, "_id") else {
+            continue;
+        };
+        match id(g, "parentStatusPageGroupId") {
+            Some(pid) if pid != gid && group_by_id.contains_key(&pid) => {
+                children_by_parent.entry(pid).or_default().push(gid);
+            }
+            _ => root_group_ids.push(gid),
+        }
+    }
+
+    let resolve_res_status = |res: &NodeRow| -> Option<&'a NodeRow> {
+        let sid = related(res, "monitor")
+            .and_then(|mon| id(mon, "currentMonitorStatusId"))
+            .or_else(|| {
+                id(res, "monitorGroupId")
+                    .and_then(|gid| group_current_status_uuid.get(&gid).copied())
+            })?;
+        status_by_id.get(&sid).copied()
+    };
+
+    let mut direct_by_group: HashMap<Uuid, Vec<&'a NodeRow>> = HashMap::new();
+    let mut top_level_statuses: Vec<&'a NodeRow> = Vec::new();
+
+    for res in resources {
+        if not_monitored_set.contains(text(res, "_id")) {
+            continue;
+        }
+        let Some(status) = resolve_res_status(res) else {
+            continue;
+        };
+        match id(res, "statusPageGroupId") {
+            Some(gid) if group_by_id.contains_key(&gid) => {
+                direct_by_group.entry(gid).or_default().push(status);
+            }
+            _ => top_level_statuses.push(status),
+        }
+    }
+
+    struct GroupEvalCtx<'a, 'b> {
+        group_by_id: &'b HashMap<Uuid, &'a NodeRow>,
+        children_by_parent: &'b HashMap<Uuid, Vec<Uuid>>,
+        direct_by_group: &'b HashMap<Uuid, Vec<&'a NodeRow>>,
+        monitor_statuses: &'a [NodeRow],
+        index_by_id: &'b HashMap<Uuid, usize>,
+    }
+
+    fn compute_group<'a>(
+        gid: Uuid,
+        ctx: &GroupEvalCtx<'a, '_>,
+        memo: &mut HashMap<Uuid, Option<&'a NodeRow>>,
+        visiting: &mut HashSet<Uuid>,
+    ) -> Option<&'a NodeRow> {
+        if let Some(cached) = memo.get(&gid) {
+            return *cached;
+        }
+        let group = *ctx.group_by_id.get(&gid)?;
+        if !visiting.insert(gid) {
+            return None;
+        }
+
+        let mut member_statuses: Vec<&'a NodeRow> =
+            ctx.direct_by_group.get(&gid).cloned().unwrap_or_default();
+        if let Some(children) = ctx.children_by_parent.get(&gid) {
+            for &child_id in children {
+                if let Some(child_status) = compute_group(child_id, ctx, memo, visiting) {
+                    member_statuses.push(child_status);
+                }
+            }
+        }
+        visiting.remove(&gid);
+
+        let result = if member_statuses.is_empty() {
+            None
+        } else {
+            let method = parse_group_status_aggregation(group.get("statusAggregation"));
+            let threshold = resolve_offline_threshold_percent(group.get("offlineThresholdPercent"));
+            aggregate_monitor_statuses(
+                &member_statuses,
+                ctx.monitor_statuses,
+                ctx.index_by_id,
+                method,
+                threshold,
+            )
+        };
+        memo.insert(gid, result);
+        result
+    }
+
+    let eval_ctx = GroupEvalCtx {
+        group_by_id: &group_by_id,
+        children_by_parent: &children_by_parent,
+        direct_by_group: &direct_by_group,
+        monitor_statuses,
+        index_by_id: &index_by_id,
+    };
+    let mut memo: HashMap<Uuid, Option<&'a NodeRow>> = HashMap::new();
+    let mut visiting: HashSet<Uuid> = HashSet::new();
+    for root_gid in root_group_ids {
+        if let Some(group_status) = compute_group(root_gid, &eval_ctx, &mut memo, &mut visiting) {
+            top_level_statuses.push(group_status);
+        }
+    }
+
+    if top_level_statuses.is_empty() {
+        return monitor_statuses
+            .iter()
+            .find(|s| flag(s, "isOperationalState"))
+            .or_else(|| monitor_statuses.first());
+    }
+
+    aggregate_monitor_statuses(
+        &top_level_statuses,
+        monitor_statuses,
+        &index_by_id,
+        GroupStatusAggregation::WorstStatus,
+        50,
+    )
+}
+
+#[cfg(test)]
+mod group_aggregation_tests {
+    use super::*;
+
+    fn status_row(id: Uuid, name: &str, priority: i64, op: bool, off: bool) -> NodeRow {
+        let mut r = NodeRow::new();
+        r.insert("_id".to_string(), Value::String(id.to_string()));
+        r.insert("name".to_string(), Value::String(name.to_string()));
+        r.insert("priority".to_string(), json!(priority));
+        r.insert("isOperationalState".to_string(), Value::Bool(op));
+        r.insert("isOfflineState".to_string(), Value::Bool(off));
+        r.insert("isArchived".to_string(), Value::Bool(false));
+        r
+    }
+
+    fn group_row(
+        id: Uuid,
+        parent: Option<Uuid>,
+        aggregation: &str,
+        threshold: Option<i64>,
+    ) -> NodeRow {
+        let mut r = NodeRow::new();
+        r.insert("_id".to_string(), Value::String(id.to_string()));
+        if let Some(p) = parent {
+            r.insert(
+                "parentStatusPageGroupId".to_string(),
+                Value::String(p.to_string()),
+            );
+        }
+        r.insert(
+            "statusAggregation".to_string(),
+            Value::String(aggregation.to_string()),
+        );
+        if let Some(t) = threshold {
+            r.insert("offlineThresholdPercent".to_string(), json!(t));
+        }
+        r
+    }
+
+    fn resource_row(res_id: Uuid, group_id: Option<Uuid>, status_id: Uuid) -> NodeRow {
+        let mut mon = Map::new();
+        mon.insert(
+            "currentMonitorStatusId".to_string(),
+            Value::String(status_id.to_string()),
+        );
+        let mut r = NodeRow::new();
+        r.insert("_id".to_string(), Value::String(res_id.to_string()));
+        if let Some(gid) = group_id {
+            r.insert(
+                "statusPageGroupId".to_string(),
+                Value::String(gid.to_string()),
+            );
+        }
+        r.insert("monitor".to_string(), Value::Object(mon));
+        r
+    }
+
+    #[test]
+    fn honors_best_partial_threshold_and_all_unmonitored_rules() {
+        let op_id = Uuid::new_v4();
+        let deg_id = Uuid::new_v4();
+        let off_id = Uuid::new_v4();
+        let statuses = vec![
+            status_row(op_id, "Operational", 1, true, false),
+            status_row(deg_id, "Degraded", 2, false, false),
+            status_row(off_id, "Offline", 3, false, true),
+        ];
+        let by_id: HashMap<Uuid, &NodeRow> = statuses
+            .iter()
+            .filter_map(|s| id(s, "_id").map(|sid| (sid, s)))
+            .collect();
+        let empty_group_map = HashMap::new();
+
+        // 1. Best Status: 1 operational + 1 offline => Operational.
+        let best_gid = Uuid::new_v4();
+        let best_groups = vec![group_row(best_gid, None, "Best Status", None)];
+        let best_res = vec![
+            resource_row(Uuid::new_v4(), Some(best_gid), op_id),
+            resource_row(Uuid::new_v4(), Some(best_gid), off_id),
+        ];
+        let res = compute_overall_status_for_page(
+            &best_groups,
+            &best_res,
+            &statuses,
+            &by_id,
+            &empty_group_map,
+            &HashSet::new(),
+        );
+        assert_eq!(res.and_then(|r| id(r, "_id")), Some(op_id));
+
+        // 2. Threshold 50%: 1 of 3 offline (33%) => Degraded; 2 of 3 offline (66%) => Offline.
+        let thresh_gid = Uuid::new_v4();
+        let thresh_groups = vec![group_row(thresh_gid, None, "Threshold", Some(50))];
+        let below = vec![
+            resource_row(Uuid::new_v4(), Some(thresh_gid), op_id),
+            resource_row(Uuid::new_v4(), Some(thresh_gid), op_id),
+            resource_row(Uuid::new_v4(), Some(thresh_gid), off_id),
+        ];
+        let res_below = compute_overall_status_for_page(
+            &thresh_groups,
+            &below,
+            &statuses,
+            &by_id,
+            &empty_group_map,
+            &HashSet::new(),
+        );
+        assert_eq!(res_below.and_then(|r| id(r, "_id")), Some(deg_id));
+
+        let above = vec![
+            resource_row(Uuid::new_v4(), Some(thresh_gid), op_id),
+            resource_row(Uuid::new_v4(), Some(thresh_gid), off_id),
+            resource_row(Uuid::new_v4(), Some(thresh_gid), off_id),
+        ];
+        let res_above = compute_overall_status_for_page(
+            &thresh_groups,
+            &above,
+            &statuses,
+            &by_id,
+            &empty_group_map,
+            &HashSet::new(),
+        );
+        assert_eq!(res_above.and_then(|r| id(r, "_id")), Some(off_id));
+
+        // 3. All resources unmonitored => None (null), never Operational.
+        let r1 = Uuid::new_v4();
+        let unmon_res = vec![resource_row(r1, None, op_id)];
+        let r1_s = r1.to_string();
+        let mut not_mon = HashSet::new();
+        not_mon.insert(r1_s.as_str());
+        let res_unmon = compute_overall_status_for_page(
+            &[],
+            &unmon_res,
+            &statuses,
+            &by_id,
+            &empty_group_map,
+            &not_mon,
+        );
+        assert!(res_unmon.is_none());
+    }
 }

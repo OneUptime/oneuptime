@@ -860,6 +860,16 @@ impl PlatformStore for PgPlatformStore {
             .await
     }
 
+    async fn has_active_status_page_private_session(
+        &self,
+        status_page_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+    ) -> StoreResult<bool> {
+        self.pg_has_active_status_page_private_session(status_page_id, session_id, private_user_id)
+            .await
+    }
+
     async fn validate_status_page_resource_ids(
         &self,
         status_page_id: &str,

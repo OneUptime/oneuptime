@@ -28,12 +28,11 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
-use ou_crypto::timing_safe_equal;
+use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DatabaseRequestType;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
-use sha2::Sha256;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -113,9 +112,15 @@ pub fn parse_blocklist_feed_file(file_name: &str) -> Option<ParsedBlocklistFile>
     Some(ParsedBlocklistFile { format, is_md5 })
 }
 
-/// Computes unkeyed lowercase SHA-256 hex digest of a blocklist feed secret.
-pub fn hash_blocklist_secret(secret: &str) -> String {
-    hex::encode(Sha256::digest(secret.as_bytes()))
+/// Computes the `ENCRYPTION_SECRET`-keyed lookup hash of a blocklist feed
+/// secret (`PresentedKey.hash(secret, HashedString)` /
+/// `HashedString.computeHash(secret, ENCRYPTION_SECRET)`).
+pub fn hash_blocklist_secret(secret: &str, encryption_secret: &str) -> String {
+    let trimmed = secret.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    legacy_hash_bare(trimmed, encryption_secret)
 }
 
 /// Generates a cryptographically random 43-character base64url blocklist feed secret.
@@ -192,28 +197,43 @@ pub fn render_blocklist_feed(
 }
 
 /// Checks whether a presented secret matches the feed's current secret OR its
-/// previous secret within the 24-hour rotation grace period.
+/// previous secret within the 24-hour rotation grace period under either
+/// `encryption_secret` or (during secret rotation) `previous_encryption_secret`.
 pub fn verify_blocklist_secret(
     feed: &SecurityBlocklistFeedRecord,
     presented_secret: &str,
     now: DateTime<Utc>,
+    encryption_secret: &str,
+    previous_encryption_secret: Option<&str>,
 ) -> bool {
-    if presented_secret.is_empty() {
+    let trimmed = presented_secret.trim();
+    if trimmed.is_empty() {
         return false;
     }
-    let candidate_hash = hash_blocklist_secret(presented_secret);
-    if let Some(ref cur) = feed.secret_hash {
-        if timing_safe_equal(&candidate_hash, cur) {
+
+    let current_stored = feed.secret_hash.as_deref().unwrap_or("");
+    let previous_stored = match (&feed.previous_secret_hash, feed.previous_secret_expires_at) {
+        (Some(prev), Some(expires_at)) if now < expires_at => prev.as_str(),
+        _ => "",
+    };
+
+    let matches_under = |key: &str| -> bool {
+        let candidate_hash = hash_blocklist_secret(trimmed, key);
+        let cur_eq = timing_safe_equal(&candidate_hash, current_stored);
+        let prev_eq = timing_safe_equal(&candidate_hash, previous_stored);
+        (!current_stored.is_empty() && cur_eq) || (!previous_stored.is_empty() && prev_eq)
+    };
+
+    if matches_under(encryption_secret) {
+        return true;
+    }
+
+    if let Some(prev_key) = previous_encryption_secret.filter(|k| !k.is_empty()) {
+        if matches_under(prev_key) {
             return true;
         }
     }
-    if let (Some(ref prev), Some(expires_at)) =
-        (&feed.previous_secret_hash, feed.previous_secret_expires_at)
-    {
-        if now < expires_at && timing_safe_equal(&candidate_hash, prev) {
-            return true;
-        }
-    }
+
     false
 }
 
@@ -1485,7 +1505,13 @@ async fn handle_blocklist_feed_fetch(
     };
 
     let now = state.config.now();
-    if !verify_blocklist_secret(&feed, &secret, now) {
+    if !verify_blocklist_secret(
+        &feed,
+        &secret,
+        now,
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+    ) {
         return if path_secret.is_some() {
             PlatformError::NotFound(BLOCKLIST_FEED_NOT_FOUND_MESSAGE.to_string()).into_response()
         } else {
@@ -1599,7 +1625,7 @@ async fn blocklist_feed_rotate_secret(
 
     let now = state.config.now();
     let new_secret = mint_blocklist_secret();
-    let new_hash = hash_blocklist_secret(&new_secret);
+    let new_hash = hash_blocklist_secret(&new_secret, &state.config.encryption_secret);
 
     let expires_at = if let Some(old_hash) = feed.secret_hash.take() {
         let exp = now + Duration::hours(BLOCKLIST_FEED_ROTATION_GRACE_HOURS);

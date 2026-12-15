@@ -1463,3 +1463,282 @@ async fn monitor_probes_slo_monitor_secret_tik_and_sm_timeline_hooks() -> TestRe
 
     Ok(())
 }
+
+#[tokio::test]
+async fn monitor_initial_timeline_owners_and_status_page_defaults() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+
+    let mut hooks = PgHookRegistry::new();
+    let deps = ModelHookDeps::new().with_postgres(pool.clone());
+    register_model_hooks(&mut hooks, &deps)?;
+
+    let cfg = PgServiceConfig {
+        hooks,
+        ..Default::default()
+    };
+    let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
+    let root = InteractionProps::root();
+
+    let project_table = find_table("Project").ok_or("Project table")?;
+    let project = svc
+        .create(
+            project_table,
+            obj(json!({ "name": "Monitor & StatusPage Parity" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let project_id = project["_id"].as_str().ok_or("project _id")?.to_string();
+
+    let user_table = find_table("User").ok_or("User table")?;
+    let owner_user = svc
+        .create(
+            user_table,
+            obj(json!({ "email": "monitor-owner@example.com", "name": "Owner" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let owner_user_id = owner_user["_id"].as_str().ok_or("user _id")?.to_string();
+
+    let team_table = find_table("Team").ok_or("Team table")?;
+    let owner_team = svc
+        .create(
+            team_table,
+            obj(json!({ "projectId": project_id, "name": "SRE" }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let owner_team_id = owner_team["_id"].as_str().ok_or("team _id")?.to_string();
+
+    let team_member_table = find_table("TeamMember").ok_or("TeamMember table")?;
+    svc.create(
+        team_member_table,
+        obj(json!({
+            "projectId": project_id,
+            "teamId": owner_team_id,
+            "userId": owner_user_id,
+            "hasAcceptedInvitation": true,
+        }))?,
+        &root,
+        Vec::new(),
+    )
+    .await?;
+
+    let status_table = find_table("MonitorStatus").ok_or("MonitorStatus table")?;
+    let op_status = svc
+        .create(
+            status_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Operational",
+                "color": "#2ab57d",
+                "priority": 1,
+                "isOperationalState": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let op_status_id = op_status["_id"]
+        .as_str()
+        .ok_or("op status _id")?
+        .to_string();
+
+    let degraded_status = svc
+        .create(
+            status_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Degraded",
+                "color": "#eab308",
+                "priority": 2,
+                "isOperationalState": false,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let degraded_status_id = degraded_status["_id"]
+        .as_str()
+        .ok_or("degraded status _id")?
+        .to_string();
+
+    let offline_status = svc
+        .create(
+            status_table,
+            obj(json!({
+                "projectId": project_id,
+                "name": "Offline",
+                "color": "#ef4444",
+                "priority": 3,
+                "isOperationalState": false,
+                "isOfflineState": true,
+            }))?,
+            &root,
+            Vec::new(),
+        )
+        .await?
+        .record;
+    let offline_status_id = offline_status["_id"]
+        .as_str()
+        .ok_or("offline status _id")?
+        .to_string();
+
+    // 1. Manual monitor gets firstMeasuredAt, initial MonitorStatusTimeline, and picked owners.
+    let monitor_table = find_table("Monitor").ok_or("Monitor table")?;
+    let mut manual_create = CreateBy::new(
+        obj(json!({
+            "projectId": project_id,
+            "name": "Manual Service",
+            "monitorType": "Manual",
+        }))?,
+        root.clone(),
+    );
+    manual_create
+        .misc_data_props
+        .insert("ownerUsers".to_string(), json!([owner_user_id]));
+    manual_create
+        .misc_data_props
+        .insert("ownerTeams".to_string(), json!([owner_team_id]));
+    let manual_monitor = svc.create_with(monitor_table, manual_create).await?.record;
+    let manual_monitor_id = manual_monitor["_id"]
+        .as_str()
+        .ok_or("manual monitor _id")?
+        .to_string();
+    assert!(
+        manual_monitor
+            .get("firstMeasuredAt")
+            .is_some_and(|v| !v.is_null()),
+        "Manual monitor must stamp firstMeasuredAt on create"
+    );
+
+    let timeline_table = find_table("MonitorStatusTimeline").ok_or("MonitorStatusTimeline")?;
+    let tl_rows = svc
+        .find_by(
+            timeline_table,
+            obj(json!({ "monitorId": manual_monitor_id }))?,
+            None,
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?
+        .rows;
+    assert_eq!(
+        tl_rows.len(),
+        1,
+        "new monitor must seed 1 initial MonitorStatusTimeline row"
+    );
+    assert_eq!(tl_rows[0]["monitorStatusId"], json!(op_status_id));
+    assert_eq!(tl_rows[0]["isOwnerNotified"], json!(true));
+
+    let mou_table = find_table("MonitorOwnerUser").ok_or("MonitorOwnerUser")?;
+    let mou_rows = svc
+        .find_by(
+            mou_table,
+            obj(json!({ "monitorId": manual_monitor_id }))?,
+            None,
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?
+        .rows;
+    assert_eq!(mou_rows.len(), 1);
+    assert_eq!(mou_rows[0]["userId"], json!(owner_user_id));
+
+    let mot_table = find_table("MonitorOwnerTeam").ok_or("MonitorOwnerTeam")?;
+    let mot_rows = svc
+        .find_by(
+            mot_table,
+            obj(json!({ "monitorId": manual_monitor_id }))?,
+            None,
+            None,
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?
+        .rows;
+    assert_eq!(mot_rows.len(), 1);
+    assert_eq!(mot_rows[0]["teamId"], json!(owner_team_id));
+
+    // 2. StatusPage defaults downtimeMonitorStatuses, theme/visualTheme/barColor/footer,
+    //    and seeds 4 recommended bar color rules when addRecommendedBarColorRules == true.
+    let sp_table = find_table("StatusPage").ok_or("StatusPage table")?;
+    let mut sp_create = CreateBy::new(
+        obj(json!({
+            "projectId": project_id,
+            "name": "Acme Status",
+            "pageTitle": "Acme Cloud Status",
+        }))?,
+        root.clone(),
+    );
+    sp_create
+        .misc_data_props
+        .insert("addRecommendedBarColorRules".to_string(), Value::Bool(true));
+    let sp = svc.create_with(sp_table, sp_create).await?.record;
+    let sp_id = sp["_id"].as_str().ok_or("sp _id")?.to_string();
+
+    assert_eq!(sp["defaultBarColor"], json!("#2ab57d"));
+    assert_eq!(sp["theme"], json!("System"));
+    assert_eq!(sp["visualTheme"], json!("Modern"));
+    assert_eq!(
+        sp["enableCustomSubscriberEmailNotificationFooterText"],
+        json!(false)
+    );
+    assert_eq!(
+        sp["subscriberEmailNotificationFooterText"],
+        json!("This is an automated email sent to you because you are subscribed to Acme Cloud Status")
+    );
+
+    let sp_uuid = Uuid::parse_str(&sp_id)?;
+    let down_status_ids: Vec<Uuid> = sqlx::query_scalar(
+        r#"SELECT "monitorStatusId" FROM "StatusPageDownMonitorStatus" WHERE "statusPageId" = $1"#,
+    )
+    .bind(sp_uuid)
+    .fetch_all(&pool)
+    .await?;
+    let down_set: HashSet<String> = down_status_ids.into_iter().map(|u| u.to_string()).collect();
+    assert_eq!(down_set.len(), 2);
+    assert!(down_set.contains(&degraded_status_id));
+    assert!(down_set.contains(&offline_status_id));
+    assert!(!down_set.contains(&op_status_id));
+
+    let rule_table = find_table("StatusPageHistoryChartBarColorRule")
+        .ok_or("StatusPageHistoryChartBarColorRule")?;
+    let rules = svc
+        .find_by(
+            rule_table,
+            obj(json!({ "statusPageId": sp_id }))?,
+            None,
+            Some(&obj(json!({ "order": 1 }))?),
+            0,
+            10,
+            &root,
+            false,
+        )
+        .await?
+        .rows;
+    assert_eq!(rules.len(), 4);
+    assert_eq!(rules[0]["barColor"], json!("#22c55e"));
+    assert_eq!(rules[1]["barColor"], json!("#fde047"));
+    assert_eq!(rules[2]["barColor"], json!("#c2410c"));
+    assert_eq!(rules[3]["barColor"], json!("#7f1d1d"));
+
+    Ok(())
+}

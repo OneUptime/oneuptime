@@ -204,19 +204,83 @@ pub async fn compute_uptime_history(
 
     let mut spans_by_monitor: HashMap<Uuid, Vec<TimelineSpan>> = HashMap::new();
     if !all_monitors.is_empty() && !buckets.is_empty() {
+        // Matches Node's `MonitorStatusTimelineService.getTimelineSourceCtes`:
+        // 1. Clamps starting operational periods to `Monitor.firstMeasuredAt` once
+        //    `BackfillMonitorFirstMeasuredAtForUptimeHistory` has run (leaving Manual monitors
+        //    and monitoring-off spans untouched).
+        // 2. Ends open `endsAt IS NULL` rows where the next timeline row for the same monitor
+        //    begins (`LEAD(...)`), preventing overlapping rows from being double-counted.
         let rows = sqlx::query(
-            r#"SELECT "monitorId",
+            r#"WITH measured AS (
+                 SELECT m."_id" AS monitor_id,
+                        CASE
+                          WHEN m."monitorType" IS NULL
+                            OR m."monitorType" = 'Manual'
+                            OR NOT EXISTS (
+                              SELECT 1
+                              FROM "DataMigrations" dm
+                              WHERE dm."name" = 'BackfillMonitorFirstMeasuredAtForUptimeHistory'
+                                AND dm."executed" = true
+                                AND dm."deletedAt" IS NULL
+                            )
+                            THEN '-infinity'::timestamptz
+                          ELSE COALESCE(m."firstMeasuredAt", 'infinity'::timestamptz)
+                        END AS measured_from
+                 FROM "Monitor" m
+                 WHERE m."_id" = ANY($1)
+               ),
+               src AS (
+                 SELECT t."monitorId" AS "monitorId",
+                        t."monitorStatusId" AS "monitorStatusId",
+                        GREATEST(
+                          COALESCE(t."startsAt", t."createdAt"),
+                          $3,
+                          CASE
+                            WHEN COALESCE(t."isMonitoringOff", false)
+                              OR COALESCE(t."startsAt", t."createdAt")
+                                 >= COALESCE(mf.measured_from, '-infinity'::timestamptz)
+                              THEN '-infinity'::timestamptz
+                            WHEN EXISTS (
+                              SELECT 1
+                              FROM "MonitorStatus" ms
+                              WHERE ms."_id" = t."monitorStatusId"
+                                AND ms."isOperationalState" IS TRUE
+                                AND ms."isOfflineState" IS NOT TRUE
+                            ) THEN mf.measured_from
+                            ELSE '-infinity'::timestamptz
+                          END
+                        ) AS "clampedStart",
+                        LEAST(
+                          COALESCE(
+                            t."endsAt",
+                            LEAD(COALESCE(t."startsAt", t."createdAt")) OVER (
+                              PARTITION BY t."monitorId"
+                              ORDER BY COALESCE(t."startsAt", t."createdAt") ASC,
+                                       t."endsAt" ASC NULLS LAST,
+                                       t."_id" ASC
+                            ),
+                            $2
+                          ),
+                          $2
+                        ) AS "clampedEnd",
+                        COALESCE(t."isMonitoringOff", false) AS "isMonitoringOff",
+                        t."pausedBy" AS "pausedBy"
+                 FROM "MonitorStatusTimeline" t
+                 LEFT JOIN measured mf ON mf.monitor_id = t."monitorId"
+                 WHERE t."deletedAt" IS NULL
+                   AND t."monitorId" = ANY($1)
+                   AND COALESCE(t."startsAt", t."createdAt") < $2
+                   AND (t."endsAt" IS NULL OR t."endsAt" > $3)
+               )
+               SELECT "monitorId",
                       "monitorStatusId",
-                      COALESCE("startsAt", "createdAt") AS "effectiveStart",
-                      "endsAt",
-                      COALESCE("isMonitoringOff", false) AS "isMonitoringOff",
+                      "clampedStart",
+                      "clampedEnd",
+                      "isMonitoringOff",
                       "pausedBy"
-               FROM "MonitorStatusTimeline"
-               WHERE "deletedAt" IS NULL
-                 AND "monitorId" = ANY($1)
-                 AND COALESCE("startsAt", "createdAt") < $2
-                 AND ("endsAt" IS NULL OR "endsAt" > $3)
-               ORDER BY "monitorId" ASC, COALESCE("startsAt", "createdAt") ASC, "_id" ASC"#,
+               FROM src
+               WHERE "clampedEnd" > "clampedStart"
+               ORDER BY "monitorId" ASC, "clampedStart" ASC"#,
         )
         .bind(&all_monitors)
         .bind(end)
@@ -228,13 +292,11 @@ pub async fn compute_uptime_history(
         for row in rows {
             let monitor_id: Uuid = row.try_get("monitorId").map_err(failed)?;
             let status_id: Uuid = row.try_get("monitorStatusId").map_err(failed)?;
-            let raw_start: DateTime<Utc> = row.try_get("effectiveStart").map_err(failed)?;
-            let raw_end: Option<DateTime<Utc>> = row.try_get("endsAt").map_err(failed)?;
+            let clamped_start: DateTime<Utc> = row.try_get("clampedStart").map_err(failed)?;
+            let clamped_end: DateTime<Utc> = row.try_get("clampedEnd").map_err(failed)?;
             let is_monitoring_off: bool = row.try_get("isMonitoringOff").map_err(failed)?;
             let paused_by: Option<String> = row.try_get("pausedBy").map_err(failed)?;
 
-            let clamped_start = raw_start.max(start);
-            let clamped_end = raw_end.unwrap_or(end).min(end);
             if clamped_end <= clamped_start {
                 continue;
             }
