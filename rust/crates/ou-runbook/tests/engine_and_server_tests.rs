@@ -45,6 +45,9 @@ fn make_step(id: &str, step_type: RunbookStepType) -> RunbookStep {
         claim_timeout_ms: None,
         timeout_in_ms: 30_000,
         continue_on_error: false,
+        order: None,
+        require_approval_before_running: false,
+        require_approval: false,
     }
 }
 
@@ -714,9 +717,11 @@ async fn non_blocking_runner_parking_cas_rollback_ssrf_http_and_sweepers(
     let stuck_sum = engine.sweep_timeout_stuck_executions(t0 + ChronoDuration::hours(2));
     assert!(stuck_sum.affected_ids.contains(&stuck_exec.id));
 
-    // Runner:UpdateLiveStatus marks stale connected runners Disconnected
+    // Runner:UpdateLiveStatus marks stale connected runners Disconnected after the 5-minute alive window (#14332)
     engine.record_runner_heartbeat(runner_id, t0, RunnerConnectionStatus::Connected);
-    let live_sum = engine.sweep_update_live_status(t0 + ChronoDuration::minutes(5));
+    let still_alive = engine.sweep_update_live_status(t0 + ChronoDuration::minutes(4));
+    assert!(!still_alive.affected_ids.contains(&runner_id));
+    let live_sum = engine.sweep_update_live_status(t0 + ChronoDuration::minutes(6));
     assert!(live_sum.affected_ids.contains(&runner_id));
     assert_eq!(
         engine.get_runner_status(runner_id),

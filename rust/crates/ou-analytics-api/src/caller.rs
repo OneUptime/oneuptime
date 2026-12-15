@@ -27,6 +27,7 @@ use ou_db_pg::{DbError, InteractionProps, UserPermission, UserTenantAccessPermis
 use ou_schema_ir::ChTableDescriptor;
 use ou_wire::HEADER_API_KEY;
 use serde_json::Value;
+use sqlx::PgPool;
 
 use crate::read_scope::{ReadScopes, ResourceScopeStore};
 use crate::scope::{extract_api_key_from_headers, CallerContext, OperationKind};
@@ -53,6 +54,11 @@ pub trait CallerResolver: Send + Sync {
         _op: OperationKind,
     ) -> Result<CallerContext, AnalyticsApiError> {
         Ok(caller)
+    }
+
+    /// Underlying PostgreSQL pool if this resolver is backed by Postgres.
+    fn pg_pool(&self) -> Option<&PgPool> {
+        None
     }
 }
 
@@ -122,6 +128,10 @@ impl CallerResolver for AuthenticatedCallers {
     ) -> Result<CallerContext, AnalyticsApiError> {
         self.scopes.scope_to_table(caller, table, op).await
     }
+
+    fn pg_pool(&self) -> Option<&PgPool> {
+        self.scopes.pg_pool()
+    }
 }
 
 /// `UserMiddleware`'s refusal, in its own status and words; a store that
@@ -145,6 +155,7 @@ fn caller_of(props: &InteractionProps) -> CallerContext {
         is_root: props.is_root,
         is_master_admin: props.is_master_admin,
         can_write: !props.is_read_only_credential,
+        interaction_props: Some(props.clone()),
         ..CallerContext::default()
     };
     if props.is_multi_tenant_request {
@@ -197,6 +208,7 @@ fn grants_of(rows: &[UserPermission]) -> (BTreeSet<String>, BTreeSet<String>) {
 pub struct RequestCaller {
     request: Parts,
     callers: Arc<dyn CallerResolver>,
+    pg_pool: Option<PgPool>,
 }
 
 impl RequestCaller {
@@ -210,6 +222,11 @@ impl RequestCaller {
     ) -> Result<CallerContext, AnalyticsApiError> {
         let caller = self.callers.resolve_caller(&self.request, body).await?;
         self.callers.scope_to_table(caller, table, op).await
+    }
+
+    /// Underlying PostgreSQL pool if available from state or caller resolver.
+    pub(crate) fn pg_pool(&self) -> Option<&PgPool> {
+        self.pg_pool.as_ref().or_else(|| self.callers.pg_pool())
     }
 }
 
@@ -236,6 +253,7 @@ impl FromRequestParts<Arc<AnalyticsApiState>> for RequestCaller {
         Ok(Self {
             request,
             callers: Arc::clone(&state.callers),
+            pg_pool: state.pg_pool().cloned(),
         })
     }
 }
@@ -406,6 +424,7 @@ mod tests {
         let request = RequestCaller {
             request,
             callers: resolver,
+            pg_pool: None,
         };
         assert_eq!(format!("{request:?}"), "RequestCaller { .. }");
         Ok(())

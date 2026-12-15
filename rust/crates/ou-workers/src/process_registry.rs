@@ -15,11 +15,18 @@
 use crate::execution::ProcessRegistry;
 use crate::queues::QueueName;
 use async_trait::async_trait;
+use ou_jobs::{queue_worker_lease_name, PgJobQueue, QUEUE_WORKER_HEARTBEAT_PREFIX};
 use sqlx::{PgPool, Row};
 use std::time::Duration;
 
 /// The `ou_cron_leases` row prefix of a schedule claim.
 pub const SCHEDULE_CLAIM_PREFIX: &str = "schedule-claim:";
+
+/// The `ou_cron_leases` row of `worker_id`'s heartbeat on `queue` (`queue-worker:<queue>:<worker>`).
+pub fn queue_worker_row(queue: QueueName, worker_id: &str) -> String {
+    let _ = QUEUE_WORKER_HEARTBEAT_PREFIX;
+    queue_worker_lease_name(queue.as_str(), worker_id)
+}
 
 /// [`ProcessRegistry`] on PostgreSQL's `ou_cron_leases`.
 #[derive(Debug, Clone)]
@@ -126,5 +133,31 @@ impl ProcessRegistry for PgProcessRegistry {
         rows.iter()
             .map(|row| row.try_get("owner_id").map_err(said))
             .collect()
+    }
+
+    async fn heartbeat_queue_workers(
+        &self,
+        queues: &[QueueName],
+        worker_id: &str,
+        app_version: &str,
+        ttl: Duration,
+    ) -> Result<(), String> {
+        let names: Vec<&str> = queues.iter().map(|q| q.as_str()).collect();
+        PgJobQueue::new(self.pool.clone())
+            .heartbeat_queue_workers(&names, worker_id, Some(app_version), ttl)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    async fn remove_queue_worker(
+        &self,
+        queues: &[QueueName],
+        worker_id: &str,
+    ) -> Result<u64, String> {
+        let names: Vec<&str> = queues.iter().map(|q| q.as_str()).collect();
+        PgJobQueue::new(self.pool.clone())
+            .remove_queue_worker(&names, worker_id)
+            .await
+            .map_err(|err| err.to_string())
     }
 }

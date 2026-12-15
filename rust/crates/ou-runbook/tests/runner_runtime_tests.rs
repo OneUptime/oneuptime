@@ -628,6 +628,9 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
         claim_timeout_ms: Some(30_000),
         timeout_in_ms: 10_000,
         continue_on_error: false,
+        order: None,
+        require_approval_before_running: false,
+        require_approval: false,
     };
     step.runner_id = Some(live_runner_id);
     engine.upsert_runbook(Runbook {

@@ -469,6 +469,20 @@ write runbooks, code repositories, Runners or the project's secrets, or a
 master admin turned off ClickHouse's disk notification.
 
 :::details Read the other changes in 18
+- **When upgrading from a Node release to the Rust worker runtime, cut the
+  worker tier over in one step and drain BullMQ first.** Legacy Node workers
+  scheduled repeatable jobs and queued background work in BullMQ (Valkey),
+  while Rust workers schedule and execute jobs in PostgreSQL (`ou_jobs` and
+  `ou_cron_leases`). Running Node workers and Rust workers at the same time
+  executes due scheduled jobs twice (including emails, pages, and
+  notifications), and jobs left queued in BullMQ when Node workers stop are
+  not picked up by Rust workers. On Docker Compose, stop the existing
+  containers, wait for active BullMQ jobs to finish draining, and start the
+  new Rust image. On Kubernetes with Helm, set
+  `deployment.worker.strategy.type: Recreate` (or scale the worker Deployment
+  to `0` while draining BullMQ in Valkey) before rolling out the Rust worker
+  image. Rust workers also inspect Valkey at startup and log a warning if
+  leftover BullMQ jobs remain.
 - **From the release after 18.4.0, ClickHouse's disk tells the master admins
   when it is filling, on every self-hosted server, existing ones too.** Its
   notification, **Notify on high capacity** on the ClickHouse page of

@@ -804,6 +804,15 @@ pub struct EpisodeRecord {
     pub kind: EpisodeKind,
     /// Episode title.
     pub title: String,
+    /// Optional rendered episode description.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Pre-processed title template keeping `{{incidentCount}}`/`{{alertCount}}` for live updates.
+    #[serde(default)]
+    pub title_template: Option<String>,
+    /// Pre-processed description template keeping `{{incidentCount}}`/`{{alertCount}}` for live updates.
+    #[serde(default)]
+    pub description_template: Option<String>,
     /// Current state UUID.
     pub current_state_id: String,
     /// Grouping rule UUID that opened this episode (if automatic).

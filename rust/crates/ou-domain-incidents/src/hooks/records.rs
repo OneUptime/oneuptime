@@ -18,9 +18,10 @@ use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
     now_text, object, read, refuse, table, IncidentsHookDeps,
 };
+use crate::grouping::group_record_in_postgres;
 use crate::record_locks::{RecordLockGuard, RecordLocks};
 use crate::state::{
-    is_acknowledged_among, is_resolved_among, StateDefinition, StateTimelineRecordKind,
+    is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
 };
 use crate::state_timeline::{NumberPrefixUtil, StateMoveState, StateMoveUtil};
 use async_trait::async_trait;
@@ -49,6 +50,7 @@ pub(super) fn register(
         let hooks = RecordHooks {
             record,
             postgres: deps.postgres.clone(),
+            encryption_secret: deps.encryption_secret.clone(),
         };
         registry.register(record.names().table, Arc::new(hooks))?;
         registry.register(
@@ -582,6 +584,20 @@ struct RecordHooks {
     record: Record,
     /// The database the services' own statements run in.
     postgres: Option<PgPool>,
+    /// Encryption secret used for private-record episode grouping HMAC keys.
+    encryption_secret: String,
+}
+
+/// Maximum alerts that can be linked when declaring an incident (`MAX_ALERTS_PER_INCIDENT_LINK_ACTION`).
+const MAX_ALERTS_PER_INCIDENT_LINK_ACTION: usize = 50;
+
+/// Validated alert-linking instructions carried from `Incident.on_before_create` to `on_create_success`.
+#[derive(Debug, Clone)]
+struct CarriedIncidentAlerts {
+    alert_ids_to_link: Vec<String>,
+    acknowledged_alert_state_id: Option<String>,
+    alert_ids_to_acknowledge: Vec<String>,
+    carry_over_alert_owners: bool,
 }
 
 #[async_trait]
@@ -599,7 +615,15 @@ impl ModelHooks for RecordHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         match self.record {
-            Record::Incident => self.before_incident(ctx, &mut create_by).await?,
+            Record::Incident => {
+                let carried = self.before_incident(ctx, &mut create_by).await?;
+                if let Some(alerts) = carried {
+                    return Ok(OnCreate::with_carry_forward(
+                        create_by,
+                        CarryForward::new(alerts),
+                    ));
+                }
+            }
             Record::Alert => self.before_alert(ctx, &mut create_by).await?,
         }
         Ok(OnCreate::new(create_by))
@@ -630,6 +654,27 @@ impl ModelHooks for RecordHooks {
         if self.record == Record::Incident {
             add_member_roles(ctx, &record_id, &project_id, create_by).await;
         }
+        let carried_alerts = if self.record == Record::Incident {
+            on_create.carry_forward.take::<CarriedIncidentAlerts>()
+        } else {
+            None
+        };
+        if let Some(alerts) = carried_alerts {
+            let link_res = apply_carried_incident_alerts(
+                ctx,
+                &record_id,
+                &project_id,
+                &created,
+                &create_by.props,
+                &alerts,
+            )
+            .await;
+            or_logged(
+                link_res,
+                (),
+                "Linking/acknowledging alerts failed in IncidentService.onCreateSuccess",
+            );
+        }
         // Told of it as owners added only when OneUptime's own write asks (`notifyOwners`).
         let misc = &create_by.misc_data_props;
         let notifies = create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
@@ -650,6 +695,27 @@ impl ModelHooks for RecordHooks {
             &format!("Add owners failed in {}.onCreateSuccess", names.service),
         );
         release_created_notification(self.postgres.as_ref(), names, &created).await;
+        if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&record_id),
+        ) {
+            let kind = match self.record {
+                Record::Incident => EpisodeKind::Incident,
+                Record::Alert => EpisodeKind::Alert,
+            };
+            let grouped =
+                group_record_in_postgres(pool, &self.encryption_secret, kind, proj_uuid, rec_uuid)
+                    .await;
+            or_logged(
+                grouped.map(|_| ()),
+                (),
+                &format!(
+                    "Episode grouping failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
+        }
         Ok(created)
     }
 }
@@ -660,7 +726,7 @@ impl RecordHooks {
         &self,
         ctx: HookContext<'_>,
         create_by: &mut CreateBy,
-    ) -> Result<(), DbError> {
+    ) -> Result<Option<CarriedIncidentAlerts>, DbError> {
         let names = &INCIDENT;
         leave_out_screenshots(&mut create_by.data, "createdStateLog");
         refuse_episode_written(names, create_by)?;
@@ -771,6 +837,16 @@ impl RecordHooks {
             json!(stage != StartingStage::Resolved),
         );
 
+        // Validate alert-linking, alert-acknowledgement, and owner carry-over miscDataProps
+        // before burning an incident number (#14332).
+        let carried_alerts = validate_incident_alert_links_on_create(
+            ctx,
+            &project_id,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )
+        .await?;
+
         let postmortem_status = starting_postmortem_status(ctx, data, &project_id).await?;
         let (number, prefix) = take_next_number(self.postgres.as_ref(), names, &project_id).await?;
         stamp(data, &names.state_keys, Some(&state_id));
@@ -784,7 +860,7 @@ impl RecordHooks {
             "subscriberNotificationStatusOnIncidentCreated",
             SUBSCRIBERS_SKIPPED_ON_CREATE_MESSAGE,
         );
-        Ok(())
+        Ok(carried_alerts)
     }
 
     /// `AlertService.onBeforeCreate`.
@@ -822,6 +898,359 @@ fn declared_by_hand(value: Option<&Value>) -> Result<bool, DbError> {
         Some(Value::Bool(flag)) => Ok(*flag),
         Some(_) => refuse("declaredByHand must be true or false."),
     }
+}
+
+/// Validates `miscDataProps.alertIdsToLink`, `acknowledgeAlertsToLink`, and
+/// `carryOverAlertOwners` on `Incident` create (`IncidentAlertService`).
+async fn validate_incident_alert_links_on_create(
+    ctx: HookContext<'_>,
+    project_id: &str,
+    misc: &Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<Option<CarriedIncidentAlerts>, DbError> {
+    let raw_ids = misc.get("alertIdsToLink").filter(|v| !v.is_null());
+    let alert_ids: Vec<String> = match raw_ids {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut seen = HashSet::new();
+            let mut ids = Vec::with_capacity(items.len());
+            for item in items {
+                let text = id_text(item);
+                let trimmed = text.trim();
+                if trimmed.is_empty() || !is_uuid(trimmed) {
+                    return refuse("alertIdsToLink must only contain alert ids.");
+                }
+                let lower = trimmed.to_ascii_lowercase();
+                if seen.insert(lower.clone()) {
+                    ids.push(lower);
+                }
+            }
+            if ids.is_empty() {
+                return refuse("Please select at least one alert to link to the incident.");
+            }
+            if ids.len() > MAX_ALERTS_PER_INCIDENT_LINK_ACTION {
+                return refuse(format!(
+                    "You can link at most {MAX_ALERTS_PER_INCIDENT_LINK_ACTION} alerts to an incident at a time. {} were selected.",
+                    ids.len()
+                ));
+            }
+            ids
+        }
+        Some(_) => return refuse("alertIdsToLink must be an array of alert ids."),
+    };
+
+    let acknowledge_requested = match misc.get("acknowledgeAlertsToLink") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => return refuse("acknowledgeAlertsToLink must be true or false."),
+    };
+    if acknowledge_requested && alert_ids.is_empty() {
+        return refuse("acknowledgeAlertsToLink requires alertIdsToLink.");
+    }
+
+    let carry_over_alert_owners = match misc.get("carryOverAlertOwners") {
+        None | Some(Value::Null) => !alert_ids.is_empty(),
+        Some(Value::Bool(flag)) => {
+            if *flag && alert_ids.is_empty() {
+                return refuse("carryOverAlertOwners requires alertIdsToLink.");
+            }
+            *flag
+        }
+        Some(_) => return refuse("carryOverAlertOwners must be true or false."),
+    };
+
+    if alert_ids.is_empty() {
+        return Ok(None);
+    }
+
+    // Verify all referenced alerts belong to `project_id` (and are readable by caller).
+    let alert_table = table("Alert")?;
+    let mut alert_state_by_id: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    for alert_id in &alert_ids {
+        let q = object([("_id", json!(alert_id)), ("projectId", json!(project_id))]);
+        let sel = columns(&["_id", "currentAlertStateId"]);
+        let found = ctx
+            .service
+            .find_by(alert_table, q, Some(&sel), None, 0, 1, props, false)
+            .await?;
+        let Some(row) = found.rows.first() else {
+            return refuse("One or more selected alerts were not found in this project.");
+        };
+        alert_state_by_id.insert(alert_id.clone(), id_of(row, "currentAlertStateId"));
+    }
+
+    let mut acknowledged_alert_state_id: Option<String> = None;
+    let mut alert_ids_to_acknowledge: Vec<String> = Vec::new();
+
+    if acknowledge_requested {
+        let alert_states = project_states(ctx, &ALERT, project_id).await?;
+        let Some((ack_state_id, _)) = acknowledged_start(&alert_states) else {
+            return refuse("Acknowledged alert state not found for this project.");
+        };
+
+        // Check Create permission on AlertStateTimeline when caller is neither root nor master admin.
+        if !props.is_root && !props.is_master_admin {
+            let tl_table = table("AlertStateTimeline")?;
+            let held = ou_db_pg::RbacEngine::held_permissions_for(props, Some(project_id));
+            let can_create = ctx
+                .service
+                .rbac()
+                .check_table_permission(
+                    tl_table,
+                    props,
+                    ou_db_pg::DatabaseRequestType::Create,
+                    &held,
+                )
+                .is_ok();
+            if !can_create {
+                return Err(DbError::NotAuthorized(
+                    "You do not have permission to acknowledge alerts in this project.".to_string(),
+                ));
+            }
+        }
+
+        for alert_id in &alert_ids {
+            let current_state = alert_state_by_id
+                .get(alert_id)
+                .map(String::as_str)
+                .unwrap_or_default();
+            let already_ack_or_resolved = !current_state.is_empty()
+                && (is_acknowledged_among(&alert_states, current_state)
+                    || is_resolved_among(&alert_states, current_state));
+            if !already_ack_or_resolved {
+                alert_ids_to_acknowledge.push(alert_id.clone());
+            }
+        }
+        acknowledged_alert_state_id = Some(ack_state_id);
+    }
+
+    Ok(Some(CarriedIncidentAlerts {
+        alert_ids_to_link: alert_ids,
+        acknowledged_alert_state_id,
+        alert_ids_to_acknowledge,
+        carry_over_alert_owners,
+    }))
+}
+
+/// Post-create execution for `alertIdsToLink`, `carryOverAlertOwners`, and `acknowledgeAlertsToLink`.
+async fn apply_carried_incident_alerts(
+    ctx: HookContext<'_>,
+    incident_id: &str,
+    project_id: &str,
+    created: &PgRow,
+    caller_props: &InteractionProps,
+    alerts: &CarriedIncidentAlerts,
+) -> Result<(), DbError> {
+    let root = InteractionProps::root();
+    let link_table = table("IncidentAlert")?;
+
+    // 1. Insert IncidentAlert links.
+    for alert_id in &alerts.alert_ids_to_link {
+        let existing = ctx
+            .service
+            .count_by(
+                link_table,
+                object([
+                    ("projectId", json!(project_id)),
+                    ("incidentId", json!(incident_id)),
+                    ("alertId", json!(alert_id)),
+                ]),
+                None,
+                &root,
+                false,
+            )
+            .await?;
+        if existing.count == 0 {
+            let mut link_row = object([
+                ("projectId", json!(project_id)),
+                ("incidentId", json!(incident_id)),
+                ("alertId", json!(alert_id)),
+            ]);
+            if let Some(ref uid) = caller_props.user_id {
+                link_row.insert("createdByUserId".to_string(), json!(uid));
+            }
+            let _ = ctx
+                .service
+                .create_with(link_table, CreateBy::new(link_row, root.clone()))
+                .await;
+        }
+    }
+
+    // 2. Carry over alert owners (users & teams) to the new incident when enabled.
+    if alerts.carry_over_alert_owners {
+        let mut user_ids: HashSet<String> = HashSet::new();
+        let mut team_ids: HashSet<String> = HashSet::new();
+        for alert_id in &alerts.alert_ids_to_link {
+            let alert_users = find_rows(
+                ctx,
+                "AlertOwnerUser",
+                object([
+                    ("projectId", json!(project_id)),
+                    ("alertId", json!(alert_id)),
+                ]),
+                columns(&["userId"]),
+                None,
+                500,
+            )
+            .await
+            .unwrap_or_default();
+            for row in alert_users {
+                let uid = id_of(&row, "userId");
+                if !uid.is_empty() {
+                    user_ids.insert(uid);
+                }
+            }
+            let alert_teams = find_rows(
+                ctx,
+                "AlertOwnerTeam",
+                object([
+                    ("projectId", json!(project_id)),
+                    ("alertId", json!(alert_id)),
+                ]),
+                columns(&["teamId"]),
+                None,
+                500,
+            )
+            .await
+            .unwrap_or_default();
+            for row in alert_teams {
+                let tid = id_of(&row, "teamId");
+                if !tid.is_empty() {
+                    team_ids.insert(tid);
+                }
+            }
+        }
+        let owner_user_table = table("IncidentOwnerUser")?;
+        for uid in user_ids {
+            let exists = ctx
+                .service
+                .count_by(
+                    owner_user_table,
+                    object([
+                        ("projectId", json!(project_id)),
+                        ("incidentId", json!(incident_id)),
+                        ("userId", json!(uid)),
+                    ]),
+                    None,
+                    &root,
+                    false,
+                )
+                .await
+                .map(|c| c.count > 0)
+                .unwrap_or(false);
+            if !exists {
+                let row = object([
+                    ("projectId", json!(project_id)),
+                    ("incidentId", json!(incident_id)),
+                    ("userId", json!(uid)),
+                    ("isOwnerNotified", json!(true)),
+                ]);
+                let _ = ctx
+                    .service
+                    .create_with(owner_user_table, CreateBy::new(row, root.clone()))
+                    .await;
+            }
+        }
+        let owner_team_table = table("IncidentOwnerTeam")?;
+        for tid in team_ids {
+            let exists = ctx
+                .service
+                .count_by(
+                    owner_team_table,
+                    object([
+                        ("projectId", json!(project_id)),
+                        ("incidentId", json!(incident_id)),
+                        ("teamId", json!(tid)),
+                    ]),
+                    None,
+                    &root,
+                    false,
+                )
+                .await
+                .map(|c| c.count > 0)
+                .unwrap_or(false);
+            if !exists {
+                let row = object([
+                    ("projectId", json!(project_id)),
+                    ("incidentId", json!(incident_id)),
+                    ("teamId", json!(tid)),
+                    ("isOwnerNotified", json!(true)),
+                ]);
+                let _ = ctx
+                    .service
+                    .create_with(owner_team_table, CreateBy::new(row, root.clone()))
+                    .await;
+            }
+        }
+    }
+
+    // 3. Acknowledge unacknowledged alerts when requested.
+    if let Some(ref ack_state_id) = alerts.acknowledged_alert_state_id {
+        if !alerts.alert_ids_to_acknowledge.is_empty() {
+            let alert_states = project_states(ctx, &ALERT, project_id).await?;
+            let is_private = created.get("isPrivate") == Some(&json!(true));
+            let inc_num = created
+                .get("incidentNumberWithPrefix")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| {
+                    created
+                        .get("incidentNumber")
+                        .and_then(Value::as_i64)
+                        .map(|n| format!("#{n}"))
+                        .unwrap_or_else(|| "#".to_string())
+                });
+            let cause = if is_private {
+                "Acknowledged because a private incident was declared from this alert.".to_string()
+            } else {
+                format!("Acknowledged because Incident {inc_num} was declared from this alert.")
+            };
+            let tl_table = table("AlertStateTimeline")?;
+            let now = now_text();
+
+            for alert_id in &alerts.alert_ids_to_acknowledge {
+                // Re-read current state in case link-time sync already moved it.
+                let latest = find_rows(
+                    ctx,
+                    "Alert",
+                    object([("_id", json!(alert_id)), ("projectId", json!(project_id))]),
+                    columns(&["currentAlertStateId"]),
+                    None,
+                    1,
+                )
+                .await
+                .unwrap_or_default();
+                let current_state = latest
+                    .first()
+                    .map(|r| id_of(r, "currentAlertStateId"))
+                    .unwrap_or_default();
+                if !current_state.is_empty()
+                    && (is_acknowledged_among(&alert_states, &current_state)
+                        || is_resolved_among(&alert_states, &current_state))
+                {
+                    continue;
+                }
+                let mut tl_row = object([
+                    ("projectId", json!(project_id)),
+                    ("alertId", json!(alert_id)),
+                    ("alertStateId", json!(ack_state_id)),
+                    ("startsAt", json!(now)),
+                    ("rootCause", json!(cause)),
+                ]);
+                if let Some(ref uid) = caller_props.user_id {
+                    tl_row.insert("createdByUserId".to_string(), json!(uid));
+                }
+                let _ = ctx
+                    .service
+                    .create_with(tl_table, CreateBy::new(tl_row, root.clone()))
+                    .await;
+            }
+        }
+    }
+
+    Ok(())
 }
 
 /// The incident template a create names, of the project, with what it fills in - read as

@@ -5,9 +5,8 @@ use common::{
     inlined_statement, ndjson, owner_headers, send_json, send_json_with_headers,
     server_admin_headers, MockClickHouse, TEST_TENANT_ID,
 };
-use ou_analytics_api::base_api::{
-    escape_csv_field, rows_to_csv, AUDIT_LOG_NOT_SERVED, CLOUD_COST_FOCUS_VERSION,
-};
+use ou_analytics_api::audit_log_access::AUDIT_LOG_HIDDEN_VALUE;
+use ou_analytics_api::base_api::{escape_csv_field, rows_to_csv, CLOUD_COST_FOCUS_VERSION};
 use ou_schema_ir::ch_tables;
 use serde_json::{json, Value};
 
@@ -52,18 +51,12 @@ async fn all_15_crud_analytics_models_mounted_and_working() -> Result<(), Box<dy
     .await?;
     let router = mock.router()?;
     let owner = owner_headers();
-    let admin = server_admin_headers();
 
     let crud_paths: Vec<&str> = ch_tables().iter().filter_map(|t| t.crud_api_path).collect();
     assert_eq!(crud_paths.len(), 15);
 
     for path in &crud_paths {
-        // The audit log is served to server admins (audit_log_entries_are_served_to_server_admins_only_yet).
-        let hdrs: &[(&str, &str)] = if *path == "/audit-log" {
-            &admin
-        } else {
-            &owner
-        };
+        let hdrs: &[(&str, &str)] = &owner;
         // POST {path}/get-list with limit=1 (mock returns 2 rows -> hasMore: true!)
         let (st, body) = send_json(
             &router,
@@ -350,12 +343,33 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
     assert!(created["_id"].as_str().is_some());
     assert!(created["retentionDate"].as_str().is_some());
 
-    // 6. Update item: valid 200 {}, empty fields -> 400, missing -> 404, readable-not-writable -> 422
-    let (st_upd, body_upd) = send_json(
+    // 6. Update item: column update ACL refuses non-admin on Log (`update: []`),
+    // master admin succeeds with 200 {}, empty fields -> 400, missing -> 404.
+    let (st_upd_col_denied, body_upd_col_denied) = send_json(
         &router,
         Method::PUT,
         "/logs/log-1",
         &hdrs,
+        Some(json!({"data": {"severityText": "WARN"}})),
+    )
+    .await?;
+    assert_eq!(
+        st_upd_col_denied,
+        StatusCode::BAD_REQUEST,
+        "expected column write refusal: {body_upd_col_denied}"
+    );
+    assert!(
+        body_upd_col_denied
+            .contains("User is not allowed to update on severityText column of Log."),
+        "{body_upd_col_denied}"
+    );
+
+    let admin_hdrs = server_admin_headers();
+    let (st_upd, body_upd) = send_json(
+        &router,
+        Method::PUT,
+        "/logs/log-1",
+        &admin_hdrs,
         Some(json!({"data": {"_id": "ignored", "createdAt": "ignored", "severityText": "WARN"}})),
     )
     .await?;
@@ -366,7 +380,7 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
         &router,
         Method::PUT,
         "/logs/log-1",
-        &hdrs,
+        &admin_hdrs,
         Some(json!({"data": {"_id": "ignored"}})),
     )
     .await?;
@@ -376,13 +390,13 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
         &router,
         Method::PUT,
         "/logs/MISSING_ID",
-        &hdrs,
+        &admin_hdrs,
         Some(json!({"data": {"severityText": "WARN"}})),
     )
     .await?;
     assert_eq!(st_upd_404, StatusCode::NOT_FOUND);
 
-    // Readable but NOT writable -> 422 NotAuthorized
+    // Readable but NOT writable -> 422 NotAuthorized on DELETE
     let rw_mismatch_hdrs = [
         ("tenantid", TEST_TENANT_ID),
         ("x-ou-user-id", "u-rw"),
@@ -390,15 +404,6 @@ async fn base_api_list_csv_aggregate_cache_count_timeout_create_update_delete(
         ("x-ou-readable-ids", "svc-1"),
         ("x-ou-writable-ids", ""),
     ];
-    let (st_upd_422, _) = send_json(
-        &router,
-        Method::PUT,
-        "/logs/log-1",
-        &rw_mismatch_hdrs,
-        Some(json!({"data": {"severityText": "WARN"}})),
-    )
-    .await?;
-    assert_eq!(st_upd_422, StatusCode::UNPROCESSABLE_ENTITY);
 
     // 7. Delete item: 200 {}, 404 when missing, 422 when readable-not-writable
     let (st_del, body_del) = send_json(&router, Method::DELETE, "/logs/log-1", &hdrs, None).await?;
@@ -729,21 +734,36 @@ async fn a_created_row_is_stamped_as_node_stamps_it() -> Result<(), Box<dyn std:
         "{inserted}"
     );
 
-    // A retention date sent is kept; a table without the column gets none.
+    // Non-admin cannot set `retentionDate` (`create: []` -> 400 ColumnWriteRefusedException);
+    // a server admin's retention date is kept; a table without the column gets none.
+    let (st_ret_denied, body_ret_denied) = send_json(
+        &router,
+        Method::POST,
+        "/logs",
+        &hdrs,
+        Some(json!({"data": {"retentionDate": "2030-01-01 00:00:00"}})),
+    )
+    .await?;
+    assert_eq!(st_ret_denied, StatusCode::BAD_REQUEST, "{body_ret_denied}");
+    assert!(
+        body_ret_denied.contains("User is not allowed to create on retentionDate column of Log."),
+        "{body_ret_denied}"
+    );
+
+    let server = vec![
+        ("tenantid", TEST_TENANT_ID),
+        ("x-ou-user-id", "33333333-3333-3333-3333-333333333333"),
+        ("x-ou-is-master-admin", "true"),
+    ];
     let row = create(
         "/logs",
-        hdrs.to_vec(),
+        server.clone(),
         json!({"retentionDate": "2030-01-01 00:00:00"}),
     )
     .await?;
     assert_eq!(row["retentionDate"], "2030-01-01 00:00:00");
     // Nobody but the server writes cloud costs (CloudCost's create list is
     // empty), so a master admin writes this one.
-    let server = vec![
-        ("tenantid", TEST_TENANT_ID),
-        ("x-ou-user-id", "33333333-3333-3333-3333-333333333333"),
-        ("x-ou-is-master-admin", "true"),
-    ];
     let cost = create("/cloud-cost", server, json!({"service": "EC2"})).await?;
     assert!(cost.get("retentionDate").is_none());
     assert_eq!(
@@ -911,10 +931,7 @@ async fn audit_log_and_cloud_cost_reads_take_what_their_rows_and_bodies_hold(
         )
         .await?;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(
-            serde_json::from_str::<Value>(&body)?,
-            json!({"records": {}})
-        );
+        assert_eq!(serde_json::from_str::<Value>(&body)?, json!({"fields": {}}));
     }
 
     // Figures ClickHouse sends as text are read as numbers, and none as 0.
@@ -1106,10 +1123,7 @@ async fn audit_log_and_cloud_cost_subclass_extensions() -> Result<(), Box<dyn st
     .await?;
     assert_eq!(st_al, StatusCode::OK, "audit-log failed: {body_al}");
     let parsed_al: Value = serde_json::from_str(&body_al)?;
-    assert_eq!(
-        parsed_al["records"]["Monitor:44444444-4444-4444-4444-444444444444"]["name"],
-        json!("Prod API")
-    );
+    assert_eq!(parsed_al, json!({ "fields": {} }));
 
     let (st_al_bad, _) = send_json(
         &router,
@@ -1607,14 +1621,13 @@ async fn exception_occurrences_are_counted_once_as_node_counts_them(
     Ok(())
 }
 
-/// Node holds every read of the audit log to its reader's own read of each
-/// entry's record (`AuditLogService`), which this server does not work out
-/// yet: the entries are served to OneUptime itself and server admins, who
-/// read every entry as it was recorded, and a project member who may read
-/// the audit log is told they are not served here yet, after Node's own
-/// refusals and before anything is read.
+/// Audit log entries are served to project members with `ReadAuditLog`, held
+/// to their own read of each entry's audited record (`AuditLogReadAccess`, #14249):
+/// owners see Monitor entries in full, `ReadAuditLog`-only callers have Monitor
+/// names and change values hidden, anonymous callers get 401, and callers
+/// without audit-log read permission get 422 with Node's permission refusal words.
 #[tokio::test]
-async fn audit_log_entries_are_served_to_server_admins_only_yet(
+async fn audit_log_entries_are_served_to_project_members_held_to_their_record_reads(
 ) -> Result<(), Box<dyn std::error::Error>> {
     const ENTRY: &str = "33333333-3333-3333-3333-333333333333";
     let mock = MockClickHouse::start(|req| {
@@ -1625,9 +1638,11 @@ async fn audit_log_entries_are_served_to_server_admins_only_yet(
             200,
             ndjson(&[json!({
                 "_id": ENTRY,
+                "projectId": TEST_TENANT_ID,
                 "resourceType": "Monitor",
                 "resourceId": "44444444-4444-4444-4444-444444444444",
                 "resourceName": "Prod API",
+                "changes": "[{\"field\":\"name\",\"oldValue\":\"Old API\",\"newValue\":\"Prod API\"}]",
                 "value": 1,
                 "createdAt": "2026-05-01 10:00:00"
             })]),
@@ -1685,17 +1700,14 @@ async fn audit_log_entries_are_served_to_server_admins_only_yet(
     let root = [("tenantid", TEST_TENANT_ID), ("x-ou-is-root", "1")];
 
     for (method, path, body) in &reads {
+        // Project Owner and ReadAuditLog-only auditor are both served (200 OK).
         for readers in [&owner_headers()[..], &auditor[..]] {
             let (status, answer) =
                 send_json(&router, method.clone(), path, readers, body.clone()).await?;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {answer}");
-            let answer: Value = serde_json::from_str(&answer)?;
-            // In "error", as Node's routes hand what they throw to its error handler.
-            assert_eq!(answer["error"], json!(AUDIT_LOG_NOT_SERVED), "{path}");
+            assert_eq!(status, StatusCode::OK, "{path}: {answer}");
         }
-        assert_eq!(mock.request_count(), 0, "{path}");
 
-        // Node's refusals come first.
+        // Anonymous gets 401; non-audit member gets 422 with permission titles.
         let (status, answer) = send_json(
             &router,
             method.clone(),
@@ -1707,8 +1719,12 @@ async fn audit_log_entries_are_served_to_server_admins_only_yet(
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {answer}");
         let (status, answer) =
             send_json(&router, method.clone(), path, &member, body.clone()).await?;
-        assert_ne!(status, StatusCode::OK, "{path}: {answer}");
-        assert!(!answer.contains(AUDIT_LOG_NOT_SERVED), "{path}: {answer}");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {answer}");
+        assert!(
+            answer.contains("You do not have permission to read audit logs."),
+            "{path}: {answer}"
+        );
+        assert!(answer.contains("Read Audit Log"), "{path}: {answer}");
 
         for readers in [&server_admin_headers()[..], &root[..]] {
             let (status, answer) =
@@ -1717,6 +1733,43 @@ async fn audit_log_entries_are_served_to_server_admins_only_yet(
         }
         mock.requests.lock().clear();
     }
+
+    // Verify redaction difference on get-item: Owner sees Monitor name/changes;
+    // ReadAuditLog-only auditor sees [HIDDEN] and valueHidden: true.
+    let (st_o, body_o) = send_json(
+        &router,
+        Method::GET,
+        &format!("/audit-log/{ENTRY}/get-item"),
+        &owner_headers(),
+        None,
+    )
+    .await?;
+    assert_eq!(st_o, StatusCode::OK, "{body_o}");
+    let owner_item: Value = serde_json::from_str(&body_o)?;
+    assert_eq!(owner_item["resourceName"], json!("Prod API"));
+    assert_eq!(owner_item["changes"][0]["newValue"], json!("Prod API"));
+
+    let (st_a, body_a) = send_json(
+        &router,
+        Method::GET,
+        &format!("/audit-log/{ENTRY}/get-item"),
+        &auditor,
+        None,
+    )
+    .await?;
+    assert_eq!(st_a, StatusCode::OK, "{body_a}");
+    let auditor_item: Value = serde_json::from_str(&body_a)?;
+    assert_eq!(auditor_item["resourceName"], json!(AUDIT_LOG_HIDDEN_VALUE));
+    assert_eq!(auditor_item["changes"][0]["field"], json!("name"));
+    assert_eq!(auditor_item["changes"][0]["valueHidden"], json!(true));
+    assert_eq!(
+        auditor_item["changes"][0]["oldValue"],
+        json!(AUDIT_LOG_HIDDEN_VALUE)
+    );
+    assert_eq!(
+        auditor_item["changes"][0]["newValue"],
+        json!(AUDIT_LOG_HIDDEN_VALUE)
+    );
     Ok(())
 }
 

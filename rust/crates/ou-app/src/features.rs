@@ -41,21 +41,31 @@ use ou_base_api::{AuthResolver, BaseApiConfig, BaseApiRouter, PgAuthResolver};
 use ou_cache::CacheBackend;
 use ou_codegen::openapi::{OpenApiHttpState, OpenApiVersion};
 use ou_config::{AppConfig, EnvSource, FeatureSet};
+use ou_crypto::decrypt_with_rotation;
 use ou_db_pg::SqlxPgExecutor;
 use ou_frontend_host::api_reference::ApiReferenceEngine;
 use ou_frontend_host::docs::{load_docs_locales, DocsContentStore, DocsEngine, DocsNavGroup};
 use ou_frontend_host::pg_resolver::{PgFrontendResolver, PgFrontendSettings};
 use ou_frontend_host::spa::InstallScriptHost;
+use ou_mcp::event_broadcaster::McpEventBroadcaster;
 use ou_mcp::{
     CimdResolver, McpCatalog, McpOAuthConfig, McpOAuthServer, McpRateLimiter, McpState,
     PgApiKeyVerifier, PgLiveAccessChecker, PgMcpAuditStore, PgMcpBackend, PgMcpOAuthStore,
     PgProjectDirectory, WritePolicy,
 };
-use ou_notifications::messaging_push::{ExpoPushClient, WhatsAppSendsOnTheirWay};
-use ou_notifications::router::admin_email::PgUserEmails;
-use ou_notifications::router::{
-    notification_router, read_push_relay_server_enabled, NotificationRouterState,
+use ou_notifications::messaging_push::{
+    ExpoPushClient, TelegramClient, WhatsAppClient, WhatsAppSendsOnTheirWay,
 };
+use ou_notifications::router::admin_email::PgUserEmails;
+use ou_notifications::router::alt_callbacks::{AltProviderCallbackSecrets, SinchVoiceAppSecret};
+use ou_notifications::router::{
+    notification_router, read_push_relay_server_enabled, EmailEventSecrets, NotificationRouterState,
+};
+use ou_notifications::slack::SlackClient;
+use ou_notifications::teams::{
+    BotFrameworkTokenVerifier, MicrosoftTeamsClient, MicrosoftTeamsCloud,
+};
+use ou_notifications::voice_sms::{CallAndSmsGatewayClient, TwilioClient};
 use ou_notifications::whatsapp_store::PgWhatsAppStatusStore;
 use ou_runbook::{DefaultWorkerStepExecutor, PgRunbookServerState, ServerSecurityConfig};
 use ou_runtime::StartupGate;
@@ -116,6 +126,10 @@ pub struct Context<'a> {
     /// The production OTLP HTTP/gRPC runtime, started with background WAL flushing
     /// and queue-shedder refreshes when Telemetry is enabled.
     pub otlp: Option<&'a Arc<ProductionOtlpRuntime>>,
+    /// The shared MCP closed-loop event broadcaster wired to Valkey cache & Pub/Sub (`#13949`).
+    pub mcp_broadcaster: Option<&'a Arc<McpEventBroadcaster>>,
+    /// Global email delivery event webhook verification secrets loaded from `GlobalConfig` (`#13848`).
+    pub email_event_secrets: EmailEventSecrets,
 }
 
 /// What the feature sets are built from, kept until the boot mounts them.
@@ -157,6 +171,8 @@ pub struct Started {
     workers: OnceCell<Option<Arc<WorkerRuntime>>>,
     /// The `ou_mcp_audit_log` table ensured once when MCP is enabled.
     mcp_audit_schema: OnceCell<()>,
+    /// The MCP closed-loop event broadcaster listening on Valkey Pub/Sub (`#13949`).
+    mcp_broadcaster: OnceCell<Option<Arc<McpEventBroadcaster>>>,
     /// The production OTLP HTTP/gRPC runtime, with background WAL flusher
     /// and queue-shedder refresher running; `None` without Telemetry or Valkey.
     otlp: OnceCell<Option<Arc<ProductionOtlpRuntime>>>,
@@ -245,6 +261,41 @@ impl Composition {
                 })
                 .await?;
         }
+        let mcp_broadcaster = self
+            .started
+            .mcp_broadcaster
+            .get_or_try_init(|| async {
+                if self.config.enabled_features.contains(&FeatureSet::Mcp) {
+                    let broadcaster = Arc::new(
+                        McpEventBroadcaster::new()
+                            .with_cache_and_pubsub(
+                                self.datastores.cache_backend(),
+                                Some(self.datastores.atomic_cache()),
+                                Some(self.datastores.pubsub_backend()),
+                            )
+                            .with_dashboard_client_url(format!(
+                                "{}/dashboard",
+                                self.config.base_url()
+                            )),
+                    );
+                    if let Err(err) = broadcaster.start_pubsub_listener().await {
+                        tracing::warn!(error = %err, "failed to start MCP Pub/Sub listener");
+                    }
+                    Ok::<_, String>(Some(broadcaster))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        let email_event_secrets = if self
+            .config
+            .enabled_features
+            .contains(&FeatureSet::Notification)
+        {
+            load_email_event_secrets(&self.datastores.postgres, &self.env).await
+        } else {
+            EmailEventSecrets::default()
+        };
         let otlp = self
             .started
             .otlp
@@ -285,6 +336,8 @@ impl Composition {
             workers: background_jobs.as_ref(),
             realtime: realtime.as_ref(),
             otlp: otlp.as_ref(),
+            mcp_broadcaster: mcp_broadcaster.as_ref(),
+            email_event_secrets,
         }))
     }
 
@@ -714,6 +767,8 @@ fn admin(context: &Context<'_>, builder: &mut Builder) {
     .with_cache(cache)
     .with_config_snapshot(AdminConfigSnapshot::from_env(env))
     .with_log_level_controller(Arc::new(DynamicLogLevelController::new(base_log_level)))
+    .with_self_heartbeat_url(env.get_non_empty("SELF_HEARTBEAT_URL").as_deref())
+    .with_monitored_queues(["WorkerCritical", "WorkerNotifications", "Worker"])
     .with_pg_installation_health(HealthThresholds::default());
     builder.mount(None, ADMIN_ROUTER, build_admin_router(state));
 }
@@ -763,11 +818,48 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
             Some(token),
         ))
     });
+    let twilio_sid = env
+        .get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID")
+        .or_else(|| env.get_non_empty("TWILIO_ACCOUNT_SID"));
+    let twilio_token = env
+        .get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN")
+        .or_else(|| env.get_non_empty("TWILIO_AUTH_TOKEN"));
+    let twilio_from = env
+        .get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
+        .or_else(|| env.get_non_empty("TWILIO_PHONE_NUMBER"));
+    let twilio_client = match (twilio_sid, twilio_token.clone(), twilio_from) {
+        (Some(sid), Some(tok), Some(from)) => {
+            Some(Arc::new(TwilioClient::new(sid, tok, from, None)))
+        }
+        _ => None,
+    };
+
+    let (gateway_client, gateway_callback_token, alt_callback_secrets) =
+        parse_global_telephony_clients_and_secrets(env);
+
+    let teams_cloud = MicrosoftTeamsCloud::parse(
+        env.get_non_empty("MICROSOFT_TEAMS_CLOUD").as_deref(),
+    )
+    .unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "invalid MICROSOFT_TEAMS_CLOUD; falling back to Commercial");
+        MicrosoftTeamsCloud::Commercial
+    });
+    let teams_client = Some(Arc::new(MicrosoftTeamsClient::new(teams_cloud, true)));
+    let bot_verifier = env
+        .get_non_empty("MICROSOFT_TEAMS_APP_CLIENT_ID")
+        .map(|app_id| Arc::new(BotFrameworkTokenVerifier::new(teams_cloud, app_id, None)));
+
     let state = NotificationRouterState {
         mail_service: Some(mail),
         user_emails: Some(Arc::new(PgUserEmails::new(context.database.service()))),
+        twilio_client,
+        twilio_webhook_auth_token: twilio_token,
         twilio_public_base_url: context.config.base_url(),
         keypad_signing_secret: context.signing_key.active_key().to_string(),
+        gateway_client,
+        gateway_callback_token,
+        telegram_client: Some(Arc::new(TelegramClient::default())),
+        whatsapp_client: Some(Arc::new(WhatsAppClient::default())),
         whatsapp_app_secret: env.get_non_empty("WHATSAPP_META_APP_SECRET"),
         whatsapp_verify_token: env.get_non_empty("WHATSAPP_META_WEBHOOK_VERIFY_TOKEN"),
         whatsapp_statuses: Arc::new(PgWhatsAppStatusStore::new(
@@ -783,9 +875,20 @@ fn notification(context: &Context<'_>, builder: &mut Builder) {
             env.get("PUSH_NOTIFICATION_RELAY_SERVER_ENABLED"),
             crate::billing_enabled(env),
         ),
+        slack_client: Some(Arc::new(SlackClient::default())),
+        slack_signing_secret: env.get_non_empty("SLACK_APP_SIGNING_SECRET"),
+        teams_client,
+        bot_verifier,
+        email_event_secrets: context.email_event_secrets.clone(),
+        alt_callback_secrets,
         client_ip_resolver: ClientIpResolver::from_env(env),
         ..NotificationRouterState::default()
     }
+    .with_pg_stores(
+        context.datastores.postgres.clone(),
+        context.database.service(),
+        Some(context.datastores.cache_backend()),
+    )
     .with_shared_rate_limit_store(
         env.get_non_empty("ONEUPTIME_SECRET"),
         context.signing_key.active_key().to_string(),
@@ -828,6 +931,8 @@ struct AiCore {
     billing: ou_ai::billing::AiBilling,
     llm: Arc<dyn ou_ai::LlmCompletionBackend>,
     ai_service: Arc<ou_ai::AiService>,
+    notifier: Arc<dyn ou_ai::notifications::AiNotificationSender>,
+    dashboard_url: String,
     has_charger: bool,
 }
 
@@ -852,6 +957,17 @@ fn build_ai_core(context: &Context<'_>) -> AiCore {
         counter,
         billing_enabled,
     );
+    let mail = Arc::new(crate::mail::mail_service(
+        context.config,
+        context.env,
+        context.database,
+        Some(context.datastores.cache_backend()),
+    ));
+    let notifier = crate::ai_billing::build_ai_notifier(mail);
+    let dashboard_url = format!("{}/dashboard", context.config.base_url());
+    let operator_slack_webhook = context
+        .env
+        .get_non_empty("NOTIFICATION_SLACK_WEBHOOK_ON_SUBSCRIPTION_UPDATE");
     let enterprise = EnterpriseContext::of(context);
     let charger: Option<Arc<dyn ou_ai::billing::AiCreditCharger>> = context
         .edition
@@ -863,22 +979,31 @@ fn build_ai_core(context: &Context<'_>) -> AiCore {
             )) as Arc<dyn ou_ai::billing::AiCreditCharger>
         });
     let has_charger = charger.is_some();
-    let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, charger);
+    let billing = ou_ai::billing::AiBilling::new(store.clone(), guard, billing_enabled, charger)
+        .with_notifier(Arc::clone(&notifier))
+        .with_operator_slack_webhook(operator_slack_webhook)
+        .with_atomic_cache(context.datastores.atomic_cache());
     let llm: Arc<dyn ou_ai::LlmCompletionBackend> = Arc::new(ou_ai::LLMClient::new());
-    let ai_service = Arc::new(ou_ai::AiService::new(
-        store.clone(),
-        store.clone(),
-        store.clone(),
-        usage.clone(),
-        billing.clone(),
-        Arc::clone(&llm),
-    ));
+    let ai_service = Arc::new(
+        ou_ai::AiService::new(
+            store.clone(),
+            store.clone(),
+            store.clone(),
+            usage.clone(),
+            billing.clone(),
+            Arc::clone(&llm),
+        )
+        .with_notifier(Arc::clone(&notifier))
+        .with_dashboard_url(Some(dashboard_url.clone())),
+    );
     AiCore {
         store,
         usage,
         billing,
         llm,
         ai_service,
+        notifier,
+        dashboard_url,
         has_charger,
     }
 }
@@ -937,6 +1062,11 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
         }),
     );
     let ai_core = build_ai_core(context);
+    let ai_service_for_core = Arc::clone(&ai_core.ai_service);
+    let billing_provider_for_core = context
+        .edition
+        .module()
+        .and_then(|module| module.billing_provider(&EnterpriseContext::of(context)));
     builder.mount_built(
         feature_set,
         INCIDENTS_ROUTER,
@@ -961,7 +1091,13 @@ fn base_api(context: &Context<'_>, builder: &mut Builder) {
     builder.mount(
         feature_set,
         CORE_ROUTER,
-        crate::core_domain::router(context, Arc::clone(&resolver), app_cache),
+        crate::core_domain::router_with_providers(
+            context,
+            Arc::clone(&resolver),
+            app_cache,
+            billing_provider_for_core,
+            Some(ai_service_for_core),
+        ),
     );
     analytics(context, builder, resolver);
 }
@@ -1016,11 +1152,17 @@ fn ai(
         context.datastores.distributed_lock(),
         Arc::new(ou_ai::LiveAiBillingCharger::new(ai_core.billing.clone())),
     ));
-    let pipeline_store: Arc<dyn ou_ai::AiPipelineStore> =
-        Arc::new(ou_ai::PgAiPipelinesStore::with_service(
+    let pipeline_store: Arc<dyn ou_ai::AiPipelineStore> = Arc::new(
+        ou_ai::PgAiPipelinesStore::with_service(
             context.datastores.postgres.clone(),
             context.database.service(),
-        ));
+        )
+        .with_encryption_keys(
+            keys::encryption_secret(context.env),
+            context.env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS"),
+        ),
+    );
+    let log_store = ai_core.store.clone() as Arc<dyn ou_ai::store::AiLogStore>;
     let pipeline_state = Arc::new(
         ou_ai::AiState::with_pipeline_store(
             default_provider,
@@ -1029,6 +1171,9 @@ fn ai(
             pipeline_store,
         )
         .with_auth_resolver(resolver)
+        .with_log_store(log_store)
+        .with_notifier(ai_core.notifier)
+        .with_dashboard_url(ai_core.dashboard_url)
         .with_live_billing(
             ai_core.billing,
             ai_core.store as Arc<dyn ou_ai::store::ProjectAiStore>,
@@ -1080,6 +1225,12 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         context.signing_key.active_key(),
     );
     oauth_config.disabled = env.parse_switch("DISABLE_MCP_OAUTH", false, false, &mut warnings);
+    oauth_config.cimd_enabled = !env.parse_switch(
+        "DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS",
+        false,
+        false,
+        &mut warnings,
+    );
     let write_policy = WritePolicy {
         read_only: env.parse_switch("MCP_READ_ONLY", false, false, &mut warnings),
         allow_destructive: env.parse_switch("MCP_ALLOW_DESTRUCTIVE", true, false, &mut warnings),
@@ -1103,7 +1254,7 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
         rate_limiter,
         Arc::new(PgMcpOAuthStore::new(pool.clone())),
     ));
-    let state = McpState::with_components(
+    let mut state = McpState::with_components(
         Arc::new(McpCatalog::build_from_schema_ir()),
         oauth,
         write_policy,
@@ -1119,11 +1270,185 @@ fn mcp(context: &Context<'_>, builder: &mut Builder) {
     .with_consent_auth(resolver)
     .with_project_directory(Arc::new(PgProjectDirectory::new(pool.clone())))
     .with_audit_store(Arc::new(PgMcpAuditStore::new(pool)));
+    if let Some(broadcaster) = context.mcp_broadcaster {
+        state = state.with_event_broadcaster(Arc::clone(broadcaster));
+    }
     builder.mount(
         feature_set,
         MCP_ROUTER,
         ou_mcp::build_router(Arc::new(state)),
     );
+}
+
+type EmailEventSecretsRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// Loads `GlobalConfig` email delivery webhook secrets (matching Node's
+/// `Notification/Config.ts::getEmailEventSecrets`, `#13848`).
+async fn load_email_event_secrets(pool: &sqlx::PgPool, env: &EnvSource) -> EmailEventSecrets {
+    let secret = keys::encryption_secret(env);
+    let previous = env.get_non_empty("ENCRYPTION_SECRET_PREVIOUS");
+    let row: Option<EmailEventSecretsRow> = sqlx::query_as(
+        r#"SELECT "sendgridEventWebhookVerificationKey",
+                  "mailgunWebhookSigningKey",
+                  "postmarkWebhookUsername",
+                  "postmarkWebhookPassword",
+                  "resendWebhookSigningSecret",
+                  "amazonSesEventTopicArns"
+           FROM "GlobalConfig"
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(uuid::Uuid::nil())
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some((sg, mg, pm_user, pm_pass, resend, sns_arns)) = row else {
+        return EmailEventSecrets::default();
+    };
+    let decrypt_opt = |raw: Option<String>| -> Option<String> {
+        raw.and_then(|v| {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.starts_with("U2FsdGVkX1") {
+                decrypt_with_rotation(trimmed, &secret, previous.as_deref())
+                    .ok()
+                    .map(|d| d.trim().to_string())
+                    .filter(|d| !d.is_empty())
+            } else {
+                Some(trimmed.to_string())
+            }
+        })
+    };
+    let sns_allowed_topic_arns = sns_arns
+        .unwrap_or_default()
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    EmailEventSecrets {
+        sendgrid_verification_key: decrypt_opt(sg),
+        mailgun_signing_key: decrypt_opt(mg),
+        postmark_basic_username: pm_user
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        postmark_basic_password: decrypt_opt(pm_pass),
+        resend_webhook_secret: decrypt_opt(resend),
+        sns_allowed_topic_arns,
+        sns_cert_pem_by_url: HashMap::new(),
+    }
+}
+
+/// Parses optional server-level `CallAndSmsGatewayClient`, gateway callback token,
+/// and alternative telephony webhook verification secrets from the registered
+/// `GLOBAL_SMS_PROVIDER_*` and `GLOBAL_CALL_PROVIDER_*` settings (`#13848`).
+fn parse_global_telephony_clients_and_secrets(
+    env: &EnvSource,
+) -> (
+    Option<Arc<CallAndSmsGatewayClient>>,
+    Option<String>,
+    AltProviderCallbackSecrets,
+) {
+    let mut gateway_client: Option<Arc<CallAndSmsGatewayClient>> = None;
+    let mut gateway_callback_token: Option<String> = None;
+    let mut alt = AltProviderCallbackSecrets::default();
+
+    for (provider_key, cfg_key, secrets_key) in [
+        (
+            "GLOBAL_SMS_PROVIDER",
+            "GLOBAL_SMS_PROVIDER_CONFIG_JSON",
+            "GLOBAL_SMS_PROVIDER_SECRETS_JSON",
+        ),
+        (
+            "GLOBAL_CALL_PROVIDER",
+            "GLOBAL_CALL_PROVIDER_CONFIG_JSON",
+            "GLOBAL_CALL_PROVIDER_SECRETS_JSON",
+        ),
+    ] {
+        let provider_kind = env
+            .get_non_empty(provider_key)
+            .map(|s| s.trim().to_ascii_lowercase());
+        let cfg_obj = env
+            .get_non_empty(cfg_key)
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+        let sec_obj = env
+            .get_non_empty(secrets_key)
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+
+        let str_from = |obj: Option<&Value>, keys: &[&str]| -> Option<String> {
+            let map = obj?.as_object()?;
+            keys.iter()
+                .find_map(|k| map.get(*k).and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+
+        if provider_kind.as_deref() == Some("gateway") && gateway_client.is_none() {
+            let url = str_from(cfg_obj.as_ref(), &["url", "gatewayUrl", "endpointUrl"]);
+            let secret = str_from(
+                sec_obj.as_ref(),
+                &["secret", "gatewaySecret", "authSecret", "apiKey"],
+            );
+            if let (Some(url), Some(secret)) = (url, secret) {
+                gateway_callback_token = Some(secret.clone());
+                gateway_client = Some(Arc::new(CallAndSmsGatewayClient::new(url, secret)));
+            }
+        }
+
+        if let Some(tok) = str_from(
+            sec_obj.as_ref(),
+            &["webhookVerifyToken", "awsWebhookVerifyToken"],
+        ) {
+            alt.aws_webhook_verify_tokens.push(tok);
+        }
+        if let Some(pk) = str_from(sec_obj.as_ref(), &["publicKey", "telnyxPublicKey"])
+            .or_else(|| str_from(cfg_obj.as_ref(), &["publicKey", "telnyxPublicKey"]))
+        {
+            alt.telnyx_public_keys.push(pk);
+        }
+        if let Some(s) = str_from(
+            sec_obj.as_ref(),
+            &["signatureSecret", "vonageSignatureSecret"],
+        ) {
+            alt.vonage_signature_secrets.push(s);
+        }
+        if let Some(s) = str_from(sec_obj.as_ref(), &["authToken", "plivoAuthToken"]) {
+            alt.plivo_auth_tokens.push(s);
+        }
+        if let Some(s) = str_from(sec_obj.as_ref(), &["webhookSecret", "azureWebhookSecret"]) {
+            alt.azure_webhook_secrets.push(s);
+        }
+        if let (Some(key), Some(secret)) = (
+            str_from(cfg_obj.as_ref(), &["applicationKey", "sinchApplicationKey"])
+                .or_else(|| str_from(sec_obj.as_ref(), &["applicationKey", "sinchApplicationKey"])),
+            str_from(
+                sec_obj.as_ref(),
+                &["applicationSecret", "sinchApplicationSecret"],
+            ),
+        ) {
+            alt.sinch_voice_apps.push(SinchVoiceAppSecret {
+                application_key: key,
+                application_secret: secret,
+                project_id: None,
+            });
+        }
+        if let Some(s) = str_from(sec_obj.as_ref(), &["sipGatewaySecret", "gatewaySecret"]) {
+            alt.sip_gateway_secrets.push(s);
+        }
+    }
+
+    (gateway_client, gateway_callback_token, alt)
 }
 
 /// Whether the pages load Google Tag Manager (Node's `GoogleTagManagerEnabled`): only
@@ -1264,12 +1589,37 @@ const WORKER_RUNTIME: &str = "ou_workers::WorkerRuntime (Node's queue workers an
 /// count).
 fn workers(context: &Context<'_>, builder: &mut Builder) {
     let feature_set = Some(FeatureSet::Workers);
-    let size = queue_size_route("/worker/metrics/queue-size", queue_backlog(context));
+    let mut router = queue_size_route("/worker/metrics/queue-size", queue_backlog(context));
+
+    let mut queue_dashboard_warnings = Vec::new();
+    let enable_queue_dashboard = context.env.parse_bool(
+        "ENABLE_QUEUE_DASHBOARD",
+        false,
+        false,
+        &mut queue_dashboard_warnings,
+    );
+    if enable_queue_dashboard {
+        let secret = context
+            .env
+            .get_non_empty("QUEUE_DASHBOARD_SECRET")
+            .unwrap_or_default();
+        if secret.is_empty() {
+            tracing::warn!(
+                "ENABLE_QUEUE_DASHBOARD is true but QUEUE_DASHBOARD_SECRET is empty. Queue dashboard will not be mounted."
+            );
+        } else {
+            router = router.merge(ou_workers::queue_inspector::build_queue_inspector_router(
+                context.datastores.postgres.clone(),
+                secret,
+            ));
+        }
+    }
+
     let Some(runtime) = context.workers else {
         builder.mount(
             feature_set,
             "ou_workers::build_metrics_router (/worker/metrics/queue-size) on the PostgreSQL job queue",
-            size,
+            router,
         );
         builder.lacks(
             feature_set,
@@ -1279,7 +1629,7 @@ fn workers(context: &Context<'_>, builder: &mut Builder) {
         return;
     };
     builder.runtime_info(runtime.runtime_info());
-    builder.mount(feature_set, WORKER_RUNTIME, size);
+    builder.mount(feature_set, WORKER_RUNTIME, router);
 }
 
 fn telemetry(context: &Context<'_>, builder: &mut Builder) {

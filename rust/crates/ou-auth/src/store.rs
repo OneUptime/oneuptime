@@ -623,6 +623,27 @@ impl std::fmt::Debug for PrivateUserRecord {
     }
 }
 
+/// Protocol used by a private SSO session (`StatusPage`, `Dashboard`, or `Form`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrivateSsoMethod {
+    /// SAML 2.0 provider (`StatusPageSSO`, `DashboardSSO`, `FormSSO`).
+    Saml,
+    /// OpenID Connect provider (`StatusPageOIDC`, `DashboardOIDC`, `FormOIDC`).
+    Oidc,
+}
+
+/// SSO provider binding recorded on a private user session so revoking, disabling,
+/// or ending sign-ins on that provider immediately invalidates its sessions (`#14332`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrivateSsoBinding {
+    /// Protocol (`Saml` or `Oidc`).
+    pub method: PrivateSsoMethod,
+    /// Provider UUID.
+    pub provider_id: String,
+}
+
 /// Active private user session (StatusPage, Dashboard, or Form).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PrivateSessionRecord {
@@ -636,10 +657,16 @@ pub struct PrivateSessionRecord {
     pub user_id: String,
     /// Opaque refresh token.
     pub refresh_token: String,
+    /// Session creation timestamp (compared against provider `signInsEndedAt`).
+    #[serde(default = "Utc::now")]
+    pub created_at: DateTime<Utc>,
     /// Expiry timestamp.
     pub expires_at: DateTime<Utc>,
     /// Revoked flag.
     pub is_revoked: bool,
+    /// Optional SSO provider that minted this session (`*SsoId` / `*OidcId`).
+    #[serde(default)]
+    pub sso_binding: Option<PrivateSsoBinding>,
 }
 
 /// The refresh token is a credential: it is not printed.
@@ -650,8 +677,10 @@ impl std::fmt::Debug for PrivateSessionRecord {
             .field("kind", &self.kind)
             .field("resource_id", &self.resource_id)
             .field("user_id", &self.user_id)
+            .field("created_at", &self.created_at)
             .field("expires_at", &self.expires_at)
             .field("is_revoked", &self.is_revoked)
+            .field("sso_binding", &self.sso_binding)
             .finish_non_exhaustive()
     }
 }
@@ -993,6 +1022,13 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_id: &str,
         team_ids: &[String],
     ) -> Result<SsoTeamMembershipOutcome, AuthError>;
+
+    /// Called once a user's email address is verified so default notification
+    /// settings can be seeded across every project the user already belongs to
+    /// (`#14336`, Node's `UserService.onUpdateSuccess`).
+    async fn on_email_verified(&self, _user_id: &str) -> Result<(), AuthError> {
+        Ok(())
+    }
     /// Projects `user_id` currently belongs to.
     async fn user_projects(&self, user_id: &str) -> Result<HashSet<String>, AuthError>;
 
@@ -1074,6 +1110,17 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         resource_id: &str,
         user_id: &str,
     ) -> Result<PrivateSessionRecord, AuthError>;
+    /// Creates a private session optionally bound to the SAML/OIDC provider that authenticated it.
+    async fn create_private_session_with_sso(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+        _sso_binding: Option<PrivateSsoBinding>,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        self.create_private_session(kind, resource_id, user_id)
+            .await
+    }
     /// The live private session of `kind` that `refresh_token` names,
     /// expired or not (`findActiveSessionByRefreshToken`).
     async fn find_live_private_session(
@@ -1177,6 +1224,7 @@ struct MemState {
     private_users: HashMap<String, PrivateUserRecord>,
     private_sessions: HashMap<String, PrivateSessionRecord>,
     private_session_end_reasons: HashMap<String, String>,
+    provider_sign_ins_ended_at: HashMap<String, DateTime<Utc>>,
     user_attributions: HashMap<String, SignUpAttribution>,
     server_email_config: Option<ServerEmailConfig>,
     is_session_revocation_down: bool,
@@ -1207,6 +1255,60 @@ impl InMemoryIdentityStore {
     /// Creates an empty in-memory identity store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Records `signInsEndedAt` on an in-memory SAML or OIDC provider for private SSO tests.
+    pub fn set_provider_sign_ins_ended_at(&self, provider_id: &str, ended_at: DateTime<Utc>) {
+        self.inner
+            .write()
+            .provider_sign_ins_ended_at
+            .insert(provider_id.to_string(), ended_at);
+    }
+
+    fn is_private_session_sso_valid(inner: &MemState, session: &PrivateSessionRecord) -> bool {
+        match session.sso_binding.as_ref() {
+            Some(binding) => {
+                let enabled = match binding.method {
+                    PrivateSsoMethod::Saml => inner
+                        .saml_providers
+                        .get(&binding.provider_id)
+                        .is_some_and(|p| {
+                            p.is_enabled
+                                && p.owner_id.as_deref() == Some(session.resource_id.as_str())
+                        }),
+                    PrivateSsoMethod::Oidc => inner
+                        .oidc_providers
+                        .get(&binding.provider_id)
+                        .is_some_and(|p| {
+                            p.is_enabled
+                                && p.owner_id.as_deref() == Some(session.resource_id.as_str())
+                        }),
+                };
+                if !enabled {
+                    return false;
+                }
+                if let Some(&ended_at) = inner.provider_sign_ins_ended_at.get(&binding.provider_id)
+                {
+                    if ended_at > session.created_at {
+                        return false;
+                    }
+                }
+                true
+            }
+            None => {
+                if let Some(details) = inner
+                    .private_resources
+                    .get(&(session.kind, session.resource_id.clone()))
+                {
+                    if !details.config.allow_password_sign_in
+                        && !details.config.allow_magic_link_sign_in
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
     }
 
     /// Updates global auth settings.
@@ -2581,14 +2683,28 @@ impl IdentityStore for InMemoryIdentityStore {
         resource_id: &str,
         user_id: &str,
     ) -> Result<PrivateSessionRecord, AuthError> {
+        self.create_private_session_with_sso(kind, resource_id, user_id, None)
+            .await
+    }
+
+    async fn create_private_session_with_sso(
+        &self,
+        kind: PrivateResourceKind,
+        resource_id: &str,
+        user_id: &str,
+        sso_binding: Option<PrivateSsoBinding>,
+    ) -> Result<PrivateSessionRecord, AuthError> {
+        let now = Utc::now();
         let rec = PrivateSessionRecord {
             id: Uuid::new_v4().to_string(),
             kind,
             resource_id: resource_id.to_string(),
             user_id: user_id.to_string(),
             refresh_token: generate_opaque_token(),
-            expires_at: Utc::now() + ChronoDuration::days(30),
+            created_at: now,
+            expires_at: now + ChronoDuration::days(30),
             is_revoked: false,
+            sso_binding,
         };
         self.inner
             .write()
@@ -2602,12 +2718,30 @@ impl IdentityStore for InMemoryIdentityStore {
         kind: PrivateResourceKind,
         refresh_token: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
-        let inner = self.inner.read();
-        let live = inner
+        let mut inner = self.inner.write();
+        let found_id = inner
             .private_sessions
             .values()
-            .find(|s| s.kind == kind && !s.is_revoked && s.refresh_token == refresh_token);
-        Ok(live.cloned())
+            .find(|s| s.kind == kind && !s.is_revoked && s.refresh_token == refresh_token)
+            .map(|s| s.id.clone());
+        let Some(id) = found_id else {
+            return Ok(None);
+        };
+        let valid = inner
+            .private_sessions
+            .get(&id)
+            .is_some_and(|s| Self::is_private_session_sso_valid(&inner, s));
+        if !valid {
+            if let Some(session) = inner.private_sessions.get_mut(&id) {
+                session.is_revoked = true;
+            }
+            inner.private_session_end_reasons.insert(
+                id,
+                "SSO provider disabled, ended, or SSO required".to_string(),
+            );
+            return Ok(None);
+        }
+        Ok(inner.private_sessions.get(&id).cloned())
     }
 
     async fn renew_private_session(
@@ -2616,6 +2750,25 @@ impl IdentityStore for InMemoryIdentityStore {
         session_id: &str,
     ) -> Result<Option<PrivateSessionRecord>, AuthError> {
         let mut inner = self.inner.write();
+        let valid = inner
+            .private_sessions
+            .get(session_id)
+            .filter(|s| s.kind == kind && !s.is_revoked)
+            .is_some_and(|s| Self::is_private_session_sso_valid(&inner, s));
+        if !valid {
+            if let Some(session) = inner
+                .private_sessions
+                .get_mut(session_id)
+                .filter(|s| s.kind == kind && !s.is_revoked)
+            {
+                session.is_revoked = true;
+                inner.private_session_end_reasons.insert(
+                    session_id.to_string(),
+                    "SSO provider disabled, ended, or SSO required".to_string(),
+                );
+            }
+            return Ok(None);
+        }
         let live = inner
             .private_sessions
             .get_mut(session_id)

@@ -29,18 +29,28 @@
 //!   `IncomingRequestIngest` backed by PostgreSQL `Monitor` rows, `AppCache`
 //!   edge cache & wrong-secret rate limiting, and `PgJobEnqueuer`.
 
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::http::{header, HeaderMap, HeaderValue, Method};
 use axum::Router;
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::oidc::{verify_asymmetric_id_token, IdTokenValidation, Jwk, JwkSet, GOOGLE_ISSUERS};
 use ou_billing::{BillingService, BillingSettings, SubscriptionPlans};
 use ou_cache::{AtomicCacheBackend, CacheBackend, PubSubBackend};
 use ou_config::EnvSource;
 use ou_db_ch::WalConfig;
-use ou_ingest::auth::{BasicJwtOidcVerifier, SheddingController, TelemetryState};
+use ou_http_kit::client::{send_pinned_request, RetryConfig};
+use ou_http_kit::ssrf::SsrfPolicy;
+use ou_ingest::auth::{
+    parse_unverified_oidc_header, GcpOidcVerifier, OidcClaims, OidcVerifyError, SheddingController,
+    TelemetryState,
+};
 use ou_ingest::compatible;
 use ou_ingest::monitor_ingest::{self, MonitorIngestState};
 use ou_ingest::pg_key_store::PgTelemetryKeyStore;
@@ -59,10 +69,13 @@ use ou_security::{
 };
 use ou_telemetry::{
     build_production_otlp_router, CacheClock, KeySecrets, PgBillingProjectAdmission,
-    PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedderSettings,
-    SystemClock, WalBatcherConfig, DEFAULT_PROJECT_QUEUE_LIMIT,
-    DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
+    PgIngestionKeys, ProductionOtlpConfig, ProductionOtlpRuntime, QueueShedder,
+    QueueShedderSettings, SystemClock, ValkeyQueueShedder, ValkeyRpmLimiter, WalBatcherConfig,
+    DEFAULT_PROJECT_QUEUE_LIMIT, DEFAULT_VALKEY_MEMORY_LIMIT_PERCENT,
 };
+use parking_lot::Mutex;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::database::AppDatabase;
 use crate::datastores::{AppCache, Datastores};
@@ -235,6 +248,515 @@ pub fn otlp_router(context: &Context<'_>) -> Result<Router, &'static str> {
     }
 }
 
+/// Google's public OIDC signing key set (`GOOGLE_OIDC_CERTS_URL`).
+pub const GOOGLE_OIDC_CERTS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
+/// Allowed clock skew on Google Pub/Sub OIDC ID tokens (`GOOGLE_OIDC_CLOCK_SKEW_SECONDS`).
+pub const GOOGLE_OIDC_CLOCK_SKEW_SECONDS: i64 = 60;
+/// Maximum allowed `exp - iat` lifetime for Google Pub/Sub OIDC ID tokens (`GOOGLE_OIDC_MAX_LIFETIME_SECONDS`).
+pub const GOOGLE_OIDC_MAX_LIFETIME_SECONDS: i64 = 2 * 60 * 60;
+/// Minimum cache TTL for Google's JWKS keys (`GOOGLE_OIDC_MIN_KEY_AGE_MS`).
+pub const GOOGLE_OIDC_MIN_KEY_AGE: Duration = Duration::from_secs(5 * 60);
+/// Maximum cache TTL for Google's JWKS keys (`GOOGLE_OIDC_MAX_KEY_AGE_MS`).
+pub const GOOGLE_OIDC_MAX_KEY_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Minimum interval between unknown-`kid` miss refreshes (`GOOGLE_OIDC_MISS_REFRESH_MS`).
+pub const GOOGLE_OIDC_MISS_REFRESH: Duration = Duration::from_secs(60);
+/// Backoff after a failed Google JWKS fetch (`GOOGLE_OIDC_FAILED_READ_RETRY_MS`).
+pub const GOOGLE_OIDC_FAILED_READ_RETRY: Duration = Duration::from_secs(10);
+/// Maximum verified Pub/Sub OIDC tokens cached in memory (`MAX_REMEMBERED_TOKENS`).
+pub const GOOGLE_OIDC_MAX_REMEMBERED_TOKENS: usize = 10_000;
+const GOOGLE_OIDC_MAX_KEYS: usize = 20;
+const GOOGLE_OIDC_WARNING_INTERVAL_SECS: i64 = 60;
+const GOOGLE_OIDC_MAX_RESPONSE_BYTES: usize = 256 * 1024;
+
+/// Raw HTTP response returned by [`GoogleJwksFetcher`].
+#[derive(Debug, Clone)]
+pub struct GoogleJwksFetchResponse {
+    /// HTTP status code.
+    pub status: u16,
+    /// Response body bytes.
+    pub body: Vec<u8>,
+    /// Optional `Cache-Control` response header value.
+    pub cache_control: Option<String>,
+}
+
+/// Pluggable Google JWKS HTTP fetcher (SSRF-guarded `ou-http-kit` in production,
+/// injectable in tests).
+#[async_trait]
+pub trait GoogleJwksFetcher: Send + Sync + std::fmt::Debug {
+    /// Fetches Google's current OIDC JWKS document.
+    async fn fetch(&self) -> Result<GoogleJwksFetchResponse, String>;
+}
+
+#[derive(Debug, Default)]
+struct HttpGoogleJwksFetcher;
+
+#[async_trait]
+impl GoogleJwksFetcher for HttpGoogleJwksFetcher {
+    async fn fetch(&self) -> Result<GoogleJwksFetchResponse, String> {
+        let resolved_ips: Vec<IpAddr> = tokio::net::lookup_host(("www.googleapis.com", 443))
+            .await
+            .map_err(|err| format!("Failed to resolve www.googleapis.com: {err}"))?
+            .map(|sa| sa.ip())
+            .collect();
+        let policy = SsrfPolicy {
+            allowed_protocols: vec!["https".to_string()],
+            allow_private_networks: false,
+            allowlist: Vec::new(),
+            opaque_errors: false,
+        };
+        let retry = RetryConfig {
+            max_attempts: 1,
+            base_delay: Duration::from_millis(100),
+            max_delay: Duration::from_secs(1),
+            request_timeout: Duration::from_secs(10),
+            max_response_bytes: GOOGLE_OIDC_MAX_RESPONSE_BYTES,
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        let resp = send_pinned_request(
+            &policy,
+            &retry,
+            Method::GET,
+            GOOGLE_OIDC_CERTS_URL,
+            resolved_ips,
+            headers,
+            None,
+        )
+        .await
+        .map_err(|err| err.to_string())?;
+        let cache_control = resp
+            .headers
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+        Ok(GoogleJwksFetchResponse {
+            status: resp.status.as_u16(),
+            body: resp.body.to_vec(),
+            cache_control,
+        })
+    }
+}
+
+/// Parses `max-age=<seconds>` from an HTTP `Cache-Control` header (`readMaxAgeSeconds`).
+pub fn read_max_age_seconds(cache_control: Option<&str>) -> Option<u64> {
+    let header_value = cache_control?;
+    for directive in header_value.split(',') {
+        let mut pieces = directive.trim().splitn(2, '=');
+        let name = pieces.next().unwrap_or("").trim();
+        let raw_value = pieces.next().unwrap_or("").trim();
+        if name.eq_ignore_ascii_case("max-age") && !raw_value.is_empty() {
+            if let Ok(seconds) = raw_value.parse::<f64>() {
+                if seconds.is_finite() && seconds >= 0.0 {
+                    return Some(seconds as u64);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[derive(Debug, Default)]
+struct GoogleJwksCacheState {
+    keys: HashMap<String, Jwk>,
+    keys_expire_at: Option<DateTime<Utc>>,
+    keys_read_at: Option<DateTime<Utc>>,
+    last_failure_at: Option<DateTime<Utc>>,
+    last_failure: String,
+    last_warned_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug)]
+struct VerifiedOidcTokenCache {
+    entries: HashMap<String, (OidcClaims, f64)>,
+    order: VecDeque<String>,
+    max_entries: usize,
+}
+
+impl VerifiedOidcTokenCache {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn get_valid(&mut self, token_hash: &str, now_seconds: f64) -> Option<OidcClaims> {
+        let valid = self.entries.get(token_hash).map(|(claims, exp)| {
+            (
+                *exp + GOOGLE_OIDC_CLOCK_SKEW_SECONDS as f64 > now_seconds,
+                claims.clone(),
+            )
+        });
+        match valid {
+            Some((true, claims)) => Some(claims),
+            Some((false, _)) => {
+                self.entries.remove(token_hash);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn insert(&mut self, token_hash: String, claims: OidcClaims, expires_at_seconds: f64) {
+        if let Some(existing) = self.entries.get_mut(&token_hash) {
+            *existing = (claims, expires_at_seconds);
+            return;
+        }
+        while self.entries.len() >= self.max_entries {
+            let Some(oldest) = self.order.pop_front() else {
+                self.entries.clear();
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(token_hash.clone());
+        self.entries
+            .insert(token_hash, (claims, expires_at_seconds));
+    }
+}
+
+/// Production Google OIDC JWT verifier matching Node's `GoogleOidcTokens`:
+/// RS256-only signature verification via `ou-auth` (`aws-lc-rs`), Google JWKS
+/// caching with `Cache-Control` `max-age` clamped to `[5m, 24h]`, 60s unknown-`kid`
+/// miss refresh throttle, 10s outage backoff, fail-closed `Unavailable` (503) when
+/// keys cannot be fetched, and bounded verified-token SHA-256 caching.
+pub struct GoogleJwksOidcVerifier {
+    fetcher: Arc<dyn GoogleJwksFetcher>,
+    clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+    jwks_state: Mutex<GoogleJwksCacheState>,
+    refresh_lock: tokio::sync::Mutex<()>,
+    verified: Mutex<VerifiedOidcTokenCache>,
+}
+
+impl std::fmt::Debug for GoogleJwksOidcVerifier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleJwksOidcVerifier")
+            .field("fetcher", &self.fetcher)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GoogleJwksOidcVerifier {
+    /// Creates the production verifier fetching Google's public JWKS over SSRF-guarded HTTPS.
+    pub fn production() -> Self {
+        Self::with_fetcher_and_clock(
+            Arc::new(HttpGoogleJwksFetcher),
+            Arc::new(Utc::now),
+            GOOGLE_OIDC_MAX_REMEMBERED_TOKENS,
+        )
+    }
+
+    /// Creates a verifier with custom JWKS fetcher, clock, and token cache cap (for tests).
+    pub fn with_fetcher_and_clock(
+        fetcher: Arc<dyn GoogleJwksFetcher>,
+        clock: Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>,
+        max_remembered_tokens: usize,
+    ) -> Self {
+        Self {
+            fetcher,
+            clock,
+            jwks_state: Mutex::new(GoogleJwksCacheState {
+                last_failure: "Google's keys could not be read.".to_string(),
+                ..GoogleJwksCacheState::default()
+            }),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            verified: Mutex::new(VerifiedOidcTokenCache::new(max_remembered_tokens)),
+        }
+    }
+
+    fn log_unavailable_throttled(&self, now: DateTime<Utc>, why: &str) {
+        let mut guard = self.jwks_state.lock();
+        let should_log = guard.last_warned_at.is_none_or(|prev| {
+            now.signed_duration_since(prev)
+                >= ChronoDuration::seconds(GOOGLE_OIDC_WARNING_INTERVAL_SECS)
+        });
+        if should_log {
+            guard.last_warned_at = Some(now);
+            tracing::warn!(
+                reason = %why,
+                "Google's token keys could not be read, so no Pub/Sub push is taken until they are"
+            );
+        }
+    }
+
+    fn record_fetch_failure(&self, now: DateTime<Utc>, why: String) -> bool {
+        let mut guard = self.jwks_state.lock();
+        guard.last_failure_at = Some(now);
+        guard.last_failure = why;
+        if !guard.keys.is_empty() {
+            let extend_until = now
+                + ChronoDuration::from_std(GOOGLE_OIDC_FAILED_READ_RETRY)
+                    .unwrap_or_else(|_| ChronoDuration::seconds(10));
+            guard.keys_expire_at = Some(match guard.keys_expire_at {
+                Some(existing) if existing > extend_until => existing,
+                _ => extend_until,
+            });
+            return true;
+        }
+        false
+    }
+
+    async fn fetch_and_update(&self, now: DateTime<Utc>) -> bool {
+        self.jwks_state.lock().keys_read_at = Some(now);
+        let response = match self.fetcher.fetch().await {
+            Ok(resp) => resp,
+            Err(err) => return self.record_fetch_failure(now, err),
+        };
+        if response.status != 200 {
+            return self.record_fetch_failure(
+                now,
+                format!("Google answered {} without a key set.", response.status),
+            );
+        }
+        let parsed_body: Value = match serde_json::from_slice(&response.body) {
+            Ok(v) => v,
+            Err(_) => {
+                return self.record_fetch_failure(
+                    now,
+                    "Google answered 200 without a key set.".to_string(),
+                );
+            }
+        };
+        let Some(entries) = parsed_body.get("keys").and_then(Value::as_array) else {
+            return self
+                .record_fetch_failure(now, "Google answered 200 without a key set.".to_string());
+        };
+
+        let mut keys = HashMap::new();
+        for entry in entries.iter().take(GOOGLE_OIDC_MAX_KEYS) {
+            let Ok(jwk) = serde_json::from_value::<Jwk>(entry.clone()) else {
+                continue;
+            };
+            let Some(kid) = jwk.kid.as_deref().filter(|k| !k.is_empty()) else {
+                continue;
+            };
+            if jwk.kty != "RSA"
+                || jwk.alg.as_deref().is_some_and(|a| a != "RS256")
+                || jwk.key_use.as_deref().is_some_and(|u| u != "sig")
+                || jwk.n.as_deref().is_none_or(str::is_empty)
+                || jwk.e.as_deref().is_none_or(str::is_empty)
+            {
+                continue;
+            }
+            keys.insert(kid.to_string(), jwk);
+        }
+
+        if keys.is_empty() {
+            return self.record_fetch_failure(
+                now,
+                "Google's key set held no RSA signing key.".to_string(),
+            );
+        }
+
+        let max_age_secs = read_max_age_seconds(response.cache_control.as_deref()).unwrap_or(0);
+        let ttl = Duration::from_secs(max_age_secs)
+            .clamp(GOOGLE_OIDC_MIN_KEY_AGE, GOOGLE_OIDC_MAX_KEY_AGE);
+        let ttl_chrono =
+            ChronoDuration::from_std(ttl).unwrap_or_else(|_| ChronoDuration::minutes(5));
+
+        let mut guard = self.jwks_state.lock();
+        guard.keys = keys;
+        guard.last_failure_at = None;
+        guard.keys_expire_at = Some(now + ttl_chrono);
+        true
+    }
+
+    async fn get_key(&self, kid: &str, now: DateTime<Utc>) -> Result<Option<Jwk>, OidcVerifyError> {
+        let retry_backoff = ChronoDuration::from_std(GOOGLE_OIDC_FAILED_READ_RETRY)
+            .unwrap_or_else(|_| ChronoDuration::seconds(10));
+        let miss_interval = ChronoDuration::from_std(GOOGLE_OIDC_MISS_REFRESH)
+            .unwrap_or_else(|_| ChronoDuration::seconds(60));
+
+        enum Action {
+            Return(Option<Jwk>),
+            UnavailableNow(String),
+            RefreshExpired,
+            RefreshOnMiss,
+        }
+
+        let decide = |guard: &GoogleJwksCacheState| -> Action {
+            let has_keys =
+                !guard.keys.is_empty() && guard.keys_expire_at.is_some_and(|expires| now < expires);
+            if !has_keys {
+                if guard.keys.is_empty()
+                    && guard
+                        .last_failure_at
+                        .is_some_and(|failed| now.signed_duration_since(failed) < retry_backoff)
+                {
+                    return Action::UnavailableNow(
+                        "Google's keys could not be read moments ago.".to_string(),
+                    );
+                }
+                return Action::RefreshExpired;
+            }
+            if let Some(jwk) = guard.keys.get(kid) {
+                return Action::Return(Some(jwk.clone()));
+            }
+            if guard
+                .keys_read_at
+                .is_none_or(|read| now.signed_duration_since(read) >= miss_interval)
+            {
+                return Action::RefreshOnMiss;
+            }
+            Action::Return(None)
+        };
+
+        let first = {
+            let guard = self.jwks_state.lock();
+            decide(&guard)
+        };
+
+        match first {
+            Action::Return(jwk) => Ok(jwk),
+            Action::UnavailableNow(why) => {
+                self.log_unavailable_throttled(now, &why);
+                Err(OidcVerifyError::Unavailable(
+                    "Google's keys could not be read".to_string(),
+                ))
+            }
+            Action::RefreshExpired | Action::RefreshOnMiss => {
+                let _lock = self.refresh_lock.lock().await;
+                let second = {
+                    let guard = self.jwks_state.lock();
+                    decide(&guard)
+                };
+                match second {
+                    Action::Return(jwk) => Ok(jwk),
+                    Action::UnavailableNow(why) => {
+                        self.log_unavailable_throttled(now, &why);
+                        Err(OidcVerifyError::Unavailable(
+                            "Google's keys could not be read".to_string(),
+                        ))
+                    }
+                    Action::RefreshExpired => {
+                        if !self.fetch_and_update(now).await {
+                            let why = self.jwks_state.lock().last_failure.clone();
+                            self.log_unavailable_throttled(now, &why);
+                            return Err(OidcVerifyError::Unavailable(
+                                "Google's keys could not be read".to_string(),
+                            ));
+                        }
+                        Ok(self.jwks_state.lock().keys.get(kid).cloned())
+                    }
+                    Action::RefreshOnMiss => {
+                        let _ = self.fetch_and_update(now).await;
+                        Ok(self.jwks_state.lock().keys.get(kid).cloned())
+                    }
+                }
+            }
+        }
+    }
+
+    /// Verifies a Google Pub/Sub OIDC bearer token at timestamp `now`.
+    pub async fn verify_at(
+        &self,
+        token: &str,
+        now: DateTime<Utc>,
+    ) -> Result<OidcClaims, OidcVerifyError> {
+        let now_seconds = now.timestamp_millis() as f64 / 1000.0;
+        let token_hash = hex::encode(Sha256::digest(token.as_bytes()));
+        if let Some(remembered) = self.verified.lock().get_valid(&token_hash, now_seconds) {
+            return Ok(remembered);
+        }
+
+        let Some(parsed) = parse_unverified_oidc_header(token) else {
+            return Err(OidcVerifyError::Invalid("not a token".to_string()));
+        };
+        if parsed.alg != "RS256" || parsed.kid.is_empty() || parsed.kid.len() > 128 {
+            return Err(OidcVerifyError::Invalid(
+                "not signed with RS256 by a named key".to_string(),
+            ));
+        }
+        let Some(jwk) = self.get_key(&parsed.kid, now).await? else {
+            return Err(OidcVerifyError::Invalid(
+                "signed by a key Google does not publish".to_string(),
+            ));
+        };
+        if parsed.audience.is_empty() {
+            return Err(OidcVerifyError::Invalid(
+                "for no verified email and audience".to_string(),
+            ));
+        }
+
+        let allowed_algs = [String::from("RS256")];
+        let validation = IdTokenValidation {
+            allowed_algs: &allowed_algs,
+            expected_issuers: GOOGLE_ISSUERS,
+            expected_audience: &parsed.audience,
+            expected_nonce: None,
+            clock_tolerance_seconds: GOOGLE_OIDC_CLOCK_SKEW_SECONDS,
+            now: Some(now),
+        };
+        let claims_map =
+            verify_asymmetric_id_token(token, &JwkSet { keys: vec![jwk] }, &validation)
+                .map_err(|err| OidcVerifyError::Invalid(err.to_string()))?;
+
+        let audience = claims_map
+            .get("aud")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                OidcVerifyError::Invalid("for no verified email and audience".to_string())
+            })?
+            .to_string();
+        let email = claims_map
+            .get("email")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                OidcVerifyError::Invalid("for no verified email and audience".to_string())
+            })?
+            .to_string();
+        let email_verified = claims_map
+            .get("email_verified")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !email_verified {
+            return Err(OidcVerifyError::Invalid(
+                "for no verified email and audience".to_string(),
+            ));
+        }
+        let exp = claims_map
+            .get("exp")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| OidcVerifyError::Invalid("expired, or not yet valid".to_string()))?;
+        let iat = claims_map
+            .get("iat")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| OidcVerifyError::Invalid("expired, or not yet valid".to_string()))?;
+
+        let skew = GOOGLE_OIDC_CLOCK_SKEW_SECONDS as f64;
+        if exp + skew <= now_seconds
+            || iat - skew > now_seconds
+            || exp - iat > GOOGLE_OIDC_MAX_LIFETIME_SECONDS as f64
+        {
+            return Err(OidcVerifyError::Invalid(
+                "expired, or not yet valid".to_string(),
+            ));
+        }
+
+        let claims = OidcClaims { audience, email };
+        self.verified.lock().insert(token_hash, claims.clone(), exp);
+        Ok(claims)
+    }
+}
+
+#[async_trait]
+impl GcpOidcVerifier for GoogleJwksOidcVerifier {
+    async fn verify(&self, token: &str) -> Result<OidcClaims, String> {
+        self.verify_for_stream(token)
+            .await
+            .map_err(|err| err.to_string())
+    }
+
+    async fn verify_for_stream(&self, token: &str) -> Result<OidcClaims, OidcVerifyError> {
+        self.verify_at(token, (self.clock)()).await
+    }
+}
+
 /// Shared PostgreSQL + `AppCache` telemetry key store with [`PgBillingProjectAdmission`]
 /// used across compatible, session replay, secondary, and source map ingest surfaces.
 fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
@@ -270,19 +792,31 @@ fn telemetry_key_store(context: &Context<'_>) -> Arc<PgTelemetryKeyStore> {
         ))),
         ClientIpResolver::from_env(env),
     );
-    Arc::new(PgTelemetryKeyStore::new(
-        keys,
-        cache,
-        pubsub,
-        Arc::new(cluster_key),
-    ))
+    let mut store = PgTelemetryKeyStore::new(keys, cache, pubsub, Arc::new(cluster_key));
+    if let Some(valkey) = &context.datastores.cache {
+        store = store.with_rate_limiter(Arc::new(ValkeyRpmLimiter::new(valkey.client().clone())));
+    }
+    Arc::new(store)
 }
 
 fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
     let key_store = telemetry_key_store(context);
     let shedding = Arc::new(SheddingController::new());
     shedding.set_ingestion_disabled(telemetry_ingestion_disabled(context.env));
-    TelemetryState::postgres(
+    let queue_shedder: Arc<dyn QueueShedder> = match context.otlp {
+        Some(runtime) => Arc::clone(&runtime.shedder) as Arc<dyn QueueShedder>,
+        None => Arc::new(ValkeyQueueShedder::new(
+            Some(context.datastores.postgres.clone()),
+            context
+                .datastores
+                .cache
+                .as_ref()
+                .map(|valkey| valkey.client().clone()),
+            queue_shedder_settings(context.env),
+        )),
+    };
+    shedding.set_queue_shedder(Some(queue_shedder));
+    let state = TelemetryState::postgres(
         key_store,
         Arc::new(ClickHouseInserts::new(
             context.datastores.clickhouse.clone(),
@@ -293,9 +827,15 @@ fn production_telemetry_state(context: &Context<'_>) -> TelemetryState {
             .cache
             .as_ref()
             .map(|valkey| valkey.client().clone()),
-        Arc::new(BasicJwtOidcVerifier::new()),
+        Arc::new(GoogleJwksOidcVerifier::production()),
         shedding,
     )
+    .with_vercel_marketplace_client_secret(
+        context
+            .env
+            .get_non_empty("VERCEL_MARKETPLACE_CLIENT_SECRET"),
+    );
+    state
 }
 
 /// The compatible routes on `context`'s stores: PostgreSQL's keys with
@@ -323,7 +863,8 @@ pub fn source_maps_router(context: &Context<'_>) -> Router {
         key_store,
         context.datastores.blob.clone(),
         context.datastores.postgres.clone(),
-    );
+    )
+    .with_ingestion_disabled(telemetry_ingestion_disabled(context.env));
     source_maps::router(state)
 }
 
@@ -402,4 +943,210 @@ pub fn monitor_ingest_router(context: &Context<'_>) -> Router {
         ClientIpResolver::from_env(context.env),
     );
     monitor_ingest::router(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const FIXTURE_NOW: i64 = 1_780_315_200;
+    const FIXTURE_AUD: &str = "oucs_11111111-1111-4111-8111-111111111111_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const FIXTURE_EMAIL: &str = "pubsub-push@my-gcp-project.iam.gserviceaccount.com";
+    const FIXTURE_JWK1_N: &str = "vtFnnqDnFIpTcEzE9rMkB779XJ29_SmS4xMV5EwflgDtHlWwbdZnkcnTTEoeB4wRE3U3Uvga0q7APjMqCg3vgG9HwCxnYVQHW1OsUhlvwTkQiPdFgRUjm1kxap_WJvHfVXTmzM2Hnkft4Da_DCGKBAJYGonW8u5XCKPDYefupSI0bo8PKK-LnAw9KHMEvDYZ0D4A-HwyDalFJh2I_smwCQRAAJPL8-mtKlsqBea0L_ybP_TVNt1DNO6vN0pBh9WYS1_-wxFag6XjBkoUge1BXjSA5zQWVy9C2JRzHz5q2uGR3zB-6euxHom-c1dgW_Xfa2bBrgGq0CMhWy7gtqUg3Q";
+    const FIXTURE_JWK2_N: &str = "nxiuJ5L-QWXf6rbNKCXeUIggJ5Jdj-wh_yQ1IPy6HfFZKWTMv5vff_2Rmf3nadxA4DvvFifQ0Hcw9nq-4t_JadCATZFfKZK2I2XFIXog4PKuaE0vPy3awuAGkH0xD5AZT3OSsvaaup4ZkReR4D4n1PvffAQwT3m7NvmvUb4R9a4VmM4-ZpBf-PGlLyVYTUwK5ZboqsGy_wLsYb3J7ldypfPnP7oWpn47JpWoQTgL9u_AVSFzLlo7i-pvrCixGJicKV_duh-G_TrSXasqUSk7TisGUjh9NiUTiFKE95MA3QLaBc2wVH4OcgEKACeYoYA00GCKe03rrftgA3Yspkkpvw";
+    const VALID_K1: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.lDDzEh4QPqCPZgfuTqxlJ_h4eqoSAiAFOEAKRjqfZ-dplLSCvFP7rFzHOaaKiVY_Bsc3s6KttrHtY0i5lFc3msGCY5nn-xkDiz4gH-YbrvDzDViHgp9Zpt4naM_snlb2TzwuBRCqXX-_E68QJAEHySt4gWe1lEXSHP4BleEFV80qgBgD490Hc8HaFh0r-5FI95TTmy0JOblIyVSd0nteSDQ8NrOJQs3jxW_F8Dd8FWtuRPhCOR6Wh1sp4Dy9F2YkeJyY-xeZWd-JIWJaew6t3KbP_UNL4fD_dJClIIQh4cSSHCsjxTvl9OJO2Ysya1tjb5480lsLXjJCxOz_wYlK1A";
+    const VALID_K2: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJhY2NvdW50cy5nb29nbGUuY29tIiwiYXVkIjoib3Vjc18xMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTFfYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYSIsImVtYWlsIjoicHVic3ViLXB1c2hAbXktZ2NwLXByb2plY3QuaWFtLmdzZXJ2aWNlYWNjb3VudC5jb20iLCJlbWFpbF92ZXJpZmllZCI6dHJ1ZSwic3ViIjoiMTIzNDU2Nzg5MCIsImlhdCI6MTc4MDMxNTE3MCwiZXhwIjoxNzgwMzE4NzcwfQ.hk3wcLs1BSQEIL8p24Eh8T_mCL756pJPffavPB9i9xX9zfyILwrFiH3eEI0YdXWXX7MTmPdsxzKbt9aFJhVQfZm56EmY3IYCh_O088MlMDynfPKt4WzpqU4R9oyk20YyvK1UR52UmXNP-nQzgPEa7w04mM6D3R2uXmdkCcdd8ngVbalRd9rPZ8Kg57aBEfDaeOD4Fhw5eps7SIFmaNBgcn892G42bx1fZnZD_Wm_cTozSvqHqsv6m8A6rgIdmsvq954hDIV1a_Tb9lddRlt1CZ9QPFGqA5tlgznA9hYP7MkpZ3iKiNkkDcek6nBAUcWA-Pjn2H2YpGQSMOt9IYByhw";
+    const EXPIRED_K1: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzExNTAwLCJleHAiOjE3ODAzMTUxMDB9.gsuQao6oSqfy8kna_sc3b3FE_MaAqQJdb9D7FpIFdTqjz3JrLB49bQWcb4ZC-qIKU1wF9I-ydL0SNcS7cs3NcJY_RU-BGolpSTtYdWVHaeh-o8t4GIlW01kRj1IdJ7DeAzi8fSY3VNQj5OPn74ry18J_-lLqzvacW_3j0uPvIflO80muPpyUAeCykEQ-wocYBvo3FOQmAuqytm4KuTsxKKGHt8i7rFe4TS2WKiHZWi53lHhyS66hMnWiQAvA2_TfOaf2Eic6R7YFsxPYOEfU0L2Ab9u5EJnzT3Lir0VKGE1GAS5x5N5aQqrdt3JEZpC0FB9nnnS0XDLW7yC3bAsZIg";
+    const FUTURE_IAT_K1: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MzIwLCJleHAiOjE3ODAzMTg5MjB9.HgDyKfEob0j17TkrRvHw1g6mXxMuTDBx1IiqNMhgqBNOzfqsNHyZ0ifZpuWg1wYGivy3fLD3xq4YGYV7pwA-bPCZIRvkDcTzfM4kI8WWkW_NVcUTOEAZabqWiwoDga42WmHatCoQ36myLqkxziXd-4qmpRGnCmGNp9aOtn9Lh3KtLwMdCV3muNNQq8oosZ73kgXxFBCwUTcanZlwuFsp8QY-vPjn26oOtOI0JHbVHnwrzODBKmrDTD_WeECfkNjPvj52FB80nx3bdXfqUT68n-_Fu-M9eYAIvo9K5LX2_hTPup6R__gA5YldaSt0PUGDsf6szHF9b0xkB0IwONEjqg";
+    const TOO_LONG_LIFETIME_K1: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTkwLCJleHAiOjE3ODAzMjI1MDB9.FJsBzV-5r6616b0VhdFn03STI6iki1OqVi6GYzJtIULrjxErXFV7k4-TxaoNNTlEH0LvW82EJmOnQRR5fC3ruTgchD8y_cKpspsn745gh5tOjVS7mdfnREbC0TsS3w8hncex70ne8SlktxfL03o1CMJIiMlP-LfasVbUbWHfyiSH9VLN1yIsOEup5JGmfVl7aFQFVGCGHXejN-ipeeubhxf6wqob9FT3pWgi3DRT1J2XvBLPzslWViuS3FeRa8j8CPrsrftvAiwNnI1HRO5TSLDW1oofjSdoOG2AZa1R4WqJSwrcEpyvZT_fa1uUAWdyGGT6djoKz9ClOD1J0oF34w";
+    const UNVERIFIED_EMAIL_K1: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjpmYWxzZSwic3ViIjoiMTIzNDU2Nzg5MCIsImlhdCI6MTc4MDMxNTE3MCwiZXhwIjoxNzgwMzE4NzcwfQ.ZRdafl2t8B2QA2GLFMXHeiZdL6icE9RThxUPuFaS8LovUnSsZeBW7DerWyC5Leyc0ImnC9AczO4ocGlN6kZbqA_tKQGi5yverph6PT_rfYu-gcYNrEtGORluOAXOZ8yLtqhVVBD3IJ1ZU_XxR8WY4gvoaBdnENG8XfYdIVDVowJS2Nc-10tgAheAS7dwTIhCMulgXntmJPYWfKYPEzRX9SBzS6cj_i8DCCr3ACVRdNwz7w7QWpP97VwAUvjDRIx-82CjZAUI9lmGQRNGlAJS3tJ1tpYYv5yUSO4iYiaM5yWQvOWex-k7trgS4zd3OQ4kLZsgZwdt-7wTiM8JKgIT-g";
+    const WRONG_ISSUER_K1: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2V2aWwuZXhhbXBsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.C4V0pulfxwvlsr08kFM-MdzKtGQHsszZKaU19iqIe1bK7Ilb4RPzJD6GCpCJsDq8-_KOpVZwBNdNC2A-GAC6MSUgYJUX_Dk_Xsoj-Kr22V5DSxmf2XVMyWEi0ooM8R7rkFBrbLcvI9_6WDmlyAvJoYRPpErq7u5hstk-6nrVLKgMNk7dl8NI2zyM4uwE3-aZ64HStZK-p5JuvDAn4PIDGh5SvmR7XYrVXNTJHBIb4lFzCyacx1RpxG6jrerNau_g1_XMr0eTuUU9v0yGD967Q2mfGYr7oXqMvjsu_mjTWlr-O-26DjCuPc-aDG7CvMtBD9Ww-KF41CXieCZwmkdYFg";
+    const UNKNOWN_KID: &str = "eyJhbGciOiJSUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtdW5rbm93biIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.EilVRdka7gCthZBisgVgpzL_Fxr95QtGHDrm4l1p-DdtP26vz6YWu1PwGfb-OTpnHBtxBJ5jd3wg3OgLXy6nOnpnIqZasnyyAfWt-ldvznyvDWM0nH9CNu4QJRg670wWBlcJK2V9Z-r1nD9xd0qth3C9ge3HOnfRWC6Y2euCxSMsxAGqrOd73ozo_YRC10-REMeE4J_MdFTsLJJU1Wh10vx1toaGMpIGC5dzuTP4yvzV9Xx9LhUYeL7ThJUt8uXrReSDCtQVmEhwglwbzFWWGg9XHgi9Y4wYkvgTZBwLnUGnralREyA8P6YL1Ee5zAtKw-V8E1sZ98b_WCmQkAcpDw";
+    const ALG_NONE: &str = "eyJhbGciOiJub25lIiwia2lkIjoiZ29vZ2xlLWtpZC0xIn0.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.abc";
+    const ALG_HS256: &str = "eyJhbGciOiJIUzI1NiIsImtpZCI6Imdvb2dsZS1raWQtMSJ9.eyJpc3MiOiJodHRwczovL2FjY291bnRzLmdvb2dsZS5jb20iLCJhdWQiOiJvdWNzXzExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMV9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIiwiZW1haWwiOiJwdWJzdWItcHVzaEBteS1nY3AtcHJvamVjdC5pYW0uZ3NlcnZpY2VhY2NvdW50LmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlLCJzdWIiOiIxMjM0NTY3ODkwIiwiaWF0IjoxNzgwMzE1MTcwLCJleHAiOjE3ODAzMTg3NzB9.abc";
+
+    #[derive(Debug)]
+    struct MockJwksFetcher {
+        calls: AtomicUsize,
+        next: Mutex<Result<GoogleJwksFetchResponse, String>>,
+    }
+
+    impl MockJwksFetcher {
+        fn ok_keys(keys: Vec<Value>, cache_control: Option<&str>) -> Arc<Self> {
+            let body = serde_json::to_vec(&json!({ "keys": keys })).unwrap_or_default();
+            Arc::new(Self {
+                calls: AtomicUsize::new(0),
+                next: Mutex::new(Ok(GoogleJwksFetchResponse {
+                    status: 200,
+                    body,
+                    cache_control: cache_control.map(ToString::to_string),
+                })),
+            })
+        }
+
+        fn set_ok_keys(&self, keys: Vec<Value>, cache_control: Option<&str>) {
+            let body = serde_json::to_vec(&json!({ "keys": keys })).unwrap_or_default();
+            *self.next.lock() = Ok(GoogleJwksFetchResponse {
+                status: 200,
+                body,
+                cache_control: cache_control.map(ToString::to_string),
+            });
+        }
+
+        fn set_failure(&self, err: &str) {
+            *self.next.lock() = Err(err.to_string());
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl GoogleJwksFetcher for MockJwksFetcher {
+        async fn fetch(&self) -> Result<GoogleJwksFetchResponse, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.next.lock().clone()
+        }
+    }
+
+    fn jwk1() -> Value {
+        json!({
+            "kty": "RSA",
+            "kid": "google-kid-1",
+            "use": "sig",
+            "alg": "RS256",
+            "n": FIXTURE_JWK1_N,
+            "e": "AQAB"
+        })
+    }
+
+    fn jwk2() -> Value {
+        json!({
+            "kty": "RSA",
+            "kid": "google-kid-2",
+            "use": "sig",
+            "alg": "RS256",
+            "n": FIXTURE_JWK2_N,
+            "e": "AQAB"
+        })
+    }
+
+    fn ts(secs: i64) -> DateTime<Utc> {
+        DateTime::<Utc>::from_timestamp(secs, 0).unwrap_or_else(Utc::now)
+    }
+
+    #[test]
+    fn read_max_age_seconds_parses_standard_directives() {
+        assert_eq!(
+            read_max_age_seconds(Some("public, max-age=19242, must-revalidate")),
+            Some(19242)
+        );
+        assert_eq!(read_max_age_seconds(Some("MAX-AGE = 600")), Some(600));
+        assert_eq!(read_max_age_seconds(Some("no-store")), None);
+        assert_eq!(read_max_age_seconds(None), None);
+    }
+
+    #[tokio::test]
+    async fn google_jwks_verifier_validates_rs256_rotates_caches_and_fails_closed() {
+        let now_cell = Arc::new(Mutex::new(ts(FIXTURE_NOW)));
+        let clock_ref = Arc::clone(&now_cell);
+        let fetcher = MockJwksFetcher::ok_keys(vec![jwk1()], Some("public, max-age=600"));
+        let verifier = GoogleJwksOidcVerifier::with_fetcher_and_clock(
+            Arc::clone(&fetcher) as Arc<dyn GoogleJwksFetcher>,
+            Arc::new(move || *clock_ref.lock()),
+            GOOGLE_OIDC_MAX_REMEMBERED_TOKENS,
+        );
+
+        // 1. Valid RS256 token signed by google-kid-1 verifies and caches the token.
+        let claims = verifier.verify_for_stream(VALID_K1).await;
+        assert_eq!(
+            claims,
+            Ok(OidcClaims {
+                audience: FIXTURE_AUD.to_string(),
+                email: FIXTURE_EMAIL.to_string(),
+            })
+        );
+        assert_eq!(fetcher.calls(), 1);
+
+        // Second call hits verified-token cache without touching fetcher.
+        assert_eq!(verifier.verify_for_stream(VALID_K1).await, claims);
+        assert_eq!(fetcher.calls(), 1);
+
+        // 2. Tampered signature, alg=none, alg=HS256, expired, future iat, >2h lifetime,
+        //    unverified email, and wrong issuer are all refused as Invalid (401).
+        let tampered = format!("{}X", &VALID_K1[..VALID_K1.len().saturating_sub(1)]);
+        for bad in [
+            tampered.as_str(),
+            ALG_NONE,
+            ALG_HS256,
+            EXPIRED_K1,
+            FUTURE_IAT_K1,
+            TOO_LONG_LIFETIME_K1,
+            UNVERIFIED_EMAIL_K1,
+            WRONG_ISSUER_K1,
+            "not.a.jwt",
+        ] {
+            let res = verifier.verify_for_stream(bad).await;
+            assert!(
+                matches!(res, Err(OidcVerifyError::Invalid(_))),
+                "expected Invalid for token, got {res:?}"
+            );
+        }
+
+        // 3. Key rotation: google-kid-2 arrives within 60s -> throttled (no refresh yet).
+        fetcher.set_ok_keys(vec![jwk1(), jwk2()], Some("public, max-age=600"));
+        let res = verifier.verify_for_stream(VALID_K2).await;
+        assert!(matches!(res, Err(OidcVerifyError::Invalid(_))));
+        assert_eq!(fetcher.calls(), 1);
+
+        // Advance 61s -> miss refresh triggers once and verifies google-kid-2 ("accounts.google.com").
+        *now_cell.lock() = ts(FIXTURE_NOW + 61);
+        let claims_k2 = verifier.verify_for_stream(VALID_K2).await;
+        assert_eq!(
+            claims_k2,
+            Ok(OidcClaims {
+                audience: FIXTURE_AUD.to_string(),
+                email: FIXTURE_EMAIL.to_string(),
+            })
+        );
+        assert_eq!(fetcher.calls(), 2);
+
+        // Unknown kid immediately afterwards is throttled (does not hammer Google).
+        assert!(matches!(
+            verifier.verify_for_stream(UNKNOWN_KID).await,
+            Err(OidcVerifyError::Invalid(_))
+        ));
+        assert_eq!(fetcher.calls(), 2);
+
+        // 4. Outage with NO cached keys -> fail closed with Unavailable (503) + 10s backoff.
+        let cold_fetcher = MockJwksFetcher::ok_keys(vec![], None);
+        cold_fetcher.set_failure("network timeout");
+        let cold_clock = Arc::new(Mutex::new(ts(FIXTURE_NOW)));
+        let cold_clock_ref = Arc::clone(&cold_clock);
+        let cold_verifier = GoogleJwksOidcVerifier::with_fetcher_and_clock(
+            Arc::clone(&cold_fetcher) as Arc<dyn GoogleJwksFetcher>,
+            Arc::new(move || *cold_clock_ref.lock()),
+            16,
+        );
+        assert!(matches!(
+            cold_verifier.verify_for_stream(VALID_K1).await,
+            Err(OidcVerifyError::Unavailable(_))
+        ));
+        assert_eq!(cold_fetcher.calls(), 1);
+        // Within 10s backoff -> refused immediately without calling fetcher again.
+        *cold_clock.lock() = ts(FIXTURE_NOW + 5);
+        assert!(matches!(
+            cold_verifier.verify_for_stream(VALID_K1).await,
+            Err(OidcVerifyError::Unavailable(_))
+        ));
+        assert_eq!(cold_fetcher.calls(), 1);
+        // After 10s backoff -> fetcher recovers and token verifies.
+        cold_fetcher.set_ok_keys(vec![jwk1()], Some("max-age=60"));
+        *cold_clock.lock() = ts(FIXTURE_NOW + 11);
+        assert!(cold_verifier.verify_for_stream(VALID_K1).await.is_ok());
+        assert_eq!(cold_fetcher.calls(), 2);
+    }
 }

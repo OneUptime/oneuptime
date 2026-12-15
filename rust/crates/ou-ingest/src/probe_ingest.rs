@@ -4,11 +4,19 @@
 //! `POST /incoming-email/sendgrid/{secret}`.
 
 use crate::auth::{JobEnqueuer, MemoryJobEnqueuer, REDACTED};
+use crate::probe_heartbeat::ProbeHeartbeatStores;
+use crate::probe_work::{
+    parse_uuid_list, PgProbeWorkStore, DEFAULT_NETWORK_DEVICE_POLL_CLAIM,
+    GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE, MAX_EXCLUDED_SCAN_IDS,
+    MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM, MAX_RUNNING_PACKET_CAPTURE_IDS,
+    PACKET_CAPTURE_PROBE_CONCURRENCY,
+};
 use crate::secondary::{parse_syslog_message, syslog_to_log_row, LARGE_BODY_LIMIT};
 use crate::wire::{
-    ct_eq_bytes, decode_http_body, header_str, json_error, json_error_with_retry_after,
-    json_refusal, parse_multipart_form, sha256_hex, write_ch_rows, wrong_key_client, ClientPeer,
-    WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
+    capture_request_id, ct_eq_bytes, current_request_id, decode_http_body, header_str, json_error,
+    json_error_with_retry_after, json_refusal, parse_multipart_form, sha256_hex,
+    to_error_reference, unexplained_server_error_parts, write_ch_rows, wrong_key_client,
+    ClientPeer, WireCodecError, UNEXPLAINED_SERVER_ERROR_MESSAGE,
 };
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -20,11 +28,15 @@ use chrono::{DateTime, Utc};
 use ou_db_ch::IngestBuffer;
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::EnqueueJob;
-use ou_monitor::ingest_jobs::{ingest_job, jobs as ingest_jobs};
+use ou_monitor::ingest_jobs::{
+    ingest_job, jobs as ingest_jobs, PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE,
+};
+use ou_monitor::probe_extras::{pending_work_feature, ProbeSchedulingMetrics};
 use ou_monitor::probe_store::{
     claim_limit, monitors_due_header, read_synthetic_limit, reported_version_of,
     GlobalProbeRegistration, PgProbeStore, ProbeHeartbeat, ProbeStoreError, StoredProbe,
 };
+use ou_monitor::telemetry_monitor::extra_ingest_jobs;
 use ou_security::ClientIpResolver;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
@@ -467,6 +479,14 @@ pub struct ProbeIngestState {
     /// kept alive and handed their monitors and monitor tests from PostgreSQL
     /// as Node's are; without them, from `probes` (tests).
     pub probe_store: Option<Arc<PgProbeStore>>,
+    /// Heartbeat persistence stores (interface addresses, replica diagnostics,
+    /// recent problems, global probe fleet logs & processes, raised log level,
+    /// self-monitoring, pending-work hints).
+    pub heartbeat_stores: ProbeHeartbeatStores,
+    /// PostgreSQL work claim store for non-monitor probe routes (#14020).
+    pub work_store: Option<Arc<PgProbeWorkStore>>,
+    /// Rolling scheduling metrics recorder (#14055).
+    pub scheduling_metrics: Arc<ProbeSchedulingMetrics>,
 }
 
 impl std::fmt::Debug for ProbeIngestState {
@@ -474,6 +494,8 @@ impl std::fmt::Debug for ProbeIngestState {
         f.debug_struct("ProbeIngestState")
             .field("buffered_bytes", &self.ingest_buffer.buffered_bytes())
             .field("scheduling_limiter", &self.scheduling_limiter)
+            .field("has_probe_store", &self.probe_store.is_some())
+            .field("has_work_store", &self.work_store.is_some())
             .finish()
     }
 }
@@ -493,12 +515,38 @@ impl ProbeIngestState {
             last_alive_write_count: Arc::new(Mutex::new(HashMap::new())),
             inbound_email: Arc::new(RwLock::new(InboundEmailConfig::default())),
             probe_store: None,
+            heartbeat_stores: ProbeHeartbeatStores::default(),
+            work_store: None,
+            scheduling_metrics: Arc::new(ProbeSchedulingMetrics::new("oneuptime-app")),
         }
     }
 
     /// Serves probes from Node's probe tables.
     pub fn with_probe_store(mut self, store: PgProbeStore) -> Self {
+        if self.heartbeat_stores.pending_work_hints.is_none() {
+            self.heartbeat_stores.pending_work_hints = store.pending_work_hints().cloned();
+        }
         self.probe_store = Some(Arc::new(store));
+        self
+    }
+
+    /// Attaches heartbeat persistence stores (`ProbeReplicaDiagnosticsStore`,
+    /// `ProbeRecentProblemsStore`, `ProbeCheckInLogLines`, `ProbeCheckInProcess`,
+    /// `ProbeRaisedLogLevel`, `ProbeSelfMonitoring`, `ProbePendingWorkHints`).
+    pub fn with_heartbeat_stores(mut self, stores: ProbeHeartbeatStores) -> Self {
+        self.heartbeat_stores = stores;
+        self
+    }
+
+    /// Attaches the PostgreSQL work claim store for non-monitor probe routes.
+    pub fn with_work_store(mut self, work_store: PgProbeWorkStore) -> Self {
+        self.work_store = Some(Arc::new(work_store));
+        self
+    }
+
+    /// Attaches a [`ProbeSchedulingMetrics`] recorder.
+    pub fn with_scheduling_metrics(mut self, metrics: ProbeSchedulingMetrics) -> Self {
+        self.scheduling_metrics = Arc::new(metrics);
         self
     }
 
@@ -849,16 +897,16 @@ pub fn router(state: ProbeIngestState) -> Router {
         // 10. Syslog
         .route("/probe/syslog", post(probe_syslog))
         // 11-15. All 5 collection routers: host, vmware, xcp-ng, storage-array, openstack
-        .route("/probe/host/work", post(collection_work))
+        .route("/probe/host/work", post(host_work))
         .route("/probe/host/collection", post(host_collection_ingest))
         .route("/probe/host/test", post(host_collection_test))
-        .route("/probe/vmware/work", post(collection_work))
+        .route("/probe/vmware/work", post(vmware_work))
         .route("/probe/vmware/collection", post(vmware_collection_ingest))
         .route("/probe/vmware/test", post(vmware_collection_test))
-        .route("/probe/xcp-ng/work", post(collection_work))
+        .route("/probe/xcp-ng/work", post(xcp_ng_work))
         .route("/probe/xcp-ng/collection", post(xcpng_collection_ingest))
         .route("/probe/xcp-ng/test", post(xcpng_collection_test))
-        .route("/probe/storage-array/work", post(collection_work))
+        .route("/probe/storage-array/work", post(storage_array_work))
         .route(
             "/probe/storage-array/collection",
             post(storage_array_collection_ingest),
@@ -867,7 +915,7 @@ pub fn router(state: ProbeIngestState) -> Router {
             "/probe/storage-array/test",
             post(storage_array_collection_test),
         )
-        .route("/probe/openstack/work", post(collection_work))
+        .route("/probe/openstack/work", post(openstack_work))
         .route(
             "/probe/openstack/collection",
             post(openstack_collection_ingest),
@@ -909,6 +957,7 @@ pub fn router(state: ProbeIngestState) -> Router {
         .nest("/ingestor", probe_routes.clone())
         .merge(probe_routes)
         .merge(email_routes)
+        .layer(axum::middleware::from_fn(capture_request_id))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
@@ -941,6 +990,14 @@ fn probe_has_capability(body: &Value, cap: &str) -> bool {
         })
 }
 
+fn scheduling_lane_name(lane: ProbeSchedulingLane) -> &'static str {
+    match lane {
+        ProbeSchedulingLane::Work => "work",
+        ProbeSchedulingLane::MonitorList => "monitor-list",
+        ProbeSchedulingLane::MonitorTest => "monitor-test",
+    }
+}
+
 /// A slot in the lane (`ProbeSchedulingMiddleware.limit`), or the answer a
 /// busy lane gives: 429 with Retry-After to a probe that retries when busy,
 /// else `busy_answer`.
@@ -951,34 +1008,23 @@ fn scheduling_slot<'a>(
     required_capability: &str,
     busy_answer: Value,
 ) -> Result<SchedulingSlotGuard<'a>, Response> {
-    state.scheduling_limiter.try_acquire(lane).ok_or_else(|| {
-        if probe_has_capability(body, required_capability) {
-            return json_error_with_retry_after(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Probe scheduling lane is busy. Retry shortly.",
-                PROBE_QUEUE_RETRY_AFTER_SECS,
-            );
+    let lane_name = scheduling_lane_name(lane);
+    match state.scheduling_limiter.try_acquire(lane) {
+        Some(guard) => {
+            state.scheduling_metrics.record_slot_wait(lane_name, 0.0);
+            Ok(guard)
         }
-        (StatusCode::OK, Json(busy_answer)).into_response()
-    })
-}
-
-fn handle_scheduling_work(
-    state: &ProbeIngestState,
-    lane: ProbeSchedulingLane,
-    body: &Value,
-    required_capability: &str,
-    empty_response: Value,
-) -> Response {
-    match scheduling_slot(
-        state,
-        lane,
-        body,
-        required_capability,
-        empty_response.clone(),
-    ) {
-        Ok(_slot) => (StatusCode::OK, Json(empty_response)).into_response(),
-        Err(busy) => busy,
+        None => {
+            state.scheduling_metrics.record_refusal(lane_name, true);
+            if probe_has_capability(body, required_capability) {
+                return Err(json_error_with_retry_after(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "Probe scheduling lane is busy. Retry shortly.",
+                    PROBE_QUEUE_RETRY_AFTER_SECS,
+                ));
+            }
+            Err((StatusCode::OK, Json(busy_answer)).into_response())
+        }
     }
 }
 
@@ -1002,8 +1048,28 @@ fn unexplained_failure() -> Response {
 /// the route's `next(err)`; the cause is logged.
 fn store_failure(err: &ProbeStoreError) -> Response {
     tracing::error!(error = %err, "A probe request failed on the probe tables.");
-    let answer = err.to_wire_error();
+    let mut answer = err.to_wire_error();
     let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    if let Some(req_id) = current_request_id() {
+        if status == StatusCode::INTERNAL_SERVER_ERROR
+            && answer.body.get("error").and_then(Value::as_str)
+                == Some(UNEXPLAINED_SERVER_ERROR_MESSAGE)
+        {
+            let (msg, reference) = unexplained_server_error_parts(Some(&req_id));
+            answer.body.insert("error".to_string(), Value::String(msg));
+            if let Some(r) = reference {
+                answer
+                    .body
+                    .insert("reference".to_string(), Value::String(r));
+            }
+        } else if (500..=599).contains(&status.as_u16()) && !answer.body.contains_key("reference") {
+            if let Some(r) = to_error_reference(&req_id) {
+                answer
+                    .body
+                    .insert("reference".to_string(), Value::String(r));
+            }
+        }
+    }
     let mut response = (status, Json(Value::Object(answer.body))).into_response();
     let retry_after = answer
         .retry_after
@@ -1176,23 +1242,42 @@ async fn enqueue_authenticated_probe(
     .await)
 }
 
-async fn scheduling_work_authenticated(
+async fn record_pending_work_hint(
     state: &ProbeIngestState,
-    headers: &HeaderMap,
-    peer: Option<IpAddr>,
-    body: &Bytes,
-    lane: ProbeSchedulingLane,
-    retry_flag: &str,
-    empty_response: Value,
-) -> Result<Response, Response> {
-    let (_, data) = state.authorize_json_request(headers, peer, body).await?;
-    Ok(handle_scheduling_work(
-        state,
-        lane,
-        &data,
-        retry_flag,
-        empty_response,
-    ))
+    probe_id: &str,
+    feature: &str,
+    has_work: bool,
+    next_due_at: Option<DateTime<Utc>>,
+) {
+    if let Some(hints) = &state.heartbeat_stores.pending_work_hints {
+        hints
+            .record_poll_outcome(probe_id, feature, has_work, next_due_at)
+            .await;
+    }
+}
+
+fn work_store_failure(err: &sqlx::Error) -> Response {
+    tracing::error!(error = %err, "A probe work claim failed on the database.");
+    unexplained_failure()
+}
+
+fn read_named_probe_id(val: Option<&Value>) -> Option<String> {
+    match val {
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_ascii_lowercase())
+        }
+        Some(Value::Object(obj))
+            if obj.get("_type").and_then(Value::as_str) == Some("ObjectID") =>
+        {
+            obj.get("value")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_ascii_lowercase)
+        }
+        _ => None,
+    }
 }
 
 async fn probe_alive(
@@ -1201,11 +1286,17 @@ async fn probe_alive(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    // The heartbeat is written by the key check. Node answers an empty
-    // success when it has no pending-work hint, raised log level or self
-    // monitoring to tell the probe of (none of which is kept here yet).
-    state.authorize_json_request(&headers, peer, &body).await?;
-    Ok((StatusCode::OK, Json(json!({}))).into_response())
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let now = Utc::now();
+    // Fire-and-forget: never block /alive on Postgres or Valkey persistence (#14027).
+    state
+        .heartbeat_stores
+        .spawn_record_alive(probe.id.clone(), probe.is_global_probe, data, now);
+    let answer = state
+        .heartbeat_stores
+        .build_alive_answer(&probe.id, probe.is_global_probe, now)
+        .await;
+    Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
 async fn probe_pending_work(
@@ -1215,11 +1306,11 @@ async fn probe_pending_work(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
-    Ok((
-        StatusCode::OK,
-        Json(json!({ "probeId": probe.id, "pendingWork": {} })),
-    )
-        .into_response())
+    let answer = state
+        .heartbeat_stores
+        .build_pending_work_answer(&probe.id, Utc::now())
+        .await;
+    Ok((StatusCode::OK, Json(answer)).into_response())
 }
 
 async fn probe_status_report_offline(
@@ -1229,16 +1320,39 @@ async fn probe_status_report_offline(
     body: Bytes,
 ) -> Result<Response, Response> {
     let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
-    if data.get("statusReport").is_none() {
+    let Some(report) = data.get("statusReport") else {
         return Err(json_error(
             StatusCode::BAD_REQUEST,
             "This probe's offline report had nothing in it.",
         ));
-    }
+    };
+    let is_ping_offline = report
+        .get("isPingCheckOffline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let other_offline = report
+        .get("isWebsiteCheckOffline")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || report
+            .get("isApiCheckOffline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || report
+            .get("isPortCheckOffline")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let needs_email = other_offline || !is_ping_offline;
     Ok(enqueue_or_503(
         &state,
         "probe-offline-report",
-        json!({ "probeId": probe.id, "statusReport": data["statusReport"] }),
+        json!({
+            "probeId": probe.id,
+            "projectId": probe.project_id,
+            "isGlobalProbe": probe.is_global_probe,
+            "needsEmail": needs_email,
+            "statusReport": report,
+        }),
     )
     .await)
 }
@@ -1358,29 +1472,61 @@ async fn probe_monitor_test_ingest(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let (probe, mut data) = state.authorize_json_request(&headers, peer, &body).await?;
     if test_id.trim().is_empty() {
         return Err(json_error(StatusCode::BAD_REQUEST, "testId is required."));
     }
-    Ok(enqueue_or_503(
-        &state,
-        "probe-monitor-test",
-        json!({ "probeId": probe.id, "testId": test_id, "payload": data }),
-    )
-    .await)
+    // Bind probeMonitorResponse to the authenticated sender when present,
+    // refusing results that name another probe (matching Node's ProbeReportIdentity).
+    let bound_response = if let Some(resp) = data.get_mut("probeMonitorResponse") {
+        if let Some(obj) = resp.as_object_mut() {
+            if let Some(named) = read_named_probe_id(obj.get("probeId")) {
+                if named != probe.id {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        PROBE_REPORTS_ONLY_ITS_OWN_RESULTS_MESSAGE,
+                    ));
+                }
+            }
+            obj.insert("probeId".to_string(), Value::String(probe.id.clone()));
+            Some(Value::Object(obj.clone()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut payload = json!({
+        "probeId": probe.id,
+        "testId": test_id,
+        "payload": data,
+    });
+    if let (Some(resp), Some(obj)) = (bound_response, payload.as_object_mut()) {
+        obj.insert("probeMonitorResponse".to_string(), resp);
+    }
+
+    Ok(enqueue_or_503(&state, "probe-monitor-test", payload).await)
 }
 
-/// Node answers the number of this probe's monitors overdue by two minutes
-/// (ProbePendingWorkCount), which needs the monitor-probe tables and is not
-/// ported: this answers the job queue's backlog instead, and 503 when the
-/// queue cannot tell it.
+/// Returns the number of monitors and network-device polls overdue by two minutes
+/// for this probe (Node's `ProbePendingWorkCount` for KEDA autoscaling) when backed
+/// by PostgreSQL, or the job queue backlog when running without `probe_store`.
 async fn probe_metrics_queue_size(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let _ = state.authorize_json_request(&headers, peer, &body).await?;
+    let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
+    if let Some(store) = &state.probe_store {
+        let overdue_before = Utc::now() - chrono::Duration::minutes(2);
+        let count = store
+            .count_pending_work(&probe.id, overdue_before)
+            .await
+            .map_err(|err| store_failure(&err))?;
+        return Ok((StatusCode::OK, Json(json!({ "queueSize": count }))).into_response());
+    }
     match state.job_enqueuer.backlog_size().await {
         Ok(size) => Ok((StatusCode::OK, Json(json!({ "queueSize": size }))).into_response()),
         Err(_) => Err(queue_unavailable_503()),
@@ -1425,13 +1571,55 @@ async fn monitor_list(
     let limit = claim_limit(data.get("limit"));
     let synthetic_limit = read_synthetic_limit(data.get("syntheticLimit"));
     let poll_started_at = Utc::now();
+    // Wave 3 handoff (#14055): resolves `{{monitorSecrets.*}}`, hydrates Network Device
+    // SNMP credentials, and gates steps via `ProbeStepGate` for older probes.
     let claim = store
-        .claim_monitors(&probe.id, limit, synthetic_limit)
+        .claim_monitors_for_request(&probe.id, limit, synthetic_limit, &data)
         .await
         .map_err(|err| store_failure(&err))?;
     let next_due = store
         .monitors_due_after_claim(&probe.id, poll_started_at, &claim, limit, synthetic_limit)
         .await;
+
+    // Enqueue synthetic step-not-run reports for any steps withheld by `ProbeStepGate`.
+    for report in &claim.withheld_reports {
+        let job = ingest_job(
+            ingest_jobs::PROBE_INGEST,
+            json!({
+                "probeId": probe.id,
+                "probeMonitorResponse": report.response,
+            }),
+        );
+        if let Err(err) = state.job_enqueuer.enqueue(&job).await {
+            tracing::warn!(
+                probe_id = %probe.id,
+                monitor_id = %report.monitor_id,
+                capability = report.capability,
+                error = %err,
+                "Failed to enqueue synthetic ProbeStepGate failure report"
+            );
+        }
+    }
+
+    if !claim.monitors.is_empty() {
+        let handed: Vec<(Option<DateTime<Utc>>, Option<i64>)> = claim
+            .monitors
+            .iter()
+            .map(|_| (Some(poll_started_at), None))
+            .collect();
+        state
+            .scheduling_metrics
+            .record_monitors_handed_out(Utc::now(), &handed);
+    } else if let Some(next_at) = next_due {
+        record_pending_work_hint(
+            &state,
+            &probe.id,
+            pending_work_feature::MONITORS,
+            false,
+            next_at,
+        )
+        .await;
+    }
 
     let mut response = (StatusCode::OK, Json(entity_list(claim.monitors))).into_response();
     let answer_headers = response.headers_mut();
@@ -1470,13 +1658,46 @@ async fn monitor_test_list(
         "RetryWhenBusy",
         entity_list(Vec::new()),
     )?;
-    let tests = match &state.probe_store {
+    let now = Utc::now();
+    let (tests, withheld) = match &state.probe_store {
         Some(store) => store
-            .claim_monitor_tests(&probe.id, monitor_test_limit(data.get("limit")))
+            .claim_monitor_tests_for_request(
+                &probe.id,
+                monitor_test_limit(data.get("limit")),
+                &data,
+            )
             .await
             .map_err(|err| store_failure(&err))?,
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
+
+    for report in &withheld {
+        let job = EnqueueJob::new(
+            "probe-monitor-test",
+            json!({
+                "probeId": probe.id,
+                "testId": report.monitor_id,
+                "probeMonitorResponse": report.response,
+            }),
+        );
+        if let Err(err) = state.job_enqueuer.enqueue(&job).await {
+            tracing::warn!(
+                probe_id = %probe.id,
+                test_id = %report.monitor_id,
+                capability = report.capability,
+                error = %err,
+                "Failed to enqueue synthetic ProbeStepGate monitor test failure"
+            );
+        }
+    }
+
+    if !tests.is_empty() {
+        let asked: Vec<DateTime<Utc>> = vec![now; tests.len()];
+        state
+            .scheduling_metrics
+            .record_monitor_tests_handed_out(Utc::now(), &asked);
+    }
+
     Ok((StatusCode::OK, Json(entity_list(tests))).into_response())
 }
 
@@ -1486,16 +1707,64 @@ async fn network_device_list(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    scheduling_work_authenticated(
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let _slot = scheduling_slot(
         &state,
-        &headers,
-        peer,
-        &body,
         ProbeSchedulingLane::Work,
+        &data,
         "RetryWhenBusy",
-        json!([]),
+        json!({ "devices": [] }),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "devices": [], "isFullBatch": false })),
+        )
+            .into_response());
+    };
+    let requested_limit = data
+        .get("limit")
+        .and_then(Value::as_i64)
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_NETWORK_DEVICE_POLL_CLAIM);
+    let supports_v3_ctx = probe_has_capability(&data, "snmp-v3-context")
+        || probe_has_capability(&data, "SnmpV3Context");
+    let poll_started_at = Utc::now();
+    let (devices, is_full_batch) = work
+        .claim_network_devices(&probe.id, requested_limit, supports_v3_ctx, poll_started_at)
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+
+    if devices.is_empty() {
+        let next_due = work
+            .next_network_device_due_at(&probe.id, poll_started_at)
+            .await
+            .ok()
+            .flatten();
+        record_pending_work_hint(
+            &state,
+            &probe.id,
+            pending_work_feature::NETWORK_DEVICES,
+            false,
+            next_due,
+        )
+        .await;
+    } else {
+        record_pending_work_hint(
+            &state,
+            &probe.id,
+            pending_work_feature::NETWORK_DEVICES,
+            true,
+            None,
+        )
+        .await;
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "devices": devices, "isFullBatch": is_full_batch })),
     )
-    .await
+        .into_response())
 }
 
 async fn network_device_ingest(
@@ -1547,16 +1816,35 @@ async fn network_device_diagnostic_list(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    scheduling_work_authenticated(
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let _slot = scheduling_slot(
         &state,
-        &headers,
-        peer,
-        &body,
         ProbeSchedulingLane::Work,
+        &data,
         "RetryAllWorkWhenBusy",
-        json!([]),
+        json!({ "diagnostics": [] }),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(json!({ "diagnostics": [] }))).into_response());
+    };
+    let limit = data
+        .get("limit")
+        .and_then(Value::as_i64)
+        .filter(|&n| n >= 1)
+        .unwrap_or(MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM);
+    let jobs = work
+        .claim_network_device_diagnostics(&probe.id, limit, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        pending_work_feature::NETWORK_DEVICE_DIAGNOSTICS,
+        !jobs.is_empty(),
+        None,
     )
-    .await
+    .await;
+    Ok((StatusCode::OK, Json(json!({ "diagnostics": jobs }))).into_response())
 }
 
 async fn network_device_diagnostic_ingest(
@@ -1582,16 +1870,74 @@ async fn discovery_scan_list(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    scheduling_work_authenticated(
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let excluded = match data.get("excludeScanIds") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(arr)) if arr.len() <= MAX_EXCLUDED_SCAN_IDS => {
+            let mut ids = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(id) = item.as_str().and_then(|s| Uuid::parse_str(s.trim()).ok()) else {
+                    return Err(json_error(
+                        StatusCode::BAD_REQUEST,
+                        "excludeScanIds holds something that is not a scan ID.",
+                    ));
+                };
+                ids.push(id);
+            }
+            ids
+        }
+        _ => {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "excludeScanIds is not a list of at most {MAX_EXCLUDED_SCAN_IDS} scan IDs."
+                ),
+            ));
+        }
+    };
+    let empty_answer = json!({
+        "data": [],
+        "scans": [],
+        "count": 0,
+        "skip": 0,
+        "limit": DEFAULT_LIST_LIMIT,
+    });
+    let _slot = scheduling_slot(
         &state,
-        &headers,
-        peer,
-        &body,
         ProbeSchedulingLane::Work,
+        &data,
         "RetryAllWorkWhenBusy",
-        json!([]),
+        empty_answer.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty_answer)).into_response());
+    };
+    let scans = work
+        .claim_discovery_scans(&probe.id, &excluded)
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    if !scans.is_empty() || excluded.is_empty() {
+        record_pending_work_hint(
+            &state,
+            &probe.id,
+            pending_work_feature::DISCOVERY_SCANS,
+            !scans.is_empty(),
+            None,
+        )
+        .await;
+    }
+    let count = scans.len();
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "data": scans,
+            "scans": scans,
+            "count": count,
+            "skip": 0,
+            "limit": DEFAULT_LIST_LIMIT,
+        })),
     )
-    .await
+        .into_response())
 }
 
 async fn discovery_scan_result(
@@ -1617,15 +1963,42 @@ async fn packet_capture_capability(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    enqueue_authenticated_probe(
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    if let (Some(work), Some(cap)) = (
+        &state.work_store,
+        data.get("packetCaptureCapability")
+            .filter(|v| v.is_object()),
+    ) {
+        let kept = work
+            .record_packet_capture_capability(&probe.id, probe.is_global_probe, cap)
+            .await
+            .map_err(|err| work_store_failure(&err))?;
+        if !kept && probe.is_global_probe {
+            return Ok((
+                StatusCode::OK,
+                Json(json!({
+                    "isPacketCaptureAvailable": false,
+                    "message": GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE,
+                })),
+            )
+                .into_response());
+        }
+        let enabled = cap
+            .get("isEnabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        return Ok((
+            StatusCode::OK,
+            Json(json!({ "isPacketCaptureAvailable": enabled })),
+        )
+            .into_response());
+    }
+    Ok(enqueue_or_503(
         &state,
-        &headers,
-        peer,
-        &body,
         "probe-packet-capture-capability",
-        "payload",
+        json!({ "probeId": probe.id, "payload": data }),
     )
-    .await
+    .await)
 }
 
 async fn packet_capture_list(
@@ -1634,16 +2007,54 @@ async fn packet_capture_list(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    scheduling_work_authenticated(
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty_answer = json!({
+        "packetCaptures": [],
+        "stopPacketCaptureIds": [],
+    });
+    let _slot = scheduling_slot(
         &state,
-        &headers,
-        peer,
-        &body,
         ProbeSchedulingLane::Work,
+        &data,
         "RetryAllWorkWhenBusy",
-        json!([]),
+        empty_answer.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty_answer)).into_response());
+    };
+    let running_ids = parse_uuid_list(
+        data.get("runningPacketCaptureIds"),
+        MAX_RUNNING_PACKET_CAPTURE_IDS,
+    );
+    let limit = match data.get("limit") {
+        None | Some(Value::Null) => PACKET_CAPTURE_PROBE_CONCURRENCY,
+        Some(v) => v
+            .as_i64()
+            .unwrap_or(0)
+            .clamp(0, PACKET_CAPTURE_PROBE_CONCURRENCY),
+    };
+    let (jobs, stop_ids) = work
+        .claim_packet_captures(&probe.id, probe.is_global_probe, limit, &running_ids)
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    if limit > 0 {
+        record_pending_work_hint(
+            &state,
+            &probe.id,
+            pending_work_feature::PACKET_CAPTURES,
+            !jobs.is_empty() || !stop_ids.is_empty(),
+            None,
+        )
+        .await;
+    }
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "packetCaptures": jobs,
+            "stopPacketCaptureIds": stop_ids,
+        })),
     )
-    .await
+        .into_response())
 }
 
 async fn packet_capture_ingest(
@@ -1669,10 +2080,31 @@ async fn snmp_trap_receiver(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    let (probe, _) = state.authorize_json_request(&headers, peer, &body).await?;
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let Some(work) = &state.work_store else {
+        return Ok((
+            StatusCode::OK,
+            Json(json!({
+                "probeId": probe.id,
+                "users": [],
+                "receivers": [],
+                "isReportKept": false,
+            })),
+        )
+            .into_response());
+    };
+    let (users, is_report_kept) = work
+        .sync_snmp_trap_receiver(&probe.id, data.get("snmpTrapReceiver"))
+        .await
+        .map_err(|err| work_store_failure(&err))?;
     Ok((
         StatusCode::OK,
-        Json(json!({ "probeId": probe.id, "receivers": [] })),
+        Json(json!({
+            "probeId": probe.id,
+            "users": users,
+            "receivers": users,
+            "isReportKept": is_report_kept,
+        })),
     )
         .into_response())
 }
@@ -1824,22 +2256,194 @@ async fn probe_syslog(
     Ok((StatusCode::OK, Json(json!({ "result": "processing" }))).into_response())
 }
 
-async fn collection_work(
+async fn host_work(
     State(state): State<ProbeIngestState>,
     ClientPeer(peer): ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    scheduling_work_authenticated(
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty = json!({ "collections": [], "tests": [] });
+    let _slot = scheduling_slot(
         &state,
-        &headers,
-        peer,
-        &body,
         ProbeSchedulingLane::Work,
+        &data,
         "RetryAllWorkWhenBusy",
-        json!({ "work": [] }),
+        empty.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    };
+    let running = parse_uuid_list(data.get("runningHostIds"), 200);
+    let (collections, tests) = work
+        .claim_host_work(&probe.id, &running, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        "hostCollection",
+        !collections.is_empty() || !tests.is_empty(),
+        None,
     )
-    .await
+    .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "collections": collections, "tests": tests })),
+    )
+        .into_response())
+}
+
+async fn vmware_work(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty = json!({ "collections": [], "tests": [] });
+    let _slot = scheduling_slot(
+        &state,
+        ProbeSchedulingLane::Work,
+        &data,
+        "RetryAllWorkWhenBusy",
+        empty.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    };
+    let running = parse_uuid_list(data.get("runningVMwareVCenterIds"), 100);
+    let (collections, tests) = work
+        .claim_vmware_work(&probe.id, &running, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        "vmware",
+        !collections.is_empty() || !tests.is_empty(),
+        None,
+    )
+    .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "collections": collections, "tests": tests })),
+    )
+        .into_response())
+}
+
+async fn xcp_ng_work(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty = json!({ "collections": [], "tests": [] });
+    let _slot = scheduling_slot(
+        &state,
+        ProbeSchedulingLane::Work,
+        &data,
+        "RetryAllWorkWhenBusy",
+        empty.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    };
+    let running = parse_uuid_list(data.get("runningXcpNgConnectionIds"), 100);
+    let (collections, tests) = work
+        .claim_xcp_ng_work(&probe.id, &running, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        "xcpNg",
+        !collections.is_empty() || !tests.is_empty(),
+        None,
+    )
+    .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "collections": collections, "tests": tests })),
+    )
+        .into_response())
+}
+
+async fn storage_array_work(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty = json!({ "collections": [], "tests": [] });
+    let _slot = scheduling_slot(
+        &state,
+        ProbeSchedulingLane::Work,
+        &data,
+        "RetryAllWorkWhenBusy",
+        empty.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    };
+    let running = parse_uuid_list(data.get("runningStorageArrayConnectionIds"), 100);
+    let (collections, tests) = work
+        .claim_storage_array_work(&probe.id, &running, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        "storageArray",
+        !collections.is_empty() || !tests.is_empty(),
+        None,
+    )
+    .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "collections": collections, "tests": tests })),
+    )
+        .into_response())
+}
+
+async fn openstack_work(
+    State(state): State<ProbeIngestState>,
+    ClientPeer(peer): ClientPeer,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, Response> {
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty = json!({ "collections": [], "tests": [] });
+    let _slot = scheduling_slot(
+        &state,
+        ProbeSchedulingLane::Work,
+        &data,
+        "RetryAllWorkWhenBusy",
+        empty.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    };
+    let running = parse_uuid_list(data.get("runningOpenStackCloudIds"), 100);
+    let (collections, tests) = work
+        .claim_openstack_work(&probe.id, &running, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        "openStackWork",
+        !collections.is_empty() || !tests.is_empty(),
+        None,
+    )
+    .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "collections": collections, "tests": tests })),
+    )
+        .into_response())
 }
 
 async fn collection_ingest_for(
@@ -1963,7 +2567,40 @@ async fn openstack_checks_work(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    collection_work(State(state), ClientPeer(peer), headers, body).await
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty = json!({ "apiChecks": [], "lifecycleChecks": [] });
+    let _slot = scheduling_slot(
+        &state,
+        ProbeSchedulingLane::Work,
+        &data,
+        "RetryAllWorkWhenBusy",
+        empty.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    };
+    let running_api = parse_uuid_list(data.get("runningApiCheckIds"), 100);
+    let running_lc = parse_uuid_list(data.get("runningLifecycleCheckIds"), 100);
+    let (api_checks, lifecycle_checks) = work
+        .claim_openstack_checks_work(&probe.id, &running_api, &running_lc, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        "openStackChecks",
+        !api_checks.is_empty() || !lifecycle_checks.is_empty(),
+        None,
+    )
+    .await;
+    Ok((
+        StatusCode::OK,
+        Json(json!({
+            "apiChecks": api_checks,
+            "lifecycleChecks": lifecycle_checks,
+        })),
+    )
+        .into_response())
 }
 
 async fn openstack_checks_report(
@@ -1989,7 +2626,24 @@ async fn data_security_work(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    collection_work(State(state), ClientPeer(peer), headers, body).await
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty = json!({ "stores": [] });
+    let _slot = scheduling_slot(
+        &state,
+        ProbeSchedulingLane::Work,
+        &data,
+        "RetryAllWorkWhenBusy",
+        empty.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    };
+    let stores = work
+        .claim_data_security_work(&probe.id, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(&state, &probe.id, "dataSecurity", !stores.is_empty(), None).await;
+    Ok((StatusCode::OK, Json(json!({ "stores": stores }))).into_response())
 }
 
 async fn data_security_result(
@@ -2015,7 +2669,31 @@ async fn data_observability_work(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, Response> {
-    collection_work(State(state), ClientPeer(peer), headers, body).await
+    let (probe, data) = state.authorize_json_request(&headers, peer, &body).await?;
+    let empty = json!({ "stores": [] });
+    let _slot = scheduling_slot(
+        &state,
+        ProbeSchedulingLane::Work,
+        &data,
+        "RetryAllWorkWhenBusy",
+        empty.clone(),
+    )?;
+    let Some(work) = &state.work_store else {
+        return Ok((StatusCode::OK, Json(empty)).into_response());
+    };
+    let stores = work
+        .claim_data_observability_work(&probe.id, Utc::now())
+        .await
+        .map_err(|err| work_store_failure(&err))?;
+    record_pending_work_hint(
+        &state,
+        &probe.id,
+        "dataObservability",
+        !stores.is_empty(),
+        None,
+    )
+    .await;
+    Ok((StatusCode::OK, Json(json!({ "stores": stores }))).into_response())
 }
 
 async fn data_observability_result(
@@ -2069,43 +2747,94 @@ async fn incoming_email_sendgrid(
     }
 
     let ct = header_str(&headers, "content-type").unwrap_or("");
-    let (from, to, subject, text_body) = if ct.to_ascii_lowercase().contains("multipart/form-data")
-    {
-        match parse_multipart_form(ct, &body, 20) {
-            Ok(mp) => (
-                mp.field("from").unwrap_or("").to_string(),
-                mp.field("to").unwrap_or("").to_string(),
-                mp.field("subject").unwrap_or("").to_string(),
-                mp.field("text").unwrap_or("").to_string(),
-            ),
-            Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
-        }
-    } else if let Ok(v) = serde_json::from_slice::<Value>(&body) {
-        (
-            v.get("from")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            v.get("to")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            v.get("subject")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            v.get("text")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-        )
-    } else {
-        return json_error(StatusCode::BAD_REQUEST, "Malformed inbound email payload.");
-    };
+    let (from, to, cc, subject, text_body, html_body, raw_headers, envelope_to) =
+        if ct.to_ascii_lowercase().contains("multipart/form-data") {
+            match parse_multipart_form(ct, &body, 20) {
+                Ok(mp) => {
+                    let env_to = mp
+                        .field("envelope")
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .and_then(|v| v.get("to").and_then(Value::as_array).cloned())
+                        .map(|arr| {
+                            arr.into_iter()
+                                .filter_map(|v| v.as_str().map(ToString::to_string))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    (
+                        mp.field("from").unwrap_or("").to_string(),
+                        mp.field("to").unwrap_or("").to_string(),
+                        mp.field("cc").unwrap_or("").to_string(),
+                        mp.field("subject").unwrap_or("").to_string(),
+                        mp.field("text").unwrap_or("").to_string(),
+                        mp.field("html").unwrap_or("").to_string(),
+                        mp.field("headers").unwrap_or("").to_string(),
+                        env_to,
+                    )
+                }
+                Err(err) => return json_error(StatusCode::BAD_REQUEST, err.to_string()),
+            }
+        } else if let Ok(v) = serde_json::from_slice::<Value>(&body) {
+            let env_to = v
+                .get("envelope")
+                .and_then(|e| {
+                    e.as_str()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .or_else(|| Some(e.clone()))
+                })
+                .and_then(|ev| ev.get("to").and_then(Value::as_array).cloned())
+                .map(|arr| {
+                    arr.into_iter()
+                        .filter_map(|item| item.as_str().map(ToString::to_string))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (
+                v.get("from")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("to")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("cc")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("subject")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("html")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                v.get("headers")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                env_to,
+            )
+        } else {
+            return json_error(StatusCode::BAD_REQUEST, "Malformed inbound email payload.");
+        };
 
     let inbound_domain = domain.trim().to_lowercase();
+    let candidate_addrs: Vec<String> = if !envelope_to.is_empty() {
+        envelope_to
+    } else {
+        to.split(',')
+            .chain(cc.split(','))
+            .map(ToString::to_string)
+            .collect()
+    };
     let mut matched_recipients: Vec<(String, String)> = Vec::new();
-    for addr in to.split(',') {
+    for addr in &candidate_addrs {
         // Node's parseRecipients keeps each recipient once.
         let recipient = inbound_recipient(addr, &inbound_domain);
         let is_new = |(_, local): &(String, String)| {
@@ -2125,19 +2854,47 @@ async fn incoming_email_sendgrid(
         );
     }
 
+    let received_at = Utc::now().to_rfc3339();
     for (recipient, local) in matched_recipients {
-        let job = EnqueueJob::new(
-            "incoming-email",
-            json!({
-                "recipient": recipient,
-                "localPart": local,
-                "emailFrom": from,
-                "emailTo": to,
-                "emailSubject": subject,
-                "emailBody": text_body,
-                "receivedAt": Utc::now().to_rfc3339(),
-            }),
-        );
+        let mut payload = json!({
+            "recipient": recipient,
+            "localPart": local,
+            "emailFrom": from,
+            "emailTo": to,
+            "emailSubject": subject,
+            "emailBody": text_body,
+            "emailBodyHtml": html_body,
+            "emailHeaders": raw_headers,
+            "emailReceivedAt": received_at,
+            "receivedAt": received_at,
+        });
+        if let Some(obj) = payload.as_object_mut() {
+            let trimmed_local = local.trim();
+            if let Some(secret_key) = trimmed_local
+                .strip_prefix("monitor-")
+                .filter(|id| Uuid::parse_str(id).is_ok())
+            {
+                obj.insert(
+                    "secretKey".to_string(),
+                    Value::String(secret_key.to_string()),
+                );
+            } else if let Some(workflow_key) = trimmed_local
+                .strip_prefix("workflow-")
+                .filter(|id| Uuid::parse_str(id).is_ok())
+            {
+                obj.insert(
+                    "workflowSecretKey".to_string(),
+                    Value::String(workflow_key.to_string()),
+                );
+            } else {
+                obj.insert(
+                    "customLocalPart".to_string(),
+                    Value::String(trimmed_local.to_string()),
+                );
+            }
+        }
+        // Align onto QueueName::MonitorIngest with job name `incoming-email-ingest` (#14020).
+        let job = ingest_job(extra_ingest_jobs::INCOMING_EMAIL_INGEST, payload);
         if state.job_enqueuer.enqueue(&job).await.is_err() {
             return queue_unavailable_503();
         }

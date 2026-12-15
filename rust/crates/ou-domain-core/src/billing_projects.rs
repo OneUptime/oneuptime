@@ -17,7 +17,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, SecondsFormat, Utc};
-use ou_billing::{BillingError, BillingProvider, InvoiceCharge};
+use ou_billing::{
+    BillingError, BillingProvider, InvoiceCharge, InvoiceEmailOptions, MarketplaceBalanceRecharge,
+    MarketplaceBalanceType,
+};
 use ou_cache::CacheBackend;
 use ou_db_pg::PlanType;
 use serde_json::{json, Map, Value};
@@ -212,20 +215,67 @@ pub async fn recharge_sms_or_call_balance(
         .get_project(project_id)
         .await?
         .ok_or_else(|| DomainError::BadData("Project not found".to_string()))?;
-    let customer_id = project
-        .payment_provider_customer_id
+    if project
+        .billing_marketplace
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| DomainError::BadData(NO_CUSTOMER_MESSAGE.to_string()))?;
+        .is_some_and(|m| !m.trim().is_empty())
+    {
+        provider
+            .record_marketplace_balance_recharge(MarketplaceBalanceRecharge {
+                project_id,
+                balance_type: MarketplaceBalanceType::SmsOrCall,
+                amount_in_usd,
+                is_automatic: false,
+            })
+            .await
+            .map_err(billing_error_to_domain)?;
+    } else {
+        let customer_id = project
+            .payment_provider_customer_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| DomainError::BadData(NO_CUSTOMER_MESSAGE.to_string()))?;
 
-    provider
-        .generate_invoice_and_charge_customer(InvoiceCharge {
-            customer_id,
-            item_text: "SMS & Call Balance Recharge",
-            amount_in_usd,
-        })
-        .await
-        .map_err(billing_error_to_domain)?;
+        if !provider
+            .has_payment_methods(customer_id)
+            .await
+            .map_err(billing_error_to_domain)?
+        {
+            return Err(DomainError::BadData(
+                NO_PAYMENTS_METHODS_MESSAGE.to_string(),
+            ));
+        }
+
+        let mut recipients: Vec<String> = Vec::new();
+        if let Some(email) = project
+            .finance_accounting_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            recipients.push(email.to_string());
+        }
+        let recipient_refs: Vec<&str> = recipients.iter().map(String::as_str).collect();
+        let email_opts = project
+            .send_invoices_by_email
+            .then_some(InvoiceEmailOptions {
+                send_invoice_by_email: true,
+                recipient_emails: &recipient_refs,
+                project_id: Some(project_id),
+            });
+
+        provider
+            .generate_invoice_and_charge_customer_with_email(
+                InvoiceCharge {
+                    customer_id,
+                    item_text: "SMS & Call Balance Recharge",
+                    amount_in_usd,
+                },
+                email_opts,
+            )
+            .await
+            .map_err(billing_error_to_domain)?;
+    }
 
     let added_cents = (amount_in_usd * 100.0).round() as i64;
     let new_balance = project
@@ -342,7 +392,9 @@ async fn perform_change_plan(
             ))
         })?;
 
-    if project.payment_provider_plan_id.as_deref() == Some(payment_provider_plan_id) {
+    if project.payment_provider_plan_id.as_deref() == Some(payment_provider_plan_id)
+        || (project.plan == PlanType::Free && new_plan_type == PlanType::Free)
+    {
         return Err(DomainError::BadData(
             "This project is already on that plan.".to_string(),
         ));
@@ -742,7 +794,6 @@ pub(crate) async fn adjust_balance(
         .ok_or_else(|| {
             DomainError::BadData("A reason is required to adjust the balance".to_string())
         })?;
-    let _ = reason;
 
     let amount_cents = (amount_usd * 100.0).round() as i64;
     if amount_cents < 0 {
@@ -803,6 +854,17 @@ pub(crate) async fn adjust_balance(
         .store
         .set_project_balance_and_reset_flags(&project_id, balance_type, new_balance, reset_flags)
         .await?;
+
+    tracing::info!(
+        project_id = %project_id,
+        admin_user_id = ?props.user_id,
+        balance_type,
+        adjustment_type,
+        previous_balance_cents = previous_balance,
+        new_balance_cents = new_balance,
+        reason,
+        "Master admin adjusted project balance"
+    );
 
     Ok(Json(json!({
         "previousBalanceInUSDCents": previous_balance,

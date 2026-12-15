@@ -14,6 +14,7 @@ use crate::catalog::{
 };
 use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
+use crate::executors::domain_jobs;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
 use chrono::{Duration as ChronoDuration, Utc};
@@ -87,18 +88,34 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     .await?
             }
             "Cloud:EvaluateCloudBudgets" => {
-                count_enabled(&self.deps, "CloudBudget", &ctx.deadline).await?
+                domain_jobs::evaluate_cloud_budgets(&self.deps, &ctx.deadline).await?
             }
-            "Cloud:EvaluateCloudCommitments"
-            | "Cloud:MakeCloudCostGroups"
-            | "Cloud:MoveOffRetiredCloudMetrics"
-            | "Cloud:SendCloudCostReports"
-            | "Cloud:WatchCloudTags"
-            | "CloudSavings:RunOffHoursSchedules"
-            | "CloudSavings:StepActions"
-            | "CloudStream:ReadDueEventHubs"
-            | "CloudStream:ReadEventHubs" => {
-                count_active(&self.deps, "CloudConnection", &ctx.deadline).await?
+            "Cloud:EvaluateCloudCommitments" => {
+                domain_jobs::evaluate_cloud_commitments(&self.deps, &ctx.deadline).await?
+            }
+            "Cloud:MakeCloudCostGroups" => {
+                domain_jobs::make_cloud_cost_groups(&self.deps, &ctx.deadline).await?
+            }
+            "Cloud:MoveOffRetiredCloudMetrics" => {
+                domain_jobs::move_off_retired_cloud_metrics(&self.deps, &ctx.deadline).await?
+            }
+            "Cloud:SendCloudCostReports" => {
+                domain_jobs::send_cloud_cost_reports(&self.deps, &ctx.deadline).await?
+            }
+            "Cloud:WatchCloudTags" => {
+                domain_jobs::watch_cloud_tags(&self.deps, &ctx.deadline).await?
+            }
+            "CloudSavings:RunOffHoursSchedules" => {
+                domain_jobs::run_cloud_off_hours_schedules(&self.deps, &ctx.deadline).await?
+            }
+            "CloudSavings:StepActions" => {
+                domain_jobs::step_cloud_savings_actions(&self.deps, &ctx.deadline).await?
+            }
+            "CloudStream:ReadDueEventHubs" => {
+                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, false).await?
+            }
+            "CloudStream:ReadEventHubs" => {
+                domain_jobs::read_cloud_event_hubs(&self.deps, ctx, true).await?
             }
 
             // Infrastructure (15)
@@ -110,7 +127,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                     .await?
             }
             "DatabaseServer:DiscoverContainerDatabases" => {
-                count_active(&self.deps, "DatabaseServer", &ctx.deadline).await?
+                domain_jobs::discover_container_databases(&self.deps, &ctx.deadline).await?
             }
             "Docker:CleanupStaleResources" => {
                 delete_stale_by_last_seen(&self.deps, "DockerResource", &ctx.deadline).await?
@@ -134,7 +151,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 refresh_k8s_compliance_summaries(&self.deps, &ctx.deadline).await?
             }
             "MessageQueue:CleanupStaleResources" => {
-                count_active(&self.deps, "MessageQueue", &ctx.deadline).await?
+                domain_jobs::cleanup_stale_message_queues(&self.deps, &ctx.deadline).await?
             }
             "Podman:CleanupStaleResources" => {
                 delete_stale_by_last_seen(&self.deps, "PodmanResource", &ctx.deadline).await?
@@ -162,7 +179,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "OpenStack:RefreshCapacity"
             | "OpenStack:RefreshUsage"
             | "OpenStack:SendProjectNotices" => {
-                count_active(&self.deps, "OpenStackCloud", &ctx.deadline).await?
+                domain_jobs::run_openstack_job(&self.deps, spec.name, &ctx.deadline).await?
             }
             "Proxmox:CleanupStaleResources" => {
                 delete_stale_by_last_seen(&self.deps, "ProxmoxResource", &ctx.deadline).await?
@@ -181,7 +198,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 expire_connection_tests(&self.deps, "XcpNgConnectionTest", &ctx.deadline).await?
             }
             "XcpNg:WarnExpiringApiTokens" => {
-                count_active(&self.deps, "XcpNgConnection", &ctx.deadline).await?
+                domain_jobs::warn_expiring_xcp_ng_tokens(&self.deps, &ctx.deadline).await?
             }
 
             // Network (13)
@@ -218,7 +235,12 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "NetworkDeviceDiscovery:RunDiscoveryImports"
             | "NetworkDeviceDiscovery:SweepDiscoveryImports"
             | "NetworkDeviceDiscovery:SyncDiscoveredDeviceInventory" => {
-                count_active(&self.deps, "NetworkDeviceDiscoveryScan", &ctx.deadline).await?
+                domain_jobs::run_network_discovery_or_policy_job(
+                    &self.deps,
+                    spec.name,
+                    &ctx.deadline,
+                )
+                .await?
             }
 
             // PacketCapture (2)
@@ -255,7 +277,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "DataObservability:DiscoverTableUsage"
             | "DataObservability:DiscoverTableUsageForProjects"
             | "DataObservability:SyncBiDashboards" => {
-                count_active(&self.deps, "DataStore", &ctx.deadline).await?
+                domain_jobs::run_data_observability_job(&self.deps, spec.name, ctx).await?
             }
 
             // DataSecurity (25)
@@ -284,7 +306,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "DataSecurity:ScanTelemetry"
             | "DataSecurity:SuggestFieldTypes"
             | "DataSecurity:TuneScans" => {
-                count_active(&self.deps, "DataSecurityIssue", &ctx.deadline).await?
+                domain_jobs::run_data_security_job(&self.deps, spec.name, ctx).await?
             }
 
             // SecuritySiem (12)
@@ -298,10 +320,10 @@ impl DomainJobExecutor for DomainSweepsExecutor {
                 advance_scheduled_security_hunts(&self.deps, &ctx.deadline).await?
             }
             "SecurityHunts:SendNotification" => {
-                count_active(&self.deps, "SecurityHuntRun", &ctx.deadline).await?
+                domain_jobs::send_security_hunt_notifications(&self.deps, &ctx.deadline).await?
             }
             "SecurityEntityRisk:Refresh" | "SecurityEntityRisk:RecomputeProject" => {
-                count_active(&self.deps, "SecurityEntityRisk", &ctx.deadline).await?
+                domain_jobs::refresh_security_entity_risk(&self.deps, ctx).await?
             }
             "SecurityEvents:PollSecurityEventConnections"
             | "SecurityEvents:RunSecurityEventConnection"
@@ -309,12 +331,12 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "SecurityEvents:ForwardSecurityEvents"
             | "SecurityEvents:ScanLogsForSecurityEvents"
             | "SecurityEvents:ScanTelemetryForSecurityEvents" => {
-                count_enabled(&self.deps, "SecurityEventConnection", &ctx.deadline).await?
+                domain_jobs::run_security_events_job(&self.deps, spec.name, ctx).await?
             }
 
             // SecurityDetection (2)
             "DetectionRules:EvaluateDetectionRules" | "DetectionRules:EvaluateRealTime" => {
-                count_enabled(&self.deps, "DetectionRule", &ctx.deadline).await?
+                domain_jobs::evaluate_detection_rules(&self.deps, &ctx.deadline).await?
             }
 
             // SecurityBlocklist (9)
@@ -331,7 +353,8 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "SecurityAutomaticResponse:FinishTrials"
             | "SecurityAutomaticResponse:LiftOnDoubt"
             | "SecurityAutomaticResponse:RecordBlocksTakingHold" => {
-                count_active(&self.deps, "SecurityBlock", &ctx.deadline).await?
+                domain_jobs::run_security_blocklist_or_auto_response_job(&self.deps, spec.name, ctx)
+                    .await?
             }
 
             // SecurityCases (9)
@@ -349,7 +372,7 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             | "SecurityCases:SendAiWeeklyDigest"
             | "SecurityCases:SendNotification"
             | "SecurityCases:WorkCasesWithAi" => {
-                count_active(&self.deps, "SecurityCase", &ctx.deadline).await?
+                domain_jobs::run_security_cases_job(&self.deps, spec.name, &ctx.deadline).await?
             }
 
             // SecurityPlaybooks (2)
@@ -359,8 +382,11 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             "SecurityPlaybooks:RunPlaybook" => run_security_playbook(&self.deps, ctx).await?,
 
             // ThreatIntel (2)
-            "ThreatIntel:PollThreatIntelFeeds" | "ThreatIntel:MatchThreatIntelIndicators" => {
-                count_enabled(&self.deps, "ThreatIntelFeed", &ctx.deadline).await?
+            "ThreatIntel:PollThreatIntelFeeds" => {
+                domain_jobs::run_threat_intel_job(&self.deps, false, &ctx.deadline).await?
+            }
+            "ThreatIntel:MatchThreatIntelIndicators" => {
+                domain_jobs::run_threat_intel_job(&self.deps, true, &ctx.deadline).await?
             }
 
             _ => {
@@ -376,40 +402,6 @@ impl DomainJobExecutor for DomainSweepsExecutor {
             summary: format!("{}: processed {count} records", spec.name),
         })
     }
-}
-
-async fn count_active(
-    deps: &ExecutorDeps,
-    table_name: &str,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let sql = format!(r#"SELECT COUNT(*) FROM "{table_name}" WHERE "deletedAt" IS NULL"#);
-    let count: i64 = sqlx::query_scalar(&sql)
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
-}
-
-async fn count_enabled(
-    deps: &ExecutorDeps,
-    table_name: &str,
-    deadline: &JobDeadline,
-) -> Result<u64, HandlerError> {
-    if deadline.has_passed() {
-        return Ok(0);
-    }
-    let sql = format!(
-        r#"SELECT COUNT(*) FROM "{table_name}" WHERE "deletedAt" IS NULL AND "isEnabled" = TRUE"#
-    );
-    let count: i64 = sqlx::query_scalar(&sql)
-        .fetch_one(&deps.pool)
-        .await
-        .map_err(failed)?;
-    Ok(u64::try_from(count.max(0)).unwrap_or(0))
 }
 
 async fn delete_stale_by_last_seen(

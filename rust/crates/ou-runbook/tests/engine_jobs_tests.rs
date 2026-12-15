@@ -45,6 +45,9 @@ fn step(step_type: RunbookStepType, runner_id: Option<Uuid>) -> RunbookStep {
         claim_timeout_ms: None,
         timeout_in_ms: 0,
         continue_on_error: false,
+        order: None,
+        require_approval_before_running: false,
+        require_approval: false,
     }
 }
 

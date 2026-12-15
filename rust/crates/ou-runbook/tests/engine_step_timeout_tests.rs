@@ -35,6 +35,9 @@ fn step(step_type: RunbookStepType, timeout_in_ms: u64) -> RunbookStep {
         claim_timeout_ms: None,
         timeout_in_ms,
         continue_on_error: false,
+        order: None,
+        require_approval_before_running: false,
+        require_approval: false,
     }
 }
 

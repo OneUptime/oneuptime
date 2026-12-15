@@ -1,29 +1,37 @@
 //! dSYM upload (`POST /dsyms/v1/upload`), as Node's `DsymIngestService` takes it.
 //!
-//! The OneUptime CLI reads each binary's function symbols out of its dSYM and
-//! sends `{ appName?, symbolFiles: [{ debugId, binaryName, architecture,
-//! symbols }] }`, `symbols` the table `encodeAppleSymbols` writes (Node's
-//! `Common/Utils/Telemetry/AppleSymbols.ts`). Each binary is kept by its UUID,
-//! replacing what the project held for that UUID, as
-//! `TelemetryDsymService.replaceSymbolFile` does, and found again by it
-//! (`findSymbolTables`) when a crash's frames are named.
+//! Two ways in, one result (#9922, #12289, #13881):
+//! - The OneUptime CLI reads each binary's function symbols out of its dSYM and
+//!   sends `{ appName?, symbolFiles: [{ debugId, binaryName, architecture,
+//!   symbols }] }`, `symbols` the table `encode_apple_symbols` writes (Node's
+//!   `Common/Utils/Telemetry/AppleSymbols.ts`).
+//! - Direct multipart uploads send a dSYM's DWARF Mach-O file or a zip of
+//!   `.dSYM` bundles as multipart file parts (with optional `appName` text
+//!   field). Parsing runs off the HTTP event loop on Tokio's blocking pool,
+//!   serialized one upload at a time with bounded waiting queue backpressure
+//!   (`429 Too Many Requests` + `Retry-After: 10`).
 //!
-//! Node also reads a dSYM's DWARF file, or a zip of `.dSYM` bundles, sent as
-//! multipart file parts. This port does not read those yet, and says so.
+//! Each binary is kept by its UUID (capped at 64 MiB per symbol table),
+//! replacing what the project held for that UUID (`replace_symbol_file`), and
+//! found again by UUID (`find_symbol_tables`) when crash frames are symbolicated.
 
 use crate::auth::TelemetryKeyPolicy;
-use crate::wire::UNEXPLAINED_SERVER_ERROR_MESSAGE;
+use crate::dsym_macho::{is_mach_o_file, read_mach_o_symbol_files, AppleSymbolFile};
+use crate::dsym_zip::{read_zip_entries, ZipLimits, DSYM_UPLOAD_ZIP_LIMITS};
+use crate::wire::{json_refusal, json_refusal_with_retry_after, UNEXPLAINED_SERVER_ERROR_MESSAGE};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
 use thiserror::Error;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// The first line of every symbol table.
@@ -34,6 +42,16 @@ pub const MAX_APPLE_SYMBOLS: usize = 2_000_000;
 pub const MAX_APPLE_SYMBOL_NAME_LENGTH: usize = 4096;
 /// The most symbol files one request may send.
 pub const MAX_DSYM_FILES_PER_REQUEST: usize = 200;
+/// Maximum byte length of a single binary's stored symbol table (64 MiB, `MAX_DSYM_SYMBOLS_SIZE_IN_BYTES`).
+pub const MAX_DSYM_SYMBOLS_SIZE_IN_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum uploads waiting behind the one currently being parsed (`MAX_WAITING_DSYM_UPLOADS`).
+pub const MAX_WAITING_DSYM_UPLOADS: usize = 8;
+/// `Retry-After` header seconds returned when the dSYM upload queue is full.
+pub const DSYM_UPLOAD_BUSY_RETRY_AFTER_SECS: u64 = 10;
+/// Maximum wall-clock duration allowed to parse one dSYM upload (`DSYM_UPLOAD_READ_TIME_LIMIT_IN_MS`).
+pub const DSYM_UPLOAD_READ_TIME_LIMIT: Duration = Duration::from_secs(120);
+/// Folder suffix inside a `.dSYM` bundle holding DWARF Mach-O files.
+const DWARF_FOLDER: &str = ".dSYM/Contents/Resources/DWARF/";
 /// Node's `ColumnLength.ShortText`: binary, architecture and app names are cut to it.
 const SHORT_TEXT: usize = 100;
 /// JavaScript's `Number.MAX_SAFE_INTEGER`: an offset past it ends a table.
@@ -45,8 +63,6 @@ const MAX_FINITE_HEX_DIGITS: usize = 256;
 pub const PINNED_KEY_DSYM_REFUSAL: &str = "This telemetry ingestion key is pinned to a single service, so it cannot upload dSYMs: a dSYM names the frames of every app in the project that ships its binary. Upload with an unpinned server ingestion key, your build's, not the key your app ships with.";
 /// What an upload with no symbol files is told to send.
 pub const NO_SYMBOL_FILES_MESSAGE: &str = "Send symbolFiles, as the OneUptime CLI reads them from your dSYMs, or the dSYMs themselves as multipart file parts.";
-/// Why dSYM files sent as multipart parts are refused here, where Node reads them.
-pub const DSYM_PARTS_NOT_READ_MESSAGE: &str = "This server does not read a dSYM's DWARF file or a zip of .dSYM bundles yet. Upload with the OneUptime CLI (oneuptime dsym upload), which sends the symbols it reads from your dSYMs.";
 /// Node's `REQUEST_BODY_REFUSAL_MESSAGES.invalidJson`.
 pub const INVALID_JSON_MESSAGE: &str = "The request body is not valid JSON, so this did not finish. Check the JSON, and that the Content-Type header names what the body is, then send the request again.";
 
@@ -202,6 +218,9 @@ impl DsymStore {
 /// Error returned by a [`DsymStoreBackend`] implementation.
 #[derive(Debug, Error)]
 pub enum DsymStoreError {
+    /// Upload validation failure (e.g. symbol table exceeds 64 MiB cap -> HTTP 400).
+    #[error("{0}")]
+    BadData(String),
     /// Underlying database failure.
     #[error("dSYM database error: {0}")]
     Database(String),
@@ -211,6 +230,49 @@ impl From<sqlx::Error> for DsymStoreError {
     fn from(err: sqlx::Error) -> Self {
         Self::Database(err.to_string())
     }
+}
+
+/// Validates a [`StoredAppleSymbolFile`] before storing it (matching Node's
+/// `TelemetryDsymService.onBeforeCreate` and `replaceSymbolFile`):
+/// enforces valid UUID, 64 MiB symbol-table cap, stored-table header check,
+/// and non-empty `binaryName` / `architecture`.
+pub fn validate_symbol_file_for_storage(
+    file: &StoredAppleSymbolFile,
+) -> Result<String, DsymStoreError> {
+    let Some(debug_id) = normalize_apple_debug_id(&file.debug_id) else {
+        let label = if js_trim(&file.binary_name).is_empty() {
+            "A binary"
+        } else {
+            file.binary_name.as_str()
+        };
+        return Err(DsymStoreError::BadData(format!(
+            "{label} has no UUID to match its crashes by."
+        )));
+    };
+    let size_in_bytes = file.symbols.len();
+    if size_in_bytes > MAX_DSYM_SYMBOLS_SIZE_IN_BYTES {
+        return Err(DsymStoreError::BadData(format!(
+            "The dSYM's symbols are too large: at most {}\u{00A0}MB are kept per binary.",
+            MAX_DSYM_SYMBOLS_SIZE_IN_BYTES / (1024 * 1024)
+        )));
+    }
+    if !is_stored_apple_symbols(&file.symbols) {
+        return Err(DsymStoreError::BadData(
+            "The dSYM's symbols are not in the form OneUptime keeps them. Upload the dSYM itself, or what the OneUptime CLI reads from it."
+                .to_string(),
+        ));
+    }
+    if js_trim(&file.binary_name).is_empty() {
+        return Err(DsymStoreError::BadData(
+            "The binary's name is required.".to_string(),
+        ));
+    }
+    if js_trim(&file.architecture).is_empty() {
+        return Err(DsymStoreError::BadData(
+            "The binary's architecture is required.".to_string(),
+        ));
+    }
+    Ok(debug_id)
 }
 
 /// Async persistence backend for Apple dSYM symbol tables (`TelemetryDsym`).
@@ -247,8 +309,16 @@ impl DsymStoreBackend for DsymStore {
         file: &StoredAppleSymbolFile,
         app_name: Option<&str>,
     ) -> Result<TelemetryDsym, DsymStoreError> {
+        let debug_id = validate_symbol_file_for_storage(file)?;
+        let normalized = StoredAppleSymbolFile {
+            debug_id,
+            ..file.clone()
+        };
         Ok(DsymStore::replace_symbol_file(
-            self, project_id, file, app_name,
+            self,
+            project_id,
+            &normalized,
+            app_name,
         ))
     }
 
@@ -296,8 +366,7 @@ impl DsymStoreBackend for PgDsymStore {
         file: &StoredAppleSymbolFile,
         app_name: Option<&str>,
     ) -> Result<TelemetryDsym, DsymStoreError> {
-        let debug_id =
-            normalize_apple_debug_id(&file.debug_id).unwrap_or_else(|| file.debug_id.clone());
+        let debug_id = validate_symbol_file_for_storage(file)?;
         let binary_name = js_slice(js_trim(&file.binary_name), SHORT_TEXT);
         let architecture = js_slice(js_trim(&file.architecture), SHORT_TEXT);
         let app_name_trimmed = app_name
@@ -462,13 +531,29 @@ impl DsymStoreBackend for PgDsymStore {
     }
 }
 
+/// One uploaded multipart file part carrying a DWARF binary or a zip of `.dSYM` bundles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadedDsymPart {
+    /// Form field name (`dsym`, `file`, ...).
+    pub field_name: String,
+    /// Original filename from `Content-Disposition`.
+    pub file_name: String,
+    /// Raw uploaded bytes.
+    pub bytes: Vec<u8>,
+}
+
 /// What a dSYM upload asked for, once its body is read.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum DsymUpload {
     /// A JSON body, or nothing that reads as one (`Value::Null`).
     Json(Value),
-    /// Multipart file parts: dSYMs to read.
-    Parts,
+    /// Multipart file parts: dSYMs (DWARF Mach-O files or zips of `.dSYM` bundles) to read.
+    Parts {
+        /// Optional `appName` text field submitted alongside the files.
+        app_name: String,
+        /// Uploaded file parts.
+        parts: Vec<UploadedDsymPart>,
+    },
 }
 
 /// A refusal of the upload, answered as Node's `next(err)` answers: `{ error }`.
@@ -478,6 +563,8 @@ pub struct DsymRefusal {
     pub status: StatusCode,
     /// Why.
     pub message: String,
+    /// Optional `Retry-After` header seconds (set for 429 busy backpressure).
+    pub retry_after_seconds: Option<u64>,
 }
 
 impl DsymRefusal {
@@ -485,13 +572,135 @@ impl DsymRefusal {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: message.into(),
+            retry_after_seconds: None,
+        }
+    }
+
+    fn busy(retry_after_seconds: u64) -> Self {
+        let secs = retry_after_seconds.max(1);
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: format!(
+                "OneUptime is reading other dSYM uploads. Send this one again in {secs} seconds."
+            ),
+            retry_after_seconds: Some(secs),
+        }
+    }
+
+    fn server_error(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message: message.into(),
+            retry_after_seconds: None,
         }
     }
 }
 
 impl IntoResponse for DsymRefusal {
     fn into_response(self) -> Response {
-        (self.status, Json(json!({ "error": self.message }))).into_response()
+        match self.retry_after_seconds {
+            Some(secs) => json_refusal_with_retry_after(self.status, self.message, secs),
+            None => json_refusal(self.status, self.message),
+        }
+    }
+}
+
+/// Serialized off-loop worker bounding concurrent dSYM uploads (Node's
+/// `DsymUploadThread`, #12289 / #13881).
+///
+/// Only one upload is inflated/parsed at a time on Tokio's blocking pool so
+/// memory and CPU stay bounded; up to `max_waiting_uploads` (default 8) may
+/// queue behind it before additional uploads receive `429 Too Many Requests`
+/// with `Retry-After: 10`.
+#[derive(Debug, Clone)]
+pub struct DsymUploadWorker {
+    queue_slots: Arc<Semaphore>,
+    exec_lock: Arc<Semaphore>,
+    read_timeout: Duration,
+    retry_after_seconds: u64,
+    zip_limits: ZipLimits,
+}
+
+impl Default for DsymUploadWorker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DsymUploadWorker {
+    /// Creates a worker with Node's production defaults: 1 active read, up to
+    /// 8 waiting (`MAX_WAITING_DSYM_UPLOADS`), 120s timeout, `Retry-After: 10`,
+    /// and 256 MiB / 512 MiB zip decompression ceilings.
+    pub fn new() -> Self {
+        Self::with_config(
+            MAX_WAITING_DSYM_UPLOADS,
+            DSYM_UPLOAD_READ_TIME_LIMIT,
+            DSYM_UPLOAD_BUSY_RETRY_AFTER_SECS,
+            DSYM_UPLOAD_ZIP_LIMITS,
+        )
+    }
+
+    /// Creates a worker with explicit concurrency, timeout, retry-after, and zip limits.
+    pub fn with_config(
+        max_waiting_uploads: usize,
+        read_timeout: Duration,
+        retry_after_seconds: u64,
+        zip_limits: ZipLimits,
+    ) -> Self {
+        Self {
+            queue_slots: Arc::new(Semaphore::new(max_waiting_uploads.saturating_add(1))),
+            exec_lock: Arc::new(Semaphore::new(1)),
+            read_timeout,
+            retry_after_seconds: retry_after_seconds.max(1),
+            zip_limits,
+        }
+    }
+
+    /// Parses a JSON or multipart dSYM upload off the async runtime with
+    /// queue backpressure and read timeout.
+    pub async fn read(
+        &self,
+        upload: DsymUpload,
+    ) -> Result<(String, Vec<StoredAppleSymbolFile>), DsymRefusal> {
+        let app_name = match &upload {
+            DsymUpload::Json(body) => {
+                precheck_json_symbol_files(body).map_err(DsymRefusal::bad_data)?;
+                js_slice(
+                    js_trim(body.get("appName").and_then(Value::as_str).unwrap_or("")),
+                    SHORT_TEXT,
+                )
+            }
+            DsymUpload::Parts { app_name, .. } => js_slice(js_trim(app_name), SHORT_TEXT),
+        };
+
+        let Ok(_queue_permit) = self.queue_slots.clone().try_acquire_owned() else {
+            return Err(DsymRefusal::busy(self.retry_after_seconds));
+        };
+        let Ok(_exec_permit) = self.exec_lock.clone().acquire_owned().await else {
+            return Err(DsymRefusal::server_error(UNEXPLAINED_SERVER_ERROR_MESSAGE));
+        };
+
+        let zip_limits = self.zip_limits;
+        let handle = tokio::task::spawn_blocking(move || match upload {
+            DsymUpload::Json(body) => read_symbol_files_from_json(&body),
+            DsymUpload::Parts { parts, .. } => read_symbol_files_from_parts(&parts, zip_limits),
+        });
+
+        let parsed = match tokio::time::timeout(self.read_timeout, handle).await {
+            Ok(Ok(result)) => result.map_err(DsymRefusal::bad_data)?,
+            Ok(Err(join_err)) => {
+                tracing::warn!(error = %join_err, "dSYM upload worker task failed");
+                return Err(DsymRefusal::server_error(UNEXPLAINED_SERVER_ERROR_MESSAGE));
+            }
+            Err(_) => {
+                let secs = self.read_timeout.as_secs().max(1);
+                return Err(DsymRefusal::server_error(format!(
+                    "Reading the dSYMs took longer than {secs} seconds, and was stopped."
+                )));
+            }
+        };
+
+        Ok((app_name, parsed))
     }
 }
 
@@ -507,69 +716,77 @@ pub fn upload_dsyms(
         return Err(DsymRefusal {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             message: PINNED_KEY_DSYM_REFUSAL.to_string(),
+            retry_after_seconds: None,
         });
     }
-    let body = match upload {
-        DsymUpload::Json(body) => body,
-        DsymUpload::Parts => {
-            return Err(DsymRefusal {
-                status: StatusCode::NOT_IMPLEMENTED,
-                message: DSYM_PARTS_NOT_READ_MESSAGE.to_string(),
-            })
+    let (app_name, files) = match upload {
+        DsymUpload::Json(body) => {
+            let app_name = js_slice(
+                js_trim(body.get("appName").and_then(Value::as_str).unwrap_or("")),
+                SHORT_TEXT,
+            );
+            let files = read_symbol_files_from_json(body).map_err(DsymRefusal::bad_data)?;
+            (app_name, files)
+        }
+        DsymUpload::Parts { app_name, parts } => {
+            let app_name = js_slice(js_trim(app_name), SHORT_TEXT);
+            let files = read_symbol_files_from_parts(parts, DSYM_UPLOAD_ZIP_LIMITS)
+                .map_err(DsymRefusal::bad_data)?;
+            (app_name, files)
         }
     };
-    let app_name = js_slice(
-        js_trim(body.get("appName").and_then(Value::as_str).unwrap_or("")),
-        SHORT_TEXT,
-    );
-    let files = read_symbol_files_from_json(body).map_err(DsymRefusal::bad_data)?;
-    let dsyms: Vec<Value> = files
-        .iter()
-        .map(|file| {
-            let row = store.replace_symbol_file(
-                &key.project_id,
-                file,
-                Some(app_name.as_str()).filter(|name| !name.is_empty()),
-            );
-            json!({
-                "_id": row.id,
-                "debugId": file.debug_id,
-                "architecture": file.architecture,
-                "binaryName": file.binary_name,
-                "symbolCount": row.symbol_count,
-            })
-        })
-        .collect();
+    let mut dsyms = Vec::with_capacity(files.len());
+    for file in &files {
+        validate_symbol_file_for_storage(file).map_err(|err| match err {
+            DsymStoreError::BadData(msg) => DsymRefusal::bad_data(msg),
+            DsymStoreError::Database(_) => {
+                DsymRefusal::server_error(UNEXPLAINED_SERVER_ERROR_MESSAGE)
+            }
+        })?;
+        let row = store.replace_symbol_file(
+            &key.project_id,
+            file,
+            Some(app_name.as_str()).filter(|name| !name.is_empty()),
+        );
+        dsyms.push(json!({
+            "_id": row.id,
+            "debugId": file.debug_id,
+            "architecture": file.architecture,
+            "binaryName": file.binary_name,
+            "symbolCount": row.symbol_count,
+        }));
+    }
     Ok(json!({ "appName": app_name, "dsyms": dsyms }))
 }
 
 /// Async variant of [`upload_dsyms`] persisting uploaded symbol files to any
-/// [`DsymStoreBackend`] (such as [`PgDsymStore`]).
+/// [`DsymStoreBackend`] (such as [`PgDsymStore`]) using a default worker.
 pub async fn upload_dsyms_async(
     store: &dyn DsymStoreBackend,
     key: &TelemetryKeyPolicy,
     upload: &DsymUpload,
 ) -> Result<Value, DsymRefusal> {
+    let worker = DsymUploadWorker::new();
+    upload_dsyms_with_worker(store, &worker, key, upload.clone()).await
+}
+
+/// Production async dSYM upload entrypoint using a shared [`DsymUploadWorker`]
+/// for concurrency serialization, queue backpressure (429 + `Retry-After`),
+/// and off-loop blocking parsing.
+pub async fn upload_dsyms_with_worker(
+    store: &dyn DsymStoreBackend,
+    worker: &DsymUploadWorker,
+    key: &TelemetryKeyPolicy,
+    upload: DsymUpload,
+) -> Result<Value, DsymRefusal> {
     if key.pinned_service_name.is_some() {
         return Err(DsymRefusal {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             message: PINNED_KEY_DSYM_REFUSAL.to_string(),
+            retry_after_seconds: None,
         });
     }
-    let body = match upload {
-        DsymUpload::Json(body) => body,
-        DsymUpload::Parts => {
-            return Err(DsymRefusal {
-                status: StatusCode::NOT_IMPLEMENTED,
-                message: DSYM_PARTS_NOT_READ_MESSAGE.to_string(),
-            })
-        }
-    };
-    let app_name = js_slice(
-        js_trim(body.get("appName").and_then(Value::as_str).unwrap_or("")),
-        SHORT_TEXT,
-    );
-    let files = read_symbol_files_from_json(body).map_err(DsymRefusal::bad_data)?;
+    let (app_name, files) = worker.read(upload).await?;
     let mut dsyms = Vec::with_capacity(files.len());
     for file in &files {
         let row = store
@@ -579,16 +796,16 @@ pub async fn upload_dsyms_async(
                 Some(app_name.as_str()).filter(|name| !name.is_empty()),
             )
             .await
-            .map_err(|err| {
-                tracing::warn!(
-                    project_id = %key.project_id,
-                    debug_id = %file.debug_id,
-                    error = %err,
-                    "failed to store dSYM symbol file"
-                );
-                DsymRefusal {
-                    status: StatusCode::INTERNAL_SERVER_ERROR,
-                    message: UNEXPLAINED_SERVER_ERROR_MESSAGE.to_string(),
+            .map_err(|err| match err {
+                DsymStoreError::BadData(msg) => DsymRefusal::bad_data(msg),
+                DsymStoreError::Database(db_err) => {
+                    tracing::warn!(
+                        project_id = %key.project_id,
+                        debug_id = %file.debug_id,
+                        error = %db_err,
+                        "failed to store dSYM symbol file"
+                    );
+                    DsymRefusal::server_error(UNEXPLAINED_SERVER_ERROR_MESSAGE)
                 }
             })?;
         dsyms.push(json!({
@@ -600,6 +817,186 @@ pub async fn upload_dsyms_async(
         }));
     }
     Ok(json!({ "appName": app_name, "dsyms": dsyms }))
+}
+
+/// Returns whether `bytes` start with a zip local-file or empty-archive signature.
+pub fn is_zip(bytes: &[u8]) -> bool {
+    bytes.len() >= 4
+        && bytes[0] == 0x50
+        && bytes[1] == 0x4b
+        && ((bytes[2] == 0x03 && bytes[3] == 0x04) || (bytes[2] == 0x05 && bytes[3] == 0x06))
+}
+
+/// Returns whether `bytes` start like a thin or universal Mach-O file.
+pub fn is_mach_o(bytes: &[u8]) -> bool {
+    is_mach_o_file(bytes)
+}
+
+/// Returns whether a path inside a zip archive points directly to a `.dSYM`
+/// bundle's DWARF binary (`<name>.dSYM/Contents/Resources/DWARF/<binary>`),
+/// excluding `__MACOSX` folders and hidden macOS dotfiles (`._*`, `.DS_Store`).
+pub fn is_dwarf_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    if normalized.starts_with("__MACOSX/") || normalized.contains("/__MACOSX/") {
+        return false;
+    }
+    let Some(folder) = normalized.rfind(DWARF_FOLDER) else {
+        return false;
+    };
+    if folder == 0 || normalized.as_bytes().get(folder - 1) == Some(&b'/') {
+        return false;
+    }
+    let file_name = &normalized[folder + DWARF_FOLDER.len()..];
+    !file_name.is_empty() && !file_name.contains('/') && !file_name.starts_with('.')
+}
+
+fn get_last_segment(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    normalized
+        .split('/')
+        .rfind(|segment| !segment.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+fn keep_first_of_each_uuid(files: Vec<AppleSymbolFile>) -> Vec<AppleSymbolFile> {
+    let mut seen = HashSet::new();
+    files
+        .into_iter()
+        .filter(|file| seen.insert(file.debug_id.clone()))
+        .collect()
+}
+
+/// Reads all Mach-O symbol files from an uploaded zip of `.dSYM` bundles or a
+/// raw DWARF Mach-O binary (`readDsymSymbolFilesFromBytes`).
+pub fn read_dsym_symbol_files_from_bytes(
+    bytes: &[u8],
+    file_name: &str,
+    zip_limits: ZipLimits,
+) -> Result<Vec<AppleSymbolFile>, String> {
+    if is_zip(bytes) {
+        let archive = read_zip_entries(bytes, zip_limits)?;
+        let mut files = Vec::new();
+        for entry in &archive.entries {
+            if is_dwarf_path(&entry.name) {
+                let data = archive.read(entry)?;
+                let binary_name = get_last_segment(&entry.name);
+                files.extend(read_mach_o_symbol_files(&data, &binary_name)?);
+            }
+        }
+        return Ok(keep_first_of_each_uuid(files));
+    }
+    if is_mach_o(bytes) {
+        let binary_name = get_last_segment(file_name);
+        return Ok(keep_first_of_each_uuid(read_mach_o_symbol_files(
+            bytes,
+            &binary_name,
+        )?));
+    }
+    Err(format!(
+        "{file_name} is neither a dSYM's DWARF file nor a zip of dSYMs."
+    ))
+}
+
+/// Reads, normalizes, and encodes every binary from multipart dSYM upload parts
+/// (`DsymUploadReader.read({ parts })`).
+pub fn read_symbol_files_from_parts(
+    parts: &[UploadedDsymPart],
+    zip_limits: ZipLimits,
+) -> Result<Vec<StoredAppleSymbolFile>, String> {
+    if parts.is_empty() {
+        return Err(
+            "No dSYM was uploaded. Attach each dSYM's DWARF file, or a zip of .dSYM bundles, as a multipart file part."
+                .to_string(),
+        );
+    }
+
+    let mut raw_files = Vec::new();
+    for part in parts {
+        let name = if !part.file_name.is_empty() {
+            part.file_name.as_str()
+        } else if !part.field_name.is_empty() {
+            part.field_name.as_str()
+        } else {
+            "dSYM"
+        };
+        if part.bytes.is_empty() {
+            return Err(format!("{name} is empty."));
+        }
+        let read = read_dsym_symbol_files_from_bytes(&part.bytes, name, zip_limits)?;
+        if read.is_empty() {
+            return Err(format!(
+                "{name} holds no binary with a UUID and function symbols. Upload the .dSYM's DWARF file, or a zip of .dSYM bundles."
+            ));
+        }
+        raw_files.extend(read);
+    }
+
+    let mut kept: Vec<AppleSymbolFile> = Vec::with_capacity(raw_files.len());
+    let mut without_symbols: Option<(String, String)> = None;
+    for file in raw_files {
+        let Some(debug_id) = normalize_apple_debug_id(&file.debug_id) else {
+            continue;
+        };
+        if file.symbols.is_empty() {
+            without_symbols.get_or_insert((file.binary_name, debug_id));
+            continue;
+        }
+        kept.retain(|other| other.debug_id != debug_id);
+        kept.push(AppleSymbolFile {
+            debug_id,
+            binary_name: js_slice(&file.binary_name, SHORT_TEXT),
+            architecture: js_slice(&file.architecture, SHORT_TEXT),
+            symbols: file.symbols,
+            text_end_offset: file.text_end_offset,
+        });
+    }
+
+    if kept.is_empty() {
+        if let Some((binary_name, debug_id)) = without_symbols {
+            return Err(format!(
+                "There are no function symbols in {binary_name} ({debug_id}): a binary stripped before its dSYM is made leaves none."
+            ));
+        }
+    }
+
+    if kept.len() > MAX_DSYM_FILES_PER_REQUEST {
+        return Err(format!(
+            "At most {MAX_DSYM_FILES_PER_REQUEST} binaries can be uploaded in one request. Split the upload across requests."
+        ));
+    }
+
+    Ok(kept
+        .into_iter()
+        .map(|file| {
+            let symbols = encode_apple_symbols(
+                file.text_end_offset,
+                file.symbols
+                    .iter()
+                    .map(|symbol| (symbol.offset, symbol.name.as_str())),
+            );
+            StoredAppleSymbolFile {
+                symbol_count: count_stored_apple_symbols(&symbols),
+                debug_id: file.debug_id,
+                architecture: file.architecture,
+                binary_name: file.binary_name,
+                symbols,
+            }
+        })
+        .collect())
+}
+
+fn precheck_json_symbol_files(body: &Value) -> Result<(), String> {
+    let symbol_files = match body.get("symbolFiles") {
+        Some(Value::Array(files)) if !files.is_empty() => files,
+        _ => return Err(NO_SYMBOL_FILES_MESSAGE.to_string()),
+    };
+    if symbol_files.len() > MAX_DSYM_FILES_PER_REQUEST {
+        return Err(format!(
+            "At most {MAX_DSYM_FILES_PER_REQUEST} symbol files can be uploaded in one request."
+        ));
+    }
+    Ok(())
 }
 
 /// One binary as an upload names it: Node's `AppleSymbolFile`.
@@ -800,6 +1197,19 @@ pub fn count_stored_apple_symbols(text: &str) -> usize {
     text.matches('\n').count().saturating_sub(1)
 }
 
+/// Fast check that `text` is a valid encoded Apple symbol table without decoding
+/// every line (Node's `isStoredAppleSymbols`).
+pub fn is_stored_apple_symbols(text: &str) -> bool {
+    let Some(after_header) = text
+        .strip_prefix(APPLE_SYMBOLS_HEADER)
+        .and_then(|rest| rest.strip_prefix('\n'))
+    else {
+        return false;
+    };
+    let second_line = after_header.split('\n').next().unwrap_or("");
+    matches!(parse_int_hex(second_line), Some((neg, val)) if !(neg && val > 0))
+}
+
 /// Reads a symbol table as Node's `decodeAppleSymbols` does: `None` when it is
 /// not one; reading stops at the first line that is not a symbol.
 pub fn decode_apple_symbols(text: &str) -> Option<AppleSymbolTable> {
@@ -925,4 +1335,113 @@ fn js_slice(text: &str, units: usize) -> String {
         sliced.push(c);
     }
     sliced
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::header;
+
+    #[tokio::test]
+    async fn dsym_worker_returns_429_and_retry_after_when_queue_is_full() {
+        let worker = Arc::new(DsymUploadWorker::with_config(
+            1, // 1 active + 1 waiting = 2 slots total
+            Duration::from_secs(10),
+            DSYM_UPLOAD_BUSY_RETRY_AFTER_SECS,
+            DSYM_UPLOAD_ZIP_LIMITS,
+        ));
+        let Ok(exec_hold) = worker.exec_lock.clone().acquire_owned().await else {
+            return;
+        };
+
+        let make_upload = || {
+            DsymUpload::Json(json!({
+                "symbolFiles": [{
+                    "debugId": "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9",
+                    "binaryName": "MyApp",
+                    "architecture": "arm64",
+                    "symbols": "oneuptime-apple-symbols 1\n2000\n1000 main",
+                }]
+            }))
+        };
+
+        // Spawn 2 tasks that consume all 2 queue_slots and block waiting on exec_lock.
+        let w1 = Arc::clone(&worker);
+        let t1 = tokio::spawn(async move { w1.read(make_upload()).await });
+        let w2 = Arc::clone(&worker);
+        let t2 = tokio::spawn(async move { w2.read(make_upload()).await });
+
+        // Wait briefly until both queue_slots are acquired.
+        for _ in 0..50 {
+            if worker.queue_slots.available_permits() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(worker.queue_slots.available_permits(), 0);
+
+        // 3rd concurrent upload is immediately refused with 429 + Retry-After: 10.
+        let refused = worker.read(make_upload()).await;
+        let Err(refusal) = refused else {
+            return;
+        };
+        assert_eq!(refusal.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            refusal.retry_after_seconds,
+            Some(DSYM_UPLOAD_BUSY_RETRY_AFTER_SECS)
+        );
+        assert_eq!(
+            refusal.message,
+            "OneUptime is reading other dSYM uploads. Send this one again in 10 seconds."
+        );
+        let resp = refusal.into_response();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("10")
+        );
+
+        // Releasing exec_lock lets the 2 queued uploads finish cleanly.
+        drop(exec_hold);
+        assert!(matches!(t1.await, Ok(Ok(_))));
+        assert!(matches!(t2.await, Ok(Ok(_))));
+    }
+
+    #[test]
+    fn dwarf_path_detection_ignores_macosx_and_hidden_files() {
+        assert!(is_dwarf_path(
+            "MyApp.app.dSYM/Contents/Resources/DWARF/MyApp"
+        ));
+        assert!(is_dwarf_path(
+            "dSYMs/CartKit.framework.dSYM/Contents/Resources/DWARF/CartKit"
+        ));
+        assert!(is_dwarf_path(
+            "MyApp.app.dSYM\\Contents\\Resources\\DWARF\\MyApp"
+        ));
+        assert!(!is_dwarf_path(
+            "__MACOSX/MyApp.app.dSYM/Contents/Resources/DWARF/._MyApp"
+        ));
+        assert!(!is_dwarf_path(
+            "MyApp.app.dSYM/Contents/Resources/DWARF/._MyApp"
+        ));
+        assert!(!is_dwarf_path(
+            "MyApp.app.dSYM/Contents/Resources/DWARF/.DS_Store"
+        ));
+        assert!(!is_dwarf_path(".dSYM/Contents/Resources/DWARF/MyApp"));
+        assert!(!is_dwarf_path("MyApp.app.dSYM/Contents/Info.plist"));
+    }
+
+    #[test]
+    fn is_stored_apple_symbols_matches_decode() {
+        assert!(is_stored_apple_symbols(
+            "oneuptime-apple-symbols 1\n2000\n1000 main"
+        ));
+        assert!(is_stored_apple_symbols("oneuptime-apple-symbols 1\n0"));
+        assert!(!is_stored_apple_symbols("oneuptime-apple-symbols 1"));
+        assert!(!is_stored_apple_symbols("oneuptime-apple-symbols 2\n0"));
+        assert!(!is_stored_apple_symbols("oneuptime-apple-symbols 1\n-1"));
+        assert!(!is_stored_apple_symbols("not a table"));
+    }
 }

@@ -26,7 +26,7 @@ use crate::replay_valkey::{
     consume_target, daily_project_byte_key, decode_uri_component, monthly_application_byte_key,
     read_byte_counter, ReplayValkey,
 };
-use crate::wire::{gunzip_bounded, header_str, write_ch_rows, WireCodecError};
+use crate::wire::{capture_request_id, gunzip_bounded, header_str, write_ch_rows, WireCodecError};
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -875,6 +875,7 @@ pub fn router(state: SessionReplayState) -> Router {
             state.key_store,
             stamp_key_use,
         ))
+        .layer(axum::middleware::from_fn(capture_request_id))
 }
 
 // ============================================================================

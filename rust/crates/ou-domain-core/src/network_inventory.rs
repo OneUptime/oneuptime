@@ -832,12 +832,38 @@ async fn network_device_summary(
 ) -> Result<Json<Value>, DomainError> {
     let (project_id, _, _) = auth_project_request(&state, &headers, qp, &body, false).await?;
     let devices = state.store.list_network_devices(&project_id).await?;
-    let up = devices.iter().filter(|d| d.status == "Up").count();
-    let down = devices.iter().filter(|d| d.status == "Down").count();
+    let devices_up = devices.iter().filter(|d| d.status == "Up").count();
+    let devices_down = devices.iter().filter(|d| d.status == "Down").count();
+    let devices_pending = devices.len().saturating_sub(devices_up + devices_down);
+    let devices_without_site = devices.iter().filter(|d| d.site_id.is_none()).count();
+    let interfaces_down: i64 = if let (Some(pool), Ok(pid)) =
+        (state.store.pg_pool(), uuid::Uuid::parse_str(&project_id))
+    {
+        sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*)
+               FROM "NetworkInterface"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "isMonitored" = TRUE
+                 AND "isOperationallyUp" = FALSE"#,
+        )
+        .bind(pid)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0)
+    } else {
+        0
+    };
     Ok(Json(json!({
+        "devicesUp": devices_up,
+        "devicesDown": devices_down,
+        "devicesPending": devices_pending,
+        "interfacesDown": interfaces_down,
+        "totalDevices": devices.len(),
+        "devicesWithoutSite": devices_without_site,
         "total": devices.len(),
-        "up": up,
-        "down": down,
+        "up": devices_up,
+        "down": devices_down,
     })))
 }
 
@@ -1857,7 +1883,102 @@ async fn inventory_overview(
     let hosts = state.store.list_hosts(&project_id).await?;
     let devices = state.store.list_network_devices(&project_id).await?;
     let sites = state.store.list_network_sites(&project_id).await?;
+
+    let mut total: i64 = (hosts.len() + devices.len() + sites.len()) as i64;
+    let mut discovered: i64 = 0;
+    let mut mirrored: i64 = 0;
+    let mut manual: i64 = 0;
+    let mut stale: i64 = 0;
+    let mut counts_by_type = Map::new();
+    let mut recently_added: Vec<Value> = Vec::new();
+
+    if let (Some(pool), Ok(pid)) = (state.store.pg_pool(), uuid::Uuid::parse_str(&project_id)) {
+        let group_rows: Vec<(String, i64, i64, i64, i64, i64)> = sqlx::query_as(
+            r#"SELECT "entityType",
+                      COUNT(*)::bigint AS total,
+                      COUNT(*) FILTER (WHERE "source" = 'discovered')::bigint AS discovered,
+                      COUNT(*) FILTER (WHERE "source" = 'mirrored')::bigint AS mirrored,
+                      COUNT(*) FILTER (WHERE "source" = 'manual')::bigint AS manual,
+                      COUNT(*) FILTER (WHERE "lastSeenAt" IS NOT NULL AND "lastSeenAt" < NOW() - INTERVAL '7 days')::bigint AS stale
+               FROM "InventoryItem"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "isArchived" = FALSE
+               GROUP BY "entityType""#,
+        )
+        .bind(pid)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        if !group_rows.is_empty() {
+            total = 0;
+            for (entity_type, cnt, disc, mir, man, st) in group_rows {
+                total += cnt;
+                discovered += disc;
+                mirrored += mir;
+                manual += man;
+                stale += st;
+                if !entity_type.is_empty() && cnt > 0 {
+                    counts_by_type.insert(entity_type, json!(cnt));
+                }
+            }
+        }
+
+        type RecentInventoryRow = (
+            uuid::Uuid,
+            String,
+            Option<String>,
+            String,
+            chrono::DateTime<chrono::Utc>,
+        );
+        let recent_rows: Vec<RecentInventoryRow> = sqlx::query_as(
+            r#"SELECT "_id", "entityType", "displayName", "source", "createdAt"
+               FROM "InventoryItem"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "isArchived" = FALSE
+               ORDER BY "createdAt" DESC
+               LIMIT 10"#,
+        )
+        .bind(pid)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        for (id, entity_type, display_name, source, created_at) in recent_rows {
+            recently_added.push(json!({
+                "_id": id.to_string(),
+                "entityType": entity_type,
+                "displayName": display_name,
+                "source": source,
+                "createdAt": created_at.to_rfc3339(),
+            }));
+        }
+    }
+
+    if counts_by_type.is_empty() {
+        if !hosts.is_empty() {
+            counts_by_type.insert("Host".to_string(), json!(hosts.len()));
+        }
+        if !devices.is_empty() {
+            counts_by_type.insert("NetworkDevice".to_string(), json!(devices.len()));
+        }
+        if !sites.is_empty() {
+            counts_by_type.insert("NetworkSite".to_string(), json!(sites.len()));
+        }
+    }
+
     Ok(Json(json!({
+        "counts": {
+            "total": total,
+            "discovered": discovered,
+            "mirrored": mirrored,
+            "manual": manual,
+            "stale": stale,
+        },
+        "countsByType": Value::Object(counts_by_type),
+        "recentlyAdded": recently_added,
         "projectId": project_id,
         "hosts": hosts.len(),
         "networkDevices": devices.len(),
@@ -2463,7 +2584,72 @@ async fn storage_array_summary(
     Query(qp): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
-    infra_inventory_summary(st, "storage-array", id, headers, qp, body).await
+    let sid = parse_uuid(&id, "Invalid resource scope ID.")?;
+    let (project_id, _, _) = auth_project_request(&st, &headers, qp, &body, false).await?;
+
+    let mut counts_by_kind = Map::new();
+    let mut unhealthy_hardware_count: i64 = 0;
+
+    if let (Some(pool), Ok(pid), Ok(array_id)) = (
+        st.store.pg_pool(),
+        uuid::Uuid::parse_str(&project_id),
+        uuid::Uuid::parse_str(&sid),
+    ) {
+        let kind_rows: Vec<(String, i64)> = sqlx::query_as(
+            r#"SELECT "kind", COUNT(*)::bigint
+               FROM "StorageArrayResource"
+               WHERE "projectId" = $1
+                 AND "storageArrayId" = $2
+                 AND "deletedAt" IS NULL
+               GROUP BY "kind""#,
+        )
+        .bind(pid)
+        .bind(array_id)
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default();
+
+        for (kind, cnt) in kind_rows {
+            counts_by_kind.insert(kind, json!(cnt));
+        }
+
+        unhealthy_hardware_count = sqlx::query_scalar::<_, i64>(
+            r#"SELECT COUNT(*)::bigint
+               FROM "StorageArrayResource"
+               WHERE "projectId" = $1
+                 AND "storageArrayId" = $2
+                 AND "deletedAt" IS NULL
+                 AND "kind" IN ('Hardware', 'Drive', 'Controller')
+                 AND LOWER(COALESCE("status", '')) IN ('degraded', 'failed', 'critical', 'faulted', 'unhealthy', 'offline', 'error')"#,
+        )
+        .bind(pid)
+        .bind(array_id)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+    }
+
+    let count_of = |k: &str| -> i64 { counts_by_kind.get(k).and_then(Value::as_i64).unwrap_or(0) };
+    let total_resources: i64 = counts_by_kind.values().filter_map(Value::as_i64).sum();
+
+    Ok(Json(json!({
+        "countsByKind": Value::Object(counts_by_kind.clone()),
+        "volumeCount": count_of("Volume"),
+        "hostCount": count_of("Host"),
+        "podCount": count_of("Pod"),
+        "hardwareCount": count_of("Hardware"),
+        "driveCount": count_of("Drive"),
+        "controllerCount": count_of("Controller"),
+        "networkInterfaceCount": count_of("NetworkInterface"),
+        "directoryCount": count_of("Directory"),
+        "fileSystemCount": count_of("FileSystem"),
+        "bucketCount": count_of("Bucket"),
+        "unhealthyHardwareCount": unhealthy_hardware_count,
+        "projectId": project_id,
+        "kind": "storage-array",
+        "scopeId": sid,
+        "totalResources": total_resources,
+    })))
 }
 
 async fn xcp_ng_summary(

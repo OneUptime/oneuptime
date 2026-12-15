@@ -5,6 +5,7 @@
 //! (`dispatch_setup_reminder`), and external holiday calendar refreshes
 //! (`refresh_holiday_calendar`).
 
+use crate::page_links::{sign_page_link_token, PAGE_LINK_TOKEN_PARAM};
 use crate::schedule_math::HolidayDates;
 use crate::state::{
     DomainError, HolidayCalendarRecord, NotificationDispatcher, SETUP_REMINDER_NOT_SENT_MESSAGE,
@@ -13,6 +14,7 @@ use crate::twilio::TwilioAccountSource;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
+use ou_config::EnvSource;
 use ou_http_kit::ssrf::{PinnedDnsResolver, SsrfPolicy};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{
@@ -20,18 +22,21 @@ use ou_notifications::email_service::{
 };
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::{
-    send_signed_webhook, ExpoPlatform, ExpoPushClient, ExpoPushTarget, ExpoRelayOutcome,
-    PushDeliveryLevel, TelegramClient, WhatsAppClient,
+    ExpoPlatform, ExpoPushClient, ExpoPushTarget, PushDeliveryLevel, TelegramClient, WhatsAppClient,
 };
 use ou_notifications::rules::{
-    is_method_eligible_for_delivery, is_opted_out, NotificationChannel, UserNotificationMethod,
-    UserRuleEvaluationPolicy,
+    choose_fallback_methods, is_method_eligible_for_delivery, is_opted_out, FallbackChannelPolicy,
+    NotificationChannel, UserNotificationMethod, UserOnCallPageStatus, UserRuleEvaluationPolicy,
+    WorkspacePlatform, FALLBACK_CLAIM_KEY,
 };
-use ou_notifications::slack::{build_slack_blocks, SlackBlockInput, SlackClient};
+use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use ou_notifications::voice_sms::{TwilioClient, TwimlStep};
-use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use ou_notifications::voice_sms::{sign_keypad_token, TwimlStep};
+use ou_workers::user_notifications::{
+    record_timeline_send_result, ChannelDispatcher, NotificationAbout,
+};
+use serde_json::{json, Map};
+use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::net::IpAddr;
@@ -89,6 +94,10 @@ pub struct LiveNotificationDispatcher {
     webhook_ssrf_policy: SsrfPolicy,
     calendar_ssrf_policy: SsrfPolicy,
     http_client: reqwest::Client,
+    billing_enabled: bool,
+    public_base_url: String,
+    signing_key: String,
+    env: Option<EnvSource>,
 }
 
 impl fmt::Debug for LiveNotificationDispatcher {
@@ -121,11 +130,13 @@ impl LiveNotificationDispatcher {
                     .build()
                     .unwrap_or_default()
             });
+        let enc = encryption_secret.into();
+        let signing_key = enc.clone();
         Self {
             pool,
             mail_service,
             twilio_accounts,
-            encryption_secret: encryption_secret.into(),
+            encryption_secret: enc,
             previous_encryption_secret: previous_encryption_secret.filter(|s| !s.is_empty()),
             expo_push_client: ExpoPushClient::new(
                 DEFAULT_EXPO_SEND_URL,
@@ -140,7 +151,104 @@ impl LiveNotificationDispatcher {
             webhook_ssrf_policy: SsrfPolicy::default(),
             calendar_ssrf_policy: SsrfPolicy::default(),
             http_client,
+            billing_enabled: false,
+            public_base_url: "http://localhost".to_string(),
+            signing_key,
+            env: None,
         }
+    }
+
+    /// Configures the server environment (`config.env`) used for telephony provider settings
+    /// (`GLOBAL_TWILIO_*`, `SMS_DEFAULT_COST_IN_CENTS`, etc.).
+    pub fn with_env(mut self, env: EnvSource) -> Self {
+        self.env = Some(env);
+        self
+    }
+
+    /// Configures whether messaging balance billing is enforced (`BILLING_ENABLED`).
+    pub fn with_billing_enabled(mut self, enabled: bool) -> Self {
+        self.billing_enabled = enabled;
+        self
+    }
+
+    /// Configures the public installation base URL used in signed acknowledge/escalate links.
+    pub fn with_public_base_url(mut self, base_url: impl Into<String>) -> Self {
+        self.public_base_url = base_url.into().trim_end_matches('/').to_string();
+        self
+    }
+
+    /// Configures the token signing key used for `pageToken` and call `keypadToken`.
+    pub fn with_signing_key(mut self, key: impl Into<String>) -> Self {
+        self.signing_key = key.into();
+        self
+    }
+
+    async fn build_channel_dispatcher(&self) -> ChannelDispatcher {
+        let mut env = self
+            .env
+            .clone()
+            .unwrap_or_else(|| EnvSource::from_process_env().unwrap_or_default());
+        if !self.encryption_secret.is_empty() {
+            env.set("ENCRYPTION_SECRET", self.encryption_secret.clone());
+        }
+        if let Some(ref prev) = self.previous_encryption_secret {
+            env.set("ENCRYPTION_SECRET_PREVIOUS", prev.clone());
+        }
+        if let Some(account) = self.twilio_accounts.server_account().await {
+            if env.get_non_empty("GLOBAL_TWILIO_ACCOUNT_SID").is_none() {
+                env.set("GLOBAL_TWILIO_ACCOUNT_SID", account.account_sid);
+            }
+            if env.get_non_empty("GLOBAL_TWILIO_AUTH_TOKEN").is_none() {
+                env.set("GLOBAL_TWILIO_AUTH_TOKEN", account.auth_token);
+            }
+        }
+        // Populate GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER / GLOBAL_TWILIO_SMS_PHONE_NUMBERS
+        // from GlobalConfig if not set in env, so server-wide Twilio calls/SMS work (#14109).
+        if env
+            .get_non_empty("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
+            .is_none()
+        {
+            let gc_phones: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+                r#"SELECT "twilioPrimaryPhoneNumber", "twilioSecondaryPhoneNumbers"
+                   FROM "GlobalConfig"
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(GLOBAL_CONFIG_ID)
+            .fetch_optional(&self.pool)
+            .await
+            .ok()
+            .flatten();
+            if let Some((primary, secondary)) = gc_phones {
+                if let Some(primary) = primary.filter(|s| !s.trim().is_empty()) {
+                    env.set("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER", primary);
+                }
+                if env
+                    .get_non_empty("GLOBAL_TWILIO_SMS_PHONE_NUMBERS")
+                    .is_none()
+                {
+                    if let Some(sec) = secondary.filter(|s| !s.trim().is_empty()) {
+                        env.set("GLOBAL_TWILIO_SMS_PHONE_NUMBERS", sec);
+                    }
+                }
+            }
+        }
+        let mut dispatcher = ChannelDispatcher::new(
+            self.pool.clone(),
+            self.mail_service.clone(),
+            &env,
+            self.billing_enabled,
+            self.public_base_url.clone(),
+        )
+        .with_expo_push_client(self.expo_push_client.clone())
+        .with_telegram_client(self.telegram_client.clone())
+        .with_whatsapp_client(self.whatsapp_client.clone())
+        .with_slack_client(self.slack_client.clone())
+        .with_teams_client(self.teams_client.clone())
+        .with_ssrf_policy(self.webhook_ssrf_policy.clone());
+        if let Some(ref base) = self.twilio_base_url {
+            dispatcher = dispatcher.with_twilio_base_url(base.clone());
+        }
+        dispatcher
     }
 
     /// Overrides the SSRF policy used when fetching external holiday calendars (e.g., to
@@ -212,144 +320,6 @@ impl LiveNotificationDispatcher {
         })
     }
 
-    /// Resolves a usable `(account_sid, auth_token, from_number)` for SMS or Call delivery.
-    async fn resolve_twilio_sender(
-        &self,
-        project_id: Uuid,
-        is_sms: bool,
-    ) -> Result<Option<(String, String, String)>, DomainError> {
-        // 1. Project-level Twilio config (`ProjectCallSMSConfig`).
-        type TwilioConfigRow = (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let default_col = if is_sms {
-            "isProjectDefaultForSms"
-        } else {
-            "isProjectDefaultForCalls"
-        };
-        let project_rows: Vec<TwilioConfigRow> = sqlx::query_as(&format!(
-            r#"SELECT "providerType", "usedFor", "twilioAccountSID", "twilioAuthToken",
-                      "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers"
-               FROM "ProjectCallSMSConfig"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL
-               ORDER BY "{default_col}" DESC, "createdAt" DESC, "_id" ASC"#
-        ))
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(db_unavailable)?;
-
-        for (provider, used_for, sid, token, primary, sms_nums) in project_rows {
-            if provider
-                .as_deref()
-                .is_some_and(|p| !p.eq_ignore_ascii_case("Twilio") && !p.is_empty())
-            {
-                continue;
-            }
-            if let Some(found) = self.pick_twilio_from(
-                used_for.as_deref(),
-                sid,
-                token,
-                primary.as_deref(),
-                sms_nums.as_deref(),
-                is_sms,
-            ) {
-                return Ok(Some(found));
-            }
-        }
-
-        // 2. Server-level GlobalConfig row.
-        type GlobalTwilioRow = (
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        );
-        let global_row: Option<GlobalTwilioRow> = sqlx::query_as(
-            r#"SELECT "twilioUsedFor", "twilioAccountSID", "twilioAuthToken",
-                      "twilioPrimaryPhoneNumber", "twilioSmsPhoneNumbers"
-               FROM "GlobalConfig"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(GLOBAL_CONFIG_ID)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(db_unavailable)?;
-
-        if let Some((used_for, sid, token, primary, sms_nums)) = global_row {
-            if let Some(found) = self.pick_twilio_from(
-                used_for.as_deref(),
-                sid,
-                token,
-                primary.as_deref(),
-                sms_nums.as_deref(),
-                is_sms,
-            ) {
-                return Ok(Some(found));
-            }
-        }
-
-        // 3. Fallback to `GLOBAL_TWILIO_*` env vars combined with `twilio_accounts`.
-        if let Some(account) = self.twilio_accounts.server_account().await {
-            let from_env = if is_sms {
-                std::env::var("GLOBAL_TWILIO_SMS_PHONE_NUMBERS")
-                    .ok()
-                    .and_then(|s| first_phone(&s))
-                    .or_else(|| {
-                        std::env::var("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
-                            .ok()
-                            .filter(|s| !s.trim().is_empty())
-                    })
-            } else {
-                std::env::var("GLOBAL_TWILIO_PRIMARY_PHONE_NUMBER")
-                    .ok()
-                    .filter(|s| !s.trim().is_empty())
-            };
-            if let Some(from) = from_env {
-                return Ok(Some((account.account_sid, account.auth_token, from)));
-            }
-        }
-
-        Ok(None)
-    }
-
-    fn pick_twilio_from(
-        &self,
-        used_for: Option<&str>,
-        sid: Option<String>,
-        encrypted_token: Option<String>,
-        primary: Option<&str>,
-        sms_numbers: Option<&str>,
-        is_sms: bool,
-    ) -> Option<(String, String, String)> {
-        let sid = sid?.trim().to_string();
-        if sid.is_empty() {
-            return None;
-        }
-        let token = self.decrypt_secret(encrypted_token)?;
-        let used = used_for.unwrap_or("Calls and SMS");
-        if is_sms && used.eq_ignore_ascii_case("Calls only") {
-            return None;
-        }
-        if !is_sms && used.eq_ignore_ascii_case("SMS only") {
-            return None;
-        }
-        let from = if is_sms {
-            sms_numbers
-                .and_then(first_phone)
-                .or_else(|| primary.and_then(first_phone))
-        } else {
-            primary.and_then(first_phone)
-        }?;
-        Some((sid, token, from))
-    }
-
     /// Loads eligible personal methods (plus enabled `pageEveryoneByDefault` custom channels)
     /// for `(project_id, user_id)` in fallback priority order.
     async fn load_user_methods(
@@ -391,6 +361,8 @@ impl LiveNotificationDispatcher {
                     extra: Some(device_type),
                     secret: None,
                     is_critical,
+                    is_verified,
+                    added_by_admin: false,
                 });
             }
         }
@@ -426,6 +398,8 @@ impl LiveNotificationDispatcher {
                     extra: None,
                     secret: None,
                     is_critical: false,
+                    is_verified,
+                    added_by_admin,
                 });
             }
         }
@@ -464,6 +438,8 @@ impl LiveNotificationDispatcher {
                     extra: None,
                     secret: None,
                     is_critical: false,
+                    is_verified,
+                    added_by_admin: false,
                 });
             }
         }
@@ -502,6 +478,48 @@ impl LiveNotificationDispatcher {
                     extra: None,
                     secret: None,
                     is_critical: false,
+                    is_verified,
+                    added_by_admin: false,
+                });
+            }
+        }
+
+        // Mattermost
+        let mattermosts: Vec<(Uuid, Option<String>, bool)> = sqlx::query_as(
+            r#"SELECT "_id", "mattermostUserId", "isVerified"
+               FROM "UserMattermost"
+               WHERE "projectId" = $1 AND "userId" = $2 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC"#,
+        )
+        .bind(project_id)
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_unavailable)?;
+        for (id, mm_uid, is_verified) in mattermosts {
+            let Some(mm_uid) = mm_uid.filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let method = UserNotificationMethod {
+                id: id.to_string(),
+                project_id: project_id.to_string(),
+                user_id: user_id.to_string(),
+                channel: NotificationChannel::Mattermost,
+                destination: mm_uid.clone(),
+                is_verified,
+                added_by_admin: false,
+                is_critical_alert_enabled: false,
+            };
+            if is_method_eligible_for_delivery(&method, policy) {
+                out.push(DispatchTargetMethod {
+                    channel: DispatchChannel::Mattermost,
+                    method_id: id,
+                    destination: mm_uid,
+                    extra: None,
+                    secret: None,
+                    is_critical: false,
+                    is_verified,
+                    added_by_admin: false,
                 });
             }
         }
@@ -537,6 +555,8 @@ impl LiveNotificationDispatcher {
                     extra: None,
                     secret: None,
                     is_critical: false,
+                    is_verified,
+                    added_by_admin,
                 });
             }
         }
@@ -572,6 +592,8 @@ impl LiveNotificationDispatcher {
                     extra: None,
                     secret: None,
                     is_critical: false,
+                    is_verified,
+                    added_by_admin,
                 });
             }
         }
@@ -607,6 +629,8 @@ impl LiveNotificationDispatcher {
                     extra: None,
                     secret: None,
                     is_critical: false,
+                    is_verified,
+                    added_by_admin,
                 });
             }
         }
@@ -645,6 +669,8 @@ impl LiveNotificationDispatcher {
                     extra: None,
                     secret: None,
                     is_critical: false,
+                    is_verified,
+                    added_by_admin: false,
                 });
             }
         }
@@ -669,6 +695,8 @@ impl LiveNotificationDispatcher {
                 extra: None,
                 secret: self.decrypt_secret(secret),
                 is_critical: false,
+                is_verified: true,
+                added_by_admin: false,
             });
         }
 
@@ -695,6 +723,8 @@ impl LiveNotificationDispatcher {
                     }),
                     secret: self.decrypt_secret(Some(secret)),
                     is_critical: false,
+                    is_verified: true,
+                    added_by_admin: false,
                 });
             }
         }
@@ -702,93 +732,207 @@ impl LiveNotificationDispatcher {
         Ok(out)
     }
 
-    /// Sends one notification via its channel's `ou-notifications` transport.
+    /// Sends one notification via [`ChannelDispatcher`] (writing the channel's log
+    /// table, enforcing project switches/balance, using `AlternativeTelephonyDispatcher`
+    /// where configured, rendering Node's Handlebars/TwiML/WhatsApp templates with
+    /// signed `pageToken`/`keypadToken` links, and updating `UserOnCallLogTimeline`
+    /// via optimistic CAS).
     async fn deliver_to_method(
         &self,
+        channel_dispatcher: &ChannelDispatcher,
         page: &LoadedPageRow,
         timeline_id: Uuid,
         target: &DispatchTargetMethod,
         message: &str,
+        repeat_number: u32,
     ) -> Result<String, String> {
+        let now = Utc::now();
+        let page_token = if !self.signing_key.is_empty() {
+            sign_page_link_token(&self.signing_key, &timeline_id.to_string(), now)
+        } else {
+            None
+        };
+        let base_url = self.public_base_url.trim_end_matches('/');
+        let ack_link = match &page_token {
+            Some(tok) => format!(
+                "{base_url}/api/notification/user-on-call-log/acknowledge/{timeline_id}?{PAGE_LINK_TOKEN_PARAM}={tok}"
+            ),
+            None => format!("{base_url}/api/notification/user-on-call-log/acknowledge/{timeline_id}"),
+        };
+        let pass_on_link = match &page_token {
+            Some(tok) => format!(
+                "{base_url}/api/notification/user-on-call-log/escalate/{timeline_id}?{PAGE_LINK_TOKEN_PARAM}={tok}"
+            ),
+            None => format!("{base_url}/api/notification/user-on-call-log/escalate/{timeline_id}"),
+        };
+        let about = NotificationAbout {
+            project_id: Some(page.project_id),
+            user_id: Some(page.user_id),
+            incident_id: page.incident_id,
+            alert_id: page.alert_id,
+            incident_episode_id: page.incident_episode_id,
+            alert_episode_id: page.alert_episode_id,
+            on_call_duty_policy_id: page.policy_id,
+            on_call_duty_policy_escalation_rule_id: page.escalation_rule_id,
+            user_on_call_log_timeline_id: Some(timeline_id),
+            ..NotificationAbout::default()
+        };
+
         match target.channel {
             DispatchChannel::Email => {
-                let Some(mail) = &self.mail_service else {
-                    return Err("Email service is not configured.".to_string());
-                };
-                let subject = if page.is_test_page {
-                    "OneUptime On-Call Test Page".to_string()
-                } else {
-                    format!("On-Call Page: {}", fit(message, 120))
-                };
+                let project_name: String = sqlx::query_scalar(
+                    r#"SELECT "name" FROM "Project" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(page.project_id)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "OneUptime".to_string());
+
+                let (template_name, subject, view_link, kind_title_key, ack_key) =
+                    if page.is_test_page {
+                        (
+                            "OnCallTestPage.hbs",
+                            format!("OneUptime On-Call Test Page: {}", fit(message, 120)),
+                            format!(
+                                "{base_url}/dashboard/{}/on-call-duty/policies",
+                                page.project_id
+                            ),
+                            "incidentTitle",
+                            "acknowledgeIncidentLink",
+                        )
+                    } else if let Some(inc_id) = page.incident_id {
+                        (
+                            "AcknowledgeIncident.hbs",
+                            format!("On-Call Page: {}", fit(message, 120)),
+                            format!(
+                                "{base_url}/dashboard/{}/incidents/{inc_id}",
+                                page.project_id
+                            ),
+                            "incidentTitle",
+                            "acknowledgeIncidentLink",
+                        )
+                    } else if let Some(alert_id) = page.alert_id {
+                        (
+                            "AcknowledgeAlert.hbs",
+                            format!("On-Call Page: {}", fit(message, 120)),
+                            format!("{base_url}/dashboard/{}/alerts/{alert_id}", page.project_id),
+                            "alertTitle",
+                            "acknowledgeAlertLink",
+                        )
+                    } else if let Some(ep_id) = page.incident_episode_id {
+                        (
+                            "AcknowledgeIncidentEpisode.hbs",
+                            format!("On-Call Page: {}", fit(message, 120)),
+                            format!(
+                                "{base_url}/dashboard/{}/incidents/episodes/{ep_id}",
+                                page.project_id
+                            ),
+                            "episodeTitle",
+                            "acknowledgeEpisodeLink",
+                        )
+                    } else if let Some(ep_id) = page.alert_episode_id {
+                        (
+                            "AcknowledgeAlertEpisode.hbs",
+                            format!("On-Call Page: {}", fit(message, 120)),
+                            format!(
+                                "{base_url}/dashboard/{}/alerts/episodes/{ep_id}",
+                                page.project_id
+                            ),
+                            "episodeTitle",
+                            "acknowledgeEpisodeLink",
+                        )
+                    } else {
+                        (
+                            "SimpleMessage.hbs",
+                            format!("On-Call Page: {}", fit(message, 120)),
+                            format!("{base_url}/dashboard/{}", page.project_id),
+                            "incidentTitle",
+                            "acknowledgeIncidentLink",
+                        )
+                    };
+
                 let mut vars = Map::new();
                 vars.insert("subject".to_string(), json!(subject));
+                vars.insert("projectName".to_string(), json!(project_name));
+                vars.insert(kind_title_key.to_string(), json!(message));
+                vars.insert("title".to_string(), json!(message));
+                vars.insert("description".to_string(), json!(escape_html(message)));
                 vars.insert(
                     "message".to_string(),
                     json!(format!("<p>{}</p>", escape_html(message))),
                 );
-                let email = OutgoingEmail {
-                    to_email: target.destination.clone(),
-                    envelope: EmailEnvelope {
-                        subject,
-                        is_subject_literal: true,
-                        template_type: Some("SimpleMessage.hbs".to_string()),
-                        vars,
-                        ..EmailEnvelope::default()
-                    },
-                    ..OutgoingEmail::default()
+                vars.insert("incidentViewLink".to_string(), json!(view_link));
+                vars.insert("alertViewLink".to_string(), json!(view_link));
+                vars.insert("episodeViewLink".to_string(), json!(view_link));
+                vars.insert(ack_key.to_string(), json!(ack_link));
+                vars.insert("passOnLink".to_string(), json!(pass_on_link));
+                vars.insert("preheader".to_string(), json!(fit(message, 140)));
+
+                let envelope = EmailEnvelope {
+                    subject,
+                    is_subject_literal: true,
+                    template_type: Some(template_name.to_string()),
+                    vars,
+                    ..EmailEnvelope::default()
                 };
-                let options = EmailSendOptions {
-                    project_id: Some(page.project_id.to_string()),
-                    about: EmailAbout {
-                        incident_id: page.incident_id.map(|id| id.to_string()),
-                        alert_id: page.alert_id.map(|id| id.to_string()),
-                        user_id: Some(page.user_id.to_string()),
-                        on_call_duty_policy_id: page.policy_id.map(|id| id.to_string()),
-                        on_call_duty_policy_escalation_rule_id: page
-                            .escalation_rule_id
-                            .map(|id| id.to_string()),
-                        user_on_call_log_timeline_id: Some(timeline_id.to_string()),
-                        ..EmailAbout::default()
-                    },
-                    ..EmailSendOptions::default()
-                };
-                mail.send(&email, &options)
-                    .await
-                    .map(|()| "Email sent successfully.".to_string())
-                    .map_err(|err| err.to_string())
+                let out = channel_dispatcher
+                    .send_email(&target.destination, envelope, &about, None)
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
             }
             DispatchChannel::Sms => {
-                let Some((sid, token, from)) = self
-                    .resolve_twilio_sender(page.project_id, true)
-                    .await
-                    .map_err(|e| e.to_string())?
-                else {
-                    return Err("Twilio SMS sender is not configured.".to_string());
-                };
-                let client = TwilioClient::new(sid, token, from, self.twilio_base_url.clone());
-                client
-                    .send_sms(&target.destination, message, None)
-                    .await
-                    .map(|msg_sid| format!("SMS sent ({msg_sid})."))
-                    .map_err(|err| err.to_string())
+                let sms_body = format!(
+                    "OneUptime: {}. Acknowledge: {}",
+                    fit(message, 120),
+                    ack_link
+                );
+                let out = channel_dispatcher
+                    .send_sms(&target.destination, &sms_body, &about)
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
             }
             DispatchChannel::Call => {
-                let Some((sid, token, from)) = self
-                    .resolve_twilio_sender(page.project_id, false)
-                    .await
-                    .map_err(|e| e.to_string())?
-                else {
-                    return Err("Twilio voice sender is not configured.".to_string());
-                };
-                let client = TwilioClient::new(sid, token, from, self.twilio_base_url.clone());
-                let steps = [TwimlStep::Say {
-                    message: message.to_string(),
-                }];
-                client
-                    .make_call(&target.destination, &steps, "en", None, None, None)
-                    .await
-                    .map(|call_sid| format!("Call placed ({call_sid})."))
-                    .map_err(|err| err.to_string())
+                let keypad_exp = (now + Duration::hours(1)).timestamp();
+                let keypad_token = sign_keypad_token(
+                    &self.signing_key,
+                    &timeline_id.to_string(),
+                    "on-call-keypad",
+                    keypad_exp,
+                );
+                let gather_action = format!(
+                    "{base_url}/api/notification/call/gather-input/{timeline_id}?keypadToken={keypad_token}"
+                );
+                let spoken = format!(
+                    "This is an on-call page from OneUptime. {message}. Press 1 to acknowledge, or press 2 to escalate."
+                );
+                let steps = [
+                    TwimlStep::Gather {
+                        action_url: gather_action,
+                        num_digits: 1,
+                        timeout_seconds: 10,
+                        intro_message: spoken.clone(),
+                        no_input_message: Some("No input received. Goodbye.".to_string()),
+                    },
+                    TwimlStep::Hangup,
+                ];
+                let out = channel_dispatcher
+                    .make_call(&target.destination, &spoken, &steps, "en", None, &about)
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
             }
             DispatchChannel::Push => {
                 let platform = if target
@@ -805,15 +949,18 @@ impl LiveNotificationDispatcher {
                 } else {
                     PushDeliveryLevel::Standard
                 };
+                let title = if page.is_test_page {
+                    "OneUptime Test Page".to_string()
+                } else if repeat_number > 0 {
+                    format!("OneUptime On-Call Page (Repeat #{repeat_number})")
+                } else {
+                    "OneUptime On-Call Page".to_string()
+                };
                 let push_target = ExpoPushTarget {
                     to: target.destination.clone(),
-                    title: if page.is_test_page {
-                        "OneUptime Test Page".to_string()
-                    } else {
-                        "OneUptime On-Call Page".to_string()
-                    },
+                    title,
                     body: message.to_string(),
-                    url: None,
+                    url: Some(ack_link),
                     level,
                     sound_name: None,
                     volume: None,
@@ -825,162 +972,429 @@ impl LiveNotificationDispatcher {
                     }),
                     data: BTreeMap::new(),
                 };
-                match self.expo_push_client.send_batch(&[push_target]).await {
-                    Ok(ExpoRelayOutcome::Tickets(tickets)) => {
-                        if tickets.iter().any(|t| t.status == "ok") {
-                            Ok("Push notification sent.".to_string())
-                        } else {
-                            let reason = tickets
-                                .first()
-                                .and_then(|t| t.message.clone())
-                                .unwrap_or_else(|| "Push delivery rejected.".to_string());
-                            Err(reason)
-                        }
-                    }
-                    Ok(ExpoRelayOutcome::GoneDeactivate(msg)) => Err(msg),
-                    Ok(ExpoRelayOutcome::InvalidPayload(msg)) => Err(msg),
-                    Err(err) => Err(err.to_string()),
+                let out = channel_dispatcher
+                    .send_push(push_target, target.extra.as_deref(), None, &about)
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
                 }
             }
             DispatchChannel::Telegram => {
-                let token: Option<String> = sqlx::query_scalar(
-                    r#"SELECT "telegramBotToken" FROM "GlobalConfig"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(GLOBAL_CONFIG_ID)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| e.to_string())?
-                .flatten();
-                let Some(bot_token) = self.decrypt_secret(token) else {
-                    return Err("Telegram bot token is not configured.".to_string());
-                };
-                self.telegram_client
-                    .send_message(&bot_token, &target.destination, message, None)
-                    .await
-                    .map(|msg_id| format!("Telegram message sent ({msg_id})."))
-                    .map_err(|err| err.to_string())
+                let html = format!(
+                    "🚨 <b>OneUptime On-Call Page</b>\n\n{}\n\n<a href=\"{}\">Acknowledge</a> | <a href=\"{}\">Escalate</a>",
+                    escape_html(message),
+                    escape_html(&ack_link),
+                    escape_html(&pass_on_link)
+                );
+                let out = channel_dispatcher
+                    .send_telegram(&target.destination, &html, Some("HTML"), &about)
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
             }
             DispatchChannel::WhatsApp => {
-                let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                    r#"SELECT "metaWhatsAppAccessToken", "metaWhatsAppPhoneNumberId"
-                       FROM "GlobalConfig"
-                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-                )
-                .bind(GLOBAL_CONFIG_ID)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| e.to_string())?;
-                let Some((token, phone_id)) = row else {
-                    return Err("WhatsApp is not configured.".to_string());
-                };
-                let (Some(access_token), Some(phone_number_id)) = (
-                    self.decrypt_secret(token),
-                    phone_id.filter(|s| !s.trim().is_empty()),
-                ) else {
-                    return Err("WhatsApp credentials are incomplete.".to_string());
+                let template_name = if page.incident_id.is_some() {
+                    "oneuptime_created_incident"
+                } else if page.alert_id.is_some() {
+                    "oneuptime_created_alert"
+                } else if page.incident_episode_id.is_some() {
+                    "oneuptime_created_incident_episode"
+                } else if page.alert_episode_id.is_some() {
+                    "oneuptime_created_alert_episode"
+                } else {
+                    "oneuptime_created_incident"
                 };
                 let mut vars = HashMap::new();
                 vars.insert("1".to_string(), message.to_string());
-                self.whatsapp_client
-                    .send_template_message(
-                        &access_token,
-                        &phone_number_id,
+                vars.insert("2".to_string(), ack_link.clone());
+                let out = channel_dispatcher
+                    .send_whatsapp(
                         &target.destination,
-                        "on_call_page",
+                        template_name,
                         "en",
-                        "{{1}}",
-                        &["1".to_string()],
+                        "{{1}} {{2}}",
+                        &["1".to_string(), "2".to_string()],
                         &vars,
+                        message,
+                        &about,
                     )
-                    .await
-                    .map(|msg_id| format!("WhatsApp message sent ({msg_id})."))
-                    .map_err(|err| err.to_string())
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
             }
             DispatchChannel::Slack => {
-                let token_row: Option<String> = sqlx::query_scalar(
-                    r#"SELECT "authToken" FROM "WorkspaceProjectAuthToken"
-                       WHERE "projectId" = $1 AND "workspaceType" = 'Slack'
-                         AND "deletedAt" IS NULL
-                       ORDER BY "createdAt" DESC LIMIT 1"#,
-                )
-                .bind(page.project_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| e.to_string())?;
-                let Some(auth_token) = self.decrypt_secret(token_row) else {
-                    return Err("Slack workspace token is not configured.".to_string());
-                };
-                let empty_uploads = HashMap::new();
-                let built = build_slack_blocks(
-                    &[SlackBlockInput::Markdown(message.to_string())],
-                    &empty_uploads,
-                    false,
+                let md = format!(
+                    "🚨 **OneUptime On-Call Page**\n\n{message}\n\n<{ack_link}|Acknowledge> | <{pass_on_link}|Escalate>"
                 );
-                self.slack_client
-                    .chat_post_message(&auth_token, &target.destination, message, &built, None)
-                    .await
-                    .map(|res| format!("Slack message sent ({}).", res.ts))
-                    .map_err(|err| err.to_string())
+                let out = channel_dispatcher
+                    .send_workspace_dm(
+                        "Slack",
+                        &target.destination,
+                        "OneUptime On-Call Page",
+                        &md,
+                        &about,
+                    )
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
             }
             DispatchChannel::MicrosoftTeams => {
-                let token_row: Option<(String, Value)> = sqlx::query_as(
-                    r#"SELECT "authToken", "miscData" FROM "WorkspaceProjectAuthToken"
-                       WHERE "projectId" = $1 AND "workspaceType" = 'MicrosoftTeams'
-                         AND "deletedAt" IS NULL
-                       ORDER BY "createdAt" DESC LIMIT 1"#,
-                )
-                .bind(page.project_id)
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| e.to_string())?;
-                let Some((raw_token, misc)) = token_row else {
-                    return Err("Microsoft Teams workspace token is not configured.".to_string());
-                };
-                let Some(bot_token) = self.decrypt_secret(Some(raw_token)) else {
-                    return Err("Microsoft Teams workspace token is empty.".to_string());
-                };
-                let service_url = misc.get("serviceUrl").and_then(Value::as_str);
-                self.teams_client
-                    .send_proactive_card(
-                        service_url,
+                let md = format!(
+                    "🚨 **OneUptime On-Call Page**\n\n{message}\n\n[Acknowledge]({ack_link}) | [Escalate]({pass_on_link})"
+                );
+                let out = channel_dispatcher
+                    .send_workspace_dm(
+                        "MicrosoftTeams",
                         &target.destination,
-                        &bot_token,
                         "OneUptime On-Call Page",
-                        message,
-                        &[],
+                        &md,
+                        &about,
                     )
-                    .await
-                    .map(|res| format!("Microsoft Teams message sent ({}).", res.activity_id))
-                    .map_err(|err| err.to_string())
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
+            }
+            DispatchChannel::Mattermost => {
+                let md = format!(
+                    "🚨 **OneUptime On-Call Page**\n\n{message}\n\n[Acknowledge]({ack_link}) | [Escalate]({pass_on_link})"
+                );
+                let out = channel_dispatcher
+                    .send_workspace_dm(
+                        "Mattermost",
+                        &target.destination,
+                        "OneUptime On-Call Page",
+                        &md,
+                        &about,
+                    )
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
             }
             DispatchChannel::Webhook | DispatchChannel::CustomChannel => {
-                let resolved_ips = resolve_url_ips(&target.destination).await?;
+                let event_name = if page.incident_id.is_some() {
+                    "on-call.incident.created"
+                } else if page.alert_id.is_some() {
+                    "on-call.alert.created"
+                } else if page.incident_episode_id.is_some() {
+                    "on-call.incidentEpisode.created"
+                } else if page.alert_episode_id.is_some() {
+                    "on-call.alertEpisode.created"
+                } else {
+                    "on-call.page"
+                };
                 let payload = json!({
-                    "eventType": "on_call_page",
+                    "eventType": event_name,
                     "projectId": page.project_id.to_string(),
                     "executionLogId": page.execution_log_id.to_string(),
                     "userId": page.user_id.to_string(),
                     "userOnCallLogTimelineId": timeline_id.to_string(),
+                    "acknowledgeUrl": ack_link,
+                    "escalateUrl": pass_on_link,
                     "message": message,
                 });
-                send_signed_webhook(
-                    &self.webhook_ssrf_policy,
-                    &target.destination,
-                    resolved_ips,
-                    target.secret.as_deref(),
-                    Some("on_call_page"),
-                    &payload,
-                    [StdDuration::from_millis(50), StdDuration::from_millis(100)],
-                )
-                .await
-                .map(|delivery| match delivery.status_code {
-                    Some(code) => format!("Webhook delivered (HTTP {code})."),
-                    None => "Webhook delivered.".to_string(),
-                })
-                .map_err(|err| err.to_string())
+                let out = channel_dispatcher
+                    .send_webhook(
+                        &target.destination,
+                        target.secret.as_deref(),
+                        Some(event_name),
+                        &payload,
+                        &about,
+                    )
+                    .await;
+                if out.sent {
+                    Ok(out.status_message)
+                } else {
+                    Err(out.status_message)
+                }
             }
         }
+    }
+
+    /// Loads `GlobalConfig` + `Project` fallback policy (`FallbackChannelPolicy`)
+    /// and selects zero-rule fallback methods via Node's `choose_fallback_methods`
+    /// (`#14110`: free channels first, else 1 paid channel SMS->Call->WhatsApp->Telegram,
+    /// else 1 Webhook).
+    pub(crate) async fn select_zero_rule_fallback<'a>(
+        &self,
+        project_id: Uuid,
+        user_id: Uuid,
+        available_methods: &'a [DispatchTargetMethod],
+        eval_policy: UserRuleEvaluationPolicy,
+    ) -> Result<Vec<&'a DispatchTargetMethod>, DomainError> {
+        let push_turned_off: bool = sqlx::query_scalar(
+            r#"SELECT COALESCE("pushNotificationsTurnedOff", FALSE)
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_unavailable)?
+        .unwrap_or(false);
+
+        let proj_flags: Option<(bool, bool, bool, bool)> = sqlx::query_as(
+            r#"SELECT COALESCE("enableSmsNotifications", FALSE),
+                      COALESCE("enableCallNotifications", FALSE),
+                      COALESCE("enableWhatsAppNotifications", FALSE),
+                      COALESCE("enableTelegramNotifications", FALSE)
+               FROM "Project"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_unavailable)?;
+
+        let broken_workspace_rows: Vec<String> = sqlx::query_scalar(
+            r#"SELECT DISTINCT "workspaceType"
+               FROM "WorkspaceProjectAuthToken"
+               WHERE "projectId" = $1
+                 AND "deletedAt" IS NULL
+                 AND "brokenSince" IS NOT NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let mut not_working_workspaces = HashSet::new();
+        for ws in broken_workspace_rows {
+            match ws.trim() {
+                "Slack" => {
+                    not_working_workspaces.insert(WorkspacePlatform::Slack);
+                }
+                "MicrosoftTeams" | "Microsoft Teams" => {
+                    not_working_workspaces.insert(WorkspacePlatform::MicrosoftTeams);
+                }
+                "Mattermost" => {
+                    not_working_workspaces.insert(WorkspacePlatform::Mattermost);
+                }
+                _ => {}
+            }
+        }
+
+        let (sms_on, call_on, wa_on, tg_on) = proj_flags.unwrap_or((false, false, false, false));
+        let fallback_policy = FallbackChannelPolicy {
+            push_notifications_turned_off: push_turned_off,
+            not_working_workspaces,
+            enable_sms_notifications: sms_on,
+            enable_call_notifications: call_on,
+            enable_whatsapp_notifications: wa_on,
+            enable_telegram_notifications: tg_on,
+        };
+
+        let rule_methods: Vec<UserNotificationMethod> = available_methods
+            .iter()
+            .filter(|m| {
+                m.channel != DispatchChannel::CustomChannel
+                    || m.extra.as_deref() == Some("everyone")
+            })
+            .map(|m| UserNotificationMethod {
+                id: m.method_id.to_string(),
+                project_id: project_id.to_string(),
+                user_id: user_id.to_string(),
+                channel: m.channel.to_notification_channel(),
+                destination: m.destination.clone(),
+                is_verified: m.is_verified,
+                added_by_admin: m.added_by_admin,
+                is_critical_alert_enabled: m.is_critical,
+            })
+            .collect();
+
+        let chosen = choose_fallback_methods(
+            &project_id.to_string(),
+            &user_id.to_string(),
+            &rule_methods,
+            eval_policy,
+            &fallback_policy,
+        );
+
+        let lookup: HashMap<(DispatchChannel, Uuid), &DispatchTargetMethod> = available_methods
+            .iter()
+            .map(|m| ((m.channel, m.method_id), m))
+            .collect();
+
+        let mut selected = Vec::new();
+        for picked in chosen {
+            if let Ok(mid) = Uuid::parse_str(&picked.id) {
+                let ch = DispatchChannel::from_notification_channel(picked.channel);
+                if let Some(&target) = lookup.get(&(ch, mid)) {
+                    selected.push(target);
+                }
+            }
+        }
+        Ok(selected)
+    }
+
+    /// Inserts a `'Sending'` `UserOnCallLogTimeline` row, delivers through
+    /// [`ChannelDispatcher`] (writing channel logs + billing + CAS timeline update),
+    /// and ensures the timeline row settles via optimistic CAS.
+    pub(crate) async fn deliver_one_timeline(
+        &self,
+        channel_dispatcher: &ChannelDispatcher,
+        page: &LoadedPageRow,
+        rule_id: Option<Uuid>,
+        target: &DispatchTargetMethod,
+        message: &str,
+        repeat_number: u32,
+    ) -> Result<bool, DomainError> {
+        let timeline_id = Uuid::new_v4();
+        let method_col = target.channel.timeline_column();
+        let initial_msg = target
+            .channel
+            .sending_message(&target.destination, repeat_number);
+        sqlx::query(&format!(
+            r#"INSERT INTO "UserOnCallLogTimeline" (
+                   "_id", "projectId", "userId", "userNotificationLogId",
+                   "userNotificationRuleId", "onCallDutyPolicyId",
+                   "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
+                   "onCallDutyPolicyEscalationRuleId", "userNotificationEventType",
+                   "triggeredByIncidentId", "triggeredByAlertId",
+                   "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId",
+                   "status", "statusMessage", "{method_col}", "version",
+                   "createdByActorType", "createdAt", "updatedAt"
+               )
+               VALUES (
+                   $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                   'Sending', $15, $16, 1, 'System', now(), now()
+               )"#
+        ))
+        .bind(timeline_id)
+        .bind(page.project_id)
+        .bind(page.user_id)
+        .bind(page.user_on_call_log_id)
+        .bind(rule_id)
+        .bind(page.policy_id)
+        .bind(page.execution_log_id)
+        .bind(page.execution_log_timeline_id)
+        .bind(page.escalation_rule_id)
+        .bind(fit(&page.event_type, 100))
+        .bind(page.incident_id)
+        .bind(page.alert_id)
+        .bind(page.incident_episode_id)
+        .bind(page.alert_episode_id)
+        .bind(fit(&initial_msg, 500))
+        .bind(target.method_id)
+        .execute(&self.pool)
+        .await
+        .map_err(db_unavailable)?;
+
+        let delivery_res = self
+            .deliver_to_method(
+                channel_dispatcher,
+                page,
+                timeline_id,
+                target,
+                message,
+                repeat_number,
+            )
+            .await;
+
+        let (succeeded, final_status, final_msg) = match delivery_res {
+            Ok(msg) => (true, "Sent", msg),
+            Err(err_msg) => (false, "Error", err_msg),
+        };
+
+        // Ensure timeline row transitions via Node's 3-attempt optimistic CAS
+        // (no-op if ChannelDispatcher / MailService already settled it).
+        let _ =
+            record_timeline_send_result(&self.pool, timeline_id, final_status, &final_msg).await;
+        Ok(succeeded)
+    }
+
+    /// Loads eligible methods and delivers a single due rule or fallback execution
+    /// on behalf of `UserOnCallLog:ExecutePendingExecutions` (`#14107`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn execute_rule_delivery_for_pending_log(
+        &self,
+        page: &LoadedPageRow,
+        rule_id: Option<Uuid>,
+        rule_method_ids: &[(DispatchChannel, Uuid)],
+        push_only_repeat: u32,
+        is_fallback: bool,
+        message: &str,
+    ) -> Result<bool, DomainError> {
+        let allow_unverified_admin_phone: bool = sqlx::query_scalar(
+            r#"SELECT COALESCE("allowUnverifiedAdminPhoneNotifications", FALSE)
+               FROM "GlobalConfig"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(db_unavailable)?
+        .unwrap_or(false);
+
+        let eval_policy = UserRuleEvaluationPolicy {
+            allow_unverified_admin_added_phone: allow_unverified_admin_phone,
+        };
+        let available_methods = self
+            .load_user_methods(page.project_id, page.user_id, eval_policy)
+            .await?;
+
+        let selected: Vec<&DispatchTargetMethod> = if is_fallback {
+            self.select_zero_rule_fallback(
+                page.project_id,
+                page.user_id,
+                &available_methods,
+                eval_policy,
+            )
+            .await?
+        } else {
+            let lookup: HashMap<(DispatchChannel, Uuid), &DispatchTargetMethod> = available_methods
+                .iter()
+                .map(|m| ((m.channel, m.method_id), m))
+                .collect();
+            let mut out = Vec::new();
+            for (ch, mid) in rule_method_ids {
+                if push_only_repeat > 0 && *ch != DispatchChannel::Push {
+                    continue;
+                }
+                if let Some(&target) = lookup.get(&(*ch, *mid)) {
+                    out.push(target);
+                }
+            }
+            out
+        };
+
+        if selected.is_empty() {
+            return Ok(false);
+        }
+
+        let channel_dispatcher = self.build_channel_dispatcher().await;
+        let mut any_succeeded = false;
+        for target in selected {
+            if self
+                .deliver_one_timeline(
+                    &channel_dispatcher,
+                    page,
+                    rule_id,
+                    target,
+                    message,
+                    push_only_repeat,
+                )
+                .await?
+            {
+                any_succeeded = true;
+            }
+        }
+        Ok(any_succeeded)
     }
 }
 
@@ -1104,29 +1518,14 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 .collect();
 
         // 5. Evaluate matching UserNotificationRule rows.
-        type RuleRow = (
-            Uuid,
-            i32,
-            bool,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-            Option<Uuid>,
-        );
-        let rules: Vec<RuleRow> = sqlx::query_as(
-            r#"SELECT "_id", "notifyAfterMinutes", COALESCE("isOptOut", false),
+        let rules = sqlx::query(
+            r#"SELECT "_id", "notifyAfterMinutes", COALESCE("repeatEveryMinutes", 0) AS "repeatEveryMinutes",
+                      COALESCE("isOptOut", false) AS "isOptOut",
                       "incidentSeverityId", "alertSeverityId",
                       "userEmailId", "userSmsId", "userCallId", "userPushId",
                       "userWhatsAppId", "userTelegramId", "userSlackId",
-                      "userMicrosoftTeamsId", "userWebhookId", "customNotificationChannelId"
+                      "userMicrosoftTeamsId", "userMattermostId",
+                      "userWebhookId", "customNotificationChannelId"
                FROM "UserNotificationRule"
                WHERE "projectId" = $1 AND "userId" = $2
                  AND "ruleType" = ANY($3) AND "deletedAt" IS NULL
@@ -1140,128 +1539,188 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .map_err(db_unavailable)?;
 
         let mut matched_any_rule = false;
+        let mut has_delayed_or_repeating_rules = false;
+        let mut claimed_keys: Vec<String> = Vec::new();
         let mut planned: Vec<(Option<Uuid>, &DispatchTargetMethod)> = Vec::new();
         let mut seen: HashSet<(DispatchChannel, Uuid)> = HashSet::new();
 
         for rule in &rules {
-            let rule_sev = if is_incident_sev { rule.3 } else { rule.4 };
-            if let (Some(wanted), Some(actual)) = (severity_id, rule_sev) {
-                if wanted != actual {
+            let rule_id: Uuid = rule.try_get("_id").map_err(db_unavailable)?;
+            let notify_after: i32 = rule.try_get("notifyAfterMinutes").unwrap_or(0);
+            let repeat_every: i32 = rule.try_get("repeatEveryMinutes").unwrap_or(0);
+            let opt_out: bool = rule.try_get("isOptOut").unwrap_or(false);
+            let inc_sev: Option<Uuid> = rule.try_get("incidentSeverityId").ok().flatten();
+            let alert_sev: Option<Uuid> = rule.try_get("alertSeverityId").ok().flatten();
+            let rule_sev = if is_incident_sev { inc_sev } else { alert_sev };
+            if let Some(wanted) = severity_id {
+                if rule_sev != Some(wanted) {
                     continue;
                 }
             }
             matched_any_rule = true;
-            if is_opted_out(Some(rule.2)) {
+            if is_opted_out(Some(opt_out)) {
                 return Ok(false);
             }
-            if rule.1 > 0 {
+            if repeat_every > 0 {
+                has_delayed_or_repeating_rules = true;
+            }
+            if notify_after > 0 && !page.is_test_page {
+                has_delayed_or_repeating_rules = true;
                 continue;
             }
             let candidates = [
-                (DispatchChannel::Email, rule.5),
-                (DispatchChannel::Sms, rule.6),
-                (DispatchChannel::Call, rule.7),
-                (DispatchChannel::Push, rule.8),
-                (DispatchChannel::WhatsApp, rule.9),
-                (DispatchChannel::Telegram, rule.10),
-                (DispatchChannel::Slack, rule.11),
-                (DispatchChannel::MicrosoftTeams, rule.12),
-                (DispatchChannel::Webhook, rule.13),
-                (DispatchChannel::CustomChannel, rule.14),
+                (
+                    DispatchChannel::Email,
+                    rule.try_get("userEmailId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Sms,
+                    rule.try_get("userSmsId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Call,
+                    rule.try_get("userCallId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Push,
+                    rule.try_get("userPushId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::WhatsApp,
+                    rule.try_get("userWhatsAppId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Telegram,
+                    rule.try_get("userTelegramId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Slack,
+                    rule.try_get("userSlackId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::MicrosoftTeams,
+                    rule.try_get("userMicrosoftTeamsId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Mattermost,
+                    rule.try_get("userMattermostId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::Webhook,
+                    rule.try_get("userWebhookId").ok().flatten(),
+                ),
+                (
+                    DispatchChannel::CustomChannel,
+                    rule.try_get("customNotificationChannelId").ok().flatten(),
+                ),
             ];
+            let mut matched_method_for_rule = false;
             for (ch, mid_opt) in candidates {
                 if let Some(mid) = mid_opt {
                     if let Some(&method) = method_lookup.get(&(ch, mid)) {
+                        matched_method_for_rule = true;
                         if seen.insert((ch, mid)) {
-                            planned.push((Some(rule.0), method));
+                            planned.push((Some(rule_id), method));
                         }
                     }
                 }
             }
+            if matched_method_for_rule {
+                claimed_keys.push(rule_id.to_string());
+            }
         }
 
-        // 6. Fallback to verified/eligible methods when no explicit rules exist.
+        // 6. Zero-rule fallback via Node's `choose_fallback_methods` (#14110).
         if !matched_any_rule && (page.is_test_page || !disable_fallback) {
-            for method in &available_methods {
-                if method.channel == DispatchChannel::CustomChannel
-                    && method.extra.as_deref() != Some("everyone")
-                {
-                    continue;
-                }
+            let fallback_targets = self
+                .select_zero_rule_fallback(project_uuid, user_uuid, &available_methods, eval_policy)
+                .await?;
+            if !fallback_targets.is_empty() {
+                claimed_keys.push(FALLBACK_CLAIM_KEY.to_string());
+            }
+            for method in fallback_targets {
                 if seen.insert((method.channel, method.method_id)) {
                     planned.push((None, method));
                 }
             }
         }
 
+        // Record executed rule claims + transition UserOnCallLog.status (`Executing` vs `Completed`).
+        let now_str = Utc::now().to_rfc3339();
+        for key in &claimed_keys {
+            let _ = sqlx::query(
+                r#"UPDATE "UserOnCallLog"
+                   SET "executedNotificationRules" = jsonb_set(
+                         COALESCE("executedNotificationRules", '{}'::jsonb),
+                         ARRAY[$2::text],
+                         to_jsonb($3::text),
+                         TRUE
+                       ),
+                       "updatedAt" = NOW()
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(page.user_on_call_log_id)
+            .bind(key)
+            .bind(&now_str)
+            .execute(&self.pool)
+            .await;
+        }
+
         if planned.is_empty() {
+            if has_delayed_or_repeating_rules {
+                let _ = sqlx::query(
+                    r#"UPDATE "UserOnCallLog"
+                       SET "status" = $2,
+                           "statusMessage" = 'Waiting for scheduled notification rules.',
+                           "updatedAt" = NOW()
+                       WHERE "_id" = $1 AND "status" IN ('Scheduled', 'Started')
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(page.user_on_call_log_id)
+                .bind(UserOnCallPageStatus::Executing.as_str())
+                .execute(&self.pool)
+                .await;
+            }
             return Ok(false);
         }
 
-        // 7. Insert UserOnCallLogTimeline ('Started'), send, update to 'Sent' or 'Error'.
+        // 7. Insert UserOnCallLogTimeline ('Sending'), deliver via ChannelDispatcher
+        // (writing channel logs + billing), and CAS-settle to 'Sent' or 'Error'.
+        let channel_dispatcher = self.build_channel_dispatcher().await;
         let mut any_succeeded = false;
         for (rule_id, target) in planned {
-            let timeline_id = Uuid::new_v4();
-            let method_col = target.channel.timeline_column();
-            sqlx::query(&format!(
-                r#"INSERT INTO "UserOnCallLogTimeline" (
-                       "_id", "projectId", "userId", "userNotificationLogId",
-                       "userNotificationRuleId", "onCallDutyPolicyId",
-                       "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
-                       "onCallDutyPolicyEscalationRuleId", "userNotificationEventType",
-                       "triggeredByIncidentId", "triggeredByAlertId",
-                       "triggeredByIncidentEpisodeId", "triggeredByAlertEpisodeId",
-                       "status", "statusMessage", "{method_col}", "version",
-                       "createdByActorType", "createdAt", "updatedAt"
-                   )
-                   VALUES (
-                       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                       'Started', 'Sending notification...', $15, 1, 'System', now(), now()
-                   )"#
-            ))
-            .bind(timeline_id)
-            .bind(page.project_id)
-            .bind(page.user_id)
-            .bind(page.user_on_call_log_id)
-            .bind(rule_id)
-            .bind(page.policy_id)
-            .bind(page.execution_log_id)
-            .bind(page.execution_log_timeline_id)
-            .bind(page.escalation_rule_id)
-            .bind(fit(&page.event_type, 100))
-            .bind(page.incident_id)
-            .bind(page.alert_id)
-            .bind(page.incident_episode_id)
-            .bind(page.alert_episode_id)
-            .bind(target.method_id)
-            .execute(&self.pool)
-            .await
-            .map_err(db_unavailable)?;
-
-            let (new_status, status_message) = match self
-                .deliver_to_method(&page, timeline_id, target, message)
-                .await
+            if self
+                .deliver_one_timeline(&channel_dispatcher, &page, rule_id, target, message, 0)
+                .await?
             {
-                Ok(msg) => {
-                    any_succeeded = true;
-                    ("Sent", msg)
-                }
-                Err(err_msg) => ("Error", err_msg),
-            };
-
-            sqlx::query(
-                r#"UPDATE "UserOnCallLogTimeline"
-                   SET "status" = $2, "statusMessage" = $3,
-                       "version" = "version" + 1, "updatedAt" = now()
-                   WHERE "_id" = $1"#,
-            )
-            .bind(timeline_id)
-            .bind(new_status)
-            .bind(fit(&status_message, 500))
-            .execute(&self.pool)
-            .await
-            .map_err(db_unavailable)?;
+                any_succeeded = true;
+            }
         }
+
+        let next_log_status = if has_delayed_or_repeating_rules {
+            UserOnCallPageStatus::Executing.as_str()
+        } else {
+            UserOnCallPageStatus::Completed.as_str()
+        };
+        let next_log_msg = if has_delayed_or_repeating_rules {
+            "Immediate notification rules executed; delayed rules pending."
+        } else {
+            "All notification rules executed."
+        };
+        let _ = sqlx::query(
+            r#"UPDATE "UserOnCallLog"
+               SET "status" = $2,
+                   "statusMessage" = $3,
+                   "updatedAt" = NOW()
+               WHERE "_id" = $1
+                 AND "status" IN ('Scheduled', 'Started')
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(page.user_on_call_log_id)
+        .bind(next_log_status)
+        .bind(next_log_msg)
+        .execute(&self.pool)
+        .await;
 
         Ok(any_succeeded)
     }
@@ -1481,11 +1940,12 @@ impl LiveNotificationDispatcher {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum DispatchChannel {
+pub(crate) enum DispatchChannel {
     Push,
     Email,
     Slack,
     MicrosoftTeams,
+    Mattermost,
     Sms,
     Call,
     WhatsApp,
@@ -1495,12 +1955,13 @@ enum DispatchChannel {
 }
 
 impl DispatchChannel {
-    const fn timeline_column(self) -> &'static str {
+    pub(crate) const fn timeline_column(self) -> &'static str {
         match self {
             Self::Push => "userPushId",
             Self::Email => "userEmailId",
             Self::Slack => "userSlackId",
             Self::MicrosoftTeams => "userMicrosoftTeamsId",
+            Self::Mattermost => "userMattermostId",
             Self::Sms => "userSmsId",
             Self::Call => "userCallId",
             Self::WhatsApp => "userWhatsAppId",
@@ -1509,32 +1970,87 @@ impl DispatchChannel {
             Self::CustomChannel => "customNotificationChannelId",
         }
     }
+
+    pub(crate) const fn to_notification_channel(self) -> NotificationChannel {
+        match self {
+            Self::Push => NotificationChannel::Push,
+            Self::Email => NotificationChannel::Email,
+            Self::Slack => NotificationChannel::Slack,
+            Self::MicrosoftTeams => NotificationChannel::MicrosoftTeams,
+            Self::Mattermost => NotificationChannel::Mattermost,
+            Self::Sms => NotificationChannel::Sms,
+            Self::Call => NotificationChannel::Call,
+            Self::WhatsApp => NotificationChannel::WhatsApp,
+            Self::Telegram => NotificationChannel::Telegram,
+            Self::Webhook => NotificationChannel::Webhook,
+            Self::CustomChannel => NotificationChannel::CustomChannel,
+        }
+    }
+
+    pub(crate) const fn from_notification_channel(ch: NotificationChannel) -> Self {
+        match ch {
+            NotificationChannel::Push => Self::Push,
+            NotificationChannel::Email => Self::Email,
+            NotificationChannel::Slack => Self::Slack,
+            NotificationChannel::MicrosoftTeams => Self::MicrosoftTeams,
+            NotificationChannel::Mattermost => Self::Mattermost,
+            NotificationChannel::Sms => Self::Sms,
+            NotificationChannel::Call => Self::Call,
+            NotificationChannel::WhatsApp => Self::WhatsApp,
+            NotificationChannel::Telegram => Self::Telegram,
+            NotificationChannel::Webhook => Self::Webhook,
+            NotificationChannel::CustomChannel => Self::CustomChannel,
+        }
+    }
+
+    pub(crate) fn sending_message(self, destination: &str, repeat_number: u32) -> String {
+        match self {
+            Self::Email => format!("Sending email to {destination}."),
+            Self::Sms => format!("Sending SMS to {destination}."),
+            Self::Call => format!("Making a call to {destination}."),
+            Self::WhatsApp => format!("Sending WhatsApp message to {destination}."),
+            Self::Telegram => "Sending Telegram message.".to_string(),
+            Self::Slack => "Sending Slack message.".to_string(),
+            Self::MicrosoftTeams => "Sending Microsoft Teams message.".to_string(),
+            Self::Mattermost => "Sending Mattermost message.".to_string(),
+            Self::Push => {
+                if repeat_number > 0 {
+                    format!("Sending repeat push notification (#{repeat_number}).")
+                } else {
+                    "Sending push notification.".to_string()
+                }
+            }
+            Self::Webhook | Self::CustomChannel => "Sending webhook notification.".to_string(),
+        }
+    }
 }
 
-struct DispatchTargetMethod {
-    channel: DispatchChannel,
-    method_id: Uuid,
-    destination: String,
-    extra: Option<String>,
-    secret: Option<String>,
-    is_critical: bool,
+pub(crate) struct DispatchTargetMethod {
+    pub(crate) channel: DispatchChannel,
+    pub(crate) method_id: Uuid,
+    pub(crate) destination: String,
+    pub(crate) extra: Option<String>,
+    pub(crate) secret: Option<String>,
+    pub(crate) is_critical: bool,
+    pub(crate) is_verified: bool,
+    pub(crate) added_by_admin: bool,
 }
 
-struct LoadedPageRow {
-    user_on_call_log_id: Uuid,
-    project_id: Uuid,
-    user_id: Uuid,
-    execution_log_id: Uuid,
-    policy_id: Option<Uuid>,
-    execution_log_timeline_id: Uuid,
-    escalation_rule_id: Option<Uuid>,
-    event_type: String,
-    incident_id: Option<Uuid>,
-    alert_id: Option<Uuid>,
-    incident_episode_id: Option<Uuid>,
-    alert_episode_id: Option<Uuid>,
-    is_test_page: bool,
-    test_page_severity_id: Option<Uuid>,
+pub(crate) struct LoadedPageRow {
+    pub(crate) user_on_call_log_id: Uuid,
+    pub(crate) project_id: Uuid,
+    pub(crate) user_id: Uuid,
+    pub(crate) execution_log_id: Uuid,
+    pub(crate) policy_id: Option<Uuid>,
+    pub(crate) execution_log_timeline_id: Uuid,
+    pub(crate) escalation_rule_id: Option<Uuid>,
+    pub(crate) event_type: String,
+    pub(crate) incident_id: Option<Uuid>,
+    pub(crate) alert_id: Option<Uuid>,
+    pub(crate) incident_episode_id: Option<Uuid>,
+    pub(crate) alert_episode_id: Option<Uuid>,
+    pub(crate) is_test_page: bool,
+    pub(crate) test_page_severity_id: Option<Uuid>,
 }
 
 fn db_unavailable(err: sqlx::Error) -> DomainError {
@@ -1547,13 +2063,6 @@ fn db_unavailable(err: sqlx::Error) -> DomainError {
 
 fn fit(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
-}
-
-fn first_phone(raw: &str) -> Option<String> {
-    raw.split([',', ';', '\n'])
-        .map(str::trim)
-        .find(|s| !s.is_empty())
-        .map(str::to_string)
 }
 
 fn escape_html(input: &str) -> String {

@@ -19,6 +19,7 @@ use ou_model_hooks::service_references::register_service_reference_hooks;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::sync::Arc;
+use uuid::Uuid;
 
 const ELSEWHERE: &str = "c0c0c0c0-0000-4000-8000-000000000001";
 const CREATED: &str = "c1c1c1c1-0001-4000-8000-000000000001";
@@ -1244,5 +1245,228 @@ async fn incident_template_cross_project_reference_is_refused_before_numbering()
     });
     let created = create(&service, "Incident", ok_payload, &root_in_project()).await?;
     assert_eq!(created.get("incidentNumber"), Some(&json!(40)));
+    Ok(())
+}
+
+/// `#14332`: Incident creation validates `alertIdsToLink` / `acknowledgeAlertsToLink` /
+/// `carryOverAlertOwners` in `on_before_create` (without burning incident numbers on
+/// refusal) and executes alert linking, owner carry-over, and alert acknowledgement in
+/// `on_create_success`.
+#[tokio::test]
+async fn incident_create_alert_links_validation_and_ack_carry_over() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    let service = records(&pool)?;
+
+    // Seed an unacknowledged Alert with a user owner and team owner.
+    let alert_row = create(
+        &service,
+        "Alert",
+        json!({
+            "projectId": PROJECT,
+            "title": "High error rate on checkout",
+            "alertSeverityId": ALERT_SEVERITY,
+        }),
+        &root_in_project(),
+    )
+    .await?;
+    let alert_id = id(&alert_row);
+    sqlx::query(
+        r#"INSERT INTO "AlertOwnerUser" ("_id", "version", "projectId", "alertId", "userId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2::uuid, $3::uuid, $4::uuid, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .bind(&alert_id)
+    .bind(USER_A)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertOwnerTeam" ("_id", "version", "projectId", "alertId", "teamId", "createdAt", "updatedAt")
+           VALUES ($1, 1, $2::uuid, $3::uuid, $4::uuid, now(), now())"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(PROJECT)
+    .bind(&alert_id)
+    .bind(TEAM)
+    .execute(&pool)
+    .await?;
+
+    let base_incident = || {
+        json!({
+            "projectId": PROJECT,
+            "title": "Checkout incident from alert",
+            "incidentSeverityId": SEVERITY,
+        })
+    };
+    let before = records_and_numbers(&pool).await?;
+
+    // Validation refusals must not burn an incident number.
+    assert_eq!(
+        refusal(
+            create_with_misc(
+                &service,
+                "Incident",
+                base_incident(),
+                json!({ "alertIdsToLink": "not-an-array" }),
+                root_in_project(),
+            )
+            .await
+        ),
+        "alertIdsToLink must be an array of alert ids."
+    );
+    assert_eq!(
+        refusal(
+            create_with_misc(
+                &service,
+                "Incident",
+                base_incident(),
+                json!({ "alertIdsToLink": [] }),
+                root_in_project(),
+            )
+            .await
+        ),
+        "Please select at least one alert to link to the incident."
+    );
+    let too_many: Vec<String> = (0..51).map(|_| Uuid::new_v4().to_string()).collect();
+    let cap_msg = refusal(
+        create_with_misc(
+            &service,
+            "Incident",
+            base_incident(),
+            json!({ "alertIdsToLink": too_many }),
+            root_in_project(),
+        )
+        .await,
+    );
+    assert!(
+        cap_msg.contains("at most 50 alerts"),
+        "expected 50-alert cap refusal, got: {cap_msg}"
+    );
+    assert_eq!(
+        refusal(
+            create_with_misc(
+                &service,
+                "Incident",
+                base_incident(),
+                json!({ "alertIdsToLink": ["not-a-uuid"] }),
+                root_in_project(),
+            )
+            .await
+        ),
+        "alertIdsToLink must only contain alert ids."
+    );
+    assert_eq!(
+        refusal(
+            create_with_misc(
+                &service,
+                "Incident",
+                base_incident(),
+                json!({ "acknowledgeAlertsToLink": true }),
+                root_in_project(),
+            )
+            .await
+        ),
+        "acknowledgeAlertsToLink requires alertIdsToLink."
+    );
+
+    // Caller without CreateAlertStateTimeline permission cannot acknowledge alerts on declare.
+    let no_ack_props = holding(
+        Some(USER_A),
+        vec![
+            UserPermission::allow("CreateProjectIncident"),
+            UserPermission::allow("ReadProjectAlert"),
+        ],
+    );
+    let denied = create_with_misc(
+        &service,
+        "Incident",
+        base_incident(),
+        json!({
+            "alertIdsToLink": [&alert_id],
+            "acknowledgeAlertsToLink": true,
+        }),
+        no_ack_props,
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(DbError::NotAuthorized(_))),
+        "expected NotAuthorized when caller lacks CreateAlertStateTimeline, got: {denied:?}"
+    );
+    assert_eq!(
+        records_and_numbers(&pool).await?,
+        before,
+        "refused creates must not burn an incident number"
+    );
+
+    // Happy path: link alert, carry over user & team owners, and acknowledge alert.
+    let created = create_with_misc(
+        &service,
+        "Incident",
+        base_incident(),
+        json!({
+            "alertIdsToLink": [&alert_id],
+            "acknowledgeAlertsToLink": true,
+            "carryOverAlertOwners": true,
+        }),
+        root_in_project(),
+    )
+    .await?;
+    let incident_id = id(&created);
+    assert_eq!(created.get("incidentNumber"), Some(&json!(40)));
+
+    let link_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentAlert" WHERE "incidentId" = $1::uuid AND "alertId" = $2::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&incident_id)
+    .bind(&alert_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(link_count, 1, "IncidentAlert link row must be created");
+
+    let user_owner_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentOwnerUser" WHERE "incidentId" = $1::uuid AND "userId" = $2::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&incident_id)
+    .bind(USER_A)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        user_owner_count, 1,
+        "AlertOwnerUser must carry over to IncidentOwnerUser"
+    );
+
+    let team_owner_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "IncidentOwnerTeam" WHERE "incidentId" = $1::uuid AND "teamId" = $2::uuid AND "deletedAt" IS NULL"#,
+    )
+    .bind(&incident_id)
+    .bind(TEAM)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        team_owner_count, 1,
+        "AlertOwnerTeam must carry over to IncidentOwnerTeam"
+    );
+
+    let alert_state = column(&pool, "Alert", "currentAlertStateId", &alert_id).await?;
+    assert_eq!(
+        alert_state.as_deref(),
+        Some(ALERT_ACKNOWLEDGED),
+        "linked alert must be moved to Acknowledged state"
+    );
+
+    let ack_cause: Option<String> = sqlx::query_scalar(
+        r#"SELECT "rootCause" FROM "AlertStateTimeline" WHERE "alertId" = $1::uuid AND "alertStateId" = $2::uuid AND "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .bind(&alert_id)
+    .bind(ALERT_ACKNOWLEDGED)
+    .fetch_optional(&pool)
+    .await?
+    .flatten();
+    assert_eq!(
+        ack_cause.as_deref(),
+        Some("Acknowledged because Incident INC-40 was declared from this alert."),
+        "expected declaration cause on AlertStateTimeline"
+    );
     Ok(())
 }

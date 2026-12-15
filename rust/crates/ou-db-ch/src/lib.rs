@@ -3,6 +3,11 @@
 //! verifier, idempotent data migrations, and bounded CRC32-framed fsync
 //! local-disk WAL ring buffer (`ou-db-ch`, ADR-002).
 
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use flate2::Compression;
+use std::io::{Read, Write};
+
 pub mod client;
 pub mod query;
 pub mod rollup;
@@ -27,8 +32,9 @@ pub use query::{
     unwrap_wire_scalar, validate_and_canonicalize_timezone, wire_value_to_f64,
     wire_value_to_string, AggregateRequest, AggregationInterval, AggregationType, CompiledQuery,
     CountRequest, FindRequest, SortOrder, StatementGenerator, TopKConfig, TopKRankBy,
-    EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS, EXCEPTION_SCOPE_MAX_OCCURRENCES,
-    EXCEPTION_SCOPE_TIME_SLACK_MINUTES, MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_TOP_K_GROUPS,
+    BOUND_WATCHLIST_OP_TYPE, EXCEPTION_SCOPE_DEFAULT_LOOKBACK_DAYS,
+    EXCEPTION_SCOPE_MAX_OCCURRENCES, EXCEPTION_SCOPE_TIME_SLACK_MINUTES,
+    MAX_GROUP_BY_ATTRIBUTE_KEYS, MAX_TOP_K_GROUPS, QUERY_OR_GROUPS_KEY,
 };
 pub use rollup::{
     classic_histogram_fanout_expression, compute_entity_key,
@@ -67,3 +73,26 @@ pub use statement::{
     MAX_WILDCARD_PATTERNS,
 };
 pub use wal::{IngestBuffer, LocalDiskWal, WalConfig, WalRecord};
+
+/// Compresses `bytes` using standard gzip (RFC 1952).
+pub fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(bytes)?;
+    encoder.finish()
+}
+
+/// Decompresses gzip-encoded `bytes`, refusing payloads whose decompressed size
+/// exceeds `max_bytes` to guard against gzip bombs.
+pub fn gzip_decompress_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, std::io::Error> {
+    let decoder = GzDecoder::new(bytes);
+    let mut limited = decoder.take((max_bytes as u64).saturating_add(1));
+    let mut out = Vec::new();
+    limited.read_to_end(&mut out)?;
+    if out.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("decompressed gzip payload exceeds limit of {max_bytes} bytes"),
+        ));
+    }
+    Ok(out)
+}

@@ -13,7 +13,9 @@ use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_notifications::email_store::STUCK_NOTIFICATION_STATUS_MESSAGE;
+use ou_notifications::rules::UserOnCallPageStatus;
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -110,7 +112,10 @@ impl DomainJobExecutor for OnCallExecutor {
     }
 }
 
-/// Processes `UserOnCallLog` rows in `Executing` state whose notifications are ready to settle.
+/// Fallback processor for `UserOnCallLog` rows in `Executing` or `Already Paged`
+/// state when `ou-domain-incidents`' full PostgreSQL pager is not overridden.
+/// Uses Node's exact `UserNotificationExecutionStatus` strings (`Completed`,
+/// `Passed On`, `Already Paged` — never the invalid `'Executed'`).
 async fn execute_pending_user_on_call_logs(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -119,11 +124,11 @@ async fn execute_pending_user_on_call_logs(
         return Ok(0);
     }
     let rows = sqlx::query(
-        r#"SELECT "_id"
-           FROM "UserOnCallLog"
-           WHERE "deletedAt" IS NULL
-             AND "status" = 'Executing'
-           ORDER BY "createdAt" ASC
+        r#"SELECT u."_id", u."status", u."mergedIntoUserOnCallLogId"
+           FROM "UserOnCallLog" u
+           WHERE u."deletedAt" IS NULL
+             AND u."status" IN ('Executing', 'Already Paged')
+           ORDER BY u."createdAt" ASC
            LIMIT $1"#,
     )
     .bind(BATCH_LIMIT)
@@ -137,16 +142,116 @@ async fn execute_pending_user_on_call_logs(
             break;
         }
         let id: Uuid = row.try_get("_id").map_err(failed)?;
+        let status: String = row.try_get("status").map_err(failed)?;
+        let merged_into: Option<Uuid> = row.try_get("mergedIntoUserOnCallLogId").ok().flatten();
+
+        // If merged (`Already Paged`), check whether the covering page is still open,
+        // acknowledged, or ended/passed on (#14112).
+        if status == UserOnCallPageStatus::AlreadyPaged.as_str() {
+            if let Some(cover_id) = merged_into {
+                let cover_row: Option<(String, Option<DateTime<Utc>>)> = sqlx::query_as(
+                    r#"SELECT "status", "acknowledgedAt" FROM "UserOnCallLog"
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(cover_id)
+                .fetch_optional(&deps.pool)
+                .await
+                .map_err(failed)?;
+                match cover_row {
+                    Some((ref s, None))
+                        if s == UserOnCallPageStatus::Executing.as_str()
+                            || s == UserOnCallPageStatus::Started.as_str()
+                            || s == UserOnCallPageStatus::Scheduled.as_str() =>
+                    {
+                        // Still covered; wait.
+                        continue;
+                    }
+                    Some((_, Some(ack_at))) => {
+                        let res = sqlx::query(
+                            r#"UPDATE "UserOnCallLog"
+                               SET "status" = $2,
+                                   "statusMessage" = 'Acknowledged via covering on-call page.',
+                                   "acknowledgedAt" = COALESCE("acknowledgedAt", $3),
+                                   "version" = "version" + 1,
+                                   "updatedAt" = NOW()
+                               WHERE "_id" = $1
+                                 AND "status" = $4
+                                 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(id)
+                        .bind(UserOnCallPageStatus::Completed.as_str())
+                        .bind(ack_at)
+                        .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
+                        .execute(&deps.pool)
+                        .await
+                        .map_err(failed)?;
+                        processed = processed.saturating_add(res.rows_affected());
+                        continue;
+                    }
+                    Some((ref s, None)) if s == UserOnCallPageStatus::PassedOn.as_str() => {
+                        // Covering page was passed on (`Passed On`): promote this merged page
+                        // to `Executing` and clear `mergedIntoUserOnCallLogId` so it takes over
+                        // (`OnCallPageMerge.readMergedPage`, #14112).
+                        let res = sqlx::query(
+                            r#"UPDATE "UserOnCallLog"
+                               SET "status" = $2,
+                                   "statusMessage" = 'Covering page was passed on; paging now.',
+                                   "mergedIntoUserOnCallLogId" = NULL,
+                                   "version" = "version" + 1,
+                                   "updatedAt" = NOW()
+                               WHERE "_id" = $1
+                                 AND "status" = $3
+                                 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(id)
+                        .bind(UserOnCallPageStatus::Executing.as_str())
+                        .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
+                        .execute(&deps.pool)
+                        .await
+                        .map_err(failed)?;
+                        processed = processed.saturating_add(res.rows_affected());
+                        continue;
+                    }
+                    _ => {
+                        // Covering page finished without acknowledgement or disappeared:
+                        // promote to `Executing` and clear `mergedIntoUserOnCallLogId`.
+                        let res = sqlx::query(
+                            r#"UPDATE "UserOnCallLog"
+                               SET "status" = $2,
+                                   "statusMessage" = 'Covering page ended; paging now.',
+                                   "mergedIntoUserOnCallLogId" = NULL,
+                                   "version" = "version" + 1,
+                                   "updatedAt" = NOW()
+                               WHERE "_id" = $1
+                                 AND "status" = $3
+                                 AND "deletedAt" IS NULL"#,
+                        )
+                        .bind(id)
+                        .bind(UserOnCallPageStatus::Executing.as_str())
+                        .bind(UserOnCallPageStatus::AlreadyPaged.as_str())
+                        .execute(&deps.pool)
+                        .await
+                        .map_err(failed)?;
+                        processed = processed.saturating_add(res.rows_affected());
+                        continue;
+                    }
+                }
+            }
+        }
+
         let res = sqlx::query(
             r#"UPDATE "UserOnCallLog"
-               SET "status" = 'Executed',
+               SET "status" = $2,
                    "statusMessage" = 'All notification rules executed.',
+                   "version" = "version" + 1,
                    "updatedAt" = NOW()
                WHERE "_id" = $1
-                 AND "status" = 'Executing'
+                 AND "status" = $3
                  AND "deletedAt" IS NULL"#,
         )
         .bind(id)
+        .bind(UserOnCallPageStatus::Completed.as_str())
+        .bind(&status)
         .execute(&deps.pool)
         .await
         .map_err(failed)?;
@@ -155,7 +260,8 @@ async fn execute_pending_user_on_call_logs(
     Ok(processed)
 }
 
-/// Settles `UserOnCallLogTimeline` rows stuck in `Scheduled`, `Started`, or `Executing`.
+/// Settles `UserOnCallLogTimeline` rows stuck in `Sending` past 15 minutes
+/// using Node's exact `STUCK_NOTIFICATION_STATUS_MESSAGE` and `version + 1`.
 async fn settle_stuck_user_on_call_timelines(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -167,13 +273,14 @@ async fn settle_stuck_user_on_call_timelines(
     let res = sqlx::query(
         r#"UPDATE "UserOnCallLogTimeline"
            SET "status" = 'Error',
-               "statusMessage" = 'Notification delivery timed out before completion.',
+               "statusMessage" = $3,
+               "version" = "version" + 1,
                "updatedAt" = NOW()
            WHERE "_id" IN (
                SELECT "_id"
                FROM "UserOnCallLogTimeline"
                WHERE "deletedAt" IS NULL
-                 AND "status" = ANY(ARRAY['Scheduled', 'Started', 'Executing'])
+                 AND "status" = 'Sending'
                  AND "createdAt" < $1
                ORDER BY "_id" ASC
                LIMIT $2
@@ -181,6 +288,7 @@ async fn settle_stuck_user_on_call_timelines(
     )
     .bind(cutoff)
     .bind(BATCH_LIMIT)
+    .bind(STUCK_NOTIFICATION_STATUS_MESSAGE)
     .execute(&deps.pool)
     .await
     .map_err(failed)?;
@@ -286,7 +394,7 @@ async fn execute_pending_policy_executions(
         } else {
             let res = sqlx::query(
                 r#"UPDATE "OnCallDutyPolicyExecutionLog"
-                   SET "status" = 'Executed',
+                   SET "status" = 'Execution Completed',
                        "statusMessage" = 'On-call policy execution completed.',
                        "updatedAt" = NOW()
                    WHERE "_id" = $1
@@ -338,7 +446,9 @@ async fn page_again_after_ack_timeout(
     Ok(res.rows_affected())
 }
 
-/// Releases AI first-responder holds once `pagingStartsAt` is reached.
+/// Fallback for `OnCallDutyPolicyExecutionLog:ReviewAiFirstResponderHolds`
+/// when `ou-domain-incidents` has not overridden it: releases expired AI holds
+/// once `pagingStartsAt` is reached with Node's `'Hold time ran out'` outcome.
 async fn review_ai_first_responder_holds(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -350,14 +460,15 @@ async fn review_ai_first_responder_holds(
     let res = sqlx::query(
         r#"UPDATE "OnCallDutyPolicyExecutionLog"
            SET "status" = 'Executing',
-               "aiHoldOutcome" = COALESCE("aiHoldOutcome", 'TimedOut'),
+               "aiHoldOutcome" = 'Hold time ran out',
                "statusMessage" = 'AI first-responder hold window elapsed; starting on-call paging.',
                "updatedAt" = NOW()
            WHERE "_id" IN (
                SELECT "_id"
                FROM "OnCallDutyPolicyExecutionLog"
                WHERE "deletedAt" IS NULL
-                 AND "status" = 'Scheduled'
+                 AND "status" = 'Waiting'
+                 AND "aiHoldOutcome" = 'Holding'
                  AND "pagingStartsAt" IS NOT NULL
                  AND "pagingStartsAt" <= $1
                ORDER BY "_id" ASC

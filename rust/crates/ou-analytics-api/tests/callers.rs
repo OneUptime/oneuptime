@@ -610,3 +610,147 @@ async fn a_lookup_that_failed_is_the_servers_fault() -> TestResult {
     assert_eq!(mock.request_count(), 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn live_multi_project_mixed_scope_and_column_denials_match_node() -> TestResult {
+    let Some((_pg_db, pool)) = seeded_database().await? else {
+        return Ok(());
+    };
+    let Some((_ch_db, ch_client)) = ou_db_ch::testing::fresh_clickhouse().await? else {
+        return Ok(());
+    };
+
+    // Seed logs across TEST_TENANT_ID (SERVICE_1 has LABEL_1, SERVICE_2 has LABEL_2)
+    // and OTHER_PROJECT (FOREIGN_SERVICE + another unlabelled service).
+    let other_svc_2 = "eeeeeeee-0000-4000-8000-000000000002";
+    let rows_ndjson = [
+        json!({
+            "_id": "log-p1-s1",
+            "projectId": TEST_TENANT_ID,
+            "primaryEntityId": SERVICE_1,
+            "primaryEntityType": "Service",
+            "time": "2026-05-14 10:00:00.000000000",
+            "timeUnixNano": 1778752800000000000_i64,
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "body": "p1 service 1",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": "2026-05-14 10:00:00"
+        }),
+        json!({
+            "_id": "log-p1-s2",
+            "projectId": TEST_TENANT_ID,
+            "primaryEntityId": SERVICE_2,
+            "primaryEntityType": "Service",
+            "time": "2026-05-14 10:01:00.000000000",
+            "timeUnixNano": 1778752860000000000_i64,
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "body": "p1 service 2",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": "2026-05-14 10:01:00"
+        }),
+        json!({
+            "_id": "log-p2-s1",
+            "projectId": OTHER_PROJECT,
+            "primaryEntityId": FOREIGN_SERVICE,
+            "primaryEntityType": "Service",
+            "time": "2026-05-14 10:02:00.000000000",
+            "timeUnixNano": 1778752920000000000_i64,
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "body": "p2 service 1",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": "2026-05-14 10:02:00"
+        }),
+        json!({
+            "_id": "log-p2-s2",
+            "projectId": OTHER_PROJECT,
+            "primaryEntityId": other_svc_2,
+            "primaryEntityType": "Service",
+            "time": "2026-05-14 10:03:00.000000000",
+            "timeUnixNano": 1778752980000000000_i64,
+            "severityText": "INFO",
+            "severityNumber": 9,
+            "body": "p2 service 2",
+            "retentionDate": "2099-01-01 00:00:00",
+            "createdAt": "2026-05-14 10:03:00"
+        }),
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    ch_client
+        .insert_json_each_row_bytes("LogItemV3", rows_ndjson.as_bytes())
+        .await?;
+
+    let resolver = resolver();
+    // Narrowed to LABEL_1 in TEST_TENANT_ID, whole-project member in OTHER_PROJECT!
+    let bearer = member_of(
+        &resolver,
+        vec![
+            (
+                TEST_TENANT_ID,
+                vec![labelled_grant("ReadTelemetryServiceLog", &[LABEL_1])],
+            ),
+            (OTHER_PROJECT, vec![grant("ProjectMember", &[])]),
+        ],
+    )?;
+
+    let callers = Arc::new(AuthenticatedCallers::new(
+        resolver,
+        Arc::new(PgResourceScopeStore::new(pool)),
+    ));
+    let state = Arc::new(AnalyticsApiState::new(ch_client, callers));
+    let router = analytics_router(state);
+    let logs_path = format!("{}/get-list", path_of("LogItemV3")?);
+
+    // Default empty select across both projects: returns log-p1-s1 + BOTH p2 logs,
+    // excludes log-p1-s2, and never leaks `retentionDate`.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &logs_path,
+        &[
+            ("authorization", bearer.as_str()),
+            ("is-multi-tenant-query", "true"),
+        ],
+        Some(json!({"query": {}})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let parsed: Value = serde_json::from_str(&body)?;
+    let data = parsed["data"].as_array().ok_or("expected data array")?;
+    let mut ids: Vec<&str> = data.iter().filter_map(|r| r["_id"].as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec!["log-p1-s1", "log-p2-s1", "log-p2-s2"]);
+    for row in data {
+        assert!(
+            row.get("retentionDate").is_none(),
+            "retentionDate must not leak in default select: {row}"
+        );
+    }
+
+    // Explicitly requesting `retentionDate` in select or query returns 422 with
+    // Node's ColumnRefusalMessage.
+    let (status, body) = send_json(
+        &router,
+        Method::POST,
+        &logs_path,
+        &[
+            ("authorization", bearer.as_str()),
+            ("tenantid", TEST_TENANT_ID),
+        ],
+        Some(json!({"query": {}, "select": {"retentionDate": true}})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(
+        body.contains("You do not have permissions to select on - retentionDate. No permission allows it: the column is not readable through the API."),
+        "{body}"
+    );
+
+    Ok(())
+}

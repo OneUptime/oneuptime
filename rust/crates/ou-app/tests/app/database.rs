@@ -375,3 +375,37 @@ async fn creating_a_record_triggers_listening_workflows_on_the_apps_pool() -> Te
     assert_eq!(claimed.payload["data"]["workflowId"], json!(workflow));
     Ok(())
 }
+
+/// `register_model_hooks` registers `ProjectAiDailyLimitsHooks` alongside
+/// `ProjectHooks` so `Project` writes refuse invalid AI daily limits (`#14196`).
+#[tokio::test]
+async fn project_ai_daily_limits_hook_refuses_invalid_limits_via_shared_service() -> TestResult {
+    let Some(services) = Services::start().await? else {
+        return Ok(());
+    };
+    let env = services.env(&[("BILLING_ENABLED", "false")]);
+    let datastores = Datastores::connect(&env, LIMIT).await?;
+    let database = AppDatabase::new(&env, &datastores)?;
+    let project_table = find_table("Project").ok_or("the Project table")?;
+    let invalid = json!({
+        "name": "Bad AI Limits",
+        "slug": "bad-ai-limits",
+        "aiDailyTokenLimit": 0,
+    });
+    let err = database
+        .service()
+        .create(
+            project_table,
+            invalid.as_object().cloned().unwrap_or_default(),
+            &InteractionProps::root(),
+            vec![],
+        )
+        .await
+        .err()
+        .ok_or("expected zero aiDailyTokenLimit to be rejected")?;
+    assert!(
+        err.to_string().contains("daily AI token limit"),
+        "unexpected error: {err}"
+    );
+    Ok(())
+}

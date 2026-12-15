@@ -23,6 +23,7 @@ pub mod file_response;
 pub mod ical_shortlink_import_ops;
 pub mod live_data_source;
 pub mod live_tool_import;
+pub mod message_queue_topology;
 pub mod node_rows;
 pub mod not_served;
 pub mod oauth_state;

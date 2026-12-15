@@ -5,7 +5,7 @@
 
 use crate::agentic::{
     build_observability_toolbox_definitions, AgenticStepRunRequest, AgenticStepRunner,
-    InMemoryObservabilityExecutor, LlmCompletionBackend,
+    InMemoryObservabilityExecutor, LlmCompletionBackend, ObservabilityToolExecutor,
 };
 use crate::api::{
     AI_RECHARGE_PERMISSIONS, AUTHENTICATION_REQUIRED_MESSAGE, NOT_AUTHORIZED_FOR_PROJECT_MESSAGE,
@@ -22,7 +22,7 @@ use crate::governance::{
 };
 use crate::llm::{
     build_llm_ssrf_policy, scrub_internal_addresses, DnsLookup, LLMClient, LLMCompletionRequest,
-    LLMMessage, LLMProviderConfig, LlmType, SystemDnsLookup,
+    LLMMessage, LLMProviderConfig, LLMToolCall, LLMToolDefinition, LlmType, SystemDnsLookup,
 };
 use crate::notifications::{
     AiCreditsUsedUpOwnerNotice, AiNotificationSender, NoopAiNotificationSender,
@@ -30,8 +30,9 @@ use crate::notifications::{
 use crate::redaction::{RedactionOptions, ToolResultSerializer};
 use crate::store::{
     is_unowned_global_provider, split_repository, AiAgentRecord, AiInsightAction, AiLogStore,
-    AiPipelineStore, AiRunRecord, ApprovalDecisionInput, AutoRemediationSuggestionRecord,
-    BeginInvestigationInput, CompleteInvestigationInput, CreateConversationMessageInput,
+    AiPipelineStore, AiRunRecord, AiRunUpdate, AppendRunEventInput, ApprovalDecisionInput,
+    AutoRemediationSuggestionRecord, BeginInvestigationInput, CodeFixAgentSource,
+    CodeFixRepositoryRecord, CompleteInvestigationInput, CreateConversationMessageInput,
     InMemoryAiPipelinesStore, LlmLogRecord, LlmLogStatus as StoreLlmLogStatus,
     OpenPullRequestInput, ProjectAiStore, PullRequestRecord, UpsertConversationInput,
     UpsertExternalMcpServerInput,
@@ -628,6 +629,8 @@ pub struct AiState {
     pub llm_logs: Arc<LlmLogStore>,
     /// Pluggable LLM completion backend.
     pub llm_backend: Arc<dyn LlmCompletionBackend>,
+    /// Read-only observability tool executor backing agentic runs and `/api/ai-agent-data/run-telemetry-tool`.
+    pub observability_executor: Arc<dyn ObservabilityToolExecutor>,
     /// Reusable bounded 22-tool agentic runner.
     pub agentic_runner: Arc<AgenticStepRunner>,
     /// Subject-level investigation concurrency lock.
@@ -703,13 +706,18 @@ impl AiState {
         llm_backend: Arc<dyn LlmCompletionBackend>,
         pipeline_store: Arc<dyn AiPipelineStore>,
     ) -> Self {
-        let obs = Arc::new(InMemoryObservabilityExecutor::with_defaults());
-        let agentic_runner = Arc::new(AgenticStepRunner::new(Arc::clone(&llm_backend), obs));
+        let obs: Arc<dyn ObservabilityToolExecutor> =
+            Arc::new(InMemoryObservabilityExecutor::with_defaults());
+        let agentic_runner = Arc::new(AgenticStepRunner::new(
+            Arc::clone(&llm_backend),
+            Arc::clone(&obs),
+        ));
         Self {
             billing,
             daily_usage: Arc::new(AiDailyUsageCounter::new()),
             llm_logs: Arc::new(LlmLogStore::new()),
             llm_backend,
+            observability_executor: obs,
             agentic_runner,
             subject_lock: Arc::new(InvestigationSubjectLock::new()),
             pr_cap: Arc::new(OpenPullRequestCap::new(5)),
@@ -730,6 +738,20 @@ impl AiState {
     /// Replaces the pipeline persistence store on this `AiState`.
     pub fn with_store(mut self, pipeline_store: Arc<dyn AiPipelineStore>) -> Self {
         self.pipeline_store = pipeline_store;
+        self
+    }
+
+    /// Replaces the read-only observability tool executor used by both `AgenticStepRunner`
+    /// and `/api/ai-agent-data/run-telemetry-tool`.
+    pub fn with_observability_executor(
+        mut self,
+        executor: Arc<dyn ObservabilityToolExecutor>,
+    ) -> Self {
+        self.agentic_runner = Arc::new(AgenticStepRunner::new(
+            Arc::clone(&self.llm_backend),
+            Arc::clone(&executor),
+        ));
+        self.observability_executor = executor;
         self
     }
 
@@ -1097,15 +1119,6 @@ impl AiState {
     }
 }
 
-fn require_project_id(body: &Map<String, Value>) -> Result<String, AiError> {
-    body.get("projectId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .ok_or_else(|| AiError::BadData("projectId is required".to_string()))
-}
-
 fn opt_str<'a>(body: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     body.get(key)
         .and_then(Value::as_str)
@@ -1446,7 +1459,9 @@ fn extract_agent_field(
 }
 
 /// Authenticates `/api/ai-agent*` callers with constant-time key verification
-/// against the `"AIAgent"` table (`pipeline_store.get_ai_agent`).
+/// against `"AIAgent"` (project-scoped legacy agents) and `"Runner"` (project
+/// or global Runners), rejecting shipped default keys and retired global
+/// `"AIAgent"` rows (`CodeFixAgentAuth.ts`, `#14097`).
 async fn authenticate_ai_agent(
     state: &AiState,
     headers: &HeaderMap,
@@ -1472,13 +1487,44 @@ async fn authenticate_ai_agent(
             "aiAgentId and aiAgentKey are required.".to_string(),
         ));
     };
-    let agent = state.pipeline_store.get_ai_agent(&agent_id).await?;
-    let Some(agent) = agent.filter(|a| verify_ai_agent_key(&agent_key, &a.key)) else {
+    if ou_config::setup::is_shipped_secret_value(Some(&agent_key)) {
         return Err(AiError::Unauthorized(
-            "Invalid aiAgentId or aiAgentKey.".to_string(),
+            "aiAgentKey is a value the OneUptime repository ships, which is public, so it is refused."
+                .to_string(),
         ));
-    };
-    Ok(Some(agent))
+    }
+    if let Some(agent) = state.pipeline_store.get_ai_agent(&agent_id).await? {
+        if verify_ai_agent_key(&agent_key, &agent.key) {
+            if agent.project_id.is_none() {
+                return Err(AiError::Unauthorized(
+                    "Global AI agents are retired; configure a global Runner instead.".to_string(),
+                ));
+            }
+            return Ok(Some(agent));
+        }
+    }
+    if let Some(runner) = state
+        .pipeline_store
+        .get_runner_for_code_fix(&agent_id)
+        .await?
+    {
+        if verify_ai_agent_key(&agent_key, &runner.key) {
+            return Ok(Some(runner));
+        }
+    }
+    Err(AiError::Unauthorized(
+        "Invalid aiAgentId or aiAgentKey.".to_string(),
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeFixRunAccess {
+    /// Reading task details, repositories, tokens, LLM completions, telemetry tools,
+    /// or posting reviews: only permitted while the run is actively held (`Running`).
+    Work,
+    /// Reporting progress logs, opened pull requests, or final task status: permitted
+    /// for any run claimed by this identity (including retried terminal reports).
+    Report,
 }
 
 fn authorize_agent_project(
@@ -1488,7 +1534,7 @@ fn authorize_agent_project(
     let Some(agent) = agent else {
         return Ok(requested_project.map(ToString::to_string));
     };
-    if agent.is_global_ai_agent {
+    if agent.is_global_runner() {
         return Ok(requested_project.map(ToString::to_string));
     }
     let Some(ref owned_project) = agent.project_id else {
@@ -1504,6 +1550,36 @@ fn authorize_agent_project(
         }
     }
     Ok(Some(owned_project.clone()))
+}
+
+/// Enforces `CodeFixAgentAuth.deniesAccessToRun`: every worker (including a
+/// global Runner) may only act on a run it claimed, within a project it may
+/// serve, and for `Work` endpoints only while the run is `Running` / `InProgress`.
+fn authorize_agent_run(
+    agent: Option<&AiAgentRecord>,
+    run: &AiRunRecord,
+    access: CodeFixRunAccess,
+) -> Result<(), AiError> {
+    authorize_agent_project(agent, Some(&run.project_id))?;
+    let Some(agent) = agent else {
+        return Ok(());
+    };
+    if let Some(owner) = run.ai_agent_id.as_deref() {
+        if !owner.eq_ignore_ascii_case(&agent.id) {
+            return Err(AiError::Forbidden(
+                "AI agent is not authorized for this run.".to_string(),
+            ));
+        }
+        if access == CodeFixRunAccess::Work
+            && !run.status.eq_ignore_ascii_case("Running")
+            && !run.status.eq_ignore_ascii_case("InProgress")
+        {
+            return Err(AiError::Forbidden(
+                "AI agent may only access active Running tasks.".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Performs real DNS resolution and SSRF policy validation (`SsrfPolicy` +
@@ -1751,8 +1827,12 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(security_case_action_decision),
         )
         .route("/detection-rule/draft-with-ai", post(detection_rule_draft))
-        // Code-Fix Server APIs (13 /api/ai-agent* + readiness)
+        // Code-Fix Server APIs (17 /api/ai-agent* + readiness)
         .route("/api/ai-agent/alive", post(code_fix_alive))
+        .route(
+            "/api/ai-agent-task/get-pending-task-count",
+            post(code_fix_get_pending_count),
+        )
         .route(
             "/api/ai-agent-task/get-pending-task",
             post(code_fix_get_pending),
@@ -1762,28 +1842,32 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
             post(code_fix_update_status),
         )
         .route(
+            "/api/ai-agent-task-log/create-log",
+            post(code_fix_create_log),
+        )
+        .route(
             "/api/ai-agent-data/get-exception-details",
-            post(code_fix_data_read),
+            post(code_fix_get_exception_details),
         )
         .route(
             "/api/ai-agent-data/get-code-repositories",
-            post(code_fix_data_read),
+            post(code_fix_get_code_repositories),
         )
         .route(
             "/api/ai-agent-data/get-instrumentation-task-details",
-            post(code_fix_data_read),
+            post(code_fix_get_instrumentation_task_details),
         )
         .route(
             "/api/ai-agent-data/get-github-task-details",
-            post(code_fix_data_read),
+            post(code_fix_get_github_task_details),
         )
         .route(
             "/api/ai-agent-data/get-code-task-details",
-            post(code_fix_data_read),
+            post(code_fix_get_code_task_details),
         )
         .route(
             "/api/ai-agent-data/get-repository-token",
-            post(code_fix_data_read),
+            post(code_fix_get_repository_token),
         )
         .route(
             "/api/ai-agent-data/open-pull-request",
@@ -1795,7 +1879,7 @@ pub fn build_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/api/ai-agent-data/post-github-review",
-            post(code_fix_data_read),
+            post(code_fix_post_github_review),
         )
         .route(
             "/api/ai-agent-data/llm-completion",
@@ -1974,6 +2058,10 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
     let agent_api = Router::new()
         .route("/api/ai-agent/alive", post(code_fix_alive))
         .route(
+            "/api/ai-agent-task/get-pending-task-count",
+            post(code_fix_get_pending_count),
+        )
+        .route(
             "/api/ai-agent-task/get-pending-task",
             post(code_fix_get_pending),
         )
@@ -1982,28 +2070,32 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
             post(code_fix_update_status),
         )
         .route(
+            "/api/ai-agent-task-log/create-log",
+            post(code_fix_create_log),
+        )
+        .route(
             "/api/ai-agent-data/get-exception-details",
-            post(code_fix_data_read),
+            post(code_fix_get_exception_details),
         )
         .route(
             "/api/ai-agent-data/get-code-repositories",
-            post(code_fix_data_read),
+            post(code_fix_get_code_repositories),
         )
         .route(
             "/api/ai-agent-data/get-instrumentation-task-details",
-            post(code_fix_data_read),
+            post(code_fix_get_instrumentation_task_details),
         )
         .route(
             "/api/ai-agent-data/get-github-task-details",
-            post(code_fix_data_read),
+            post(code_fix_get_github_task_details),
         )
         .route(
             "/api/ai-agent-data/get-code-task-details",
-            post(code_fix_data_read),
+            post(code_fix_get_code_task_details),
         )
         .route(
             "/api/ai-agent-data/get-repository-token",
-            post(code_fix_data_read),
+            post(code_fix_get_repository_token),
         )
         .route(
             "/api/ai-agent-data/open-pull-request",
@@ -2015,7 +2107,7 @@ pub fn build_app_pipelines_router(state: Arc<AiState>) -> Router {
         )
         .route(
             "/api/ai-agent-data/post-github-review",
-            post(code_fix_data_read),
+            post(code_fix_post_github_review),
         )
         .route(
             "/api/ai-agent-data/llm-completion",
@@ -3531,7 +3623,120 @@ async fn detection_rule_draft(
     Ok(Json(json!({ "draft": draft })))
 }
 
-// --- Code-Fix Server APIs (constant-time AI agent key auth against `AIAgent`) ---
+// --- Code-Fix Server APIs (constant-time AIAgent + Runner auth & run-ownership) ---
+
+const CODE_AGENT_COMMAND_TOOL_NAME: &str = "run_command";
+
+fn read_supported_task_types(body: &Map<String, Value>) -> Option<Vec<String>> {
+    let arr = body.get("supportedTaskTypes")?.as_array()?;
+    let types: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if types.is_empty() {
+        None
+    } else {
+        Some(types)
+    }
+}
+
+fn sanitize_untrusted_code_fix_text(raw: &str) -> String {
+    ToolResultSerializer::redact_and_omit_embedded_data(raw, RedactionOptions::default()).text
+}
+
+fn serialize_repository_for_agent(
+    repo: &CodeFixRepositoryRecord,
+    agent: Option<&AiAgentRecord>,
+) -> Value {
+    let hide_commands = agent.is_some_and(AiAgentRecord::is_global_runner);
+    json!({
+        "id": repo.id,
+        "_id": repo.id,
+        "name": repo.name,
+        "repositoryHostedAt": repo.repository_hosted_at,
+        "organizationName": repo.organization_name,
+        "repositoryName": repo.repository_name,
+        "repositoryUrl": repo.repository_url,
+        "mainBranchName": repo.main_branch_name,
+        "setupCommand": if hide_commands { None } else { repo.setup_command.as_deref() },
+        "buildCommand": if hide_commands { None } else { repo.build_command.as_deref() },
+        "testCommand": if hide_commands { None } else { repo.test_command.as_deref() },
+    })
+}
+
+fn extract_repository_token(repo: &CodeFixRepositoryRecord) -> Option<String> {
+    if let Some(tok) = repo
+        .secret_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(tok.to_string());
+    }
+    let raw_creds = repo
+        .connection_credentials
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_creds) {
+        for key in ["token", "accessToken", "personalAccessToken", "secretToken"] {
+            if let Some(tok) = obj
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(tok.to_string());
+            }
+        }
+    }
+    Some(raw_creds.to_string())
+}
+
+fn default_clone_url(repo: &CodeFixRepositoryRecord) -> String {
+    if let Some(url) = repo
+        .repository_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        return url.to_string();
+    }
+    let host = repo
+        .connection_host_url
+        .as_deref()
+        .map(|h| h.trim().trim_end_matches('/'))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| {
+            if repo.repository_hosted_at.eq_ignore_ascii_case("GitLab") {
+                "https://gitlab.com"
+            } else {
+                "https://github.com"
+            }
+        });
+    format!(
+        "{host}/{}/{}.git",
+        repo.organization_name, repo.repository_name
+    )
+}
+
+async fn load_authorized_run(
+    state: &AiState,
+    agent: Option<&AiAgentRecord>,
+    task_id: &str,
+    access: CodeFixRunAccess,
+) -> Result<AiRunRecord, AiError> {
+    let run = state
+        .pipeline_store
+        .get_run(task_id)
+        .await?
+        .ok_or_else(|| AiError::NotFound(format!("task '{task_id}' not found")))?;
+    authorize_agent_run(agent, &run, access)?;
+    Ok(run)
+}
 
 async fn code_fix_alive(
     State(state): State<Arc<AiState>>,
@@ -3539,19 +3744,54 @@ async fn code_fix_alive(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
-    let agent_id = agent
-        .as_ref()
-        .map(|a| a.id.as_str())
-        .or_else(|| opt_str(&body, "aiAgentId"));
-    if let Some(id) = agent_id {
-        state
-            .pipeline_store
-            .heartbeat_ai_agent(id, Utc::now())
-            .await?;
-    }
+    let now = Utc::now();
+    let agent_id = match agent.as_ref() {
+        Some(identity) => {
+            if identity.source == CodeFixAgentSource::Runner {
+                let _ = state
+                    .pipeline_store
+                    .heartbeat_runner(&identity.id, now)
+                    .await?;
+            } else {
+                let _ = state
+                    .pipeline_store
+                    .heartbeat_ai_agent(&identity.id, now)
+                    .await?;
+            }
+            identity.id.as_str()
+        }
+        None => {
+            let id = opt_str(&body, "aiAgentId").unwrap_or("unknown");
+            if id != "unknown" {
+                let _ = state.pipeline_store.heartbeat_ai_agent(id, now).await?;
+            }
+            id
+        }
+    };
     Ok(Json(json!({
         "status": "ok",
-        "aiAgentId": agent_id.unwrap_or("unknown")
+        "aiAgentId": agent_id
+    })))
+}
+
+async fn code_fix_get_pending_count(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
+    let supported_task_types = read_supported_task_types(&body);
+    let count = state
+        .pipeline_store
+        .count_pending_code_fix_tasks(scoped_project.as_deref(), supported_task_types.as_deref())
+        .await?;
+    Ok(Json(json!({
+        "count": {
+            "_type": "PositiveNumber",
+            "value": count,
+        },
+        "message": format!("{count} pending code-fix task(s)"),
     })))
 }
 
@@ -3562,15 +3802,45 @@ async fn code_fix_get_pending(
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
     let scoped_project = authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
+    let supported_task_types = read_supported_task_types(&body);
     let agent_id = agent
         .as_ref()
         .map(|a| a.id.as_str())
         .or_else(|| opt_str(&body, "aiAgentId"));
     let pending = state
         .pipeline_store
-        .claim_next_pending_code_fix_task(scoped_project.as_deref(), agent_id)
+        .claim_next_pending_code_fix_task_filtered(
+            scoped_project.as_deref(),
+            agent_id,
+            supported_task_types.as_deref(),
+        )
         .await?;
-    Ok(Json(json!({ "task": pending })))
+    let Some(task) = pending else {
+        return Ok(Json(json!({
+            "task": Value::Null,
+            "message": "No pending tasks found"
+        })));
+    };
+    let run = state.pipeline_store.get_run(&task.id).await?;
+    let mut task_json = serde_json::to_value(&task).unwrap_or_else(|_| json!({}));
+    if let Value::Object(ref mut map) = task_json {
+        map.insert("_id".to_string(), json!(task.id));
+        if let Some(ref run) = run {
+            if let Some(ref exc_id) = run.triggered_by_telemetry_exception_id {
+                map.insert("exceptionId".to_string(), json!(exc_id));
+            }
+            if let Some(ref repo_id) = run.code_repository_id {
+                map.insert("codeRepositoryId".to_string(), json!(repo_id));
+            }
+            if let Some(ref ctx) = run.task_context {
+                map.insert("taskContext".to_string(), ctx.clone());
+            }
+        }
+    }
+    Ok(Json(json!({
+        "task": task_json,
+        "message": "Pending task claimed"
+    })))
 }
 
 async fn code_fix_update_status(
@@ -3583,15 +3853,93 @@ async fn code_fix_update_status(
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let status = opt_str(&body, "status")
         .ok_or_else(|| AiError::BadData("status is required".to_string()))?;
-    if let Some(existing) = state.pipeline_store.get_code_fix_task(task_id).await? {
+    let existing_run = state.pipeline_store.get_run(task_id).await?;
+    let existing_task = if existing_run.is_none() {
+        state.pipeline_store.get_code_fix_task(task_id).await?
+    } else {
+        None
+    };
+    if let Some(ref run) = existing_run {
+        authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report)?;
+    } else if let Some(ref existing) = existing_task {
         authorize_agent_project(agent.as_ref(), Some(&existing.project_id))?;
+    } else {
+        return Err(AiError::NotFound(format!("task '{task_id}' not found")));
     }
+    let valid_status = matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "inprogress"
+            | "running"
+            | "completed"
+            | "nofixfound"
+            | "error"
+            | "failed"
+            | "cancelled"
+            | "verified"
+            | "fix.verified"
+            | "regressed"
+            | "fix.regressed"
+            | "ci_failed"
+            | "cifailed"
+            | "pr.ci_failed"
+    );
+    if !valid_status {
+        return Err(AiError::BadData(format!("Invalid task status '{status}'.")));
+    }
+    let status_message = opt_str(&body, "statusMessage")
+        .or_else(|| opt_str(&body, "errorMessage"))
+        .or_else(|| opt_str(&body, "summary"));
+    let pull_request_urls: Vec<String> = body
+        .get("pullRequestUrls")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     let task = state
         .pipeline_store
-        .update_code_fix_task_status(task_id, status)
+        .update_code_fix_task_outcome(task_id, status, status_message, &pull_request_urls)
         .await?
         .ok_or_else(|| AiError::NotFound(format!("task '{task_id}' not found")))?;
-    let event_spec = match status.trim().to_ascii_lowercase().as_str() {
+
+    let status_lc = status.trim().to_ascii_lowercase();
+    if matches!(
+        status_lc.as_str(),
+        "completed" | "nofixfound" | "error" | "failed" | "cancelled"
+    ) {
+        let event_type = if matches!(status_lc.as_str(), "completed" | "nofixfound") {
+            "RunCompleted"
+        } else {
+            "RunFailed"
+        };
+        let _ = state
+            .pipeline_store
+            .append_run_event(AppendRunEventInput {
+                id: None,
+                project_id: task.project_id.clone(),
+                ai_run_id: task.id.clone(),
+                event_type: event_type.to_string(),
+                sequence: None,
+                tool_name: None,
+                tool_arguments: None,
+                result_summary: Some(json!({
+                    "status": status,
+                    "statusMessage": status_message,
+                    "pullRequestUrls": pull_request_urls,
+                })),
+                content_payload: None,
+                citation_id: None,
+                user_id: None,
+            })
+            .await;
+    }
+
+    let event_spec = match status_lc.as_str() {
         "verified" | "fix.verified" => Some(("fix.verified", "info", "Verified")),
         "regressed" | "fix.regressed" => Some(("fix.regressed", "high", "Regressed")),
         "ci_failed" | "cifailed" | "pr.ci_failed" => Some(("pr.ci_failed", "medium", "CiFailed")),
@@ -3604,7 +3952,7 @@ async fn code_fix_update_status(
             "productionStatus".to_string(),
             Value::String(status_label.to_string()),
         );
-        let summary = opt_str(&body, "summary")
+        let summary = status_message
             .map(ToString::to_string)
             .unwrap_or_else(|| format!("Code-fix task {} transitioned to {}", task.id, status));
         state
@@ -3627,20 +3975,409 @@ async fn code_fix_update_status(
             })
             .await;
     }
-    Ok(Json(json!({ "task": task })))
+    Ok(Json(json!({
+        "taskId": task.id,
+        "status": status,
+        "message": "Task status updated successfully",
+        "task": task
+    })))
 }
 
-async fn code_fix_data_read(
+async fn code_fix_create_log(
     State(state): State<Arc<AiState>>,
     headers: HeaderMap,
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
-    authorize_agent_project(agent.as_ref(), opt_str(&body, "projectId"))?;
-    let mut sanitized = body;
-    sanitized.remove("aiAgentKey");
-    sanitized.remove("agentKey");
-    Ok(Json(json!({ "ok": true, "request": sanitized })))
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let severity = opt_str(&body, "severity")
+        .ok_or_else(|| AiError::BadData("severity is required".to_string()))?;
+    let message = opt_str(&body, "message")
+        .ok_or_else(|| AiError::BadData("message is required".to_string()))?;
+    let valid_severity = matches!(
+        severity,
+        "Information" | "Warning" | "Error" | "Debug" | "Fatal" | "Trace" | "Unspecified"
+    );
+    if !valid_severity {
+        return Err(AiError::BadData(format!(
+            "Invalid severity '{severity}'. Must be one of: Information, Warning, Error, Debug, Fatal, Trace."
+        )));
+    }
+    let run =
+        load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Report).await?;
+    let safe_message = sanitize_untrusted_code_fix_text(message);
+    let event = state
+        .pipeline_store
+        .append_run_event(AppendRunEventInput {
+            id: None,
+            project_id: run.project_id.clone(),
+            ai_run_id: run.id.clone(),
+            event_type: "ProgressLog".to_string(),
+            sequence: None,
+            tool_name: None,
+            tool_arguments: None,
+            result_summary: Some(json!({
+                "severity": severity,
+                "message": safe_message,
+            })),
+            content_payload: None,
+            citation_id: None,
+            user_id: None,
+        })
+        .await?;
+    let _ = state
+        .pipeline_store
+        .touch_run_heartbeat(&run.id, Utc::now())
+        .await?;
+    Ok(Json(json!({
+        "id": event.id,
+        "taskId": run.id,
+        "severity": severity,
+        "message": safe_message,
+    })))
+}
+
+async fn code_fix_get_exception_details(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let run = if let Some(tid) = opt_str(&body, "taskId") {
+        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
+    } else {
+        None
+    };
+    let exception_id = opt_str(&body, "exceptionId")
+        .or_else(|| opt_str(&body, "id"))
+        .map(ToString::to_string)
+        .or_else(|| {
+            run.as_ref().and_then(|r| {
+                r.triggered_by_telemetry_exception_id.clone().or_else(|| {
+                    r.task_context
+                        .as_ref()
+                        .and_then(|ctx| {
+                            ctx.get("exceptionId")
+                                .or_else(|| ctx.get("sourceId"))
+                                .and_then(Value::as_str)
+                        })
+                        .map(ToString::to_string)
+                })
+            })
+        })
+        .ok_or_else(|| AiError::BadData("taskId or exceptionId is required".to_string()))?;
+
+    let details = state
+        .pipeline_store
+        .get_telemetry_exception_details(&exception_id)
+        .await?;
+    let Some(exc) = details else {
+        if agent.is_some() {
+            return Err(AiError::NotFound(format!(
+                "Exception '{exception_id}' not found"
+            )));
+        }
+        return Ok(Json(json!({ "exception": Value::Null })));
+    };
+    authorize_agent_project(agent.as_ref(), Some(&exc.project_id))?;
+    if let Some(ref run) = run {
+        if !run.project_id.eq_ignore_ascii_case(&exc.project_id) {
+            return Err(AiError::Forbidden(
+                "Exception does not belong to this run's project.".to_string(),
+            ));
+        }
+    }
+    let service = exc.service_id.as_ref().map(|sid| {
+        json!({
+            "id": sid,
+            "name": exc.service_name,
+            "serviceLanguage": exc.service_language,
+            "repositoryUrl": exc.service_repository_url,
+        })
+    });
+    Ok(Json(json!({
+        "exception": {
+            "id": exc.id,
+            "message": sanitize_untrusted_code_fix_text(&exc.message),
+            "stackTrace": sanitize_untrusted_code_fix_text(&exc.stack_trace),
+            "exceptionType": exc.exception_type,
+            "fingerprint": exc.fingerprint,
+            "aiClassification": exc.ai_classification,
+            "service": service,
+        }
+    })))
+}
+
+async fn code_fix_get_code_repositories(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let run = if let Some(tid) = opt_str(&body, "taskId") {
+        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
+    } else {
+        None
+    };
+    let requested_project = run
+        .as_ref()
+        .map(|r| r.project_id.as_str())
+        .or_else(|| opt_str(&body, "projectId"));
+    let project_id = authorize_agent_project(agent.as_ref(), requested_project)?
+        .ok_or_else(|| AiError::BadData("taskId or projectId is required".to_string()))?;
+
+    let repos = if let Some(repo_id) = run.as_ref().and_then(|r| r.code_repository_id.as_deref()) {
+        match state.pipeline_store.get_code_repository(repo_id).await? {
+            Some(repo) if repo.project_id.eq_ignore_ascii_case(&project_id) => vec![repo],
+            _ => Vec::new(),
+        }
+    } else {
+        state
+            .pipeline_store
+            .list_project_code_repositories(&project_id)
+            .await?
+    };
+    let serialized: Vec<Value> = repos
+        .iter()
+        .map(|r| serialize_repository_for_agent(r, agent.as_ref()))
+        .collect();
+    Ok(Json(json!({ "repositories": serialized })))
+}
+
+async fn code_fix_get_instrumentation_task_details(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    let repos = if let Some(ref repo_id) = run.code_repository_id {
+        match state.pipeline_store.get_code_repository(repo_id).await? {
+            Some(repo) if repo.project_id.eq_ignore_ascii_case(&run.project_id) => vec![repo],
+            _ => Vec::new(),
+        }
+    } else {
+        state
+            .pipeline_store
+            .list_project_code_repositories(&run.project_id)
+            .await?
+    };
+    let serialized_repos: Vec<Value> = repos
+        .iter()
+        .map(|r| serialize_repository_for_agent(r, agent.as_ref()))
+        .collect();
+    Ok(Json(json!({
+        "taskId": run.id,
+        "projectId": run.project_id,
+        "taskType": run.code_fix_task_type,
+        "title": run.title,
+        "incidentId": run.triggered_by_incident_id,
+        "alertId": run.triggered_by_alert_id,
+        "taskContext": run.task_context.unwrap_or_else(|| json!({})),
+        "repositories": serialized_repos,
+    })))
+}
+
+async fn code_fix_get_github_task_details(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    let ctx = run
+        .task_context
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let repo_id = run
+        .code_repository_id
+        .as_deref()
+        .or_else(|| opt_str(&ctx, "codeRepositoryId"));
+    let repo = match repo_id {
+        Some(id) => state
+            .pipeline_store
+            .get_code_repository(id)
+            .await?
+            .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id)),
+        None => state
+            .pipeline_store
+            .list_project_code_repositories(&run.project_id)
+            .await?
+            .into_iter()
+            .next(),
+    };
+    let raw_instruction = ctx
+        .get("instruction")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            ctx.get("github")
+                .and_then(|g| g.get("instruction"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("");
+    let command_type = ctx.get("commandType").and_then(Value::as_str).or_else(|| {
+        ctx.get("github")
+            .and_then(|g| g.get("commandType"))
+            .and_then(Value::as_str)
+    });
+    let triggered_by = ctx
+        .get("triggeredByLogin")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            ctx.get("github")
+                .and_then(|g| g.get("triggeredByLogin"))
+                .and_then(Value::as_str)
+        });
+    Ok(Json(json!({
+        "taskId": run.id,
+        "taskType": run.code_fix_task_type,
+        "commandType": command_type,
+        "instruction": sanitize_untrusted_code_fix_text(raw_instruction),
+        "triggeredByLogin": triggered_by,
+        "repository": repo.as_ref().map(|r| serialize_repository_for_agent(r, agent.as_ref())),
+        "issue": ctx.get("issue").cloned().unwrap_or(Value::Null),
+        "pullRequest": ctx.get("pullRequest").cloned().unwrap_or(Value::Null),
+    })))
+}
+
+async fn code_fix_get_code_task_details(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    let ctx = run
+        .task_context
+        .as_ref()
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let repo_id = run
+        .code_repository_id
+        .as_deref()
+        .or_else(|| opt_str(&ctx, "codeRepositoryId"));
+    let repo = match repo_id {
+        Some(id) => state
+            .pipeline_store
+            .get_code_repository(id)
+            .await?
+            .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id)),
+        None => state
+            .pipeline_store
+            .list_project_code_repositories(&run.project_id)
+            .await?
+            .into_iter()
+            .next(),
+    }
+    .ok_or_else(|| {
+        AiError::BadData(
+            "The repository this request was made in is no longer connected to the project."
+                .to_string(),
+        )
+    })?;
+    Ok(Json(json!({
+        "taskId": run.id,
+        "taskType": run.code_fix_task_type,
+        "title": run.title,
+        "taskContext": run.task_context.unwrap_or_else(|| json!({})),
+        "repository": serialize_repository_for_agent(&repo, agent.as_ref()),
+    })))
+}
+
+async fn code_fix_get_repository_token(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let code_repository_id = opt_str(&body, "codeRepositoryId")
+        .ok_or_else(|| AiError::BadData("codeRepositoryId is required".to_string()))?;
+    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    if let Some(existing_repo) = run.code_repository_id.as_deref() {
+        if !existing_repo.eq_ignore_ascii_case(code_repository_id) {
+            return Err(AiError::BadData(
+                "This task was asked in another repository, and works only there.".to_string(),
+            ));
+        }
+    }
+    let repo = state
+        .pipeline_store
+        .get_code_repository(code_repository_id)
+        .await?
+        .filter(|r| r.project_id.eq_ignore_ascii_case(&run.project_id))
+        .ok_or_else(|| {
+            AiError::NotFound(format!(
+                "Code repository '{code_repository_id}' not found in this project."
+            ))
+        })?;
+
+    // Link before checking the PR cap so cap-stopped runs still show on the repo page.
+    let _ = state
+        .pipeline_store
+        .link_run_to_repository(&run.id, &repo.id)
+        .await?;
+
+    let configured_limit = repo
+        .max_open_fix_pull_requests
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or_else(|| state.pr_cap.max_open_prs());
+    if configured_limit == 0 {
+        return Err(AiError::BadData(format!(
+            "Automated fix pull requests are paused for repository '{}/{}'.",
+            repo.organization_name, repo.repository_name
+        )));
+    }
+    let open_count = state
+        .pipeline_store
+        .count_open_pull_requests_for_repo(
+            Some(&run.project_id),
+            &repo.organization_name,
+            &repo.repository_name,
+        )
+        .await?;
+    if open_count >= configured_limit {
+        return Err(AiError::BadData(format!(
+            "open pull request cap reached for repository '{}/{}' ({open_count}/{configured_limit})",
+            repo.organization_name, repo.repository_name
+        )));
+    }
+
+    let token = extract_repository_token(&repo).ok_or_else(|| {
+        AiError::BadData(format!(
+            "No repository access token is configured for '{}/{}'.",
+            repo.organization_name, repo.repository_name
+        ))
+    })?;
+    let expires_at = (Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let clone_url = default_clone_url(&repo);
+    let host_type = repo
+        .connection_provider
+        .as_deref()
+        .unwrap_or(&repo.repository_hosted_at);
+    Ok(Json(json!({
+        "token": token,
+        "expiresAt": expires_at,
+        "repositoryUrl": clone_url,
+        "organizationName": repo.organization_name,
+        "repositoryName": repo.repository_name,
+        "codeHost": {
+            "type": host_type,
+            "hostUrl": repo.connection_host_url,
+        },
+        "serverOpensPullRequest": true,
+    })))
 }
 
 async fn code_fix_open_pr(
@@ -3649,10 +4386,19 @@ async fn code_fix_open_pr(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
-    let repo = opt_str(&body, "repository").unwrap_or("default/repo");
-    let (repo_org, repo_name) = split_repository(repo);
     let task_id = opt_str(&body, "taskId").map(ToString::to_string);
-    let mut project_id = opt_str(&body, "projectId").map(ToString::to_string);
+    let run = if let Some(tid) = task_id.as_deref() {
+        state.pipeline_store.get_run(tid).await?
+    } else {
+        None
+    };
+    if let Some(ref run) = run {
+        authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report)?;
+    }
+    let mut project_id = run
+        .as_ref()
+        .map(|r| r.project_id.clone())
+        .or_else(|| opt_str(&body, "projectId").map(ToString::to_string));
     if project_id.is_none() {
         if let Some(tid) = task_id.as_deref() {
             if let Some(task) = state.pipeline_store.get_code_fix_task(tid).await? {
@@ -3661,39 +4407,78 @@ async fn code_fix_open_pr(
         }
     }
     let project_id = authorize_agent_project(agent.as_ref(), project_id.as_deref())?;
+    let code_repo_id = opt_str(&body, "codeRepositoryId")
+        .map(ToString::to_string)
+        .or_else(|| run.as_ref().and_then(|r| r.code_repository_id.clone()));
+    let repo_record = match code_repo_id.as_deref() {
+        Some(id) => state.pipeline_store.get_code_repository(id).await?,
+        None => None,
+    };
+    let (repo_org, repo_name, repo_display) = if let Some(r) = opt_str(&body, "repository") {
+        let (org, name) = split_repository(r);
+        (org.to_string(), name.to_string(), r.to_string())
+    } else if let Some(ref rec) = repo_record {
+        (
+            rec.organization_name.clone(),
+            rec.repository_name.clone(),
+            format!("{}/{}", rec.organization_name, rec.repository_name),
+        )
+    } else {
+        (
+            "default".to_string(),
+            "repo".to_string(),
+            "default/repo".to_string(),
+        )
+    };
     let title = untrusted_line(opt_str(&body, "title").unwrap_or("AI Code Fix"), 100);
-    let acting_agent_id = agent
+    // Only bind `aiAgentId` when backed by an `"AIAgent"` row (real FK on `AIAgentTaskPullRequest`).
+    let acting_ai_agent_id = match agent.as_ref() {
+        Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
+        None => opt_str(&body, "aiAgentId").map(ToString::to_string),
+    };
+    let head_ref = opt_str(&body, "headRefName")
+        .or_else(|| opt_str(&body, "headBranch"))
+        .map(ToString::to_string);
+    let base_ref = opt_str(&body, "baseRefName")
+        .or_else(|| opt_str(&body, "baseBranch"))
+        .map(ToString::to_string);
+    let description = opt_str(&body, "description")
+        .or_else(|| opt_str(&body, "body"))
+        .map(ToString::to_string);
+    let cap = repo_record
         .as_ref()
-        .map(|a| a.id.clone())
-        .or_else(|| opt_str(&body, "aiAgentId").map(ToString::to_string));
+        .and_then(|r| r.max_open_fix_pull_requests)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or_else(|| state.pr_cap.max_open_prs());
     let pr = state
         .pipeline_store
         .open_pull_request_if_under_cap(
             OpenPullRequestInput {
                 project_id,
                 ai_run_id: task_id,
-                ai_agent_id: acting_agent_id,
-                code_repository_id: opt_str(&body, "codeRepositoryId").map(ToString::to_string),
-                repo_organization_name: repo_org.to_string(),
-                repo_name: repo_name.to_string(),
+                ai_agent_id: acting_ai_agent_id,
+                code_repository_id: code_repo_id,
+                repo_organization_name: repo_org,
+                repo_name,
                 title,
-                description: opt_str(&body, "description").map(ToString::to_string),
-                head_ref_name: opt_str(&body, "headRefName").map(ToString::to_string),
-                base_ref_name: opt_str(&body, "baseRefName").map(ToString::to_string),
+                description,
+                head_ref_name: head_ref,
+                base_ref_name: base_ref,
                 pull_request_id: body.get("pullRequestId").and_then(Value::as_i64),
             },
-            state.pr_cap.max_open_prs(),
+            cap,
         )
         .await?;
     let Some(pr) = pr else {
         return Err(AiError::TooManyRequests(format!(
-            "open pull request cap reached for repository '{repo}'"
+            "open pull request cap reached for repository '{repo_display}'"
         )));
     };
     Ok(Json(json!({
-        "repository": repo,
+        "repository": repo_display,
         "title": pr.title,
         "pullRequestUrl": pr.pull_request_url,
+        "pullRequestNumber": pr.pull_request_number,
         "pullRequestRecordId": pr.id
     })))
 }
@@ -3708,17 +4493,25 @@ async fn code_fix_record_pr(
         .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
     let url = opt_str(&body, "pullRequestUrl")
         .ok_or_else(|| AiError::BadData("pullRequestUrl is required".to_string()))?;
-    let mut project_id = opt_str(&body, "projectId").map(ToString::to_string);
+    let run = state.pipeline_store.get_run(task_id).await?;
+    if let Some(ref run) = run {
+        authorize_agent_run(agent.as_ref(), run, CodeFixRunAccess::Report)?;
+    }
+    let mut project_id = run
+        .as_ref()
+        .map(|r| r.project_id.clone())
+        .or_else(|| opt_str(&body, "projectId").map(ToString::to_string));
     if project_id.is_none() {
         if let Some(task) = state.pipeline_store.get_code_fix_task(task_id).await? {
             project_id = Some(task.project_id);
         }
     }
     let project_id = authorize_agent_project(agent.as_ref(), project_id.as_deref())?;
-    let acting_agent_id = agent
-        .as_ref()
-        .map(|a| a.id.clone())
-        .or_else(|| opt_str(&body, "aiAgentId").map(ToString::to_string));
+    let acting_ai_agent_id = match agent.as_ref() {
+        Some(identity) => identity.ai_agent_table_id().map(ToString::to_string),
+        None => opt_str(&body, "aiAgentId").map(ToString::to_string),
+    };
+    let mut record_id: Option<String> = None;
     if let Some(pid) = project_id {
         let mut pr = PullRequestRecord::new_open(
             Uuid::new_v4().to_string(),
@@ -3726,8 +4519,10 @@ async fn code_fix_record_pr(
             untrusted_line(opt_str(&body, "title").unwrap_or("AI Code Fix"), 100),
         );
         pr.ai_run_id = Some(task_id.to_string());
-        pr.ai_agent_id = acting_agent_id;
-        pr.code_repository_id = opt_str(&body, "codeRepositoryId").map(ToString::to_string);
+        pr.ai_agent_id = acting_ai_agent_id;
+        pr.code_repository_id = opt_str(&body, "codeRepositoryId")
+            .map(ToString::to_string)
+            .or_else(|| run.as_ref().and_then(|r| r.code_repository_id.clone()));
         pr.pull_request_url = Some(url.to_string());
         pr.pull_request_number = body
             .get("pullRequestNumber")
@@ -3742,12 +4537,213 @@ async fn code_fix_record_pr(
             pr.repo_organization_name = Some(org.to_string());
             pr.repo_name = Some(name.to_string());
         }
-        pr.head_ref_name = opt_str(&body, "headRefName").map(ToString::to_string);
-        pr.base_ref_name = opt_str(&body, "baseRefName").map(ToString::to_string);
-        pr.description = opt_str(&body, "description").map(ToString::to_string);
-        state.pipeline_store.record_pull_request(pr).await?;
+        pr.head_ref_name = opt_str(&body, "headRefName")
+            .or_else(|| opt_str(&body, "headBranch"))
+            .map(ToString::to_string);
+        pr.base_ref_name = opt_str(&body, "baseRefName")
+            .or_else(|| opt_str(&body, "baseBranch"))
+            .map(ToString::to_string);
+        pr.description = opt_str(&body, "description")
+            .or_else(|| opt_str(&body, "body"))
+            .map(ToString::to_string);
+        let saved = state.pipeline_store.record_pull_request(pr).await?;
+        record_id = Some(saved.id);
     }
-    Ok(Json(json!({ "taskId": task_id, "pullRequestUrl": url })))
+    Ok(Json(json!({
+        "taskId": task_id,
+        "pullRequestUrl": url,
+        "pullRequestRecordId": record_id
+    })))
+}
+
+async fn code_fix_post_github_review(
+    State(state): State<Arc<AiState>>,
+    headers: HeaderMap,
+    Json(body): Json<Map<String, Value>>,
+) -> Result<Json<Value>, AiError> {
+    let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
+    let task_id = opt_str(&body, "taskId")
+        .ok_or_else(|| AiError::BadData("taskId is required".to_string()))?;
+    let review_body =
+        opt_str(&body, "body").ok_or_else(|| AiError::BadData("body is required".to_string()))?;
+    let event = opt_str(&body, "event").unwrap_or("COMMENT");
+    if !matches!(event, "COMMENT" | "APPROVE" | "REQUEST_CHANGES") {
+        return Err(AiError::BadData(format!(
+            "Invalid review event '{event}'. Must be COMMENT, APPROVE, or REQUEST_CHANGES."
+        )));
+    }
+    let run = load_authorized_run(&state, agent.as_ref(), task_id, CodeFixRunAccess::Work).await?;
+    let inline_comments_count = body
+        .get("comments")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let safe_body = sanitize_untrusted_code_fix_text(review_body);
+    let review_url = run
+        .task_context
+        .as_ref()
+        .and_then(|c| c.get("pullRequest"))
+        .and_then(|pr| pr.get("htmlUrl"))
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let _ = state
+        .pipeline_store
+        .append_run_event(AppendRunEventInput {
+            id: None,
+            project_id: run.project_id.clone(),
+            ai_run_id: run.id.clone(),
+            event_type: "GitHubReviewPosted".to_string(),
+            sequence: None,
+            tool_name: None,
+            tool_arguments: None,
+            result_summary: Some(json!({
+                "event": event,
+                "body": safe_body,
+                "inlineCommentsRequested": inline_comments_count,
+                "reviewUrl": review_url,
+            })),
+            content_payload: None,
+            citation_id: None,
+            user_id: None,
+        })
+        .await?;
+    let mut outcome = run
+        .task_outcome
+        .clone()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    outcome.insert(
+        "githubReview".to_string(),
+        json!({
+            "event": event,
+            "inlineCommentsRequested": inline_comments_count,
+            "reviewUrl": review_url,
+        }),
+    );
+    let _ = state
+        .pipeline_store
+        .update_run(
+            &run.id,
+            AiRunUpdate {
+                task_outcome: Some(Value::Object(outcome)),
+                last_heartbeat_at: Some(Utc::now()),
+                ..AiRunUpdate::default()
+            },
+        )
+        .await?;
+    Ok(Json(json!({
+        "success": true,
+        "taskId": run.id,
+        "event": event,
+        "reviewUrl": review_url,
+        "inlineCommentsRequested": inline_comments_count,
+    })))
+}
+
+fn parse_runner_llm_messages(body: &Map<String, Value>) -> Vec<LLMMessage> {
+    if let Some(arr) = body.get("messages").and_then(Value::as_array) {
+        let mut parsed = Vec::with_capacity(arr.len());
+        for entry in arr {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            let role = obj
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user")
+                .trim()
+                .to_ascii_lowercase();
+            let raw_content = obj.get("content").and_then(Value::as_str).unwrap_or("");
+            let content = sanitize_untrusted_code_fix_text(raw_content);
+            match role.as_str() {
+                "system" => parsed.push(LLMMessage::system(content)),
+                "assistant" => {
+                    let tool_calls = obj
+                        .get("toolCalls")
+                        .and_then(Value::as_array)
+                        .map(|calls| {
+                            calls
+                                .iter()
+                                .filter_map(|c| {
+                                    let map = c.as_object()?;
+                                    let id = map.get("id")?.as_str()?.to_string();
+                                    let name = map.get("name")?.as_str()?.to_string();
+                                    let args = map
+                                        .get("arguments")
+                                        .and_then(Value::as_object)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    Some(LLMToolCall {
+                                        id,
+                                        name,
+                                        arguments: args,
+                                        arguments_parse_error: None,
+                                    })
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .filter(|v| !v.is_empty());
+                    parsed.push(LLMMessage::assistant(content, tool_calls));
+                }
+                "tool" => {
+                    let call_id = obj
+                        .get("toolCallId")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool-call");
+                    parsed.push(LLMMessage::tool(call_id, content));
+                }
+                _ => parsed.push(LLMMessage::user(content)),
+            }
+        }
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    let prompt = opt_str(body, "prompt").unwrap_or("Continue code fix");
+    vec![
+        LLMMessage::system("You are OneUptime AI Code-Fix assistant."),
+        LLMMessage::user(sanitize_untrusted_code_fix_text(prompt)),
+    ]
+}
+
+fn parse_runner_llm_tools(
+    body: &Map<String, Value>,
+    agent: Option<&AiAgentRecord>,
+) -> Option<Vec<LLMToolDefinition>> {
+    let arr = body.get("tools")?.as_array()?;
+    let strip_command_tool = agent.is_some_and(AiAgentRecord::is_global_runner);
+    let defs: Vec<LLMToolDefinition> = arr
+        .iter()
+        .filter_map(|entry| {
+            let map = entry.as_object()?;
+            let name = map.get("name")?.as_str()?.trim();
+            if name.is_empty() {
+                return None;
+            }
+            if strip_command_tool && name == CODE_AGENT_COMMAND_TOOL_NAME {
+                return None;
+            }
+            let description = map
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let input_schema = map
+                .get("inputSchema")
+                .or_else(|| map.get("parameters"))
+                .cloned()
+                .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+            Some(LLMToolDefinition {
+                name: name.to_string(),
+                description,
+                input_schema,
+            })
+        })
+        .collect();
+    if defs.is_empty() {
+        None
+    } else {
+        Some(defs)
+    }
 }
 
 async fn code_fix_llm_completion(
@@ -3756,13 +4752,98 @@ async fn code_fix_llm_completion(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
-    let project_id = require_project_id(&body)?;
+    let run = if let Some(tid) = opt_str(&body, "taskId") {
+        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
+    } else {
+        None
+    };
+    let project_id = run
+        .as_ref()
+        .map(|r| r.project_id.clone())
+        .or_else(|| opt_str(&body, "projectId").map(ToString::to_string))
+        .ok_or_else(|| AiError::BadData("projectId or taskId is required".to_string()))?;
     authorize_agent_project(agent.as_ref(), Some(&project_id))?;
-    let prompt = opt_str(&body, "prompt").unwrap_or("Continue code fix");
-    let content = state
-        .generate_text(&project_id, AI_CODE_FIX_FEATURE, prompt, None, None)
+
+    state
+        .gate_ai_call(&project_id, AI_CODE_FIX_FEATURE, None, None)
         .await?;
-    Ok(Json(json!({ "content": content })))
+    let started_at = Utc::now();
+    let messages = parse_runner_llm_messages(&body);
+    let tools = parse_runner_llm_tools(&body, agent.as_ref());
+    let req = LLMCompletionRequest {
+        messages,
+        temperature: body
+            .get("temperature")
+            .and_then(Value::as_f64)
+            .or(Some(0.2)),
+        max_tokens: body
+            .get("maxTokens")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .or(Some(2_048)),
+        additional_params: None,
+        tools,
+        request_timeout_in_ms: None,
+        request_retries: Some(0),
+        protect_request_parameters: true,
+        include_provider_error_details: false,
+        prompt_cache_key: None,
+        llm_provider_config: state.default_provider.clone(),
+    }
+    .into_interactive();
+    let resp = state.llm_backend.complete(&req).await?;
+    let usage = resp.usage.unwrap_or_default();
+    state
+        .record_usage_and_log_with_timing(
+            &project_id,
+            AI_CODE_FIX_FEATURE,
+            resp.model_name
+                .as_deref()
+                .unwrap_or_else(|| state.default_provider.llm_type.default_model()),
+            &usage,
+            None,
+            None,
+            started_at,
+        )
+        .await;
+    if let Some(ref run) = run {
+        let _ = state
+            .pipeline_store
+            .touch_run_heartbeat(&run.id, Utc::now())
+            .await;
+    }
+    let tool_calls: Vec<Value> = resp
+        .tool_calls
+        .unwrap_or_default()
+        .into_iter()
+        .map(|tc| {
+            json!({
+                "id": tc.id,
+                "name": tc.name,
+                "arguments": Value::Object(tc.arguments),
+            })
+        })
+        .collect();
+    let stop_reason = resp
+        .stop_reason
+        .map(|sr| serde_json::to_value(sr).unwrap_or_else(|_| json!("stop")))
+        .unwrap_or_else(|| {
+            if tool_calls.is_empty() {
+                json!("stop")
+            } else {
+                json!("tool_use")
+            }
+        });
+    Ok(Json(json!({
+        "content": resp.content,
+        "toolCalls": tool_calls,
+        "stopReason": stop_reason,
+        "message": {
+            "role": "assistant",
+            "content": resp.content,
+            "toolCalls": tool_calls,
+        }
+    })))
 }
 
 async fn code_fix_telemetry_tools(
@@ -3774,7 +4855,10 @@ async fn code_fix_telemetry_tools(
         Ok(Value::Object(map)) => Some(map),
         _ => None,
     };
-    let _agent = authenticate_ai_agent(&state, &headers, body_map.as_ref()).await?;
+    let agent = authenticate_ai_agent(&state, &headers, body_map.as_ref()).await?;
+    if let Some(tid) = body_map.as_ref().and_then(|b| opt_str(b, "taskId")) {
+        let _ = load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?;
+    }
     let tools = build_observability_toolbox_definitions();
     Ok(Json(json!({ "tools": tools })))
 }
@@ -3785,7 +4869,16 @@ async fn code_fix_run_telemetry_tool(
     Json(body): Json<Map<String, Value>>,
 ) -> Result<Json<Value>, AiError> {
     let agent = authenticate_ai_agent(&state, &headers, Some(&body)).await?;
-    let project_id = require_project_id(&body)?;
+    let run = if let Some(tid) = opt_str(&body, "taskId") {
+        Some(load_authorized_run(&state, agent.as_ref(), tid, CodeFixRunAccess::Work).await?)
+    } else {
+        None
+    };
+    let project_id = run
+        .as_ref()
+        .map(|r| r.project_id.clone())
+        .or_else(|| opt_str(&body, "projectId").map(ToString::to_string))
+        .ok_or_else(|| AiError::BadData("projectId or taskId is required".to_string()))?;
     authorize_agent_project(agent.as_ref(), Some(&project_id))?;
     let tool_name = opt_str(&body, "toolName")
         .ok_or_else(|| AiError::BadData("toolName is required".to_string()))?;
@@ -3793,7 +4886,7 @@ async fn code_fix_run_telemetry_tool(
         enable_observability_toolbox: true,
         allowed_toolbox_tool_names: Some(vec![tool_name.to_string()]),
         ..AgenticStepRunRequest::new(
-            project_id,
+            project_id.clone(),
             AI_CODE_FIX_FEATURE,
             vec![LLMMessage::user(format!("Run tool {tool_name}"))],
             state.default_provider.clone(),
@@ -3805,7 +4898,30 @@ async fn code_fix_run_telemetry_tool(
             "Tool '{tool_name}' is not in the read-only observability toolbox."
         )));
     }
-    Ok(Json(json!({ "toolName": tool_name, "allowed": true })))
+    let arguments = body
+        .get("arguments")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let outcome = state
+        .observability_executor
+        .execute_observability_tool(&project_id, tool_name, &arguments)
+        .await
+        .map_err(AiError::BadData)?;
+    let redacted = ToolResultSerializer::redact_and_omit_embedded_data(
+        &outcome.text,
+        RedactionOptions::default(),
+    );
+    let is_truncated = redacted.text.contains("[TRUNCATED]") || redacted.text.ends_with("...");
+    Ok(Json(json!({
+        "toolName": tool_name,
+        "allowed": true,
+        "success": outcome.success,
+        "output": redacted.text,
+        "rowCount": outcome.row_count.unwrap_or(0),
+        "citationLabel": format!("telemetry:{tool_name}"),
+        "isTruncated": is_truncated,
+    })))
 }
 
 async fn code_fix_readiness(

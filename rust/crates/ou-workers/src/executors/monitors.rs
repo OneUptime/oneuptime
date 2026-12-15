@@ -8,13 +8,14 @@ use crate::cron::{HandlerError, WorkerJobContext};
 use crate::execution::JobDeadline;
 use crate::executors::support::{failed, ExecutorDeps};
 use async_trait::async_trait;
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Timelike as _, Utc};
+use serde_json::{json, Value};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 
 const BATCH_LIMIT: i64 = 500;
-const PROBE_OFFLINE_AFTER_MINUTES: i64 = 5;
+const PROBE_OFFLINE_AFTER_MINUTES: i64 = 3;
 const SERVER_MONITOR_STALE_MINUTES: i64 = 5;
 const STORED_CHECKS_RETENTION_DAYS: i64 = 30;
 const STORED_SCREENSHOTS_RETENTION_DAYS: i64 = 30;
@@ -497,7 +498,7 @@ async fn update_probe_connection_status(
                FROM "Probe"
                WHERE "deletedAt" IS NULL
                  AND "connectionStatus" = 'Connected'
-                 AND ("lastAlive" IS NULL OR "lastAlive" < $1)
+                 AND ("lastAlive" IS NULL OR "lastAlive" <= $1)
                ORDER BY "_id" ASC
                LIMIT $2
            )"#,
@@ -624,33 +625,299 @@ async fn monitor_telemetry_monitors(
 }
 
 /// Evaluates active due `ServiceLevelObjective` definitions and advances `nextEvaluationAt`.
+/// ClickHouse `SloHistory.metricName` constants (`SloHistoryMetricName.ts`).
+pub const SLO_HISTORY_METRIC_SLI_PERCENT: &str = "sli.percent";
+/// ClickHouse `SloHistory.metricName` for remaining error budget percentage.
+pub const SLO_HISTORY_METRIC_ERROR_BUDGET_REMAINING_PERCENT: &str =
+    "error.budget.remaining.percent";
+/// ClickHouse `SloHistory.metricName` for current burn rate.
+pub const SLO_HISTORY_METRIC_BURN_RATE: &str = "burn.rate";
+
+/// Builds the three ClickHouse `SloHistory` rows (`sli.percent`, `error.budget.remaining.percent`,
+/// `burn.rate`) for one evaluated SLO at minute-floored `now`.
+pub fn build_slo_history_rows(
+    project_id: Uuid,
+    slo_id: Uuid,
+    sli_percent: f64,
+    error_budget_remaining_percent: f64,
+    burn_rate: f64,
+    now: DateTime<Utc>,
+) -> Vec<Value> {
+    let bucket_start = now
+        .with_second(0)
+        .and_then(|dt| dt.with_nanosecond(0))
+        .unwrap_or(now);
+    let bucket_str = bucket_start.format("%Y-%m-%d %H:%M:%S").to_string();
+    let created_str = now.format("%Y-%m-%d %H:%M:%S").to_string();
+    let version = u64::try_from(now.timestamp_millis().max(0)).unwrap_or(0);
+
+    let mut rows = Vec::with_capacity(3);
+    for (metric_name, val) in [
+        (SLO_HISTORY_METRIC_SLI_PERCENT, sli_percent),
+        (
+            SLO_HISTORY_METRIC_ERROR_BUDGET_REMAINING_PERCENT,
+            error_budget_remaining_percent,
+        ),
+        (SLO_HISTORY_METRIC_BURN_RATE, burn_rate),
+    ] {
+        if !val.is_finite() {
+            continue;
+        }
+        rows.push(json!({
+            "_id": Uuid::now_v7().to_string(),
+            "createdAt": created_str,
+            "projectId": project_id.to_string(),
+            "sloId": slo_id.to_string(),
+            "metricName": metric_name,
+            "bucketStart": bucket_str,
+            "value": val,
+            "version": version,
+        }));
+    }
+    rows
+}
+
 async fn evaluate_slos(deps: &ExecutorDeps, deadline: &JobDeadline) -> Result<u64, HandlerError> {
     if deadline.has_passed() {
         return Ok(0);
     }
     let now = Utc::now();
     let next_eval = now + ChronoDuration::minutes(5);
-    let res = sqlx::query(
-        r#"UPDATE "ServiceLevelObjective"
-           SET "lastEvaluatedAt" = $1,
-               "nextEvaluationAt" = $2,
-               "updatedAt" = $1
-           WHERE "_id" IN (
-               SELECT "_id"
-               FROM "ServiceLevelObjective"
-               WHERE "deletedAt" IS NULL
-                 AND "isEnabled" = TRUE
-                 AND "isArchived" = FALSE
-                 AND ("nextEvaluationAt" IS NULL OR "nextEvaluationAt" <= $1)
-               ORDER BY "_id" ASC
-               LIMIT $3
-           )"#,
+
+    type DueSloRow = (Uuid, Uuid, f64, i32, i32);
+    let due_slos: Vec<DueSloRow> = sqlx::query_as(
+        r#"SELECT "_id",
+                  "projectId",
+                  COALESCE("targetPercentage"::float8, 99.9),
+                  COALESCE("windowDays", 30),
+                  COALESCE("atRiskThresholdPercentage", 20)
+           FROM "ServiceLevelObjective"
+           WHERE "deletedAt" IS NULL
+             AND "isEnabled" = TRUE
+             AND "isArchived" = FALSE
+             AND ("nextEvaluationAt" IS NULL OR "nextEvaluationAt" <= $1)
+           ORDER BY "_id" ASC
+           LIMIT $2"#,
     )
     .bind(now)
-    .bind(next_eval)
     .bind(BATCH_LIMIT)
-    .execute(&deps.pool)
+    .fetch_all(&deps.pool)
     .await
     .map_err(failed)?;
-    Ok(res.rows_affected())
+
+    let mut evaluated = 0u64;
+    let mut history_rows: Vec<Value> = Vec::new();
+
+    for (slo_id, project_id, target_pct, window_days, at_risk_threshold_pct) in due_slos {
+        if deadline.has_passed() {
+            break;
+        }
+        let days = i64::from(window_days.max(1));
+        let window_start = now - ChronoDuration::days(days);
+        let burn_window_start = now - ChronoDuration::minutes(60);
+        let total_secs = (days as f64) * 86_400.0;
+
+        let monitor_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "monitorId"
+               FROM "ServiceLevelObjectiveMonitor"
+               WHERE "serviceLevelObjectiveId" = $1"#,
+        )
+        .bind(slo_id)
+        .fetch_all(&deps.pool)
+        .await
+        .unwrap_or_default();
+
+        let mut down_status_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"SELECT "monitorStatusId"
+               FROM "ServiceLevelObjectiveDownMonitorStatus"
+               WHERE "serviceLevelObjectiveId" = $1"#,
+        )
+        .bind(slo_id)
+        .fetch_all(&deps.pool)
+        .await
+        .unwrap_or_default();
+
+        if down_status_ids.is_empty() {
+            down_status_ids = sqlx::query_scalar(
+                r#"SELECT "_id"
+                   FROM "MonitorStatus"
+                   WHERE "projectId" = $1
+                     AND "isOfflineState" = TRUE
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(project_id)
+            .fetch_all(&deps.pool)
+            .await
+            .unwrap_or_default();
+        }
+
+        let (down_secs_window, down_secs_60m) =
+            if monitor_ids.is_empty() || down_status_ids.is_empty() {
+                (0.0f64, 0.0f64)
+            } else {
+                let win_down: f64 = sqlx::query_scalar::<_, Option<f64>>(
+                    r#"SELECT COALESCE(SUM(
+                           EXTRACT(EPOCH FROM (
+                               LEAST(COALESCE("endsAt", $3), $3) - GREATEST("startsAt", $2)
+                           ))
+                       ), 0)::float8
+                       FROM "MonitorStatusTimeline"
+                       WHERE "monitorId" = ANY($1::uuid[])
+                         AND "deletedAt" IS NULL
+                         AND "monitorStatusId" = ANY($4::uuid[])
+                         AND "startsAt" < $3
+                         AND COALESCE("endsAt", $3) > $2"#,
+                )
+                .bind(&monitor_ids)
+                .bind(window_start)
+                .bind(now)
+                .bind(&down_status_ids)
+                .fetch_one(&deps.pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(0.0)
+                .max(0.0);
+
+                let burn_down: f64 = sqlx::query_scalar::<_, Option<f64>>(
+                    r#"SELECT COALESCE(SUM(
+                           EXTRACT(EPOCH FROM (
+                               LEAST(COALESCE("endsAt", $3), $3) - GREATEST("startsAt", $2)
+                           ))
+                       ), 0)::float8
+                       FROM "MonitorStatusTimeline"
+                       WHERE "monitorId" = ANY($1::uuid[])
+                         AND "deletedAt" IS NULL
+                         AND "monitorStatusId" = ANY($4::uuid[])
+                         AND "startsAt" < $3
+                         AND COALESCE("endsAt", $3) > $2"#,
+                )
+                .bind(&monitor_ids)
+                .bind(burn_window_start)
+                .bind(now)
+                .bind(&down_status_ids)
+                .fetch_one(&deps.pool)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(0.0)
+                .max(0.0);
+
+                let monitor_count = (monitor_ids.len() as f64).max(1.0);
+                (
+                    (win_down / monitor_count).min(total_secs),
+                    (burn_down / monitor_count).min(3600.0),
+                )
+            };
+
+        let clamped_target = target_pct.clamp(0.0, 99.9999);
+        let sli_percent = ((total_secs - down_secs_window) / total_secs * 100.0).clamp(0.0, 100.0);
+        let budget_total_secs = total_secs * ((100.0 - clamped_target) / 100.0);
+        let budget_remaining_secs = (budget_total_secs - down_secs_window).max(0.0);
+        let budget_remaining_pct = if budget_total_secs > 0.0 {
+            ((budget_total_secs - down_secs_window) / budget_total_secs * 100.0).clamp(0.0, 100.0)
+        } else {
+            100.0
+        };
+        let allowed_error_rate = ((100.0 - clamped_target) / 100.0).max(1e-9);
+        let burn_rate = ((down_secs_60m / 3600.0) / allowed_error_rate).max(0.0);
+        let slo_status = if budget_remaining_pct <= 0.0 {
+            "Breached"
+        } else if budget_remaining_pct <= f64::from(at_risk_threshold_pct.max(0)) {
+            "At Risk"
+        } else {
+            "Healthy"
+        };
+
+        let res = sqlx::query(
+            r#"UPDATE "ServiceLevelObjective"
+               SET "currentSliPercentage" = $2,
+                   "errorBudgetRemainingPercentage" = $3,
+                   "errorBudgetRemainingSeconds" = $4,
+                   "errorBudgetTotalSeconds" = $5,
+                   "currentBurnRate" = $6,
+                   "sloStatus" = $7,
+                   "lastEvaluatedAt" = $8,
+                   "nextEvaluationAt" = $9,
+                   "updatedAt" = $8
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(slo_id)
+        .bind(sli_percent)
+        .bind(budget_remaining_pct)
+        .bind(budget_remaining_secs.round() as i32)
+        .bind(budget_total_secs.round() as i32)
+        .bind(burn_rate)
+        .bind(slo_status)
+        .bind(now)
+        .bind(next_eval)
+        .execute(&deps.pool)
+        .await
+        .map_err(failed)?;
+
+        if res.rows_affected() > 0 {
+            evaluated = evaluated.saturating_add(1);
+            history_rows.extend(build_slo_history_rows(
+                project_id,
+                slo_id,
+                sli_percent,
+                budget_remaining_pct,
+                burn_rate,
+                now,
+            ));
+        }
+    }
+
+    if let (Some(ref ch), false) = (&deps.clickhouse, history_rows.is_empty()) {
+        let mut buf = Vec::with_capacity(history_rows.len() * 192);
+        let mut ok_ser = true;
+        for row in &history_rows {
+            match serde_json::to_vec(row) {
+                Ok(line) => {
+                    buf.extend_from_slice(&line);
+                    buf.push(b'\n');
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "Failed to serialize SloHistory row");
+                    ok_ser = false;
+                    break;
+                }
+            }
+        }
+        if ok_ser && !buf.is_empty() {
+            if let Err(err) = ch.insert_json_each_row_bytes("SloHistory", &buf).await {
+                tracing::warn!(%err, rows = history_rows.len(), "Non-fatal SloHistory ClickHouse insert failed");
+            }
+        }
+    }
+
+    Ok(evaluated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_slo_history_rows_emits_minute_floored_canonical_series() {
+        let project_id = Uuid::new_v4();
+        let slo_id = Uuid::new_v4();
+        let now = DateTime::parse_from_rfc3339("2026-04-15T12:34:56.789Z")
+            .map(|dt| dt.with_timezone(&Utc))
+            .unwrap_or_else(|_| Utc::now());
+        let rows = build_slo_history_rows(project_id, slo_id, 99.95, 50.0, 1.25, now);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["metricName"], SLO_HISTORY_METRIC_SLI_PERCENT);
+        assert_eq!(
+            rows[1]["metricName"],
+            SLO_HISTORY_METRIC_ERROR_BUDGET_REMAINING_PERCENT
+        );
+        assert_eq!(rows[2]["metricName"], SLO_HISTORY_METRIC_BURN_RATE);
+        for row in &rows {
+            assert_eq!(row["bucketStart"], "2026-04-15 12:34:00");
+            assert_eq!(row["projectId"], project_id.to_string());
+            assert_eq!(row["sloId"], slo_id.to_string());
+            assert_eq!(row["version"], json!(now.timestamp_millis()));
+        }
+    }
 }

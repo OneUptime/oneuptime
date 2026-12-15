@@ -5,9 +5,12 @@
 //! infrastructure sweeps.
 
 use crate::fixtures::{deps, run_job, TestResult};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::consumers::probe_ingest_queues::{ProbeIngestQueueConsumer, ProbeIngestQueueKind};
 use ou_workers::execution::{JobDeadline, NoopBootMigrationHooks};
 use ou_workers::owner_dispatch::{
     OwnerNotificationDispatcher, OwnerNotificationKind, PgOwnerProbeRunner,
@@ -195,12 +198,12 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     .fetch_one(&pool)
     .await?;
 
-    // 3. AI first-responder hold whose pagingStartsAt elapsed -> Executing, aiHoldOutcome='TimedOut'
+    // 3. AI first-responder hold whose pagingStartsAt elapsed -> Executing, aiHoldOutcome='Hold time ran out'
     let exec_hold_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "OnCallDutyPolicyExecutionLog"
-           (version, "projectId", "onCallDutyPolicyId", status, "statusMessage",
+           (version, "projectId", "onCallDutyPolicyId", status, "aiHoldOutcome", "statusMessage",
             "userNotificationEventType", "pagingStartsAt")
-           VALUES (1, $1, $2, 'Scheduled', 'Held for AI', 'IncidentCreated', $3) RETURNING _id"#,
+           VALUES (1, $1, $2, 'Waiting', 'Holding', 'Held for AI', 'IncidentCreated', $3) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(policy_id)
@@ -248,7 +251,7 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
            (version, "projectId", "userId", "userNotificationLogId",
             "onCallDutyPolicyExecutionLogId", "onCallDutyPolicyExecutionLogTimelineId",
             status, "statusMessage", "userNotificationEventType", "createdAt")
-           VALUES (1, $1, $2, $3, $4, $5, 'Started', 'Stuck', 'IncidentCreated', $6) RETURNING _id"#,
+           VALUES (1, $1, $2, $3, $4, $5, 'Sending', 'Stuck', 'IncidentCreated', $6) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(user_id)
@@ -339,7 +342,7 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
     .bind(exec_hold_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(hold_outcome.as_deref(), Some("TimedOut"));
+    assert_eq!(hold_outcome.as_deref(), Some("Hold time ran out"));
 
     let tl_status: String =
         sqlx::query_scalar(r#"SELECT status FROM "UserOnCallLogTimeline" WHERE _id = $1"#)
@@ -410,7 +413,7 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .bind(format!("inc-{}", Uuid::new_v4().simple()))
     .bind(inc_created)
     .bind(inc_sev)
-    .bind(now - ChronoDuration::minutes(30))
+    .bind(now - ChronoDuration::minutes(50))
     .fetch_one(&pool)
     .await?;
 
@@ -427,7 +430,7 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
         r#"INSERT INTO "IncidentSla"
            (version, "projectId", "incidentId", "incidentSlaRuleId",
             "responseDeadline", "resolutionDeadline", status, "slaStartedAt")
-           VALUES (1, $1, $2, $3, $4, $5, 'OnTrack', $6) RETURNING _id"#,
+           VALUES (1, $1, $2, $3, $4, $5, 'On Track', $6) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(open_inc_id)
@@ -451,6 +454,18 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .fetch_one(&pool)
     .await?;
 
+    let resolved_member_alert_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Alert"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "updatedAt")
+           VALUES (1, $1, 'Resolved Member Alert', $2, $3, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_resolved)
+    .bind(al_sev)
+    .bind(now)
+    .fetch_one(&pool)
+    .await?;
+
     let alert_ep_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "AlertEpisode"
            (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "allAlertsResolvedAt")
@@ -463,14 +478,31 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     .fetch_one(&pool)
     .await?;
 
-    // 4. PostmortemDocument pending settle
+    sqlx::query(
+        r#"INSERT INTO "AlertEpisodeMember"
+           (version, "projectId", "alertEpisodeId", "alertId", "addedAt")
+           VALUES (1, $1, $2, $3, $4)"#,
+    )
+    .bind(project_id)
+    .bind(alert_ep_id)
+    .bind(resolved_member_alert_id)
+    .bind(now - ChronoDuration::minutes(10))
+    .execute(&pool)
+    .await?;
+
+    // 4. PostmortemDocument pending settle (valid base64 Yjs v1 state)
+    let pm_state_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        ou_realtime::postmortem::empty_note_document(),
+    );
     let pm_doc_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "IncidentPostmortemDocument"
            (version, "projectId", "incidentId", state, "isWriteBackPending", "lastEditedAt")
-           VALUES (1, $1, $2, 'doc-state', TRUE, $3) RETURNING _id"#,
+           VALUES (1, $1, $2, $3, TRUE, $4) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(open_inc_id)
+    .bind(&pm_state_b64)
     .bind(now - ChronoDuration::minutes(5))
     .fetch_one(&pool)
     .await?;
@@ -546,7 +578,7 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
             .bind(sla_id)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(sla_status, "ResponseBreached");
+    assert_eq!(sla_status, "Response Breached");
 
     let pm_pending: bool = sqlx::query_scalar(
         r#"SELECT "isWriteBackPending" FROM "IncidentPostmortemDocument" WHERE _id = $1"#,
@@ -755,7 +787,7 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         )
         .await?
         .records_processed,
-        1
+        6
     );
     assert_eq!(
         run_job(&deps, "InstanceHealth:RecordFindings", JobDeadline::none())
@@ -995,5 +1027,973 @@ async fn owner_notifications_dispatch_and_executor_settle_postgres_rows() -> Tes
 
     // Silence unused import warning for json!
     let _ = json!({});
+    Ok(())
+}
+
+#[tokio::test]
+async fn incident_sla_note_reminders_postmortem_settle_episodes_and_owner_fallback_work_end_to_end(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, vec![]);
+    let now = Utc::now();
+    let project_id = create_project(&pool, "Wave4-14089-Project").await?;
+    let user_id = create_user(&pool).await?;
+    let private_other_user_id = create_user(&pool).await?;
+
+    // Set up ProjectOwner team + accepted member + verified UserEmail + default settings.
+    let team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Owners', 'owners') RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectOwner', FALSE)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    let member_team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Members', 'members') RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(member_team_id)
+    .bind(private_other_user_id)
+    .execute(&pool)
+    .await?;
+
+    for (uid, email) in [
+        (user_id, "owner@example.com"),
+        (private_other_user_id, "outsider@example.com"),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "UserEmail" (version, "projectId", "userId", email, "isVerified", "verificationCode")
+               VALUES (1, $1, $2, $3, TRUE, '000000')"#,
+        )
+        .bind(project_id)
+        .bind(uid)
+        .bind(email)
+        .execute(&pool)
+        .await?;
+    }
+
+    // Seed Incident/Alert states & severities
+    let inc_created = create_incident_state(&pool, project_id, "Created", 1, true, false).await?;
+    let inc_sev = create_incident_severity(&pool, project_id).await?;
+    let al_created = create_alert_state(&pool, project_id, "Open", 1, true, false).await?;
+    let al_ack: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertState"
+           (version, "projectId", name, color, "order",
+            "isCreatedState", "isAcknowledgedState", "isResolvedState")
+           VALUES (1, $1, 'Acknowledged', '#ffaa00', 2, FALSE, TRUE, FALSE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let al_resolved = create_alert_state(&pool, project_id, "Resolved", 3, false, true).await?;
+    let al_sev = create_alert_severity(&pool, project_id).await?;
+
+    // 1. SLA Note Reminders: public + private incidents; private incident MUST skip public note!
+    let public_inc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Incident"
+           (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId",
+            "isPrivate", "isOwnerNotifiedOfResourceCreation", "createdAt", "incidentNumber",
+            "nextReminderNotificationAt", "enableReminders")
+           VALUES (1, $1, 'DB *Outage*', 'db-outage', $2, $3, FALSE, FALSE, $4, 42, $5, TRUE) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(inc_created)
+    .bind(inc_sev)
+    .bind(now - ChronoDuration::minutes(10))
+    .bind(now - ChronoDuration::minutes(5))
+    .fetch_one(&pool)
+    .await?;
+    let private_inc: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Incident"
+           (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId",
+            "isPrivate", "isOwnerNotifiedOfResourceCreation", "createdAt", "incidentNumber")
+           VALUES (1, $1, 'Secret Breach', 'secret-breach', $2, $3, TRUE, TRUE, $4, 43) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(inc_created)
+    .bind(inc_sev)
+    .bind(now - ChronoDuration::minutes(10))
+    .fetch_one(&pool)
+    .await?;
+
+    let sla_rule: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentSlaRule"
+           (version, "projectId", name, "order", "isEnabled",
+            "internalNoteReminderIntervalInMinutes", "publicNoteReminderIntervalInMinutes",
+            "internalNoteReminderTemplate", "publicNoteReminderTemplate",
+            "atRiskThresholdInPercentage")
+           VALUES (1, $1, 'SLA Reminders', 1, TRUE, 10, 10,
+                   'Internal check: {{incidentNumber}} {{incidentTitle}} [{{slaStatus}}]',
+                   'Public update: {{incidentNumber}} {{incidentTitle}}',
+                   80) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    let public_sla: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentSla"
+           (version, "projectId", "incidentId", "incidentSlaRuleId", status, "slaStartedAt",
+            "responseDeadline", "resolutionDeadline", "respondedAt")
+           VALUES (1, $1, $2, $3, 'On Track', $4, $5, $6, $7) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(public_inc)
+    .bind(sla_rule)
+    .bind(now - ChronoDuration::minutes(90))
+    .bind(now - ChronoDuration::minutes(60))
+    .bind(now + ChronoDuration::minutes(10)) // 90/100 = 90% >= 80% -> At Risk via resolution deadline!
+    .bind(now - ChronoDuration::minutes(70))
+    .fetch_one(&pool)
+    .await?;
+    let private_sla: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentSla"
+           (version, "projectId", "incidentId", "incidentSlaRuleId", status, "slaStartedAt")
+           VALUES (1, $1, $2, $3, 'On Track', $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(private_inc)
+    .bind(sla_rule)
+    .bind(now - ChronoDuration::minutes(30))
+    .fetch_one(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(&deps, "IncidentSla:CheckSlaBreaches", JobDeadline::none())
+            .await?
+            .records_processed,
+        1
+    );
+    let pub_sla_status: String =
+        sqlx::query_scalar(r#"SELECT status FROM "IncidentSla" WHERE _id = $1"#)
+            .bind(public_sla)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(pub_sla_status, "At Risk");
+
+    assert_eq!(
+        run_job(&deps, "IncidentSla:SendNoteReminders", JobDeadline::none())
+            .await?
+            .records_processed,
+        3 // 2 internal notes (public + private) + 1 public note (public only!)
+    );
+    let pub_internal_note: String = sqlx::query_scalar(
+        r#"SELECT note FROM "IncidentInternalNote" WHERE "incidentId" = $1 LIMIT 1"#,
+    )
+    .bind(public_inc)
+    .fetch_one(&pool)
+    .await?;
+    assert!(pub_internal_note.contains(r"DB \*Outage\*"));
+    assert!(pub_internal_note.contains("#42"));
+
+    let private_public_notes: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "IncidentPublicNote" WHERE "incidentId" = $1"#)
+            .bind(private_inc)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(private_public_notes, 0);
+    let private_pub_ts: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT "lastPublicNoteReminderSentAt" FROM "IncidentSla" WHERE _id = $1"#,
+    )
+    .bind(private_sla)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        private_pub_ts.is_none(),
+        "private incident must not advance lastPublicNoteReminderSentAt"
+    );
+
+    // 2. Empty AlertEpisode is NOT auto-resolved; all-acknowledged episode auto-acknowledges (#13511);
+    //    inactive AlertEpisode resolves AND cascades resolution to its open member alert.
+    let empty_ep: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertEpisode"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "allAlertsResolvedAt")
+           VALUES (1, $1, 'Empty Episode', $2, $3, $4) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_created)
+    .bind(al_sev)
+    .bind(now - ChronoDuration::minutes(10))
+    .fetch_one(&pool)
+    .await?;
+
+    let ack_alert: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Alert"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
+           VALUES (1, $1, 'Acked Alert', $2, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_ack)
+    .bind(al_sev)
+    .fetch_one(&pool)
+    .await?;
+    let ack_ep: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertEpisode"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
+           VALUES (1, $1, 'Ack Episode', $2, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_created)
+    .bind(al_sev)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertEpisodeMember" (version, "projectId", "alertEpisodeId", "alertId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(project_id)
+    .bind(ack_ep)
+    .bind(ack_alert)
+    .execute(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(&deps, "AlertEpisode:AutoResolve", JobDeadline::none())
+            .await?
+            .records_processed,
+        0
+    );
+    let empty_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE _id = $1"#)
+            .bind(empty_ep)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(empty_state, al_created, "empty episode must stay open");
+    let ack_ep_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "AlertEpisode" WHERE _id = $1"#)
+            .bind(ack_ep)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        ack_ep_state, al_ack,
+        "episode with all acknowledged members must auto-acknowledge"
+    );
+
+    let inactive_rule: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertGroupingRule"
+           (version, "projectId", name, priority, "isEnabled",
+            "enableInactivityTimeout", "inactivityTimeoutMinutes")
+           VALUES (1, $1, 'Inactive Timeout', 1, TRUE, TRUE, 30) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    let open_member_alert: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Alert"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId")
+           VALUES (1, $1, 'Open Member', $2, $3) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_created)
+    .bind(al_sev)
+    .fetch_one(&pool)
+    .await?;
+    let inactive_ep: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "AlertEpisode"
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId",
+            "alertGroupingRuleId", "lastAlertAddedAt")
+           VALUES (1, $1, 'Stale Episode', $2, $3, $4, $5) RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(al_created)
+    .bind(al_sev)
+    .bind(inactive_rule)
+    .bind(now - ChronoDuration::minutes(60))
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AlertEpisodeMember" (version, "projectId", "alertEpisodeId", "alertId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(project_id)
+    .bind(inactive_ep)
+    .bind(open_member_alert)
+    .execute(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(
+            &deps,
+            "AlertEpisode:ResolveInactiveEpisodes",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    let member_state: Uuid =
+        sqlx::query_scalar(r#"SELECT "currentAlertStateId" FROM "Alert" WHERE _id = $1"#)
+            .bind(open_member_alert)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        member_state, al_resolved,
+        "ResolveInactiveEpisodes must cascade resolution to open members"
+    );
+
+    // 3. PostmortemComment:SendMentionNotifications atomic merge + private incident filtering.
+    let comment_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "IncidentPostmortemComment"
+           (version, "projectId", "incidentId", note, "mentionedUserIds",
+            "notifiedUserIds", "isMentionNotificationPending", "createdByUserId")
+           VALUES (1, $1, $2, 'Please review root cause.', $3::jsonb, '[]'::jsonb, TRUE, $4)
+           RETURNING _id"#,
+    )
+    .bind(project_id)
+    .bind(private_inc)
+    .bind(json!([
+        user_id.to_string(),
+        private_other_user_id.to_string()
+    ]))
+    .bind(Uuid::new_v4())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        run_job(
+            &deps,
+            "PostmortemComment:SendMentionNotifications",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    let pending_after: bool = sqlx::query_scalar(
+        r#"SELECT "isMentionNotificationPending" FROM "IncidentPostmortemComment" WHERE _id = $1"#,
+    )
+    .bind(comment_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!pending_after);
+    // ProjectOwner received mention setting + email attempt; non-owner outsider on private incident did NOT!
+    let owner_mention_setting: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "UserNotificationSetting"
+               WHERE "projectId" = $1 AND "userId" = $2
+                 AND "eventType" = 'Send notification when someone mentions me in a postmortem'
+           )"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(owner_mention_setting);
+    let outsider_mention_setting: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM "UserNotificationSetting"
+               WHERE "projectId" = $1 AND "userId" = $2
+                 AND "eventType" = 'Send notification when someone mentions me in a postmortem'
+           )"#,
+    )
+    .bind(project_id)
+    .bind(private_other_user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        !outsider_mention_setting,
+        "private incident must not notify unprivileged project members"
+    );
+
+    // 4. IncidentOwner:SendCreatedResourceEmail falls back to ProjectOwner when unowned,
+    //    records OwnerNotificationDelivery(isProjectOwner=true), and writes IncidentFeed.
+    //    IncidentOwner:SendUnresolvedReminderNotification schedules next reminder from rule.
+    sqlx::query(
+        r#"INSERT INTO "UserNotificationSetting"
+           (version, "projectId", "userId", "eventType", "alertByEmail")
+           VALUES (1, $1, $2, 'Send incident created notification when I am the owner of the incident', TRUE),
+                  (1, $1, $2, 'Send reminder notification when an incident I own is still open', TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "IncidentReminderRule"
+           (version, "projectId", name, "order", "isEnabled", "reminderIntervalInMinutes", "stopRemindersOnState")
+           VALUES (1, $1, 'Hourly Reminder', 1, TRUE, 60, 'Resolved')"#,
+    )
+    .bind(project_id)
+    .execute(&pool)
+    .await?;
+
+    assert_eq!(
+        run_job(
+            &deps,
+            "IncidentOwner:SendCreatedResourceEmail",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    let delivery_is_po: bool = sqlx::query_scalar(
+        r#"SELECT "isProjectOwner" FROM "OwnerNotificationDelivery"
+           WHERE "resourceId" = $1 AND kind = 'IncidentCreated' AND "userId" = $2"#,
+    )
+    .bind(public_inc)
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        delivery_is_po,
+        "unowned incident must fall back to ProjectOwner"
+    );
+
+    assert_eq!(
+        run_job(
+            &deps,
+            "IncidentOwner:SendUnresolvedReminderNotification",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
+        1
+    );
+    let next_rem: Option<chrono::DateTime<Utc>> =
+        sqlx::query_scalar(r#"SELECT "nextReminderNotificationAt" FROM "Incident" WHERE _id = $1"#)
+            .bind(public_inc)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        next_rem.is_some_and(|t| t > now + ChronoDuration::minutes(50)),
+        "recurring reminder rule must schedule nextReminderNotificationAt ~60m ahead"
+    );
+    let email_logs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "EmailLog" WHERE "projectId" = $1 AND "incidentId" = $2"#,
+    )
+    .bind(project_id)
+    .bind(public_inc)
+    .fetch_one(&pool)
+    .await?;
+    assert!(
+        email_logs >= 2,
+        "expected EmailLog entries for both created owner fallback and unresolved reminder, got {email_logs}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn probe_offline_report_consumer_emails_once_per_day_and_honors_billing_and_ping_only(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (deps, _cache) = deps(&pool, vec![]);
+    let project_id = create_project(&pool, "ProbeOfflineProj").await?;
+    let owner_id = create_user(&pool).await?;
+
+    let team_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Team" (version, "projectId", name, slug)
+           VALUES (1, $1, 'Owners', 'owners') RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamPermission" (version, "projectId", "teamId", permission, "isBlockPermission")
+           VALUES (1, $1, $2, 'ProjectOwner', FALSE)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" (version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+           VALUES (1, $1, $2, $3, TRUE)"#,
+    )
+    .bind(project_id)
+    .bind(team_id)
+    .bind(owner_id)
+    .execute(&pool)
+    .await?;
+
+    let probe_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Probe"
+           (version, key, name, description, slug, "probeVersion", "projectId", "isGlobalProbe")
+           VALUES (1, 'probe-key-1', 'Custom-Edge', 'Edge probe', 'custom-edge', '1.0.0', $1, FALSE)
+           RETURNING _id"#,
+    )
+    .bind(project_id)
+    .fetch_one(&pool)
+    .await?;
+
+    // Enqueue onto raw Postgres `ou_jobs` queue "probe-offline-report" (exact `ou-ingest` shape!).
+    let pg_queue = Arc::new(ou_workers::PgQueueBackend::new(pool.clone()));
+    pg_queue.ensure_schema().await?;
+    let env = EnvSource::from_pairs([("APP_VERSION", "18.8.0"), ("WORKER_QUEUES", "all")]);
+    let runtime = WorkerRuntime::new(
+        WorkerConfig::from_env(&env),
+        pg_queue.clone(),
+        Arc::new(ou_workers::execution::InMemoryCronLeaseStore::new()),
+        Arc::clone(&deps.cache),
+        Arc::new(ou_workers::execution::InMemoryProcessRegistry::new()),
+        Arc::new(ou_workers::execution::InMemoryRunRecorder::new()),
+        Arc::new(OwnerNotificationDispatcher::with_default_jobs(Arc::new(
+            PgOwnerProbeRunner::new(pool.clone()),
+        ))),
+    );
+    ou_workers::register_queue_consumers(&runtime, &deps);
+    runtime.also_work(QueueName::MonitorIngest);
+    runtime
+        .boot(true, true, &NoopBootMigrationHooks, &[])
+        .await?;
+
+    // 1. Ping-only report -> zero emails!
+    pg_queue
+        .enqueue(&ou_jobs::EnqueueJob::new(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            json!({
+                "probeId": probe_id.to_string(),
+                "statusReport": {
+                    "isWebsiteCheckOffline": false,
+                    "isPortCheckOffline": false,
+                    "isPingCheckOffline": true
+                }
+            }),
+        ))
+        .await?;
+    let first = runtime
+        .process_next_raw_job(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            QueueName::MonitorIngest,
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+        )
+        .await?;
+    assert!(first.is_some());
+    let logs_after_ping: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(logs_after_ping, 0, "ping-only report must not send email");
+
+    // 2. Website + Port offline report -> sends 1 email to ProjectOwner.
+    let offline_payload = json!({
+        "probeId": probe_id.to_string(),
+        "statusReport": {
+            "isWebsiteCheckOffline": true,
+            "isPortCheckOffline": true,
+            "isPingCheckOffline": true,
+            "hostname": "probe-node-1"
+        }
+    });
+    pg_queue
+        .enqueue(&ou_jobs::EnqueueJob::new(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            offline_payload.clone(),
+        ))
+        .await?;
+    let second = runtime
+        .process_next_raw_job(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            QueueName::MonitorIngest,
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+        )
+        .await?;
+    assert!(second.is_some());
+    let logs_after_first: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(logs_after_first, 1, "first offline report must email owner");
+
+    // 3. Second report same day -> suppressed by claim_todays_email!
+    pg_queue
+        .enqueue(&ou_jobs::EnqueueJob::new(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            offline_payload.clone(),
+        ))
+        .await?;
+    let third = runtime
+        .process_next_raw_job(
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+            QueueName::MonitorIngest,
+            ou_workers::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE,
+        )
+        .await?;
+    assert!(third.is_some());
+    let logs_after_dup: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        logs_after_dup, 1,
+        "daily dedup must suppress duplicate offline email for same probe"
+    );
+
+    // 4. Billing enabled -> no email even for a fresh global probe.
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" (_id, version, "adminNotificationEmail")
+           VALUES ($1, 1, 'admin@example.com')
+           ON CONFLICT (_id) DO UPDATE SET "adminNotificationEmail" = EXCLUDED."adminNotificationEmail""#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let global_probe_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "Probe"
+           (version, key, name, description, slug, "probeVersion", "isGlobalProbe")
+           VALUES (1, 'global-key-1', 'Global-1', 'Global probe', 'global-1', '1.0.0', TRUE)
+           RETURNING _id"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    let billing_deps = deps.clone().with_billing_enabled(true);
+    ou_workers::consumers::probe_offline::handle_probe_offline_report(
+        &billing_deps,
+        &json!({
+            "probeId": global_probe_id.to_string(),
+            "statusReport": { "isWebsiteCheckOffline": true }
+        }),
+    )
+    .await?;
+    let logs_after_cloud: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "EmailLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        logs_after_cloud, 1,
+        "billing_enabled=true must skip probe offline email"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn llm_log_retention_honors_cloud_30d_and_self_hosted_run_log_retention() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (self_hosted_deps, _cache) = deps(&pool, vec![]);
+    let cloud_deps = self_hosted_deps.clone().with_billing_enabled(true);
+    let project_id = create_project(&pool, "LlmLogRetentionProj").await?;
+    let now = Utc::now();
+
+    let insert_llm_log = |age_days: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                r#"INSERT INTO "LlmLog"
+                   (version, "projectId", status, "createdAt", "updatedAt")
+                   VALUES (1, $1, 'Success', $2, $2) RETURNING _id"#,
+            )
+            .bind(project_id)
+            .bind(now - ChronoDuration::days(age_days))
+            .fetch_one(&pool)
+            .await
+        }
+    };
+
+    let very_old = insert_llm_log(120).await?;
+    let mid_old = insert_llm_log(45).await?;
+    let fresh = insert_llm_log(5).await?;
+
+    // 1. Self-hosted with GlobalConfig.runLogRetentionInDays = NULL -> keep everything!
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" (_id, version, "runLogRetentionInDays", "notificationLogRetentionInDays", "aiHistoryRetentionInDays")
+           VALUES ($1, 1, NULL, NULL, NULL)
+           ON CONFLICT (_id) DO UPDATE SET "runLogRetentionInDays" = NULL, "notificationLogRetentionInDays" = NULL, "aiHistoryRetentionInDays" = NULL"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    run_job(
+        &self_hosted_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let count_keep: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "LlmLog""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        count_keep, 3,
+        "NULL runLogRetentionInDays keeps all LlmLog rows"
+    );
+
+    // 2. Self-hosted with runLogRetentionInDays = 30 -> clamped to min 90d! Deletes 120d row, keeps 45d & 5d.
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "runLogRetentionInDays" = 30 WHERE _id = $1"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+    run_job(
+        &self_hosted_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let remaining_ids: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT _id FROM "LlmLog" ORDER BY "createdAt" ASC"#)
+            .fetch_all(&pool)
+            .await?;
+    assert!(!remaining_ids.contains(&very_old));
+    assert!(
+        remaining_ids.contains(&mid_old),
+        "45d row must survive 90d min clamp"
+    );
+    assert!(remaining_ids.contains(&fresh));
+
+    // 3. Cloud (billing_enabled = true) -> fixed 30d window! Deletes 45d row, keeps 5d row.
+    run_job(
+        &cloud_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let cloud_remaining: Vec<Uuid> = sqlx::query_scalar(r#"SELECT _id FROM "LlmLog""#)
+        .fetch_all(&pool)
+        .await?;
+    assert_eq!(cloud_remaining, vec![fresh]);
+    Ok(())
+}
+
+/// `#13881` (workers side): `HardDelete:HardDeleteOlderItemsInDatabase` purges
+/// `TelemetryDsym` rows older than 400 days unconditionally on both self-hosted
+/// and Cloud installations, while keeping fresher dSYM rows intact.
+#[tokio::test]
+async fn telemetry_dsym_400_day_retention_deletes_old_rows_on_all_installs() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = create_project(&pool, "DsymRetention").await?;
+    let self_hosted_deps = deps(&pool, vec![]).0.with_billing_enabled(false);
+    let cloud_deps = deps(&pool, vec![]).0.with_billing_enabled(true);
+
+    let old_self_hosted = Uuid::new_v4();
+    let old_cloud = Uuid::new_v4();
+    let fresh = Uuid::new_v4();
+    let insert_dsym = |id: Uuid, age_days: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "TelemetryDsym" (
+                       "_id", "projectId", "debugId", "binaryName", "architecture",
+                       "symbols", "version", "createdAt", "updatedAt"
+                   ) VALUES ($1, $2, $3, 'MyApp', 'arm64', '{}', 1, NOW() - make_interval(days => $4), NOW())"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(format!("dbg-{}", id.simple()))
+            .bind(i32::try_from(age_days).unwrap_or(0))
+            .execute(&pool)
+            .await
+        }
+    };
+    insert_dsym(old_self_hosted, 405).await?;
+    insert_dsym(fresh, 30).await?;
+
+    run_job(
+        &self_hosted_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let after_self_hosted: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "TelemetryDsym" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(after_self_hosted, vec![fresh]);
+
+    insert_dsym(old_cloud, 401).await?;
+    run_job(
+        &cloud_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let after_cloud: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "TelemetryDsym" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(after_cloud, vec![fresh]);
+    Ok(())
+}
+
+/// `#14020`: Probe raw ingest queue consumers persist diagnostics, discovery scans,
+/// packet-capture capabilities + PCAP files, host collections, connection test results
+/// (wiping write-only secrets), and data security / observability scans on live Postgres.
+#[tokio::test]
+async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = create_project(&pool, "ProbeIngestQueues").await?;
+    let (worker_deps, _cache) = deps(&pool, vec![]);
+
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Edge Probe', $3, 'k', '1.0.0', FALSE, 1, NOW(), NOW())"#,
+    )
+    .bind(probe_id)
+    .bind(project_id)
+    .bind(format!("edge-probe-{}", probe_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // 1. Packet capture capability on non-global project probe
+    let cap_consumer = ProbeIngestQueueConsumer::new(
+        worker_deps.clone(),
+        ProbeIngestQueueKind::PacketCaptureCapability,
+    );
+    cap_consumer
+        .process_payload(&json!({
+            "probeId": probe_id.to_string(),
+            "payload": {
+                "packetCaptureCapability": {
+                    "isEnabled": true,
+                    "isToolAvailable": true,
+                    "interfaces": ["eth0"]
+                }
+            }
+        }))
+        .await?;
+    let stored_cap: Option<serde_json::Value> =
+        sqlx::query_scalar(r#"SELECT "packetCaptureCapability" FROM "Probe" WHERE "_id" = $1"#)
+            .bind(probe_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        stored_cap.as_ref().and_then(|v| v.get("isToolAvailable")),
+        Some(&json!(true))
+    );
+
+    // 2. Packet capture completion writes private File + packetCount
+    let capture_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "PacketCapture" ("_id", "projectId", "probeId", "name", "interfaceName", "status", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, 'Core Switch', 'eth0', 'Running', 1, NOW(), NOW())"#,
+    )
+    .bind(capture_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    let mut pcap = Vec::new();
+    pcap.extend_from_slice(&0xa1b2_c3d4_u32.to_le_bytes());
+    pcap.extend_from_slice(&[0u8; 20]);
+    pcap.extend_from_slice(&[0u8; 8]);
+    pcap.extend_from_slice(&2u32.to_le_bytes());
+    pcap.extend_from_slice(&2u32.to_le_bytes());
+    pcap.extend_from_slice(&[0xaa, 0xbb]);
+    let cap_done =
+        ProbeIngestQueueConsumer::new(worker_deps.clone(), ProbeIngestQueueKind::PacketCapture);
+    cap_done
+        .process_payload(&json!({
+            "probeId": probe_id.to_string(),
+            "payload": {
+                "packetCaptureId": capture_id.to_string(),
+                "status": "Completed",
+                "endReason": "MaxPacketsReached",
+                "pcapBase64": BASE64_STANDARD.encode(&pcap)
+            }
+        }))
+        .await?;
+    let cap_row: (String, Option<i32>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "status", "packetCount", "fileId" FROM "PacketCapture" WHERE "_id" = $1"#,
+    )
+    .bind(capture_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(cap_row.0, "Completed");
+    assert_eq!(cap_row.1, Some(1));
+    assert!(
+        cap_row.2.is_some(),
+        "completed packet capture must store File"
+    );
+
+    // 3. Host connection test completes and wipes write-only credentials
+    let host_test_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "HostConnectionTest" (
+               "_id", "projectId", "probeId", "address", "protocol", "status",
+               "password", "sshPrivateKey", "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, '10.0.0.5', 'SSH', 'Running', 'secret-pw', 'secret-key', 1, NOW(), NOW())"#,
+    )
+    .bind(host_test_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    let host_test_consumer =
+        ProbeIngestQueueConsumer::new(worker_deps.clone(), ProbeIngestQueueKind::HostTest);
+    host_test_consumer
+        .process_payload(&json!({
+            "probeId": probe_id.to_string(),
+            "result": {
+                "hostConnectionTestId": host_test_id.to_string(),
+                "succeeded": true,
+                "summary": "SSH reachable"
+            }
+        }))
+        .await?;
+    let host_test_row: (String, Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "status", "password", "sshPrivateKey" FROM "HostConnectionTest" WHERE "_id" = $1"#,
+    )
+    .bind(host_test_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(host_test_row.0, "Succeeded");
+    assert_eq!(
+        host_test_row.1, None,
+        "password must be wiped on completion"
+    );
+    assert_eq!(
+        host_test_row.2, None,
+        "sshPrivateKey must be wiped on completion"
+    );
+
+    // 4. Data security scan creates DataSecurityScan + DataStoreFinding + updates DataStore
+    let ds_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore" (
+               "_id", "projectId", "scanProbeId", "name", "storeKey", "kind",
+               "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, 'Orders DB', $4, 'PostgreSQL', 1, NOW(), NOW())"#,
+    )
+    .bind(ds_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(format!("orders-{}", ds_id.simple()))
+    .execute(&pool)
+    .await?;
+    let sec_consumer =
+        ProbeIngestQueueConsumer::new(worker_deps, ProbeIngestQueueKind::DataSecurity);
+    sec_consumer
+        .process_payload(&json!({
+            "probeId": probe_id.to_string(),
+            "result": {
+                "dataStoreId": ds_id.to_string(),
+                "succeeded": true,
+                "findings": [{
+                    "schemaName": "public",
+                    "tableName": "users",
+                    "columnName": "email",
+                    "category": "Email"
+                }]
+            }
+        }))
+        .await?;
+    let ds_row: (Option<String>, Option<i32>) = sqlx::query_as(
+        r#"SELECT "contentScanStatus", "findingCount" FROM "DataStore" WHERE "_id" = $1"#,
+    )
+    .bind(ds_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ds_row.0.as_deref(), Some("Completed"));
+    assert_eq!(ds_row.1, Some(1));
     Ok(())
 }

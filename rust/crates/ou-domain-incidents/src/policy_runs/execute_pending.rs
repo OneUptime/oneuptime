@@ -15,6 +15,7 @@
 //!   [`refresh_on_call_policy_run_message_now`].
 
 use crate::escalation::{EscalationEngine, OnCallDutyPolicyStatus};
+use crate::policy_runs::ai_holds::{classify_ended_ai_hold, AI_HOLD_HOLDING, AI_HOLD_TIME_RAN_OUT};
 use crate::policy_runs::in_flight::{
     forget_level_in_flight, forget_started_feed, keep_level_in_flight, level_in_flight,
     LevelInFlight,
@@ -103,6 +104,7 @@ struct PendingRunRow {
     is_observer_page: bool,
     triggered_by_user_id: Option<Uuid>,
     is_test_page: bool,
+    ai_hold_outcome: Option<String>,
     record: Option<(PendingRecordKind, Uuid)>,
 }
 
@@ -271,6 +273,7 @@ async fn fetch_pending_page(
                   COALESCE(e."isObserverPage", false) AS is_observer_page,
                   e."triggeredByUserId",
                   (e."testPageRecordKind" IS NOT NULL OR e."userNotificationEventType" = 'Test Page') AS is_test_page,
+                  e."aiHoldOutcome",
                   e."triggeredByIncidentId",
                   e."triggeredByAlertId",
                   e."triggeredByIncidentEpisodeId",
@@ -331,6 +334,7 @@ async fn fetch_pending_page(
             is_observer_page: row.try_get("is_observer_page").map_err(pg_failed)?,
             triggered_by_user_id: row.try_get("triggeredByUserId").map_err(pg_failed)?,
             is_test_page: row.try_get("is_test_page").map_err(pg_failed)?,
+            ai_hold_outcome: row.try_get("aiHoldOutcome").map_err(pg_failed)?,
             record,
         });
     }
@@ -345,14 +349,37 @@ async fn process_pending_run(
 ) {
     let run_id_str = run.id.to_string();
 
+    let is_ai_held = run.ai_hold_outcome.as_deref() == Some(AI_HOLD_HOLDING);
+
     // 1. Archived policy stops paging immediately.
     if run.policy_is_archived {
-        let msg = if run.status == "Waiting" {
-            POLICY_ARCHIVED_NOT_STARTED_MESSAGE
+        let (target_status, msg, ai_hold_update) = if run.status == "Waiting" {
+            (
+                "Error",
+                POLICY_ARCHIVED_NOT_STARTED_MESSAGE,
+                if is_ai_held {
+                    AiHoldOutcomeUpdate::Clear
+                } else {
+                    AiHoldOutcomeUpdate::Keep
+                },
+            )
         } else {
-            POLICY_ARCHIVED_STOPPED_MESSAGE
+            (
+                "Execution Completed",
+                POLICY_ARCHIVED_STOPPED_MESSAGE,
+                AiHoldOutcomeUpdate::Keep,
+            )
         };
-        match complete_run_in_pg(deps.pool, run.id, &run.status, msg).await {
+        match settle_run_in_pg(
+            deps.pool,
+            run.id,
+            &run.status,
+            target_status,
+            msg,
+            ai_hold_update,
+        )
+        .await
+        {
             Ok(true) => {
                 forget_level_in_flight(deps.cache, &run_id_str).await;
                 let _ = refresh_on_call_policy_run_message_now(
@@ -380,23 +407,68 @@ async fn process_pending_run(
                 || run.triggered_by_user_id.is_some();
             match read_record_lifecycle_state(deps.pool, run.project_id, kind, record_id).await {
                 Ok(RecordLifecycleState::Deleted) => {
-                    let msg = format!("Execution stopped because the {} was deleted.", kind.noun());
-                    if finish_handled_run(deps, run, &msg, summary).await {
+                    let msg = if run.status == "Waiting" {
+                        format!(
+                            "Execution completed without paging because {} was deleted.",
+                            kind.noun()
+                        )
+                    } else {
+                        format!("Execution stopped because the {} was deleted.", kind.noun())
+                    };
+                    let ai_update = if run.status == "Waiting" && is_ai_held {
+                        AiHoldOutcomeUpdate::Set(
+                            classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id)
+                                .await,
+                        )
+                    } else {
+                        AiHoldOutcomeUpdate::Keep
+                    };
+                    if finish_handled_run(deps, run, &msg, ai_update, summary).await {
                         return;
                     }
                 }
                 Ok(RecordLifecycleState::Resolved) => {
-                    let msg = format!("Execution stopped because the {} is resolved.", kind.noun());
-                    if finish_handled_run(deps, run, &msg, summary).await {
+                    let msg = if run.status == "Waiting" {
+                        format!(
+                            "Execution completed without paging because {} is acknowledged or resolved.",
+                            kind.noun()
+                        )
+                    } else {
+                        format!("Execution stopped because the {} is resolved.", kind.noun())
+                    };
+                    let ai_update = if run.status == "Waiting" && is_ai_held {
+                        AiHoldOutcomeUpdate::Set(
+                            classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id)
+                                .await,
+                        )
+                    } else {
+                        AiHoldOutcomeUpdate::Keep
+                    };
+                    if finish_handled_run(deps, run, &msg, ai_update, summary).await {
                         return;
                     }
                 }
                 Ok(RecordLifecycleState::Acknowledged) if !ended_only_by_answer => {
-                    let msg = format!(
-                        "Execution stopped because the {} is already acknowledged.",
-                        kind.noun()
-                    );
-                    if finish_handled_run(deps, run, &msg, summary).await {
+                    let msg = if run.status == "Waiting" {
+                        format!(
+                            "Execution completed without paging because {} is acknowledged or resolved.",
+                            kind.noun()
+                        )
+                    } else {
+                        format!(
+                            "Execution stopped because the {} is already acknowledged.",
+                            kind.noun()
+                        )
+                    };
+                    let ai_update = if run.status == "Waiting" && is_ai_held {
+                        AiHoldOutcomeUpdate::Set(
+                            classify_ended_ai_hold(deps.pool, run.project_id, kind, record_id)
+                                .await,
+                        )
+                    } else {
+                        AiHoldOutcomeUpdate::Keep
+                    };
+                    if finish_handled_run(deps, run, &msg, ai_update, summary).await {
                         return;
                     }
                 }
@@ -448,7 +520,23 @@ async fn process_pending_run(
         keep_level_in_flight(deps.cache, &run_id_str, &in_flight).await;
 
         let outcome_res = if run.status == "Waiting" {
-            engine.wake_waiting_execution(&run_id_str).await
+            let res = engine.wake_waiting_execution(&run_id_str).await;
+            if is_ai_held && matches!(&res, Ok(outcome) if outcome.claimed) {
+                let _ = sqlx::query(
+                    r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                       SET "aiHoldOutcome" = $2,
+                           "updatedAt" = now()
+                       WHERE "_id" = $1
+                         AND "aiHoldOutcome" = $3
+                         AND "deletedAt" IS NULL"#,
+                )
+                .bind(run.id)
+                .bind(AI_HOLD_TIME_RAN_OUT)
+                .bind(AI_HOLD_HOLDING)
+                .execute(deps.pool)
+                .await;
+            }
+            res
         } else {
             // Atomically claim Scheduled -> Executing, then advance first level immediately.
             match promote_scheduled_to_executing(deps.pool, run.id).await {
@@ -510,14 +598,30 @@ async fn process_pending_run(
     record_advance_outcome(deps, run.id, &in_flight, now, outcome_res, summary).await;
 }
 
+enum AiHoldOutcomeUpdate {
+    Keep,
+    Clear,
+    Set(&'static str),
+}
+
 async fn finish_handled_run(
     deps: &ExecutePendingDeps<'_>,
     run: &PendingRunRow,
     msg: &str,
+    ai_hold_update: AiHoldOutcomeUpdate,
     summary: &mut PendingRunsExecuted,
 ) -> bool {
     let run_id_str = run.id.to_string();
-    match complete_run_in_pg(deps.pool, run.id, &run.status, msg).await {
+    match settle_run_in_pg(
+        deps.pool,
+        run.id,
+        &run.status,
+        "Execution Completed",
+        msg,
+        ai_hold_update,
+    )
+    .await
+    {
         Ok(true) => {
             forget_level_in_flight(deps.cache, &run_id_str).await;
             forget_started_feed(deps.cache, &run_id_str).await;
@@ -588,27 +692,67 @@ async fn record_advance_outcome(
     }
 }
 
-async fn complete_run_in_pg(
+async fn settle_run_in_pg(
     pool: &PgPool,
     run_id: Uuid,
     expected_status: &str,
+    target_status: &str,
     status_message: &str,
+    ai_hold_update: AiHoldOutcomeUpdate,
 ) -> Result<bool, DomainError> {
-    let res = sqlx::query(
-        r#"UPDATE "OnCallDutyPolicyExecutionLog"
-           SET "status" = 'Execution Completed',
-               "statusMessage" = $3,
-               "pagingStartsAt" = NULL,
-               "version" = "version" + 1,
-               "updatedAt" = now()
-           WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
-    )
-    .bind(run_id)
-    .bind(expected_status)
-    .bind(status_message)
-    .execute(pool)
-    .await
-    .map_err(pg_failed)?;
+    let res = match ai_hold_update {
+        AiHoldOutcomeUpdate::Keep => sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                   SET "status" = $3,
+                       "statusMessage" = $4,
+                       "pagingStartsAt" = NULL,
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_id)
+        .bind(expected_status)
+        .bind(target_status)
+        .bind(status_message)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?,
+        AiHoldOutcomeUpdate::Clear => sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                   SET "status" = $3,
+                       "statusMessage" = $4,
+                       "pagingStartsAt" = NULL,
+                       "aiHoldOutcome" = NULL,
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_id)
+        .bind(expected_status)
+        .bind(target_status)
+        .bind(status_message)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?,
+        AiHoldOutcomeUpdate::Set(outcome) => sqlx::query(
+            r#"UPDATE "OnCallDutyPolicyExecutionLog"
+                   SET "status" = $3,
+                       "statusMessage" = $4,
+                       "pagingStartsAt" = NULL,
+                       "aiHoldOutcome" = $5,
+                       "version" = "version" + 1,
+                       "updatedAt" = now()
+                   WHERE "_id" = $1 AND "status" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(run_id)
+        .bind(expected_status)
+        .bind(target_status)
+        .bind(status_message)
+        .bind(outcome)
+        .execute(pool)
+        .await
+        .map_err(pg_failed)?,
+    };
     Ok(res.rows_affected() > 0)
 }
 

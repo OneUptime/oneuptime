@@ -14,8 +14,16 @@ use ou_cache::{CacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_config::EnvSource;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::{InteractionProps, PgService};
+use ou_notifications::email_service::{MailService, ProviderMailTransports};
+use ou_notifications::email_settings::{
+    read_server_email_environment, SERVER_EMAIL_ENVIRONMENT_VARIABLES,
+};
+use ou_notifications::email_store::PgEmailStore;
+use ou_notifications::email_templates::EmailRenderSettings;
+use ou_notifications::smtp_egress::EgressPolicy;
 use ou_schema_ir::PgTableDescriptor;
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,6 +60,11 @@ pub struct ExecutorDeps {
     pub env: Arc<EnvSource>,
     /// Whether the server bills its projects (Node's `IsBillingEnabled`).
     pub billing_enabled: bool,
+    /// Optional configured [`MailService`] shared by worker jobs that send
+    /// emails (subscriber notifications, on-call paging, SLA breaches, capacity
+    /// warnings, rollups). When `None`, [`Self::effective_mail_service`] builds
+    /// a live `MailService` from `service`, `cache`, and `env`.
+    pub mail_service: Option<Arc<MailService>>,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -62,6 +75,7 @@ impl fmt::Debug for ExecutorDeps {
             .field("has_pubsub", &self.pubsub.is_some())
             .field("has_clickhouse", &self.clickhouse.is_some())
             .field("has_valkey", &self.valkey.is_some())
+            .field("has_mail_service", &self.mail_service.is_some())
             .field("branding", &self.branding)
             .field("billing_enabled", &self.billing_enabled)
             .finish_non_exhaustive()
@@ -83,6 +97,7 @@ impl ExecutorDeps {
             branding: Arc::new(OneUptimeBranding),
             env: Arc::new(EnvSource::default()),
             billing_enabled: false,
+            mail_service: None,
         }
     }
 
@@ -126,6 +141,74 @@ impl ExecutorDeps {
     pub fn with_billing_enabled(mut self, billing_enabled: bool) -> Self {
         self.billing_enabled = billing_enabled;
         self
+    }
+
+    /// The same stores, sending email through `mail_service`.
+    #[must_use]
+    pub fn with_mail_service(mut self, mail_service: Arc<MailService>) -> Self {
+        self.mail_service = Some(mail_service);
+        self
+    }
+
+    /// Returns the attached [`MailService`] or constructs one on demand from
+    /// `self.service`, `self.cache`, `self.env`, and `self.billing_enabled`.
+    pub fn effective_mail_service(&self) -> Arc<MailService> {
+        if let Some(mail) = &self.mail_service {
+            return Arc::clone(mail);
+        }
+        let mut warnings = Vec::new();
+        let block_private = self.env.parse_switch(
+            "DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES",
+            self.billing_enabled,
+            false,
+            &mut warnings,
+        );
+        let values: BTreeMap<String, String> = SERVER_EMAIL_ENVIRONMENT_VARIABLES
+            .iter()
+            .filter_map(|&name| Some((name.to_string(), self.env.get(name)?.to_string())))
+            .collect();
+        let server_env = read_server_email_environment(&values);
+        let store = Arc::new(PgEmailStore::new(Arc::clone(&self.service)));
+        let transports = Arc::new(ProviderMailTransports::new(
+            Arc::clone(&self.cache),
+            EgressPolicy::new(block_private),
+        ));
+        let render_settings = EmailRenderSettings {
+            branding: None,
+            is_billing_enabled: self.billing_enabled,
+            server_support_email: None,
+            year: None,
+        };
+        let protocol = self
+            .env
+            .get_non_empty("HTTP_PROTOCOL")
+            .unwrap_or_else(|| "http".to_string());
+        let host = self
+            .env
+            .get_non_empty("HOST")
+            .unwrap_or_else(|| "localhost".to_string());
+        let admin_dashboard_url = format!("{protocol}://{host}/admin");
+        Arc::new(MailService::new(
+            store,
+            transports,
+            server_env,
+            render_settings,
+            admin_dashboard_url,
+        ))
+    }
+
+    /// Base URL of this OneUptime installation (`{HTTP_PROTOCOL}://{HOST}`),
+    /// trimming any trailing slash.
+    pub fn public_base_url(&self) -> String {
+        let protocol = self
+            .env
+            .get_non_empty("HTTP_PROTOCOL")
+            .unwrap_or_else(|| "http".to_string());
+        let host = self
+            .env
+            .get_non_empty("HOST")
+            .unwrap_or_else(|| "localhost".to_string());
+        format!("{protocol}://{}", host.trim_end_matches('/'))
     }
 }
 

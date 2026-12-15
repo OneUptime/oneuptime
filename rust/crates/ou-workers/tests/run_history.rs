@@ -7,7 +7,8 @@ use chrono::{DateTime, Utc};
 use fred::prelude::{Builder, Client, ClientLike, Config, KeysInterface, LuaInterface};
 use ou_workers::execution::{ScheduledJobOutcome, ScheduledJobRunRecord, ScheduledJobRunRecorder};
 use ou_workers::run_history::{
-    describe_run_error, outcome_word, redaction_rule_count, RECORDS_SINCE_TTL_SECS, RECORD_TTL_SECS,
+    describe_run_error, describe_run_error_with_limit, outcome_word, RECORDS_SINCE_TTL_SECS,
+    RECORD_TTL_SECS,
 };
 use ou_workers::ValkeyRunRecorder;
 use std::collections::BTreeMap;
@@ -268,11 +269,11 @@ fn a_runs_error_is_its_first_line_without_secrets() {
     );
 }
 
-/// Node's string rules, each taking out what it is for.
+/// Node's full log-redaction rules via `ou-log-redaction` (#14096), including
+/// multi-line PEM private key blocks, escaped JSON secrets, and `"code"` members.
 #[test]
 fn secrets_are_taken_out_as_node_takes_them_out() {
-    assert_eq!(redaction_rule_count(), 14);
-    let cases: [(String, &str); 16] = [
+    let cases: [(String, &str); 19] = [
         (
             concat!("rejected Bearer ", "abc.def-123456").to_string(),
             "rejected Bearer [REDACTED]",
@@ -348,8 +349,31 @@ fn secrets_are_taken_out_as_node_takes_them_out() {
             concat!("redis://default:", "s3cret", "@cache:6379").to_string(),
             "redis://default:[REDACTED]@cache:6379",
         ),
+        (
+            concat!(
+                "-----BEGIN RSA PRIVATE KEY-----\n",
+                "MIIEowIBAAKCAQEAsecretkeymaterial\n",
+                "-----END RSA PRIVATE KEY-----\n",
+                "tls handshake failed"
+            )
+            .to_string(),
+            "[REDACTED]",
+        ),
+        (
+            r#"wrapped {\"api_key\":\"super-secret-value\"}"#.to_string(),
+            r#"wrapped {\"api_key\":\"[REDACTED]\"}"#,
+        ),
+        (
+            r#"oauth {"code":"auth-code-999","state":"ok"}"#.to_string(),
+            r#"oauth {"code":"[REDACTED]","state":"ok"}"#,
+        ),
     ];
     for (text, redacted) in cases {
         assert_eq!(describe_run_error(Some(&text)), redacted, "{text}");
     }
+    assert_eq!(
+        describe_run_error_with_limit(Some("token=abc1234567890"), 12, "empty"),
+        "token=[REDAC..."
+    );
+    assert_eq!(describe_run_error_with_limit(None, 50, "empty"), "empty");
 }

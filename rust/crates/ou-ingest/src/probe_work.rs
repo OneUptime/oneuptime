@@ -1,0 +1,2149 @@
+//! PostgreSQL-backed claim and lookup operations for all non-monitor probe work
+//! routes (#14020):
+//!
+//! - Network device polling (`POST /probe/network-device/list`) with SNMP
+//!   credential inheritance (`NetworkSnmpCredentialProfile`, inline columns,
+//!   `NetworkSite` hierarchy) and `NetworkDeviceOidTemplate` merging;
+//! - On-demand network device diagnostics (`POST /probe/network-device-diagnostic/list`);
+//! - Network discovery scans (`POST /probe/discovery-scan/list`);
+//! - Packet capture capability & claim/stop (`POST /probe/packet-capture/{capability,list}`);
+//! - SNMPv3 trap receiver user sync & report storage (`POST /probe/snmp-trap/receiver`);
+//! - Agentless collection & connection test claims:
+//!   - Host (`POST /probe/host/work`)
+//!   - VMware vCenter (`POST /probe/vmware/work`)
+//!   - XCP-ng (`POST /probe/xcp-ng/work`)
+//!   - Storage Array (`POST /probe/storage-array/work`)
+//!   - OpenStack Cloud (`POST /probe/openstack/work`)
+//!   - OpenStack Checks (`POST /probe/openstack/checks/work`)
+//!   - Data Security (`POST /probe/data-security/work`)
+//!   - Data Observability (`POST /probe/data-observability/work`)
+
+use chrono::{DateTime, Utc};
+use ou_monitor::monitor_keys::KeySecrets;
+use ou_monitor::network_device_hydration::{build_snmp_monitor_config, SnmpCredentialCarrier};
+use ou_monitor::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
+use serde_json::{json, Map, Value};
+use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+/// Maximum network devices handed out per `/probe/network-device/list` call.
+pub const MAX_NETWORK_DEVICE_POLL_CLAIM: i64 = 250;
+/// Default network devices handed out when `limit` is omitted.
+pub const DEFAULT_NETWORK_DEVICE_POLL_CLAIM: i64 = 100;
+/// Maximum diagnostics handed out per `/probe/network-device-diagnostic/list` call.
+pub const MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM: i64 = 5;
+/// Maximum diagnostic pending age window (15 minutes).
+const DIAGNOSTIC_CLAIM_WINDOW_MINUTES: i64 = 15;
+/// Maximum excluded scan IDs accepted on `/probe/discovery-scan/list`.
+pub const MAX_EXCLUDED_SCAN_IDS: usize = 128;
+/// Maximum packet captures a probe runs concurrently.
+pub const PACKET_CAPTURE_PROBE_CONCURRENCY: i64 = 2;
+/// Maximum running packet capture IDs accepted per `/probe/packet-capture/list` call.
+pub const MAX_RUNNING_PACKET_CAPTURE_IDS: usize = 64;
+/// Message returned when a global probe reports packet capture capability.
+pub const GLOBAL_PROBE_PACKET_CAPTURE_MESSAGE: &str = "Packet capture runs only on a project's own probes. This is a global probe, so its captures stay off.";
+/// Default concurrency cap for agentless probe collection work claims.
+const AGENTLESS_COLLECTION_CLAIM_CAP: i64 = 4;
+/// Default batch size for pending agentless connection tests.
+const AGENTLESS_TEST_BATCH_SIZE: i64 = 4;
+/// Default batch size for data security / data observability store claims.
+const DATA_STORE_CLAIM_LIMIT: i64 = 4;
+
+fn active_statuses() -> Vec<String> {
+    ACTIVE_SUBSCRIPTION_STATUSES
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn parse_uuid(s: &str) -> Option<Uuid> {
+    Uuid::parse_str(s.trim()).ok()
+}
+
+/// Parses bounded UUID lists (`runningHostIds`, `runningPacketCaptureIds`, etc.).
+pub fn parse_uuid_list(value: Option<&Value>, max_len: usize) -> Vec<Uuid> {
+    let Some(arr) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(Value::as_str)
+        .filter_map(parse_uuid)
+        .take(max_len)
+        .collect()
+}
+
+/// PostgreSQL-backed work claim store for non-monitor probe routes.
+#[derive(Clone)]
+pub struct PgProbeWorkStore {
+    pool: PgPool,
+    secrets: KeySecrets,
+}
+
+impl std::fmt::Debug for PgProbeWorkStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgProbeWorkStore").finish_non_exhaustive()
+    }
+}
+
+impl PgProbeWorkStore {
+    /// Creates a new work store over `pool` using `secrets` to reveal encrypted columns.
+    pub fn new(pool: PgPool, secrets: KeySecrets) -> Self {
+        Self { pool, secrets }
+    }
+
+    fn reveal_opt(&self, raw: Option<String>) -> Option<String> {
+        raw.and_then(|s| self.secrets.reveal(&s))
+    }
+
+    // ------------------------------------------------------------------------
+    // 1. Network Device Polling (`POST /probe/network-device/list`)
+    // ------------------------------------------------------------------------
+
+    /// Atomically claims up to `limit` due pollable `"NetworkDevice"` rows for `probe_id`,
+    /// resolves SNMP credentials (device profile -> device inline -> site profile),
+    /// merges same-project OID templates, and returns wire payloads for `ou-probe`.
+    pub async fn claim_network_devices(
+        &self,
+        probe_id: &str,
+        limit: i64,
+        probe_supports_v3_context: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Value>, bool), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), false));
+        };
+        let clamped_limit = limit.clamp(1, MAX_NETWORK_DEVICE_POLL_CLAIM);
+
+        let claimed_ids: Vec<Uuid> = sqlx::query_scalar(
+            r#"WITH "due" AS (
+                 SELECT nd."_id",
+                        GREATEST(1, COALESCE(nd."pollingIntervalInMinutes", 5)) AS "intervalMins"
+                 FROM "NetworkDevice" nd
+                 INNER JOIN "Project" p ON nd."projectId" = p."_id"
+                 INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+                 WHERE nd."probeId" = $1
+                   AND nd."nextPollAt" <= $2
+                   AND nd."isPollingEnabled" = true
+                   AND nd."deletedAt" IS NULL
+                   AND nd."hostname" IS NOT NULL
+                   AND (pr."isGlobalProbe" = true OR pr."projectId" = nd."projectId")
+                   AND (nd."monitoringMethod" IS NULL OR nd."monitoringMethod" <> 'Monitor')
+                   AND p."deletedAt" IS NULL
+                   AND p."isBlocked" = false
+                   AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($4::text[]))
+                   AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($4::text[]))
+                 ORDER BY nd."nextPollAt" ASC, nd."lastPolledAt" ASC NULLS FIRST
+                 LIMIT $3
+                 FOR NO KEY UPDATE OF nd SKIP LOCKED
+               ),
+               "updated" AS (
+                 UPDATE "NetworkDevice" AS nd
+                 SET "lastPolledAt" = $2,
+                     "nextPollAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                     "updatedAt" = CURRENT_TIMESTAMP
+                 FROM "due"
+                 WHERE nd."_id" = "due"."_id"
+                 RETURNING nd."_id"
+               )
+               SELECT "_id" FROM "updated""#,
+        )
+        .bind(probe_uuid)
+        .bind(now)
+        .bind(clamped_limit)
+        .bind(active_statuses())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let is_full_batch = i64::try_from(claimed_ids.len()).unwrap_or(0) >= clamped_limit;
+        if claimed_ids.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "hostname", "siteId", "snmpCredentialProfileId",
+                      "oidTemplateId", "snmpVersion", "snmpCommunityString", "snmpPort",
+                      "snmpV3SecurityLevel", "snmpV3Username", "snmpV3AuthProtocol",
+                      "snmpV3AuthKey", "snmpV3PrivProtocol", "snmpV3PrivKey",
+                      "snmpV3Auth", "snmpV3ContextName", "walkInterfaces",
+                      "collectEndpoints", "snmpOids", "snmpTables"
+               FROM "NetworkDevice"
+               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&claimed_ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut profile_ids: HashSet<Uuid> = HashSet::new();
+        let mut site_ids: HashSet<Uuid> = HashSet::new();
+        let mut template_ids: HashSet<Uuid> = HashSet::new();
+
+        struct DeviceRow {
+            id: Uuid,
+            project_id: Uuid,
+            hostname: String,
+            site_id: Option<Uuid>,
+            profile_id: Option<Uuid>,
+            template_id: Option<Uuid>,
+            context_name: Option<String>,
+            walk_interfaces: bool,
+            collect_endpoints: bool,
+            snmp_oids: Vec<Value>,
+            snmp_tables: Vec<Value>,
+            carrier: SnmpCredentialCarrier,
+        }
+
+        let mut loaded = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Some(hostname) = row
+                .try_get::<Option<String>, _>("hostname")?
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let profile_id: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
+            let site_id: Option<Uuid> = row.try_get("siteId")?;
+            let template_id: Option<Uuid> = row.try_get("oidTemplateId")?;
+            if let Some(pid) = profile_id {
+                profile_ids.insert(pid);
+            }
+            if let Some(sid) = site_id {
+                site_ids.insert(sid);
+            }
+            if let Some(tid) = template_id {
+                template_ids.insert(tid);
+            }
+            let carrier = SnmpCredentialCarrier {
+                snmp_version: row.try_get("snmpVersion")?,
+                snmp_community_string: self.reveal_opt(row.try_get("snmpCommunityString")?),
+                snmp_port: row.try_get("snmpPort")?,
+                snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
+                snmp_v3_username: row.try_get("snmpV3Username")?,
+                snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
+                snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
+                snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
+                snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
+                legacy_snmp_v3_auth: row.try_get("snmpV3Auth")?,
+            };
+            let snmp_oids = row
+                .try_get::<Option<Value>, _>("snmpOids")?
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            let snmp_tables = row
+                .try_get::<Option<Value>, _>("snmpTables")?
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            loaded.push(DeviceRow {
+                id: row.try_get("_id")?,
+                project_id: row.try_get("projectId")?,
+                hostname,
+                site_id,
+                profile_id,
+                template_id,
+                context_name: row.try_get("snmpV3ContextName")?,
+                walk_interfaces: row
+                    .try_get::<Option<bool>, _>("walkInterfaces")?
+                    .unwrap_or(true),
+                collect_endpoints: row
+                    .try_get::<Option<bool>, _>("collectEndpoints")?
+                    .unwrap_or(false),
+                snmp_oids,
+                snmp_tables,
+                carrier,
+            });
+        }
+
+        let (sites, extra_profiles) = self.load_site_chain(&site_ids).await?;
+        profile_ids.extend(extra_profiles);
+        let profiles = self.load_snmp_profiles(&profile_ids).await?;
+        let templates = self.load_oid_templates(&template_ids).await?;
+
+        let mut devices = Vec::with_capacity(loaded.len());
+        for d in loaded {
+            let resolved = resolve_snmp_carrier(
+                d.project_id,
+                d.profile_id,
+                &d.carrier,
+                d.site_id,
+                &sites,
+                &profiles,
+            );
+            let has_context = d
+                .context_name
+                .as_deref()
+                .is_some_and(|c| !c.trim().is_empty());
+            let can_snmp = resolved
+                .as_ref()
+                .is_some_and(SnmpCredentialCarrier::has_usable_credentials)
+                && (!has_context || probe_supports_v3_context);
+
+            if let (true, Some(carrier)) = (can_snmp, resolved) {
+                let mut oids = Vec::new();
+                let mut tables = Vec::new();
+                if let Some(tid) = d.template_id {
+                    if let Some((tpl_proj, tpl_oids, tpl_tables)) = templates.get(&tid) {
+                        if *tpl_proj == d.project_id {
+                            oids.extend(tpl_oids.iter().cloned());
+                            tables.extend(tpl_tables.iter().cloned());
+                        }
+                    }
+                }
+                oids.extend(d.snmp_oids);
+                tables.extend(d.snmp_tables);
+
+                let mut snmp_monitor = build_snmp_monitor_config(
+                    &d.hostname,
+                    &carrier,
+                    oids,
+                    d.walk_interfaces,
+                    d.context_name.as_deref(),
+                );
+                if let Some(obj) = snmp_monitor.as_object_mut() {
+                    if !tables.is_empty() {
+                        obj.insert("tables".to_string(), Value::Array(tables));
+                    }
+                    obj.insert(
+                        "collectEndpoints".to_string(),
+                        Value::Bool(d.collect_endpoints),
+                    );
+                }
+                devices.push(json!({
+                    "networkDeviceId": d.id.to_string(),
+                    "hostname": d.hostname,
+                    "pollMode": "snmp",
+                    "snmpMonitor": snmp_monitor,
+                }));
+            } else {
+                devices.push(json!({
+                    "networkDeviceId": d.id.to_string(),
+                    "hostname": d.hostname,
+                    "pollMode": "ping",
+                }));
+            }
+        }
+
+        Ok((devices, is_full_batch))
+    }
+
+    /// Returns when the probe's next pollable network device comes due after `after`.
+    pub async fn next_network_device_due_at(
+        &self,
+        probe_id: &str,
+        after: DateTime<Utc>,
+    ) -> Result<Option<DateTime<Utc>>, sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(None);
+        };
+        sqlx::query_scalar(
+            r#"SELECT MIN(nd."nextPollAt")
+               FROM "NetworkDevice" nd
+               INNER JOIN "Project" p ON nd."projectId" = p."_id"
+               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+               WHERE nd."probeId" = $1
+                 AND nd."nextPollAt" > $2
+                 AND nd."isPollingEnabled" = true
+                 AND nd."deletedAt" IS NULL
+                 AND nd."hostname" IS NOT NULL
+                 AND (pr."isGlobalProbe" = true OR pr."projectId" = nd."projectId")
+                 AND (nd."monitoringMethod" IS NULL OR nd."monitoringMethod" <> 'Monitor')
+                 AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+                 AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($3::text[]))
+                 AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($3::text[]))"#,
+        )
+        .bind(probe_uuid)
+        .bind(after)
+        .bind(active_statuses())
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    // ------------------------------------------------------------------------
+    // 2. Network Device Diagnostics (`POST /probe/network-device-diagnostic/list`)
+    // ------------------------------------------------------------------------
+
+    /// Atomically claims up to `limit` pending diagnostics for `probe_id`.
+    pub async fn claim_network_device_diagnostics(
+        &self,
+        probe_id: &str,
+        limit: i64,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Value>, sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(Vec::new());
+        };
+        let clamped_limit = limit.clamp(1, MAX_NETWORK_DEVICE_DIAGNOSTIC_CLAIM);
+        let window_start = now - chrono::Duration::minutes(DIAGNOSTIC_CLAIM_WINDOW_MINUTES);
+
+        let rows = sqlx::query(
+            r#"WITH "pending" AS (
+                 SELECT d."_id", d."createdAt"
+                 FROM "NetworkDeviceDiagnostic" d
+                 WHERE d."probeId" = $1
+                   AND d."status" = 'Pending'
+                   AND d."createdAt" >= $3
+                   AND d."deletedAt" IS NULL
+                 ORDER BY d."createdAt" ASC
+                 LIMIT $2
+                 FOR NO KEY UPDATE OF d SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "NetworkDeviceDiagnostic" AS d
+                 SET "status" = 'In Progress',
+                     "startedAt" = now(),
+                     "updatedAt" = now()
+                 FROM "pending"
+                 WHERE d."_id" = "pending"."_id"
+                 RETURNING d."_id", d."projectId", d."networkDeviceId", d."diagnosticType",
+                           d."hostname", d."snmpWalkRootOid", d."snmpWalkAfterOid"
+               )
+               SELECT c.*
+               FROM "pending" p
+               INNER JOIN "claimed" c ON c."_id" = p."_id"
+               ORDER BY p."createdAt" ASC"#,
+        )
+        .bind(probe_uuid)
+        .bind(clamped_limit)
+        .bind(window_start)
+        .fetch_all(&self.pool)
+        .await?;
+
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Collect device IDs referenced by SNMP Walk diagnostics for credential hydration.
+        let mut walk_device_ids: Vec<Uuid> = Vec::new();
+        for row in &rows {
+            let dtype: Option<String> = row.try_get("diagnosticType")?;
+            if dtype
+                .as_deref()
+                .is_some_and(|t| t.eq_ignore_ascii_case("SNMP Walk"))
+            {
+                if let Some(did) = row.try_get::<Option<Uuid>, _>("networkDeviceId")? {
+                    if !walk_device_ids.contains(&did) {
+                        walk_device_ids.push(did);
+                    }
+                }
+            }
+        }
+        let walk_configs = self.load_device_snmp_configs(&walk_device_ids).await?;
+
+        let mut jobs = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let device_id: Option<Uuid> = row.try_get("networkDeviceId")?;
+            let dtype: String = row
+                .try_get::<Option<String>, _>("diagnosticType")?
+                .unwrap_or_else(|| "Ping".to_string());
+            let hostname: String = row
+                .try_get::<Option<String>, _>("hostname")?
+                .unwrap_or_default();
+            let root_oid: Option<String> = row.try_get("snmpWalkRootOid")?;
+            let after_oid: Option<String> = row.try_get("snmpWalkAfterOid")?;
+
+            let mut job = json!({
+                "id": id.to_string(),
+                "networkDeviceDiagnosticId": id.to_string(),
+                "networkDeviceId": device_id.map(|u| u.to_string()),
+                "diagnosticType": dtype,
+                "hostname": hostname,
+                "pingPacketCount": 4,
+                "pingTimeoutInMs": 5000,
+                "tracerouteMaxHops": 30,
+                "tracerouteTimeoutInMs": 3000,
+            });
+            if dtype.eq_ignore_ascii_case("SNMP Walk") {
+                if let Some(did) = device_id {
+                    if let Some((dev_proj, snmp_cfg)) = walk_configs.get(&did) {
+                        if *dev_proj == project_id {
+                            if let Some(obj) = job.as_object_mut() {
+                                let mut walk = snmp_cfg.clone();
+                                if let Some(wo) = walk.as_object_mut() {
+                                    if let Some(ref r) = root_oid {
+                                        wo.insert("rootOid".to_string(), Value::String(r.clone()));
+                                    }
+                                    if let Some(ref a) = after_oid {
+                                        wo.insert("afterOid".to_string(), Value::String(a.clone()));
+                                    }
+                                }
+                                obj.insert("snmpWalk".to_string(), walk);
+                            }
+                        }
+                    }
+                }
+            }
+            jobs.push(job);
+        }
+
+        Ok(jobs)
+    }
+
+    // ------------------------------------------------------------------------
+    // 3. Discovery Scans (`POST /probe/discovery-scan/list`)
+    // ------------------------------------------------------------------------
+
+    /// Atomically claims up to 1 pending `"NetworkDeviceDiscoveryScan"` for `probe_id`,
+    /// skipping any IDs in `exclude_scan_ids` and revealing encrypted SNMP credentials.
+    pub async fn claim_discovery_scans(
+        &self,
+        probe_id: &str,
+        exclude_scan_ids: &[Uuid],
+    ) -> Result<Vec<Value>, sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(Vec::new());
+        };
+
+        let rows = sqlx::query(
+            r#"WITH "pending" AS (
+                 SELECT s."_id", s."createdAt"
+                 FROM "NetworkDeviceDiscoveryScan" s
+                 WHERE s."probeId" = $1
+                   AND s."status" = 'Pending'
+                   AND s."deletedAt" IS NULL
+                   AND NOT (s."_id" = ANY($2::uuid[]))
+                 ORDER BY s."createdAt" ASC
+                 LIMIT 1
+                 FOR NO KEY UPDATE OF s SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "NetworkDeviceDiscoveryScan" AS s
+                 SET "status" = 'In Progress',
+                     "startedAt" = now(),
+                     "statusMessage" = 'Discovery scan started by probe.',
+                     "updatedAt" = now()
+                 FROM "pending"
+                 WHERE s."_id" = "pending"."_id"
+                 RETURNING s."_id", s."projectId", s."name", s."cidr",
+                           s."isSnmpEnabled", s."isNetbiosLookupEnabled",
+                           s."useShortDeviceNames", s."snmpConfigs", s."snmpVersion",
+                           s."snmpCommunityString", s."snmpPort", s."snmpV3SecurityLevel",
+                           s."snmpV3Username", s."snmpV3AuthProtocol", s."snmpV3AuthKey",
+                           s."snmpV3PrivProtocol", s."snmpV3PrivKey", s."version"
+               )
+               SELECT * FROM "claimed""#,
+        )
+        .bind(probe_uuid)
+        .bind(exclude_scan_ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut scans = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let raw_configs: Option<Value> = row.try_get("snmpConfigs")?;
+            let decrypted_configs = raw_configs.map(|v| self.reveal_snmp_configs_json(v));
+
+            scans.push(json!({
+                "_id": id.to_string(),
+                "id": id.to_string(),
+                "projectId": project_id.to_string(),
+                "name": row.try_get::<Option<String>, _>("name")?,
+                "cidr": row.try_get::<Option<String>, _>("cidr")?,
+                "isSnmpEnabled": row.try_get::<Option<bool>, _>("isSnmpEnabled")?.unwrap_or(false),
+                "isNetbiosLookupEnabled": row.try_get::<Option<bool>, _>("isNetbiosLookupEnabled")?.unwrap_or(false),
+                "useShortDeviceNames": row.try_get::<Option<bool>, _>("useShortDeviceNames")?.unwrap_or(false),
+                "snmpConfigs": decrypted_configs,
+                "snmpVersion": row.try_get::<Option<String>, _>("snmpVersion")?,
+                "snmpCommunityString": self.reveal_opt(row.try_get("snmpCommunityString")?),
+                "snmpPort": row.try_get::<Option<i32>, _>("snmpPort")?,
+                "snmpV3SecurityLevel": row.try_get::<Option<String>, _>("snmpV3SecurityLevel")?,
+                "snmpV3Username": row.try_get::<Option<String>, _>("snmpV3Username")?,
+                "snmpV3AuthProtocol": row.try_get::<Option<String>, _>("snmpV3AuthProtocol")?,
+                "snmpV3AuthKey": self.reveal_opt(row.try_get("snmpV3AuthKey")?),
+                "snmpV3PrivProtocol": row.try_get::<Option<String>, _>("snmpV3PrivProtocol")?,
+                "snmpV3PrivKey": self.reveal_opt(row.try_get("snmpV3PrivKey")?),
+                "version": row.try_get::<Option<i32>, _>("version")?.unwrap_or(1),
+            }));
+        }
+
+        Ok(scans)
+    }
+
+    fn reveal_snmp_configs_json(&self, val: Value) -> Value {
+        let Some(arr) = val.as_array() else {
+            return val;
+        };
+        Value::Array(
+            arr.iter()
+                .map(|entry| {
+                    let mut cloned = entry.clone();
+                    if let Some(obj) = cloned.as_object_mut() {
+                        for key in [
+                            "snmpCommunityString",
+                            "communityString",
+                            "snmpV3AuthKey",
+                            "authKey",
+                            "snmpV3PrivKey",
+                            "privKey",
+                        ] {
+                            if let Some(raw) = obj
+                                .get(key)
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string)
+                            {
+                                if let Some(revealed) = self.secrets.reveal(&raw) {
+                                    obj.insert(key.to_string(), Value::String(revealed));
+                                }
+                            }
+                        }
+                    }
+                    cloned
+                })
+                .collect(),
+        )
+    }
+
+    // ------------------------------------------------------------------------
+    // 4. Packet Captures (`POST /probe/packet-capture/{capability,list}`)
+    // ------------------------------------------------------------------------
+
+    /// Persists a project probe's packet capture capability (`PacketCaptureService.recordProbeCapability`).
+    /// Returns `Ok(false)` for global probes (which never run packet captures).
+    pub async fn record_packet_capture_capability(
+        &self,
+        probe_id: &str,
+        is_global_probe: bool,
+        capability: &Value,
+    ) -> Result<bool, sqlx::Error> {
+        if is_global_probe {
+            return Ok(false);
+        }
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(false);
+        };
+        let done = sqlx::query(
+            r#"UPDATE "Probe"
+               SET "packetCaptureCapability" = $2,
+                   "updatedAt" = CURRENT_TIMESTAMP
+               WHERE "_id" = $1
+                 AND "isGlobalProbe" = false
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(probe_uuid)
+        .bind(capability)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// Lists stop-requested running captures and atomically claims up to `limit` pending
+    /// `"PacketCapture"` rows for `probe_id` (non-global probes only).
+    pub async fn claim_packet_captures(
+        &self,
+        probe_id: &str,
+        is_global_probe: bool,
+        limit: i64,
+        running_ids: &[Uuid],
+    ) -> Result<(Vec<Value>, Vec<String>), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+
+        let stop_ids: Vec<String> = if running_ids.is_empty() {
+            Vec::new()
+        } else {
+            let rows: Vec<Uuid> = sqlx::query_scalar(
+                r#"SELECT "_id"
+                   FROM "PacketCapture"
+                   WHERE "_id" = ANY($1::uuid[])
+                     AND "probeId" = $2
+                     AND (
+                       "deletedAt" IS NOT NULL
+                       OR "stopRequestedAt" IS NOT NULL
+                       OR "status" IN ('Stopping', 'Stopped', 'Cancelled', 'Completed', 'Failed')
+                     )"#,
+            )
+            .bind(running_ids)
+            .bind(probe_uuid)
+            .fetch_all(&self.pool)
+            .await?;
+            rows.into_iter().map(|id| id.to_string()).collect()
+        };
+
+        let clamped_limit = limit.clamp(0, PACKET_CAPTURE_PROBE_CONCURRENCY);
+        if is_global_probe || clamped_limit == 0 {
+            return Ok((Vec::new(), stop_ids));
+        }
+
+        let rows = sqlx::query(
+            r#"WITH "pending" AS (
+                 SELECT pc."_id", pc."createdAt"
+                 FROM "PacketCapture" pc
+                 INNER JOIN "Probe" pr ON pc."probeId" = pr."_id"
+                 WHERE pc."probeId" = $1
+                   AND pr."isGlobalProbe" = false
+                   AND pr."projectId" = pc."projectId"
+                   AND pc."status" = 'Pending'
+                   AND pc."deletedAt" IS NULL
+                 ORDER BY pc."createdAt" ASC
+                 LIMIT $2
+                 FOR NO KEY UPDATE OF pc SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "PacketCapture" AS pc
+                 SET "status" = 'Running',
+                     "startedAt" = now(),
+                     "updatedAt" = now()
+                 FROM "pending"
+                 WHERE pc."_id" = "pending"."_id"
+                 RETURNING pc."_id", pc."projectId", pc."networkDeviceId", pc."name",
+                           pc."interfaceName", pc."bpfFilter", pc."maxDurationInSeconds",
+                           pc."maxPackets", pc."maxFileSizeInMB"
+               )
+               SELECT c.*
+               FROM "pending" p
+               INNER JOIN "claimed" c ON c."_id" = p."_id"
+               ORDER BY p."createdAt" ASC"#,
+        )
+        .bind(probe_uuid)
+        .bind(clamped_limit)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let jobs = rows
+            .into_iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                let device_id: Option<Uuid> = row.try_get("networkDeviceId")?;
+                Ok(json!({
+                    "id": id.to_string(),
+                    "packetCaptureId": id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "networkDeviceId": device_id.map(|u| u.to_string()),
+                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "interfaceName": row.try_get::<Option<String>, _>("interfaceName")?,
+                    "bpfFilter": row.try_get::<Option<String>, _>("bpfFilter")?,
+                    "maxDurationInSeconds": row.try_get::<Option<i32>, _>("maxDurationInSeconds")?,
+                    "maxPackets": row.try_get::<Option<i32>, _>("maxPackets")?,
+                    "maxFileSizeInMB": row.try_get::<Option<i32>, _>("maxFileSizeInMB")?,
+                }))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok((jobs, stop_ids))
+    }
+
+    // ------------------------------------------------------------------------
+    // 5. SNMP Trap Receiver (`POST /probe/snmp-trap/receiver`)
+    // ------------------------------------------------------------------------
+
+    /// Syncs a probe's SNMPv3 trap receiver report onto `"Probe"."snmpTrapReceiver"`
+    /// and returns decrypted SNMPv3 users for devices and default sites assigned to `probe_id`.
+    pub async fn sync_snmp_trap_receiver(
+        &self,
+        probe_id: &str,
+        report: Option<&Value>,
+    ) -> Result<(Vec<Value>, bool), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), false));
+        };
+
+        let mut is_report_kept = false;
+        if let Some(rep) = report.filter(|v| v.is_object()) {
+            let done = sqlx::query(
+                r#"UPDATE "Probe"
+                   SET "snmpTrapReceiver" = $2,
+                       "updatedAt" = CURRENT_TIMESTAMP
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(probe_uuid)
+            .bind(rep)
+            .execute(&self.pool)
+            .await?;
+            is_report_kept = done.rows_affected() > 0;
+        }
+
+        let is_enabled = report
+            .and_then(|r| r.get("isEnabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        if !is_enabled {
+            return Ok((Vec::new(), is_report_kept));
+        }
+
+        // Load SNMPv3 credentials from devices assigned to this probe and credential profiles
+        // linked to those devices or sites whose default probe is this probe.
+        let device_rows = sqlx::query(
+            r#"SELECT nd."_id", nd."projectId", nd."snmpVersion", nd."snmpV3Username",
+                      nd."snmpV3SecurityLevel", nd."snmpV3AuthProtocol", nd."snmpV3AuthKey",
+                      nd."snmpV3PrivProtocol", nd."snmpV3PrivKey", nd."snmpEngineId",
+                      nd."snmpCredentialProfileId", nd."siteId"
+               FROM "NetworkDevice" nd
+               INNER JOIN "Project" p ON nd."projectId" = p."_id"
+               INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"
+               WHERE nd."probeId" = $1
+                 AND nd."deletedAt" IS NULL
+                 AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+                 AND (pr."isGlobalProbe" = true OR pr."projectId" = nd."projectId")"#,
+        )
+        .bind(probe_uuid)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let site_profile_rows = sqlx::query(
+            r#"SELECT ns."projectId", ns."snmpCredentialProfileId"
+               FROM "NetworkSite" ns
+               INNER JOIN "Project" p ON ns."projectId" = p."_id"
+               INNER JOIN "Probe" pr ON ns."probeId" = pr."_id"
+               WHERE ns."probeId" = $1
+                 AND ns."snmpCredentialProfileId" IS NOT NULL
+                 AND ns."deletedAt" IS NULL
+                 AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+                 AND (pr."isGlobalProbe" = true OR pr."projectId" = ns."projectId")"#,
+        )
+        .bind(probe_uuid)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut profile_ids: HashSet<Uuid> = HashSet::new();
+        let mut site_ids: HashSet<Uuid> = HashSet::new();
+        let mut site_direct_profiles: Vec<(Uuid, Uuid)> = Vec::new();
+        for row in &site_profile_rows {
+            if let Some(pid) = row.try_get::<Option<Uuid>, _>("snmpCredentialProfileId")? {
+                profile_ids.insert(pid);
+                site_direct_profiles.push((row.try_get("projectId")?, pid));
+            }
+        }
+        for row in &device_rows {
+            if let Some(pid) = row.try_get::<Option<Uuid>, _>("snmpCredentialProfileId")? {
+                profile_ids.insert(pid);
+            }
+            if let Some(sid) = row.try_get::<Option<Uuid>, _>("siteId")? {
+                site_ids.insert(sid);
+            }
+        }
+        let (sites, extra_profiles) = self.load_site_chain(&site_ids).await?;
+        profile_ids.extend(extra_profiles);
+        let profiles = self.load_snmp_profiles(&profile_ids).await?;
+
+        let mut seen: HashSet<(String, String, Option<String>)> = HashSet::new();
+        let mut users: Vec<Value> = Vec::new();
+        let mut push_user =
+            |project_id: Uuid, carrier: &SnmpCredentialCarrier, engine_id: Option<String>| {
+                let is_v3 = carrier
+                    .snmp_version
+                    .as_deref()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("V3") || v == "3");
+                if !is_v3 {
+                    return;
+                }
+                let Some(username) = carrier
+                    .snmp_v3_username
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                else {
+                    return;
+                };
+                let key = (
+                    project_id.to_string(),
+                    username.to_string(),
+                    engine_id.clone(),
+                );
+                if !seen.insert(key) {
+                    return;
+                }
+                let mut obj = Map::new();
+                obj.insert("username".to_string(), Value::String(username.to_string()));
+                obj.insert(
+                    "projectId".to_string(),
+                    Value::String(project_id.to_string()),
+                );
+                if let Some(level) = &carrier.snmp_v3_security_level {
+                    obj.insert("securityLevel".to_string(), Value::String(level.clone()));
+                }
+                if let Some(proto) = &carrier.snmp_v3_auth_protocol {
+                    obj.insert("authProtocol".to_string(), Value::String(proto.clone()));
+                }
+                if let Some(k) = &carrier.snmp_v3_auth_key {
+                    obj.insert("authKey".to_string(), Value::String(k.clone()));
+                }
+                if let Some(proto) = &carrier.snmp_v3_priv_protocol {
+                    obj.insert("privProtocol".to_string(), Value::String(proto.clone()));
+                }
+                if let Some(k) = &carrier.snmp_v3_priv_key {
+                    obj.insert("privKey".to_string(), Value::String(k.clone()));
+                }
+                if let Some(eid) = engine_id.filter(|s| !s.trim().is_empty()) {
+                    obj.insert("engineId".to_string(), Value::String(eid));
+                }
+                users.push(Value::Object(obj));
+            };
+
+        for row in device_rows {
+            let project_id: Uuid = row.try_get("projectId")?;
+            let profile_id: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
+            let site_id: Option<Uuid> = row.try_get("siteId")?;
+            let engine_id: Option<String> = row.try_get("snmpEngineId")?;
+            let inline = SnmpCredentialCarrier {
+                snmp_version: row.try_get("snmpVersion")?,
+                snmp_community_string: None,
+                snmp_port: None,
+                snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
+                snmp_v3_username: row.try_get("snmpV3Username")?,
+                snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
+                snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
+                snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
+                snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
+                legacy_snmp_v3_auth: None,
+            };
+            if let Some(resolved) =
+                resolve_snmp_carrier(project_id, profile_id, &inline, site_id, &sites, &profiles)
+            {
+                push_user(project_id, &resolved, engine_id);
+            }
+        }
+        for (project_id, pid) in site_direct_profiles {
+            if let Some((prof_proj, carrier)) = profiles.get(&pid) {
+                if *prof_proj == project_id {
+                    push_user(project_id, carrier, None);
+                }
+            }
+        }
+
+        Ok((users, is_report_kept))
+    }
+
+    // ------------------------------------------------------------------------
+    // 6. Agentless Collection & Connection Test Work Claims
+    // ------------------------------------------------------------------------
+
+    /// Claims due `"Host"` collections + pending `"HostConnectionTest"` rows (`POST /probe/host/work`).
+    pub async fn claim_host_work(
+        &self,
+        probe_id: &str,
+        running_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let col_limit =
+            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+        let mut collections = Vec::new();
+        if col_limit > 0 {
+            let rows = sqlx::query(
+                r#"WITH "due" AS (
+                     SELECT h."_id",
+                            GREATEST(1, COALESCE(h."collectionIntervalInMinutes", 5)) AS "intervalMins"
+                     FROM "Host" h
+                     INNER JOIN "Project" p ON h."projectId" = p."_id"
+                     WHERE h."collectionProbeId" = $1
+                       AND h."collectionMethod" = 'Probe'
+                       AND h."isArchived" = false
+                       AND h."deletedAt" IS NULL
+                       AND (h."nextCollectionAt" IS NULL OR h."nextCollectionAt" <= $2)
+                       AND NOT (h."_id" = ANY($4::uuid[]))
+                       AND p."deletedAt" IS NULL
+                       AND p."isBlocked" = false
+                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+                     ORDER BY h."nextCollectionAt" ASC NULLS FIRST
+                     LIMIT $3
+                     FOR NO KEY UPDATE OF h SKIP LOCKED
+                   ),
+                   "claimed" AS (
+                     UPDATE "Host" AS h
+                     SET "lastCollectionAt" = $2,
+                         "collectionClaimedAt" = $2,
+                         "collectionClaimedByProbeId" = $1,
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "updatedAt" = CURRENT_TIMESTAMP
+                     FROM "due"
+                     WHERE h."_id" = "due"."_id"
+                     RETURNING h."_id", h."projectId", h."name", h."collectionAddress",
+                               h."collectionPort", h."collectionProtocol", h."collectionUseTls",
+                               h."collectionOptions", h."collectionSettingsVersion",
+                               h."hostCredentialProfileId", h."trustedIdentityFingerprint"
+                   )
+                   SELECT c.*,
+                          cp."authMethod" AS "cpAuthMethod",
+                          cp."username" AS "cpUsername",
+                          cp."password" AS "cpPassword",
+                          cp."sshPrivateKey" AS "cpSshPrivateKey",
+                          cp."sshPassphrase" AS "cpSshPassphrase",
+                          cp."winRmDomain" AS "cpWinRmDomain",
+                          cp."snmpCommunity" AS "cpSnmpCommunity",
+                          cp."snmpV3SecurityLevel" AS "cpSnmpV3SecurityLevel",
+                          cp."snmpV3AuthProtocol" AS "cpSnmpV3AuthProtocol",
+                          cp."snmpV3AuthKey" AS "cpSnmpV3AuthKey",
+                          cp."snmpV3PrivProtocol" AS "cpSnmpV3PrivProtocol",
+                          cp."snmpV3PrivKey" AS "cpSnmpV3PrivKey"
+                   FROM "claimed" c
+                   LEFT JOIN "HostCredentialProfile" cp
+                     ON cp."_id" = c."hostCredentialProfileId"
+                    AND cp."projectId" = c."projectId"
+                    AND cp."deletedAt" IS NULL"#,
+            )
+            .bind(probe_uuid)
+            .bind(now)
+            .bind(col_limit)
+            .bind(running_ids)
+            .bind(active_statuses())
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                collections.push(json!({
+                    "id": id.to_string(),
+                    "hostId": id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "address": row.try_get::<Option<String>, _>("collectionAddress")?,
+                    "port": row.try_get::<Option<i32>, _>("collectionPort")?,
+                    "protocol": row.try_get::<Option<String>, _>("collectionProtocol")?,
+                    "useTls": row.try_get::<Option<bool>, _>("collectionUseTls")?.unwrap_or(false),
+                    "options": row.try_get::<Option<Value>, _>("collectionOptions")?,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
+                    "trustedIdentityFingerprint": row.try_get::<Option<String>, _>("trustedIdentityFingerprint")?,
+                    "authMethod": row.try_get::<Option<String>, _>("cpAuthMethod")?,
+                    "username": row.try_get::<Option<String>, _>("cpUsername")?,
+                    "password": self.reveal_opt(row.try_get("cpPassword")?),
+                    "sshPrivateKey": self.reveal_opt(row.try_get("cpSshPrivateKey")?),
+                    "sshPassphrase": self.reveal_opt(row.try_get("cpSshPassphrase")?),
+                    "winRmDomain": row.try_get::<Option<String>, _>("cpWinRmDomain")?,
+                    "snmpCommunity": self.reveal_opt(row.try_get("cpSnmpCommunity")?),
+                    "snmpV3SecurityLevel": row.try_get::<Option<String>, _>("cpSnmpV3SecurityLevel")?,
+                    "snmpV3AuthProtocol": row.try_get::<Option<String>, _>("cpSnmpV3AuthProtocol")?,
+                    "snmpV3AuthKey": self.reveal_opt(row.try_get("cpSnmpV3AuthKey")?),
+                    "snmpV3PrivProtocol": row.try_get::<Option<String>, _>("cpSnmpV3PrivProtocol")?,
+                    "snmpV3PrivKey": self.reveal_opt(row.try_get("cpSnmpV3PrivKey")?),
+                }));
+            }
+        }
+
+        let test_rows = sqlx::query(
+            r#"WITH "pending" AS (
+                 SELECT t."_id", t."createdAt"
+                 FROM "HostConnectionTest" t
+                 WHERE t."probeId" = $1
+                   AND t."status" = 'Pending'
+                   AND t."deletedAt" IS NULL
+                 ORDER BY t."createdAt" ASC
+                 LIMIT $2
+                 FOR NO KEY UPDATE OF t SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "HostConnectionTest" AS t
+                 SET "status" = 'Running',
+                     "startedAt" = now(),
+                     "updatedAt" = now()
+                 FROM "pending"
+                 WHERE t."_id" = "pending"."_id"
+                 RETURNING t."_id", t."projectId", t."hostId", t."address", t."port",
+                           t."protocol", t."useTls", t."authMethod", t."username",
+                           t."password", t."sshPrivateKey", t."sshPassphrase",
+                           t."winRmDomain", t."snmpCommunity", t."snmpV3SecurityLevel",
+                           t."snmpV3AuthProtocol", t."snmpV3AuthKey",
+                           t."snmpV3PrivProtocol", t."snmpV3PrivKey",
+                           t."trustedIdentityFingerprint"
+               )
+               SELECT * FROM "claimed""#,
+        )
+        .bind(probe_uuid)
+        .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tests = Vec::with_capacity(test_rows.len());
+        for row in test_rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let host_id: Option<Uuid> = row.try_get("hostId")?;
+            tests.push(json!({
+                "id": id.to_string(),
+                "hostConnectionTestId": id.to_string(),
+                "projectId": project_id.to_string(),
+                "hostId": host_id.map(|u| u.to_string()),
+                "address": row.try_get::<Option<String>, _>("address")?,
+                "port": row.try_get::<Option<i32>, _>("port")?,
+                "protocol": row.try_get::<Option<String>, _>("protocol")?,
+                "useTls": row.try_get::<Option<bool>, _>("useTls")?.unwrap_or(false),
+                "authMethod": row.try_get::<Option<String>, _>("authMethod")?,
+                "username": row.try_get::<Option<String>, _>("username")?,
+                "password": self.reveal_opt(row.try_get("password")?),
+                "sshPrivateKey": self.reveal_opt(row.try_get("sshPrivateKey")?),
+                "sshPassphrase": self.reveal_opt(row.try_get("sshPassphrase")?),
+                "winRmDomain": row.try_get::<Option<String>, _>("winRmDomain")?,
+                "snmpCommunity": self.reveal_opt(row.try_get("snmpCommunity")?),
+                "snmpV3SecurityLevel": row.try_get::<Option<String>, _>("snmpV3SecurityLevel")?,
+                "snmpV3AuthProtocol": row.try_get::<Option<String>, _>("snmpV3AuthProtocol")?,
+                "snmpV3AuthKey": self.reveal_opt(row.try_get("snmpV3AuthKey")?),
+                "snmpV3PrivProtocol": row.try_get::<Option<String>, _>("snmpV3PrivProtocol")?,
+                "snmpV3PrivKey": self.reveal_opt(row.try_get("snmpV3PrivKey")?),
+                "trustedIdentityFingerprint": row.try_get::<Option<String>, _>("trustedIdentityFingerprint")?,
+            }));
+        }
+
+        Ok((collections, tests))
+    }
+
+    /// Claims due `"VMwareVCenter"` collections + pending `"VMwareVCenterConnectionTest"` rows.
+    pub async fn claim_vmware_work(
+        &self,
+        probe_id: &str,
+        running_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let col_limit =
+            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+        let mut collections = Vec::new();
+        if col_limit > 0 {
+            let rows = sqlx::query(
+                r#"WITH "due" AS (
+                     SELECT v."_id",
+                            GREATEST(1, COALESCE(v."collectionIntervalInMinutes", 5)) AS "intervalMins"
+                     FROM "VMwareVCenter" v
+                     INNER JOIN "Project" p ON v."projectId" = p."_id"
+                     WHERE v."collectionProbeId" = $1
+                       AND v."isArchived" = false
+                       AND v."deletedAt" IS NULL
+                       AND (v."nextCollectionAt" IS NULL OR v."nextCollectionAt" <= $2)
+                       AND NOT (v."_id" = ANY($4::uuid[]))
+                       AND p."deletedAt" IS NULL
+                       AND p."isBlocked" = false
+                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+                     ORDER BY v."nextCollectionAt" ASC NULLS FIRST
+                     LIMIT $3
+                     FOR NO KEY UPDATE OF v SKIP LOCKED
+                   ),
+                   "claimed" AS (
+                     UPDATE "VMwareVCenter" AS v
+                     SET "lastCollectionAt" = $2,
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "updatedAt" = CURRENT_TIMESTAMP
+                     FROM "due"
+                     WHERE v."_id" = "due"."_id"
+                     RETURNING v."_id", v."projectId", v."name", v."vcenterUrl",
+                               v."vcenterUsername", v."vcenterPassword",
+                               v."trustedCertificateFingerprint", v."collectionSettingsVersion"
+                   )
+                   SELECT * FROM "claimed""#,
+            )
+            .bind(probe_uuid)
+            .bind(now)
+            .bind(col_limit)
+            .bind(running_ids)
+            .bind(active_statuses())
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                collections.push(json!({
+                    "id": id.to_string(),
+                    "vmwareVCenterId": id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "vcenterUrl": row.try_get::<Option<String>, _>("vcenterUrl")?,
+                    "vcenterUsername": row.try_get::<Option<String>, _>("vcenterUsername")?,
+                    "vcenterPassword": self.reveal_opt(row.try_get("vcenterPassword")?),
+                    "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
+                }));
+            }
+        }
+
+        let test_rows = sqlx::query(
+            r#"WITH "pending" AS (
+                 SELECT t."_id", t."createdAt"
+                 FROM "VMwareVCenterConnectionTest" t
+                 WHERE t."probeId" = $1
+                   AND t."status" = 'Pending'
+                   AND t."deletedAt" IS NULL
+                 ORDER BY t."createdAt" ASC
+                 LIMIT $2
+                 FOR NO KEY UPDATE OF t SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "VMwareVCenterConnectionTest" AS t
+                 SET "status" = 'Running',
+                     "claimedAt" = now(),
+                     "updatedAt" = now()
+                 FROM "pending"
+                 WHERE t."_id" = "pending"."_id"
+                 RETURNING t."_id", t."projectId", t."vmwareVCenterId", t."vcenterUrl",
+                           t."vcenterUsername", t."vcenterPassword",
+                           t."trustedCertificateFingerprint"
+               )
+               SELECT * FROM "claimed""#,
+        )
+        .bind(probe_uuid)
+        .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tests = Vec::with_capacity(test_rows.len());
+        for row in test_rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let vc_id: Option<Uuid> = row.try_get("vmwareVCenterId")?;
+            tests.push(json!({
+                "id": id.to_string(),
+                "vmwareConnectionTestId": id.to_string(),
+                "projectId": project_id.to_string(),
+                "vmwareVCenterId": vc_id.map(|u| u.to_string()),
+                "vcenterUrl": row.try_get::<Option<String>, _>("vcenterUrl")?,
+                "vcenterUsername": row.try_get::<Option<String>, _>("vcenterUsername")?,
+                "vcenterPassword": self.reveal_opt(row.try_get("vcenterPassword")?),
+                "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
+            }));
+        }
+
+        Ok((collections, tests))
+    }
+
+    /// Claims due `"XcpNgConnection"` collections + pending `"XcpNgConnectionTest"` rows.
+    pub async fn claim_xcp_ng_work(
+        &self,
+        probe_id: &str,
+        running_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let col_limit =
+            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+        let mut collections = Vec::new();
+        if col_limit > 0 {
+            let rows = sqlx::query(
+                r#"WITH "due" AS (
+                     SELECT c."_id",
+                            GREATEST(1, COALESCE(c."collectionIntervalInMinutes", 5)) AS "intervalMins"
+                     FROM "XcpNgConnection" c
+                     INNER JOIN "Project" p ON c."projectId" = p."_id"
+                     WHERE c."collectionProbeId" = $1
+                       AND c."deletedAt" IS NULL
+                       AND (c."nextCollectionAt" IS NULL OR c."nextCollectionAt" <= $2)
+                       AND NOT (c."_id" = ANY($4::uuid[]))
+                       AND p."deletedAt" IS NULL
+                       AND p."isBlocked" = false
+                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+                     ORDER BY c."nextCollectionAt" ASC NULLS FIRST
+                     LIMIT $3
+                     FOR NO KEY UPDATE OF c SKIP LOCKED
+                   ),
+                   "claimed" AS (
+                     UPDATE "XcpNgConnection" AS c
+                     SET "lastCollectionAt" = $2,
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "updatedAt" = CURRENT_TIMESTAMP
+                     FROM "due"
+                     WHERE c."_id" = "due"."_id"
+                     RETURNING c."_id", c."projectId", c."name", c."address", c."connectionType",
+                               c."username", c."password", c."apiToken", c."openMetricsSecret",
+                               c."trustedCertificateFingerprint", c."collectionSettingsVersion"
+                   )
+                   SELECT * FROM "claimed""#,
+            )
+            .bind(probe_uuid)
+            .bind(now)
+            .bind(col_limit)
+            .bind(running_ids)
+            .bind(active_statuses())
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                let address: Option<String> = row.try_get("address")?;
+                collections.push(json!({
+                    "id": id.to_string(),
+                    "xcpNgConnectionId": id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "address": address,
+                    "endpointUrl": address,
+                    "connectionType": row.try_get::<Option<String>, _>("connectionType")?,
+                    "username": row.try_get::<Option<String>, _>("username")?,
+                    "password": self.reveal_opt(row.try_get("password")?),
+                    "apiToken": self.reveal_opt(row.try_get("apiToken")?),
+                    "openMetricsSecret": self.reveal_opt(row.try_get("openMetricsSecret")?),
+                    "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
+                }));
+            }
+        }
+
+        let test_rows = sqlx::query(
+            r#"WITH "pending" AS (
+                 SELECT t."_id", t."createdAt"
+                 FROM "XcpNgConnectionTest" t
+                 WHERE t."probeId" = $1
+                   AND t."status" = 'Pending'
+                   AND t."deletedAt" IS NULL
+                 ORDER BY t."createdAt" ASC
+                 LIMIT $2
+                 FOR NO KEY UPDATE OF t SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "XcpNgConnectionTest" AS t
+                 SET "status" = 'Running',
+                     "claimedAt" = now(),
+                     "updatedAt" = now()
+                 FROM "pending"
+                 WHERE t."_id" = "pending"."_id"
+                 RETURNING t."_id", t."projectId", t."xcpNgConnectionId", t."address",
+                           t."connectionType", t."username", t."password", t."apiToken",
+                           t."openMetricsSecret", t."trustedCertificateFingerprint"
+               )
+               SELECT * FROM "claimed""#,
+        )
+        .bind(probe_uuid)
+        .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tests = Vec::with_capacity(test_rows.len());
+        for row in test_rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let conn_id: Option<Uuid> = row.try_get("xcpNgConnectionId")?;
+            let address: Option<String> = row.try_get("address")?;
+            tests.push(json!({
+                "id": id.to_string(),
+                "xcpNgConnectionTestId": id.to_string(),
+                "projectId": project_id.to_string(),
+                "xcpNgConnectionId": conn_id.map(|u| u.to_string()),
+                "address": address,
+                "endpointUrl": address,
+                "connectionType": row.try_get::<Option<String>, _>("connectionType")?,
+                "username": row.try_get::<Option<String>, _>("username")?,
+                "password": self.reveal_opt(row.try_get("password")?),
+                "apiToken": self.reveal_opt(row.try_get("apiToken")?),
+                "openMetricsSecret": self.reveal_opt(row.try_get("openMetricsSecret")?),
+                "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
+            }));
+        }
+
+        Ok((collections, tests))
+    }
+
+    /// Claims due `"StorageArrayConnection"` collections + pending `"StorageArrayConnectionTest"` rows.
+    pub async fn claim_storage_array_work(
+        &self,
+        probe_id: &str,
+        running_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let col_limit =
+            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+        let mut collections = Vec::new();
+        if col_limit > 0 {
+            let rows = sqlx::query(
+                r#"WITH "due" AS (
+                     SELECT s."_id",
+                            GREATEST(1, COALESCE(s."collectionIntervalInMinutes", 5)) AS "intervalMins"
+                     FROM "StorageArrayConnection" s
+                     INNER JOIN "Project" p ON s."projectId" = p."_id"
+                     WHERE s."collectionProbeId" = $1
+                       AND s."deletedAt" IS NULL
+                       AND (s."nextCollectionAt" IS NULL OR s."nextCollectionAt" <= $2)
+                       AND NOT (s."_id" = ANY($4::uuid[]))
+                       AND p."deletedAt" IS NULL
+                       AND p."isBlocked" = false
+                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+                     ORDER BY s."nextCollectionAt" ASC NULLS FIRST
+                     LIMIT $3
+                     FOR NO KEY UPDATE OF s SKIP LOCKED
+                   ),
+                   "claimed" AS (
+                     UPDATE "StorageArrayConnection" AS s
+                     SET "lastCollectionAt" = $2,
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "updatedAt" = CURRENT_TIMESTAMP
+                     FROM "due"
+                     WHERE s."_id" = "due"."_id"
+                     RETURNING s."_id", s."projectId", s."name", s."address", s."storageSystem",
+                               s."username", s."password", s."trustedCertificateFingerprint",
+                               s."collectionSettingsVersion"
+                   )
+                   SELECT * FROM "claimed""#,
+            )
+            .bind(probe_uuid)
+            .bind(now)
+            .bind(col_limit)
+            .bind(running_ids)
+            .bind(active_statuses())
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                let address: Option<String> = row.try_get("address")?;
+                collections.push(json!({
+                    "id": id.to_string(),
+                    "storageArrayConnectionId": id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "address": address,
+                    "managementUrl": address,
+                    "storageSystem": row.try_get::<Option<String>, _>("storageSystem")?,
+                    "username": row.try_get::<Option<String>, _>("username")?,
+                    "password": self.reveal_opt(row.try_get("password")?),
+                    "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
+                }));
+            }
+        }
+
+        let test_rows = sqlx::query(
+            r#"WITH "pending" AS (
+                 SELECT t."_id", t."createdAt"
+                 FROM "StorageArrayConnectionTest" t
+                 WHERE t."probeId" = $1
+                   AND t."status" = 'Pending'
+                   AND t."deletedAt" IS NULL
+                 ORDER BY t."createdAt" ASC
+                 LIMIT $2
+                 FOR NO KEY UPDATE OF t SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "StorageArrayConnectionTest" AS t
+                 SET "status" = 'Running',
+                     "claimedAt" = now(),
+                     "updatedAt" = now()
+                 FROM "pending"
+                 WHERE t."_id" = "pending"."_id"
+                 RETURNING t."_id", t."projectId", t."storageArrayConnectionId", t."address",
+                           t."storageSystem", t."username", t."password",
+                           t."trustedCertificateFingerprint"
+               )
+               SELECT * FROM "claimed""#,
+        )
+        .bind(probe_uuid)
+        .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tests = Vec::with_capacity(test_rows.len());
+        for row in test_rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let conn_id: Option<Uuid> = row.try_get("storageArrayConnectionId")?;
+            let address: Option<String> = row.try_get("address")?;
+            tests.push(json!({
+                "id": id.to_string(),
+                "storageArrayConnectionTestId": id.to_string(),
+                "projectId": project_id.to_string(),
+                "storageArrayConnectionId": conn_id.map(|u| u.to_string()),
+                "address": address,
+                "managementUrl": address,
+                "storageSystem": row.try_get::<Option<String>, _>("storageSystem")?,
+                "username": row.try_get::<Option<String>, _>("username")?,
+                "password": self.reveal_opt(row.try_get("password")?),
+                "trustedCertificateFingerprint": row.try_get::<Option<String>, _>("trustedCertificateFingerprint")?,
+            }));
+        }
+
+        Ok((collections, tests))
+    }
+
+    /// Claims due `"OpenStackCloud"` collections + pending `"OpenStackCloudConnectionTest"` rows.
+    pub async fn claim_openstack_work(
+        &self,
+        probe_id: &str,
+        running_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let col_limit =
+            (AGENTLESS_COLLECTION_CLAIM_CAP - i64::try_from(running_ids.len()).unwrap_or(0)).max(0);
+        let mut collections = Vec::new();
+        if col_limit > 0 {
+            let rows = sqlx::query(
+                r#"WITH "due" AS (
+                     SELECT o."_id",
+                            GREATEST(1, COALESCE(o."collectionIntervalInMinutes", 5)) AS "intervalMins"
+                     FROM "OpenStackCloud" o
+                     INNER JOIN "Project" p ON o."projectId" = p."_id"
+                     WHERE o."collectionProbeId" = $1
+                       AND o."isArchived" = false
+                       AND o."deletedAt" IS NULL
+                       AND (o."nextCollectionAt" IS NULL OR o."nextCollectionAt" <= $2)
+                       AND NOT (o."_id" = ANY($4::uuid[]))
+                       AND p."deletedAt" IS NULL
+                       AND p."isBlocked" = false
+                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+                     ORDER BY o."nextCollectionAt" ASC NULLS FIRST
+                     LIMIT $3
+                     FOR NO KEY UPDATE OF o SKIP LOCKED
+                   ),
+                   "claimed" AS (
+                     UPDATE "OpenStackCloud" AS o
+                     SET "lastCollectionAt" = $2,
+                         "nextCollectionAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "updatedAt" = CURRENT_TIMESTAMP
+                     FROM "due"
+                     WHERE o."_id" = "due"."_id"
+                     RETURNING o."_id", o."projectId", o."name", o."authUrl",
+                               o."credentialKind", o."applicationCredentialId",
+                               o."keystoneUsername", o."credentialSecret",
+                               o."userDomainName", o."projectName", o."projectDomainName",
+                               o."endpointInterface", o."collectionRegions",
+                               o."collectionOptions", o."trustedCertificateFingerprints",
+                               o."collectionSettingsVersion"
+                   )
+                   SELECT * FROM "claimed""#,
+            )
+            .bind(probe_uuid)
+            .bind(now)
+            .bind(col_limit)
+            .bind(running_ids)
+            .bind(active_statuses())
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                collections.push(json!({
+                    "id": id.to_string(),
+                    "openStackCloudId": id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
+                    "credentialKind": row.try_get::<Option<String>, _>("credentialKind")?,
+                    "applicationCredentialId": row.try_get::<Option<String>, _>("applicationCredentialId")?,
+                    "keystoneUsername": row.try_get::<Option<String>, _>("keystoneUsername")?,
+                    "credentialSecret": self.reveal_opt(row.try_get("credentialSecret")?),
+                    "userDomainName": row.try_get::<Option<String>, _>("userDomainName")?,
+                    "projectName": row.try_get::<Option<String>, _>("projectName")?,
+                    "projectDomainName": row.try_get::<Option<String>, _>("projectDomainName")?,
+                    "endpointInterface": row.try_get::<Option<String>, _>("endpointInterface")?,
+                    "collectionRegions": row.try_get::<Option<Value>, _>("collectionRegions")?,
+                    "collectionOptions": row.try_get::<Option<Value>, _>("collectionOptions")?,
+                    "trustedCertificateFingerprints": row.try_get::<Option<Value>, _>("trustedCertificateFingerprints")?,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("collectionSettingsVersion")?,
+                }));
+            }
+        }
+
+        let test_rows = sqlx::query(
+            r#"WITH "pending" AS (
+                 SELECT t."_id", t."createdAt"
+                 FROM "OpenStackCloudConnectionTest" t
+                 WHERE t."probeId" = $1
+                   AND t."status" = 'Pending'
+                   AND t."deletedAt" IS NULL
+                 ORDER BY t."createdAt" ASC
+                 LIMIT $2
+                 FOR NO KEY UPDATE OF t SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "OpenStackCloudConnectionTest" AS t
+                 SET "status" = 'Running',
+                     "claimedAt" = now(),
+                     "updatedAt" = now()
+                 FROM "pending"
+                 WHERE t."_id" = "pending"."_id"
+                 RETURNING t."_id", t."projectId", t."openStackCloudId", t."authUrl",
+                           t."credentialKind", t."applicationCredentialId",
+                           t."keystoneUsername", t."credentialSecret",
+                           t."userDomainName", t."projectName", t."projectDomainName",
+                           t."endpointInterface", t."collectionRegions",
+                           t."trustedCertificateFingerprints"
+               )
+               SELECT * FROM "claimed""#,
+        )
+        .bind(probe_uuid)
+        .bind(AGENTLESS_TEST_BATCH_SIZE)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tests = Vec::with_capacity(test_rows.len());
+        for row in test_rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let cloud_id: Option<Uuid> = row.try_get("openStackCloudId")?;
+            tests.push(json!({
+                "id": id.to_string(),
+                "openStackConnectionTestId": id.to_string(),
+                "projectId": project_id.to_string(),
+                "openStackCloudId": cloud_id.map(|u| u.to_string()),
+                "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
+                "credentialKind": row.try_get::<Option<String>, _>("credentialKind")?,
+                "applicationCredentialId": row.try_get::<Option<String>, _>("applicationCredentialId")?,
+                "keystoneUsername": row.try_get::<Option<String>, _>("keystoneUsername")?,
+                "credentialSecret": self.reveal_opt(row.try_get("credentialSecret")?),
+                "userDomainName": row.try_get::<Option<String>, _>("userDomainName")?,
+                "projectName": row.try_get::<Option<String>, _>("projectName")?,
+                "projectDomainName": row.try_get::<Option<String>, _>("projectDomainName")?,
+                "endpointInterface": row.try_get::<Option<String>, _>("endpointInterface")?,
+                "collectionRegions": row.try_get::<Option<Value>, _>("collectionRegions")?,
+                "trustedCertificateFingerprints": row.try_get::<Option<Value>, _>("trustedCertificateFingerprints")?,
+            }));
+        }
+
+        Ok((collections, tests))
+    }
+
+    /// Claims due OpenStack API checks and lifecycle checks (`POST /probe/openstack/checks/work`).
+    pub async fn claim_openstack_checks_work(
+        &self,
+        probe_id: &str,
+        running_api_ids: &[Uuid],
+        running_lifecycle_ids: &[Uuid],
+        now: DateTime<Utc>,
+    ) -> Result<(Vec<Value>, Vec<Value>), sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+
+        let api_limit = (AGENTLESS_COLLECTION_CLAIM_CAP
+            - i64::try_from(running_api_ids.len()).unwrap_or(0))
+        .max(0);
+        let mut api_checks = Vec::new();
+        if api_limit > 0 {
+            let rows = sqlx::query(
+                r#"WITH "due" AS (
+                     SELECT c."_id",
+                            GREATEST(1, COALESCE(c."apiCheckIntervalInMinutes", 5)) AS "intervalMins"
+                     FROM "OpenStackCloudCheck" c
+                     INNER JOIN "Project" p ON c."projectId" = p."_id"
+                     WHERE c."probeId" = $1
+                       AND c."isApiCheckEnabled" = true
+                       AND c."deletedAt" IS NULL
+                       AND (c."nextApiCheckAt" IS NULL OR c."nextApiCheckAt" <= $2)
+                       AND NOT (c."openStackCloudId" = ANY($4::uuid[]))
+                       AND p."deletedAt" IS NULL
+                       AND p."isBlocked" = false
+                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+                     ORDER BY c."nextApiCheckAt" ASC NULLS FIRST
+                     LIMIT $3
+                     FOR NO KEY UPDATE OF c SKIP LOCKED
+                   ),
+                   "claimed" AS (
+                     UPDATE "OpenStackCloudCheck" AS c
+                     SET "lastApiCheckAt" = $2,
+                         "nextApiCheckAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "updatedAt" = CURRENT_TIMESTAMP
+                     FROM "due"
+                     WHERE c."_id" = "due"."_id"
+                     RETURNING c."_id", c."projectId", c."openStackCloudId", c."authUrl",
+                               c."credentialKind", c."applicationCredentialId",
+                               c."keystoneUsername", c."credentialSecret",
+                               c."userDomainName", c."credentialProjectName",
+                               c."credentialProjectDomainName", c."endpointInterface",
+                               c."regions", c."trustedCertificateFingerprints",
+                               c."settingsVersion"
+                   )
+                   SELECT * FROM "claimed""#,
+            )
+            .bind(probe_uuid)
+            .bind(now)
+            .bind(api_limit)
+            .bind(running_api_ids)
+            .bind(active_statuses())
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let cloud_id: Uuid = row.try_get("openStackCloudId")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                api_checks.push(json!({
+                    "id": id.to_string(),
+                    "openStackCloudId": cloud_id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
+                    "credentialKind": row.try_get::<Option<String>, _>("credentialKind")?,
+                    "applicationCredentialId": row.try_get::<Option<String>, _>("applicationCredentialId")?,
+                    "keystoneUsername": row.try_get::<Option<String>, _>("keystoneUsername")?,
+                    "credentialSecret": self.reveal_opt(row.try_get("credentialSecret")?),
+                    "userDomainName": row.try_get::<Option<String>, _>("userDomainName")?,
+                    "projectName": row.try_get::<Option<String>, _>("credentialProjectName")?,
+                    "projectDomainName": row.try_get::<Option<String>, _>("credentialProjectDomainName")?,
+                    "endpointInterface": row.try_get::<Option<String>, _>("endpointInterface")?,
+                    "regions": row.try_get::<Option<Value>, _>("regions")?,
+                    "trustedCertificateFingerprints": row.try_get::<Option<Value>, _>("trustedCertificateFingerprints")?,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("settingsVersion")?,
+                }));
+            }
+        }
+
+        let lc_limit = (2 - i64::try_from(running_lifecycle_ids.len()).unwrap_or(0)).max(0);
+        let mut lifecycle_checks = Vec::new();
+        if lc_limit > 0 {
+            let rows = sqlx::query(
+                r#"WITH "due" AS (
+                     SELECT c."_id",
+                            GREATEST(5, COALESCE(c."lifecycleCheckIntervalInMinutes", 60)) AS "intervalMins"
+                     FROM "OpenStackCloudCheck" c
+                     INNER JOIN "Project" p ON c."projectId" = p."_id"
+                     WHERE c."probeId" = $1
+                       AND c."isLifecycleCheckEnabled" = true
+                       AND c."deletedAt" IS NULL
+                       AND (
+                         c."nextLifecycleCheckAt" IS NULL
+                         OR c."nextLifecycleCheckAt" <= $2
+                         OR c."lifecycleRunRequestedAt" IS NOT NULL
+                       )
+                       AND NOT (c."openStackCloudId" = ANY($4::uuid[]))
+                       AND p."deletedAt" IS NULL
+                       AND p."isBlocked" = false
+                       AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($5::text[]))
+                       AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($5::text[]))
+                     ORDER BY c."lifecycleRunRequestedAt" ASC NULLS LAST, c."nextLifecycleCheckAt" ASC NULLS FIRST
+                     LIMIT $3
+                     FOR NO KEY UPDATE OF c SKIP LOCKED
+                   ),
+                   "claimed" AS (
+                     UPDATE "OpenStackCloudCheck" AS c
+                     SET "lastLifecycleCheckAt" = $2,
+                         "nextLifecycleCheckAt" = $2 + make_interval(mins => "due"."intervalMins"),
+                         "lifecycleRunRequestedAt" = NULL,
+                         "updatedAt" = CURRENT_TIMESTAMP
+                     FROM "due"
+                     WHERE c."_id" = "due"."_id"
+                     RETURNING c."_id", c."projectId", c."openStackCloudId", c."authUrl",
+                               c."credentialKind", c."applicationCredentialId",
+                               c."keystoneUsername", c."credentialSecret",
+                               c."userDomainName", c."lifecycleProjectName",
+                               c."pinnedLifecycleProjectId", c."lifecycleCheckOptions",
+                               c."osProfilerKey", c."endpointInterface", c."regions",
+                               c."trustedCertificateFingerprints", c."settingsVersion"
+                   )
+                   SELECT * FROM "claimed""#,
+            )
+            .bind(probe_uuid)
+            .bind(now)
+            .bind(lc_limit)
+            .bind(running_lifecycle_ids)
+            .bind(active_statuses())
+            .fetch_all(&self.pool)
+            .await?;
+
+            for row in rows {
+                let id: Uuid = row.try_get("_id")?;
+                let cloud_id: Uuid = row.try_get("openStackCloudId")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                lifecycle_checks.push(json!({
+                    "id": id.to_string(),
+                    "openStackCloudId": cloud_id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "authUrl": row.try_get::<Option<String>, _>("authUrl")?,
+                    "credentialKind": row.try_get::<Option<String>, _>("credentialKind")?,
+                    "applicationCredentialId": row.try_get::<Option<String>, _>("applicationCredentialId")?,
+                    "keystoneUsername": row.try_get::<Option<String>, _>("keystoneUsername")?,
+                    "credentialSecret": self.reveal_opt(row.try_get("credentialSecret")?),
+                    "userDomainName": row.try_get::<Option<String>, _>("userDomainName")?,
+                    "lifecycleProjectName": row.try_get::<Option<String>, _>("lifecycleProjectName")?,
+                    "pinnedLifecycleProjectId": row.try_get::<Option<String>, _>("pinnedLifecycleProjectId")?,
+                    "lifecycleCheckOptions": row.try_get::<Option<Value>, _>("lifecycleCheckOptions")?,
+                    "osProfilerKey": self.reveal_opt(row.try_get("osProfilerKey")?),
+                    "endpointInterface": row.try_get::<Option<String>, _>("endpointInterface")?,
+                    "regions": row.try_get::<Option<Value>, _>("regions")?,
+                    "trustedCertificateFingerprints": row.try_get::<Option<Value>, _>("trustedCertificateFingerprints")?,
+                    "settingsVersion": row.try_get::<Option<i32>, _>("settingsVersion")?,
+                }));
+            }
+        }
+
+        Ok((api_checks, lifecycle_checks))
+    }
+
+    /// Claims due self-managed `"DataStore"` rows for Data Security scanning
+    /// (`POST /probe/data-security/work`). Never sends raw connection strings — only
+    /// `probeConnectionVariable`.
+    pub async fn claim_data_security_work(
+        &self,
+        probe_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Value>, sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"WITH "due" AS (
+                 SELECT ds."_id"
+                 FROM "DataStore" ds
+                 INNER JOIN "Project" p ON ds."projectId" = p."_id"
+                 WHERE ds."scanProbeId" = $1
+                   AND ds."isContentScanEnabled" = true
+                   AND ds."isArchived" = false
+                   AND ds."deletedAt" IS NULL
+                   AND ds."probeConnectionVariable" IS NOT NULL
+                   AND (ds."nextContentScanAt" IS NULL OR ds."nextContentScanAt" <= $2)
+                   AND p."deletedAt" IS NULL
+                   AND p."isBlocked" = false
+                   AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($4::text[]))
+                   AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($4::text[]))
+                 ORDER BY ds."nextContentScanAt" ASC NULLS FIRST
+                 LIMIT $3
+                 FOR NO KEY UPDATE OF ds SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "DataStore" AS ds
+                 SET "nextContentScanAt" = $2 + INTERVAL '60 minutes',
+                     "updatedAt" = CURRENT_TIMESTAMP
+                 FROM "due"
+                 WHERE ds."_id" = "due"."_id"
+                 RETURNING ds."_id", ds."projectId", ds."name", ds."kind",
+                           ds."probeConnectionVariable", ds."scanExclusions",
+                           ds."watchedTables", ds."watchedPaths"
+               )
+               SELECT * FROM "claimed""#,
+        )
+        .bind(probe_uuid)
+        .bind(now)
+        .bind(DATA_STORE_CLAIM_LIMIT)
+        .bind(active_statuses())
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                Ok(json!({
+                    "dataStoreId": id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "kind": row.try_get::<Option<String>, _>("kind")?,
+                    "probeConnectionVariable": row.try_get::<Option<String>, _>("probeConnectionVariable")?,
+                    "scanExclusions": row.try_get::<Option<Value>, _>("scanExclusions")?,
+                    "watchedTables": row.try_get::<Option<Value>, _>("watchedTables")?,
+                    "watchedPaths": row.try_get::<Option<String>, _>("watchedPaths")?,
+                }))
+            })
+            .collect()
+    }
+
+    /// Claims due self-managed `"DataStore"` rows for Data Observability table-health
+    /// collection (`POST /probe/data-observability/work`).
+    pub async fn claim_data_observability_work(
+        &self,
+        probe_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Value>, sqlx::Error> {
+        let Some(probe_uuid) = parse_uuid(probe_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"WITH "due" AS (
+                 SELECT ds."_id"
+                 FROM "DataStore" ds
+                 INNER JOIN "Project" p ON ds."projectId" = p."_id"
+                 WHERE ds."scanProbeId" = $1
+                   AND ds."isTableHealthEnabled" = true
+                   AND ds."isArchived" = false
+                   AND ds."deletedAt" IS NULL
+                   AND ds."probeConnectionVariable" IS NOT NULL
+                   AND (ds."nextTableHealthCollectionAt" IS NULL OR ds."nextTableHealthCollectionAt" <= $2)
+                   AND p."deletedAt" IS NULL
+                   AND p."isBlocked" = false
+                   AND (p."paymentProviderSubscriptionStatus" IS NULL OR p."paymentProviderSubscriptionStatus" = ANY($4::text[]))
+                   AND (p."paymentProviderMeteredSubscriptionStatus" IS NULL OR p."paymentProviderMeteredSubscriptionStatus" = ANY($4::text[]))
+                 ORDER BY ds."nextTableHealthCollectionAt" ASC NULLS FIRST
+                 LIMIT $3
+                 FOR NO KEY UPDATE OF ds SKIP LOCKED
+               ),
+               "claimed" AS (
+                 UPDATE "DataStore" AS ds
+                 SET "tableHealthAttemptedAt" = $2,
+                     "nextTableHealthCollectionAt" = $2 + INTERVAL '15 minutes',
+                     "updatedAt" = CURRENT_TIMESTAMP
+                 FROM "due"
+                 WHERE ds."_id" = "due"."_id"
+                 RETURNING ds."_id", ds."projectId", ds."name", ds."kind",
+                           ds."probeConnectionVariable", ds."tableHealthDatabaseName",
+                           ds."tableHealthTarget", ds."watchedTables"
+               )
+               SELECT * FROM "claimed""#,
+        )
+        .bind(probe_uuid)
+        .bind(now)
+        .bind(DATA_STORE_CLAIM_LIMIT)
+        .bind(active_statuses())
+        .fetch_all(&self.pool)
+        .await?;
+
+        rows.into_iter()
+            .map(|row| -> Result<Value, sqlx::Error> {
+                let id: Uuid = row.try_get("_id")?;
+                let project_id: Uuid = row.try_get("projectId")?;
+                Ok(json!({
+                    "dataStoreId": id.to_string(),
+                    "projectId": project_id.to_string(),
+                    "name": row.try_get::<Option<String>, _>("name")?,
+                    "kind": row.try_get::<Option<String>, _>("kind")?,
+                    "probeConnectionVariable": row.try_get::<Option<String>, _>("probeConnectionVariable")?,
+                    "databaseName": row.try_get::<Option<String>, _>("tableHealthDatabaseName")?,
+                    "target": row.try_get::<Option<Value>, _>("tableHealthTarget")?,
+                    "watchedTables": row.try_get::<Option<Value>, _>("watchedTables")?,
+                }))
+            })
+            .collect()
+    }
+
+    // ------------------------------------------------------------------------
+    // Shared SNMP Hydration Helpers (same-project profile & site hierarchy)
+    // ------------------------------------------------------------------------
+
+    async fn load_site_chain(
+        &self,
+        initial: &HashSet<Uuid>,
+    ) -> Result<
+        (
+            HashMap<Uuid, (Uuid, Option<Uuid>, Option<Uuid>)>,
+            HashSet<Uuid>,
+        ),
+        sqlx::Error,
+    > {
+        let mut sites: HashMap<Uuid, (Uuid, Option<Uuid>, Option<Uuid>)> = HashMap::new();
+        let mut profile_ids: HashSet<Uuid> = HashSet::new();
+        let mut frontier: Vec<Uuid> = initial.iter().copied().collect();
+        for _ in 0..8 {
+            if frontier.is_empty() {
+                break;
+            }
+            let rows = sqlx::query(
+                r#"SELECT "_id", "projectId", "parentSiteId", "snmpCredentialProfileId"
+                   FROM "NetworkSite"
+                   WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+            )
+            .bind(&frontier)
+            .fetch_all(&self.pool)
+            .await?;
+            let mut next = Vec::new();
+            for row in rows {
+                let sid: Uuid = row.try_get("_id")?;
+                let proj: Uuid = row.try_get("projectId")?;
+                let parent: Option<Uuid> = row.try_get("parentSiteId")?;
+                let prof: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
+                if let Some(pid) = prof {
+                    profile_ids.insert(pid);
+                }
+                if let Some(p) = parent {
+                    if !sites.contains_key(&p) && !next.contains(&p) {
+                        next.push(p);
+                    }
+                }
+                sites.insert(sid, (proj, parent, prof));
+            }
+            frontier = next;
+        }
+        Ok((sites, profile_ids))
+    }
+
+    async fn load_snmp_profiles(
+        &self,
+        ids: &HashSet<Uuid>,
+    ) -> Result<HashMap<Uuid, (Uuid, SnmpCredentialCarrier)>, sqlx::Error> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let id_vec: Vec<Uuid> = ids.iter().copied().collect();
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "snmpVersion", "snmpCommunityString", "snmpPort",
+                      "snmpV3SecurityLevel", "snmpV3Username", "snmpV3AuthProtocol",
+                      "snmpV3AuthKey", "snmpV3PrivProtocol", "snmpV3PrivKey"
+               FROM "NetworkSnmpCredentialProfile"
+               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&id_vec)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let carrier = SnmpCredentialCarrier {
+                snmp_version: row.try_get("snmpVersion")?,
+                snmp_community_string: self.reveal_opt(row.try_get("snmpCommunityString")?),
+                snmp_port: row.try_get("snmpPort")?,
+                snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
+                snmp_v3_username: row.try_get("snmpV3Username")?,
+                snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
+                snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
+                snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
+                snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
+                legacy_snmp_v3_auth: None,
+            };
+            out.insert(id, (project_id, carrier));
+        }
+        Ok(out)
+    }
+
+    async fn load_oid_templates(
+        &self,
+        ids: &HashSet<Uuid>,
+    ) -> Result<HashMap<Uuid, (Uuid, Vec<Value>, Vec<Value>)>, sqlx::Error> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let id_vec: Vec<Uuid> = ids.iter().copied().collect();
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "oids", "tables"
+               FROM "NetworkDeviceOidTemplate"
+               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(&id_vec)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = HashMap::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let oids = row
+                .try_get::<Option<Value>, _>("oids")?
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            let tables = row
+                .try_get::<Option<Value>, _>("tables")?
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            out.insert(id, (project_id, oids, tables));
+        }
+        Ok(out)
+    }
+
+    async fn load_device_snmp_configs(
+        &self,
+        device_ids: &[Uuid],
+    ) -> Result<HashMap<Uuid, (Uuid, Value)>, sqlx::Error> {
+        if device_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "hostname", "siteId", "snmpCredentialProfileId",
+                      "snmpVersion", "snmpCommunityString", "snmpPort",
+                      "snmpV3SecurityLevel", "snmpV3Username", "snmpV3AuthProtocol",
+                      "snmpV3AuthKey", "snmpV3PrivProtocol", "snmpV3PrivKey",
+                      "snmpV3Auth", "snmpV3ContextName"
+               FROM "NetworkDevice"
+               WHERE "_id" = ANY($1::uuid[]) AND "deletedAt" IS NULL"#,
+        )
+        .bind(device_ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut profile_ids = HashSet::new();
+        let mut site_ids = HashSet::new();
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id: Uuid = row.try_get("_id")?;
+            let project_id: Uuid = row.try_get("projectId")?;
+            let hostname: String = row
+                .try_get::<Option<String>, _>("hostname")?
+                .unwrap_or_default();
+            let profile_id: Option<Uuid> = row.try_get("snmpCredentialProfileId")?;
+            let site_id: Option<Uuid> = row.try_get("siteId")?;
+            if let Some(pid) = profile_id {
+                profile_ids.insert(pid);
+            }
+            if let Some(sid) = site_id {
+                site_ids.insert(sid);
+            }
+            let carrier = SnmpCredentialCarrier {
+                snmp_version: row.try_get("snmpVersion")?,
+                snmp_community_string: self.reveal_opt(row.try_get("snmpCommunityString")?),
+                snmp_port: row.try_get("snmpPort")?,
+                snmp_v3_security_level: row.try_get("snmpV3SecurityLevel")?,
+                snmp_v3_username: row.try_get("snmpV3Username")?,
+                snmp_v3_auth_protocol: row.try_get("snmpV3AuthProtocol")?,
+                snmp_v3_auth_key: self.reveal_opt(row.try_get("snmpV3AuthKey")?),
+                snmp_v3_priv_protocol: row.try_get("snmpV3PrivProtocol")?,
+                snmp_v3_priv_key: self.reveal_opt(row.try_get("snmpV3PrivKey")?),
+                legacy_snmp_v3_auth: row.try_get("snmpV3Auth")?,
+            };
+            let ctx: Option<String> = row.try_get("snmpV3ContextName")?;
+            entries.push((id, project_id, hostname, site_id, profile_id, carrier, ctx));
+        }
+
+        let (sites, extra) = self.load_site_chain(&site_ids).await?;
+        profile_ids.extend(extra);
+        let profiles = self.load_snmp_profiles(&profile_ids).await?;
+
+        let mut out = HashMap::new();
+        for (id, project_id, hostname, site_id, profile_id, carrier, ctx) in entries {
+            if let Some(resolved) =
+                resolve_snmp_carrier(project_id, profile_id, &carrier, site_id, &sites, &profiles)
+            {
+                if resolved.has_usable_credentials() {
+                    let cfg = build_snmp_monitor_config(
+                        &hostname,
+                        &resolved,
+                        Vec::new(),
+                        false,
+                        ctx.as_deref(),
+                    );
+                    out.insert(id, (project_id, cfg));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn resolve_snmp_carrier(
+    project_id: Uuid,
+    profile_id: Option<Uuid>,
+    inline: &SnmpCredentialCarrier,
+    site_id: Option<Uuid>,
+    sites: &HashMap<Uuid, (Uuid, Option<Uuid>, Option<Uuid>)>,
+    profiles: &HashMap<Uuid, (Uuid, SnmpCredentialCarrier)>,
+) -> Option<SnmpCredentialCarrier> {
+    // 1. Device's own credential profile (must belong to same project).
+    if let Some(pid) = profile_id {
+        if let Some((prof_proj, carrier)) = profiles.get(&pid) {
+            if *prof_proj == project_id && carrier.has_usable_credentials() {
+                return Some(carrier.clone());
+            }
+        }
+    }
+    // 2. Device's own inline SNMP columns.
+    if inline.has_usable_credentials() {
+        return Some(inline.clone());
+    }
+    // 3. Site hierarchy profile (same project, bounded depth).
+    let mut current = site_id;
+    let mut visited = HashSet::new();
+    while let Some(sid) = current {
+        if !visited.insert(sid) {
+            break;
+        }
+        let Some(&(site_proj, parent, site_prof)) = sites.get(&sid) else {
+            break;
+        };
+        if site_proj != project_id {
+            break;
+        }
+        if let Some(pid) = site_prof {
+            if let Some((prof_proj, carrier)) = profiles.get(&pid) {
+                if *prof_proj == project_id && carrier.has_usable_credentials() {
+                    return Some(carrier.clone());
+                }
+            }
+        }
+        current = parent;
+    }
+    None
+}

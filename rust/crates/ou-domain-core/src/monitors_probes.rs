@@ -1019,6 +1019,7 @@ async fn convert_query_with_ai(
         .ok_or_else(|| DomainError::BadData("query is required.".to_string()))?;
     let source_format = payload
         .get("sourceFormat")
+        .or_else(|| payload.get("language"))
         .and_then(Value::as_str)
         .unwrap_or("promql");
     let res = state

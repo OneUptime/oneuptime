@@ -6,8 +6,10 @@ use ou_db_ch::{
     is_json_column, is_map_column, is_text_column, rows_with_attribute, to_attribute_operator,
     unwrap_wire_scalar, validate_and_canonicalize_timezone, wire_value_to_f64,
     wire_value_to_string, AggregateRequest, AggregationInterval, AggregationType, ChParamType,
-    ClickHouseError, CountRequest, FindRequest, SortOrder, Statement, StatementGenerator,
-    TopKConfig, TopKRankBy, MAX_WILDCARD_PATTERNS,
+    ClickHouseError, CountRequest, FindRequest, LogProjectionRouter, LogProjectionTarget,
+    MetricRollupRouter, MetricRouteTarget, MetricRoutingHints, SortOrder, SpanProjectionRouter,
+    SpanProjectionTarget, Statement, StatementGenerator, TopKConfig, TopKRankBy,
+    BOUND_WATCHLIST_OP_TYPE, MAX_WILDCARD_PATTERNS, QUERY_OR_GROUPS_KEY,
 };
 use ou_schema_ir::{ch_tables, find_ch_table};
 use serde_json::{json, Map, Value};
@@ -1884,5 +1886,333 @@ fn tags_watchlists_json_scopes_and_top_series_at_their_edges(
         .statement
         .sql;
     assert!(by_key.contains(" GROUP BY attributes["), "{by_key}");
+    Ok(())
+}
+
+#[test]
+fn or_groups_compile_parameterized_sql_and_reject_invalid_shapes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let logs = find_ch_table("LogItemV3").ok_or("LogItemV3 missing")?;
+    let gen = StatementGenerator::new(logs, "oneuptime");
+
+    // Mixed whole-project branch + narrowed-project branch.
+    let mixed_q = as_map(json!({
+        "projectId": { "_type": "Includes", "value": ["p1", "p2"] },
+        QUERY_OR_GROUPS_KEY: [
+            { "projectId": "p1" },
+            {
+                "projectId": "p2",
+                "primaryEntityId": { "_type": "Includes", "value": ["svc-1", "svc-2"] }
+            }
+        ]
+    }))?;
+    let where_stmt = gen.to_where_statement(&mixed_q, None)?;
+    assert!(where_stmt.sql.contains("AND (("), "{}", where_stmt.sql);
+    assert!(where_stmt.sql.contains(") OR ("), "{}", where_stmt.sql);
+    assert!(
+        where_stmt.params.values().any(|p| p == "p1"),
+        "{:?}",
+        where_stmt.params
+    );
+    assert!(
+        where_stmt.params.values().any(|p| p.contains("svc-1")),
+        "{:?}",
+        where_stmt.params
+    );
+
+    // Table-qualified `$or` emits qualified parameterized column identifiers inside each branch.
+    let qualified = gen.to_where_statement(&mixed_q, Some("t"))?;
+    assert!(
+        qualified.sql.contains("_t:Identifier}.{p"),
+        "{}",
+        qualified.sql
+    );
+    assert!(
+        qualified.params.values().any(|p| p == "t"),
+        "{:?}",
+        qualified.params
+    );
+    assert!(
+        qualified.params.values().any(|p| p == "primaryEntityId"),
+        "{:?}",
+        qualified.params
+    );
+
+    // Direct `to_where_or_branches` helper mirrors `to_where_statement`.
+    let b1 = as_map(json!({ "projectId": "p1" }))?;
+    let b2 = as_map(json!({ "projectId": "p2", "severityText": "ERROR" }))?;
+    let direct = gen.to_where_or_branches(&[b1, b2], None)?;
+    assert!(direct.sql.starts_with(" AND (("), "{}", direct.sql);
+    assert!(direct.sql.contains(") OR ("), "{}", direct.sql);
+
+    // Empty `$or` matches nothing (`AND 0`).
+    let empty_q = as_map(json!({ QUERY_OR_GROUPS_KEY: [] }))?;
+    let empty_where = gen.to_where_statement(&empty_q, None)?;
+    assert_eq!(empty_where.sql, " AND 0");
+    let empty_direct = gen.to_where_or_branches(&[], None)?;
+    assert_eq!(empty_direct.sql, " AND 0");
+
+    // Nested `$or` within depth limit compiles cleanly.
+    let nested_q = as_map(json!({
+        QUERY_OR_GROUPS_KEY: [
+            { "projectId": "p1" },
+            {
+                "projectId": "p2",
+                QUERY_OR_GROUPS_KEY: [
+                    { "severityText": "ERROR" },
+                    { "severityText": "FATAL" }
+                ]
+            }
+        ]
+    }))?;
+    let nested_where = gen.to_where_statement(&nested_q, None)?;
+    assert!(nested_where.sql.contains(") OR ("), "{}", nested_where.sql);
+
+    // Non-array `$or`, non-object branch, and over-nested `$or` are rejected.
+    for bad in [
+        json!({ QUERY_OR_GROUPS_KEY: "not-a-list" }),
+        json!({ QUERY_OR_GROUPS_KEY: ["not-an-object"] }),
+        json!({
+            QUERY_OR_GROUPS_KEY: [{
+                QUERY_OR_GROUPS_KEY: [{
+                    QUERY_OR_GROUPS_KEY: [{
+                        QUERY_OR_GROUPS_KEY: [{
+                            QUERY_OR_GROUPS_KEY: [{ "projectId": "p1" }]
+                        }]
+                    }]
+                }]
+            }]
+        }),
+    ] {
+        let map = as_map(bad)?;
+        assert!(
+            matches!(
+                gen.to_where_statement(&map, None),
+                Err(ClickHouseError::BadQuery(_))
+            ),
+            "expected BadQuery for {map:?}"
+        );
+    }
+
+    // Projection and rollup routers fall back to the raw table whenever `$or` is present.
+    let log_route = LogProjectionRouter::new("oneuptime").route_count(&CountRequest {
+        query: mixed_q.clone(),
+        group_by: vec![],
+        exact: true,
+    })?;
+    assert_eq!(log_route.target, LogProjectionTarget::Raw);
+    assert!(log_route
+        .compiled
+        .statement
+        .params
+        .values()
+        .any(|v| v == "LogItemV3"));
+
+    let span_route = SpanProjectionRouter::new("oneuptime").route_count(&CountRequest {
+        query: mixed_q.clone(),
+        group_by: vec![],
+        exact: true,
+    })?;
+    assert_eq!(span_route.target, SpanProjectionTarget::Raw);
+    assert!(span_route
+        .compiled
+        .statement
+        .params
+        .values()
+        .any(|v| v == "SpanItemV3"));
+
+    let start = Utc
+        .with_ymd_and_hms(2026, 5, 1, 0, 0, 0)
+        .single()
+        .ok_or("start")?;
+    let metric_req = AggregateRequest {
+        query: as_map(json!({
+            "projectId": { "_type": "Includes", "value": ["p1", "p2"] },
+            QUERY_OR_GROUPS_KEY: [
+                { "projectId": "p1" },
+                { "projectId": "p2", "primaryEntityId": "svc-1" }
+            ]
+        }))?,
+        start_timestamp: start,
+        end_timestamp: start + Duration::days(3),
+        aggregation_type: AggregationType::Avg,
+        aggregate_column_name: "value".to_string(),
+        aggregation_timestamp_column_name: "time".to_string(),
+        aggregation_interval: Some(AggregationInterval::Hour),
+        timezone: None,
+        group_by: vec![],
+        group_by_attribute_keys: vec![],
+        include_sample_attributes: false,
+        top_k: None,
+        sort: vec![],
+        limit: 100,
+        skip: 0,
+    };
+    let metric_route = MetricRollupRouter::new("oneuptime")
+        .route_aggregate(&metric_req, &MetricRoutingHints::default())?;
+    assert!(
+        matches!(metric_route.target, MetricRouteTarget::Raw { .. }),
+        "{:?}",
+        metric_route.target
+    );
+    assert!(metric_route.compiled.statement.sql.contains(" OR "));
+
+    Ok(())
+}
+
+#[test]
+fn bound_watchlist_compiles_exact_patterns_ranges_feeds_arrays_maps_and_negation(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sec = find_ch_table("SecurityEventItemV1").ok_or("SecurityEventItemV1 missing")?;
+    let gen = StatementGenerator::new(sec, "oneuptime");
+
+    // 1. Exact values (plan-hidden hex set) + wildcard patterns + CIDR ranges + threat intel feed
+    let q = as_map(json!({
+        "projectId": "p1",
+        "principalIp": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": false,
+            "exactValues": ["203.0.113.10", "203.0.113.11"],
+            "patterns": ["203.0.113.*"],
+            "ranges": ["198.51.100.0/24"],
+            "threatIntelFeed": {
+                "projectId": "p1",
+                "feedId": "feed-1",
+                "indicatorTypes": ["ipv4-addr", "ipv6-addr"]
+            }
+        }
+    }))?;
+    let where_stmt = gen.to_where_statement(&q, None)?;
+    assert!(
+        where_stmt
+            .sql
+            .contains("IN (SELECT arrayJoin(CAST(unhex(identity("),
+        "exact values must be kept out of plan: {}",
+        where_stmt.sql
+    );
+    assert!(
+        where_stmt.sql.contains("LIKE unhex(identity("),
+        "patterns must compile to plan-hidden LIKE: {}",
+        where_stmt.sql
+    );
+    assert!(
+        where_stmt.sql.contains("isIPAddressInRange("),
+        "CIDR ranges must compile to isIPAddressInRange: {}",
+        where_stmt.sql
+    );
+    assert!(
+        where_stmt.sql.contains("ThreatIntelIndicatorItemV1 FINAL"),
+        "threat intel feed must compile to GLOBAL IN subquery: {}",
+        where_stmt.sql
+    );
+    assert!(
+        where_stmt.params.values().any(|v| v == "principalIp"),
+        "column must be bound as Identifier param"
+    );
+
+    // 2. Negated bound watchlist wraps predicate in NOT (...)
+    let neg_q = as_map(json!({
+        "principalIp": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": true,
+            "exactValues": ["203.0.113.10"],
+            "patterns": [],
+            "ranges": []
+        }
+    }))?;
+    let neg_where = gen.to_where_statement(&neg_q, None)?;
+    assert!(neg_where.sql.contains("NOT ("), "{}", neg_where.sql);
+
+    // 3. Empty bound watchlist compiles to 0 (false) / NOT (0) (true when negated)
+    let empty_q = as_map(json!({
+        "principalIp": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": false,
+            "exactValues": [],
+            "patterns": [],
+            "ranges": []
+        }
+    }))?;
+    let empty_where = gen.to_where_statement(&empty_q, None)?;
+    assert!(empty_where.sql.contains("(0)"), "{}", empty_where.sql);
+
+    let empty_neg_q = as_map(json!({
+        "principalIp": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": true,
+            "exactValues": [],
+            "patterns": [],
+            "ranges": []
+        }
+    }))?;
+    let empty_neg_where = gen.to_where_statement(&empty_neg_q, None)?;
+    assert!(
+        empty_neg_where.sql.contains("NOT (0)"),
+        "{}",
+        empty_neg_where.sql
+    );
+
+    // 4. Array column (`observables`) wraps in `arrayExists(__watchlist_element -> ...)`
+    let arr_q = as_map(json!({
+        "observables": {
+            "_type": BOUND_WATCHLIST_OP_TYPE,
+            "negated": false,
+            "exactValues": ["ioc-1"],
+            "patterns": [],
+            "ranges": []
+        }
+    }))?;
+    let arr_where = gen.to_where_statement(&arr_q, None)?;
+    assert!(
+        arr_where
+            .sql
+            .contains("arrayExists(__watchlist_element -> "),
+        "{}",
+        arr_where.sql
+    );
+
+    // 5. Map column (`attributes`) matches `attributes[key]` against watchlist
+    let map_q = as_map(json!({
+        "attributes": {
+            "client.ip": {
+                "_type": BOUND_WATCHLIST_OP_TYPE,
+                "negated": false,
+                "exactValues": ["203.0.113.10"],
+                "patterns": [],
+                "ranges": ["198.51.100.0/24"]
+            }
+        }
+    }))?;
+    let map_where = gen.to_where_statement(&map_q, None)?;
+    assert!(
+        map_where.sql.contains("lowerUTF8(") && map_where.sql.contains("["),
+        "{}",
+        map_where.sql
+    );
+    assert!(
+        map_where.sql.contains("isIPAddressInRange("),
+        "{}",
+        map_where.sql
+    );
+    assert!(
+        map_where.params.values().any(|v| v == "attributes"),
+        "map column must be bound as Identifier param"
+    );
+
+    // 6. Unbound OnWatchlist / NotOnWatchlist remain refused with Node's exact words
+    for op in ["OnWatchlist", "NotOnWatchlist"] {
+        let unbound = as_map(json!({
+            "principalIp": { "_type": op, "value": "Blocked IPs" }
+        }))?;
+        let err = gen
+            .to_where_statement(&unbound, None)
+            .err()
+            .ok_or("expected unbound watchlist refusal")?;
+        assert_eq!(
+            err.to_string(),
+            "ClickHouse bad query: A watchlist is matched only in a search of security events."
+        );
+    }
+
     Ok(())
 }

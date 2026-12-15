@@ -1,7 +1,7 @@
 //! Shared authentication, shedding, deduplication, job-queue, and ClickHouse
 //! buffer abstractions for `ou-ingest`.
 
-use crate::dsym::{DsymStore, DsymStoreBackend, PgDsymStore};
+use crate::dsym::{DsymStore, DsymStoreBackend, DsymUploadWorker, PgDsymStore};
 use crate::secondary_stores::{
     AnalyticsAppStore, DedupClaimOutcome, DedupNamespace, DedupStore, PgAnalyticsAppStore,
     PgSecondaryFeedStore, SecondaryFeedStore, ValkeyDedupStore,
@@ -16,17 +16,23 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL_NO_PAD;
+use base64::Engine as _;
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_http_kit::is_shipped_secret_value;
 use ou_jobs::{EnqueueJob, JobError, PgJobQueue};
+use ou_security::{
+    ClientIpResolver, ClusterKeyAuthorization, InMemoryRateLimitStore, WrongClusterKeyLimit,
+};
 use ou_telemetry::auth::{
     browser_key_origin_refusal, browser_key_surface_refusal_message,
     effective_requests_per_minute_limit, mobile_key_refusal_message,
-    resolve_telemetry_client_origin, InMemoryRpmLimiter, RpmRateLimiter, TelemetryIngestionKeyType,
-    DISABLED_INGESTION_KEY_MESSAGE, EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY,
-    HEADER_ONEUPTIME_SERVICE_TOKEN, HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE,
-    MISSING_INGESTION_TOKEN_MESSAGE, RATE_LIMITED_INGESTION_KEY_MESSAGE,
+    resolve_telemetry_client_origin, BudgetSignal, InMemoryRpmLimiter, QueueShedder,
+    RpmRateLimiter, TelemetryIngestionKeyType, DISABLED_INGESTION_KEY_MESSAGE,
+    EXPIRED_INGESTION_KEY_MESSAGE, HEADER_ONEUPTIME_INGESTION_KEY, HEADER_ONEUPTIME_SERVICE_TOKEN,
+    HEADER_ONEUPTIME_TOKEN, INVALID_INGESTION_TOKEN_MESSAGE, MISSING_INGESTION_TOKEN_MESSAGE,
+    RATE_LIMITED_INGESTION_KEY_MESSAGE,
 };
 pub use ou_telemetry::auth::{RefusalField, TelemetryIngestSurface};
 pub use ou_telemetry::ingestion_keys::IngestionKeyError;
@@ -37,7 +43,7 @@ use ou_telemetry::ingestion_keys::{
 use ou_telemetry::key_rate_limit::check_key_rate;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -45,6 +51,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use uuid::Uuid;
 
 // ============================================================================
 // 1. Telemetry Ingestion Keys, IoT Device Credentials & Cloud Stream Auth
@@ -243,6 +250,87 @@ impl CloudStreamConnection {
     }
 }
 
+/// Maximum bearer JWT length accepted by GCP Pub/Sub (`CLOUD_STREAM_MAX_BEARER_TOKEN_LENGTH`).
+pub const CLOUD_STREAM_MAX_BEARER_TOKEN_LENGTH: usize = 8192;
+/// Maximum decoded JSON header/payload segment size for unverified JWT parsing.
+const MAX_OIDC_SEGMENT_BYTES: usize = 4096;
+/// Maximum stream key length (`CLOUD_STREAM_MAX_KEY_LENGTH`).
+const MAX_CLOUD_STREAM_AUDIENCE_LENGTH: usize = 4096;
+
+/// Reason recorded on `CloudConnection.streamSummary.lastRefusal` (`CloudStreamRefusalReason`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CloudStreamRefusalReason {
+    /// Stream key missing, malformed, or did not match a live key hash.
+    #[serde(rename = "wrong-key")]
+    WrongKey,
+    /// Cloud connection is switched off (`isEnabled = false`).
+    #[serde(rename = "disabled")]
+    Disabled,
+    /// Project plan disallows telemetry, project is blocked, or PAYG payment required.
+    #[serde(rename = "not-allowed")]
+    NotAllowed,
+    /// Connection exceeded its per-minute delivery ceiling.
+    #[serde(rename = "throttled")]
+    Throttled,
+    /// Delivery or record exceeded wire/decoded byte limits.
+    #[serde(rename = "too-large")]
+    TooLarge,
+    /// Delivery envelope or payload was malformed.
+    #[serde(rename = "malformed")]
+    Malformed,
+    /// GCP Pub/Sub OIDC token was not validly signed by Google for the push service account.
+    #[serde(rename = "wrong-token")]
+    WrongToken,
+}
+
+impl CloudStreamRefusalReason {
+    /// Node's wire slug stored in `CloudConnection.streamSummary.lastRefusal.reason`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::WrongKey => "wrong-key",
+            Self::Disabled => "disabled",
+            Self::NotAllowed => "not-allowed",
+            Self::Throttled => "throttled",
+            Self::TooLarge => "too-large",
+            Self::Malformed => "malformed",
+            Self::WrongToken => "wrong-token",
+        }
+    }
+}
+
+/// Source sighting recorded in `CloudConnection.streamSummary` (`CloudStreamSighting`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStreamSighting {
+    /// AWS account ID or GCP project ID.
+    pub account_id: String,
+    /// AWS Region or GCP location.
+    pub region: String,
+    /// CloudWatch namespaces seen in metric records.
+    #[serde(default)]
+    pub namespaces: Vec<String>,
+    /// CloudWatch log groups or Cloud Logging log IDs seen in log records.
+    #[serde(default)]
+    pub log_groups: Vec<String>,
+    /// Optional AWS CloudFormation stack template version.
+    #[serde(default)]
+    pub template_version: Option<u32>,
+    /// Optional AWS stack "every metric" flag.
+    #[serde(default)]
+    pub every_metric: Option<bool>,
+}
+
+/// Outcome of looking up a cloud stream key before sender/plan/admission checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CloudStreamLookup {
+    /// Key matched a live hash on a connection of the requested provider.
+    Found(CloudStreamConnection),
+    /// Key named a real connection that holds a stream key, but the key hash or provider did not match.
+    WrongKeyForConnection(String),
+    /// Key did not name any keyed connection (refused without recording a refusal on any connection).
+    NotFound,
+}
+
 /// Outcome of verifying a GCP Pub/Sub OIDC bearer JWT.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OidcClaims {
@@ -252,12 +340,111 @@ pub struct OidcClaims {
     pub email: String,
 }
 
+/// Reason a GCP Pub/Sub OIDC token could not be verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OidcVerifyError {
+    /// Token is malformed, expired, unsigned, or failed signature/claim validation (HTTP 401).
+    Invalid(String),
+    /// Google's JWKS endpoint could not be reached and no cached keys remain (HTTP 503 retryable).
+    Unavailable(String),
+}
+
+impl std::fmt::Display for OidcVerifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(msg) | Self::Unavailable(msg) => f.write_str(msg),
+        }
+    }
+}
+
+/// Unverified compact JWT parts inspected before signature verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnverifiedOidcHeader {
+    /// JWS `alg` header claim.
+    pub alg: String,
+    /// JWS `kid` header claim (empty if absent).
+    pub kid: String,
+    /// JWT `aud` string claim (empty if absent or non-string).
+    pub audience: String,
+}
+
+/// Parses the unverified header (`alg`, `kid`) and payload (`aud`) of a compact
+/// 3-part JWT without trusting its signature, matching Node's `readUnverifiedJwt`.
+pub fn parse_unverified_oidc_header(token: &str) -> Option<UnverifiedOidcHeader> {
+    if token.is_empty() || token.len() > CLOUD_STREAM_MAX_BEARER_TOKEN_LENGTH {
+        return None;
+    }
+    let mut parts = token.split('.');
+    let header_seg = parts.next().filter(|s| !s.is_empty())?;
+    let payload_seg = parts.next().filter(|s| !s.is_empty())?;
+    let sig_seg = parts.next().filter(|s| !s.is_empty())?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let is_b64url = |seg: &str| {
+        seg.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    if !is_b64url(header_seg) || !is_b64url(payload_seg) || !is_b64url(sig_seg) {
+        return None;
+    }
+    let max_b64_len = (MAX_OIDC_SEGMENT_BYTES * 4).div_ceil(3);
+    if header_seg.len() > max_b64_len || payload_seg.len() > max_b64_len {
+        return None;
+    }
+    let header_bytes = BASE64_URL_NO_PAD.decode(header_seg).ok()?;
+    let header_val: Value = serde_json::from_slice(&header_bytes).ok()?;
+    let header_obj = header_val.as_object()?;
+    let payload_bytes = BASE64_URL_NO_PAD.decode(payload_seg).ok()?;
+    let payload_val: Value = serde_json::from_slice(&payload_bytes).ok()?;
+    let payload_obj = payload_val.as_object()?;
+    let alg = header_obj
+        .get("alg")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let kid = header_obj
+        .get("kid")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let audience = payload_obj
+        .get("aud")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Some(UnverifiedOidcHeader { alg, kid, audience })
+}
+
+/// Extracts the unverified `aud` claim string from a compact 3-part JWT without
+/// trusting its signature, matching Node's `readUnverifiedJwt` so the stream key
+/// is checked before any RSA/JWKS work.
+pub fn extract_unverified_jwt_audience(token: &str) -> Option<String> {
+    let parsed = parse_unverified_oidc_header(token)?;
+    if parsed.audience.is_empty() || parsed.audience.len() > MAX_CLOUD_STREAM_AUDIENCE_LENGTH {
+        return None;
+    }
+    Some(parsed.audience)
+}
+
 /// Pluggable GCP OIDC JWT verifier hook (verified against Google JWKS in production,
 /// injectable in tests).
 #[async_trait]
 pub trait GcpOidcVerifier: Send + Sync + std::fmt::Debug {
     /// Verifies the bearer JWT and returns its validated claims.
     async fn verify(&self, token: &str) -> Result<OidcClaims, String>;
+
+    /// Reads the unverified `aud` claim so Pub/Sub ingest checks the stream key
+    /// before performing RSA signature / JWKS verification.
+    fn peek_audience(&self, token: &str) -> Option<String> {
+        extract_unverified_jwt_audience(token)
+    }
+
+    /// Verifies the bearer JWT, distinguishing invalid tokens (401) from
+    /// temporary JWKS fetch outages (503, so Pub/Sub retries).
+    async fn verify_for_stream(&self, token: &str) -> Result<OidcClaims, OidcVerifyError> {
+        self.verify(token).await.map_err(OidcVerifyError::Invalid)
+    }
 }
 
 /// Default OIDC verifier that parses an unsigned/test JWT payload when no
@@ -287,6 +474,16 @@ impl GcpOidcVerifier for BasicJwtOidcVerifier {
             return Ok(claims);
         }
         Err("OIDC token signature verification failed".to_string())
+    }
+
+    fn peek_audience(&self, token: &str) -> Option<String> {
+        if let Some(aud) = extract_unverified_jwt_audience(token) {
+            return Some(aud);
+        }
+        self.accepted_tokens
+            .read()
+            .get(token)
+            .map(|claims| claims.audience.clone())
     }
 }
 
@@ -402,6 +599,44 @@ pub trait TelemetryKeyStore: Send + Sync + std::fmt::Debug {
         provider: &str,
         access_key: &str,
     ) -> Result<Option<CloudStreamConnection>, IngestionKeyError>;
+    /// Looks up a cloud stream key, distinguishing a wrong key for a real keyed
+    /// connection (`WrongKeyForConnection`) from an unknown/unkeyed id (`NotFound`).
+    async fn lookup_cloud_stream(
+        &self,
+        provider: &str,
+        access_key: &str,
+    ) -> Result<CloudStreamLookup, IngestionKeyError> {
+        Ok(match self.find_cloud_stream(provider, access_key).await? {
+            Some(conn) => CloudStreamLookup::Found(conn),
+            None => CloudStreamLookup::NotFound,
+        })
+    }
+    /// Whether `project_id`'s plan includes telemetry (`LlmConnectionPullRunner.isTelemetryAllowed`).
+    async fn is_project_telemetry_allowed(
+        &self,
+        _project_id: &str,
+    ) -> Result<bool, IngestionKeyError> {
+        Ok(true)
+    }
+    /// Ensures a cloud stream connection has its owning telemetry `Service` row and returns
+    /// its service name (`CloudStreamAuthenticator.ensureService`).
+    async fn ensure_cloud_stream_service(
+        &self,
+        _connection_id: &str,
+    ) -> Result<Option<String>, IngestionKeyError> {
+        Ok(Some("Cloud".to_string()))
+    }
+    /// Notes a refused cloud stream delivery on `connection_id` (`CloudStreamActivity.noteRefusal`).
+    fn note_cloud_stream_refusal(&self, _connection_id: &str, _reason: CloudStreamRefusalReason) {}
+    /// Notes an accepted cloud stream delivery on `connection_id` (`CloudStreamActivity.noteDelivery`).
+    fn note_cloud_stream_delivery(
+        &self,
+        _connection_id: &str,
+        _sightings: Vec<CloudStreamSighting>,
+    ) {
+    }
+    /// Flushes any pending cloud stream activity summaries to storage (for tests/shutdown).
+    async fn flush_cloud_stream_activity(&self) {}
     /// Node's admission of a project that sends without a key (a device, a
     /// cloud stream, each MQTT publish): blocked, then pay-as-you-go.
     async fn admit_project(&self, project_id: &str) -> Result<(), IngestionKeyError>;
@@ -412,9 +647,33 @@ pub trait TelemetryKeyStore: Send + Sync + std::fmt::Debug {
     async fn mark_device_connected(&self, credential_id: &str);
     /// Verifies the internal cluster key header value.
     fn verify_cluster_key(&self, presented: &str) -> bool;
+    /// Shared [`ClusterKeyAuthorization`] middleware enforcing URL rejection,
+    /// shipped-secret refusal, header precedence, and wrong-key rate limiting.
+    fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization>;
     /// What counts each key's requests against its per-minute ceiling
     /// (`TelemetryIngestionKeyRateLimiter`).
     fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter>;
+}
+
+fn default_in_memory_cluster_auth(
+    configured_secret: Option<String>,
+) -> Arc<ClusterKeyAuthorization> {
+    Arc::new(ClusterKeyAuthorization::new(
+        configured_secret,
+        Uuid::new_v4().simple().to_string(),
+        Arc::new(WrongClusterKeyLimit::new(Arc::new(
+            InMemoryRateLimitStore::new(),
+        ))),
+        ClientIpResolver::default(),
+    ))
+}
+
+struct StoreClusterAuth(RwLock<Arc<ClusterKeyAuthorization>>);
+
+impl Default for StoreClusterAuth {
+    fn default() -> Self {
+        Self(RwLock::new(default_in_memory_cluster_auth(None)))
+    }
 }
 
 /// The limiter a store counts its keys' requests with: one in memory,
@@ -434,8 +693,13 @@ pub struct InMemoryTelemetryKeyStore {
     iot_devices: RwLock<HashMap<String, IoTDeviceCredential>>,
     cloud_streams: RwLock<Vec<CloudStreamConnection>>,
     cluster_key: RwLock<Option<String>>,
+    cluster_auth: StoreClusterAuth,
     blocked_projects: RwLock<HashSet<String>>,
     unpaid_projects: RwLock<HashSet<String>>,
+    disallowed_telemetry_projects: RwLock<HashSet<String>>,
+    cloud_stream_services: RwLock<HashMap<String, String>>,
+    cloud_stream_refusals: Mutex<Vec<(String, CloudStreamRefusalReason)>>,
+    cloud_stream_deliveries: Mutex<Vec<(String, Vec<CloudStreamSighting>)>>,
     used_keys: Mutex<Vec<String>>,
     connected_devices: Mutex<Vec<String>>,
     rate_limiter: StoreRateLimiter,
@@ -494,7 +758,38 @@ impl InMemoryTelemetryKeyStore {
 
     /// Sets the installation's internal cluster key.
     pub fn set_cluster_key(&self, key: impl Into<String>) {
-        *self.cluster_key.write() = Some(key.into());
+        let key = key.into();
+        *self.cluster_key.write() = Some(key.clone());
+        *self.cluster_auth.0.write() = default_in_memory_cluster_auth(Some(key));
+    }
+
+    /// Replaces the [`ClusterKeyAuthorization`] middleware used for internal cluster routes.
+    pub fn set_cluster_key_authorization(&self, auth: Arc<ClusterKeyAuthorization>) {
+        *self.cluster_auth.0.write() = auth;
+    }
+
+    /// Marks `project_id`'s plan as excluding telemetry (reseller plan without telemetry).
+    pub fn disallow_telemetry_plan(&self, project_id: &str) {
+        self.disallowed_telemetry_projects
+            .write()
+            .insert(project_id.to_ascii_lowercase());
+    }
+
+    /// Sets the telemetry service name for cloud stream `connection_id`.
+    pub fn set_cloud_stream_service(&self, connection_id: &str, service_name: impl Into<String>) {
+        self.cloud_stream_services
+            .write()
+            .insert(connection_id.to_ascii_lowercase(), service_name.into());
+    }
+
+    /// Returns all cloud stream refusals recorded in order.
+    pub fn cloud_stream_refusals(&self) -> Vec<(String, CloudStreamRefusalReason)> {
+        self.cloud_stream_refusals.lock().clone()
+    }
+
+    /// Returns all cloud stream deliveries recorded in order.
+    pub fn cloud_stream_deliveries(&self) -> Vec<(String, Vec<CloudStreamSighting>)> {
+        self.cloud_stream_deliveries.lock().clone()
     }
 
     /// Blocks a project, as a master admin does.
@@ -618,6 +913,63 @@ impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
             .cloned())
     }
 
+    async fn lookup_cloud_stream(
+        &self,
+        provider: &str,
+        access_key: &str,
+    ) -> Result<CloudStreamLookup, IngestionKeyError> {
+        if let Some(conn) = self.find_cloud_stream(provider, access_key).await? {
+            return Ok(CloudStreamLookup::Found(conn));
+        }
+        if let Some(connection_id) = crate::pg_key_store::parse_cloud_stream_key(access_key) {
+            let known = self
+                .cloud_streams
+                .read()
+                .iter()
+                .any(|c| c.connection_id.eq_ignore_ascii_case(&connection_id));
+            if known {
+                return Ok(CloudStreamLookup::WrongKeyForConnection(connection_id));
+            }
+        }
+        Ok(CloudStreamLookup::NotFound)
+    }
+
+    async fn is_project_telemetry_allowed(
+        &self,
+        project_id: &str,
+    ) -> Result<bool, IngestionKeyError> {
+        Ok(!self
+            .disallowed_telemetry_projects
+            .read()
+            .contains(&project_id.to_ascii_lowercase()))
+    }
+
+    async fn ensure_cloud_stream_service(
+        &self,
+        connection_id: &str,
+    ) -> Result<Option<String>, IngestionKeyError> {
+        let lower = connection_id.to_ascii_lowercase();
+        let mut guard = self.cloud_stream_services.write();
+        if let Some(name) = guard.get(&lower) {
+            return Ok(Some(name.clone()));
+        }
+        let default_name = format!("cloud-{connection_id}");
+        guard.insert(lower, default_name.clone());
+        Ok(Some(default_name))
+    }
+
+    fn note_cloud_stream_refusal(&self, connection_id: &str, reason: CloudStreamRefusalReason) {
+        self.cloud_stream_refusals
+            .lock()
+            .push((connection_id.to_string(), reason));
+    }
+
+    fn note_cloud_stream_delivery(&self, connection_id: &str, sightings: Vec<CloudStreamSighting>) {
+        self.cloud_stream_deliveries
+            .lock()
+            .push((connection_id.to_string(), sightings));
+    }
+
     async fn admit_project(&self, project_id: &str) -> Result<(), IngestionKeyError> {
         self.admit(project_id)
     }
@@ -642,6 +994,10 @@ impl TelemetryKeyStore for InMemoryTelemetryKeyStore {
         }
         let decoded = percent_encoding::percent_decode_str(presented.trim()).decode_utf8_lossy();
         ct_eq_bytes(expected.as_bytes(), decoded.as_bytes())
+    }
+
+    fn cluster_key_authorization(&self) -> Arc<ClusterKeyAuthorization> {
+        Arc::clone(&self.cluster_auth.0.read())
     }
 
     fn rate_limiter(&self) -> Arc<dyn RpmRateLimiter> {
@@ -832,7 +1188,15 @@ pub async fn stamp_key_use(
 /// 429 with a Retry-After, and `{ error, message, resetsAt, retryAfterSeconds }`.
 pub fn shed_refusal(signal: IngestSignal, retry_after_seconds: u64) -> Response {
     let retry_after_seconds = retry_after_seconds.max(1);
-    let message = shed_message(signal, retry_after_seconds);
+    shed_refusal_with_message(
+        retry_after_seconds,
+        shed_message(signal, retry_after_seconds),
+    )
+}
+
+/// Queue-full 429 response with a custom refusal message (from [`QueueShedder`]).
+pub fn shed_refusal_with_message(retry_after_seconds: u64, message: String) -> Response {
+    let retry_after_seconds = retry_after_seconds.max(1);
     let resets_at = i64::try_from(retry_after_seconds)
         .ok()
         .and_then(chrono::TimeDelta::try_seconds)
@@ -873,6 +1237,25 @@ pub fn check_signal_shed_429(
     }
 }
 
+/// Refuses a request for `project_id` carrying `signal` while either the manual
+/// override or the live [`QueueShedder`] (Valkey memory / per-project `ou_jobs`
+/// backlog) is shedding it.
+pub fn check_project_signal_shed_429(
+    shedding: &SheddingController,
+    project_id: &str,
+    signal: IngestSignal,
+) -> Result<(), Response> {
+    match shedding.check_shed_for(project_id, signal) {
+        Some((retry, message)) => Err(shed_refusal_with_message(retry, message)),
+        None => Ok(()),
+    }
+}
+
+/// Node's `TelemetryIngestionDisabled.middleware` answer (`200 {}`).
+pub fn ingestion_disabled_ok_response() -> Response {
+    (StatusCode::OK, Json(json!({}))).into_response()
+}
+
 // ============================================================================
 // 2. Shedding, Inflight Gate & Deduplication Ledger
 // ============================================================================
@@ -903,12 +1286,23 @@ impl IngestSignal {
             Self::SecurityEvents => "security events",
         }
     }
+
+    /// Converts to `ou_telemetry`'s [`BudgetSignal`] for live [`QueueShedder`] checks.
+    pub fn to_budget_signal(self) -> BudgetSignal {
+        match self {
+            Self::Logs => BudgetSignal::Logs,
+            Self::Metrics => BudgetSignal::Metrics,
+            Self::Traces => BudgetSignal::Traces,
+            Self::Profiles => BudgetSignal::Profiles,
+            Self::SecurityEvents => BudgetSignal::SecurityEvents,
+        }
+    }
 }
 
 /// Controls per-signal load shedding and telemetry-writer inflight admission.
-#[derive(Debug)]
 pub struct SheddingController {
     shed_signals: RwLock<HashMap<IngestSignal, u64>>,
+    queue_shedder: RwLock<Option<Arc<dyn QueueShedder>>>,
     ingestion_disabled: AtomicBool,
     writer_max_inflight_requests: AtomicUsize,
     writer_max_inflight_bytes: AtomicU64,
@@ -916,6 +1310,25 @@ pub struct SheddingController {
     writer_inflight_bytes: AtomicU64,
     writer_shed_count: AtomicU64,
     writer_forwarding_enabled: AtomicBool,
+}
+
+impl std::fmt::Debug for SheddingController {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SheddingController")
+            .field("shed_signals", &self.shed_signals)
+            .field("has_queue_shedder", &self.queue_shedder.read().is_some())
+            .field("ingestion_disabled", &self.ingestion_disabled)
+            .field(
+                "writer_max_inflight_requests",
+                &self.writer_max_inflight_requests,
+            )
+            .field("writer_max_inflight_bytes", &self.writer_max_inflight_bytes)
+            .field("writer_inflight_requests", &self.writer_inflight_requests)
+            .field("writer_inflight_bytes", &self.writer_inflight_bytes)
+            .field("writer_shed_count", &self.writer_shed_count)
+            .field("writer_forwarding_enabled", &self.writer_forwarding_enabled)
+            .finish()
+    }
 }
 
 impl Default for SheddingController {
@@ -929,6 +1342,7 @@ impl SheddingController {
     pub fn new() -> Self {
         Self {
             shed_signals: RwLock::new(HashMap::new()),
+            queue_shedder: RwLock::new(None),
             ingestion_disabled: AtomicBool::new(false),
             writer_max_inflight_requests: AtomicUsize::new(64),
             writer_max_inflight_bytes: AtomicU64::new(256 * 1024 * 1024),
@@ -937,6 +1351,18 @@ impl SheddingController {
             writer_shed_count: AtomicU64::new(0),
             writer_forwarding_enabled: AtomicBool::new(false),
         }
+    }
+
+    /// Attaches a live [`QueueShedder`] (such as `ValkeyQueueShedder`) to drive
+    /// per-project and Valkey-memory load shedding across all compatible & secondary routes.
+    pub fn set_queue_shedder(&self, shedder: Option<Arc<dyn QueueShedder>>) {
+        *self.queue_shedder.write() = shedder;
+    }
+
+    /// Builder variant of [`Self::set_queue_shedder`].
+    pub fn with_queue_shedder(self, shedder: Arc<dyn QueueShedder>) -> Self {
+        self.set_queue_shedder(Some(shedder));
+        self
     }
 
     /// Sets global `DISABLE_TELEMETRY_INGESTION` flag.
@@ -962,9 +1388,22 @@ impl SheddingController {
         }
     }
 
-    /// Returns `Some(retry_after_secs)` if `signal` is currently shedding load.
+    /// Returns `Some(retry_after_secs)` if `signal` is currently shedding load via manual override.
     pub fn shed_retry_after(&self, signal: IngestSignal) -> Option<u64> {
         self.shed_signals.read().get(&signal).copied()
+    }
+
+    /// Checks both manual per-signal shedding and the live [`QueueShedder`] for
+    /// `(project_id, signal)`, returning `Some((retry_after_seconds, message))` when shed.
+    pub fn check_shed_for(&self, project_id: &str, signal: IngestSignal) -> Option<(u64, String)> {
+        if let Some(retry) = self.shed_retry_after(signal) {
+            let secs = retry.max(1);
+            return Some((secs, shed_message(signal, secs)));
+        }
+        let shedder = self.queue_shedder.read().clone()?;
+        let refusal = shedder.check_shed(project_id, signal.to_budget_signal())?;
+        let retry = refusal.retry_after_seconds.unwrap_or(30).max(1);
+        Some((retry, refusal.message))
     }
 
     /// Configures telemetry-writer inflight caps.
@@ -1096,7 +1535,7 @@ impl From<JobError> for JobEnqueueError {
 /// on its MonitorIngest queue, whose backlog the ingest's
 /// `/metrics/queue-size` answers. The Worker, Workflow and other queues are
 /// another tier's, counted by its own endpoint, as Node counts them.
-pub const INGEST_JOB_QUEUES: [&str; 25] = [
+pub const INGEST_JOB_QUEUES: [&str; 23] = [
     "MonitorIngest",
     "probe-offline-report",
     "probe-snmp-trap",
@@ -1120,8 +1559,6 @@ pub const INGEST_JOB_QUEUES: [&str; 25] = [
     "probe-storage-array-test",
     "probe-openstack-collection",
     "probe-openstack-test",
-    "incoming-email",
-    "server-monitor-ingest",
 ];
 
 /// Pluggable job enqueuer for probe, server-monitor, incoming-request, and async ingest jobs.
@@ -1341,12 +1778,16 @@ pub struct TelemetryState {
     pub dsyms: Arc<DsymStore>,
     /// Optional production dSYM backend (e.g. [`PgDsymStore`]); overrides `dsyms` when set.
     pub dsym_store: Option<Arc<dyn DsymStoreBackend>>,
+    /// Serialized off-loop worker bounding concurrent dSYM uploads (429 + Retry-After).
+    pub dsym_worker: Arc<DsymUploadWorker>,
     /// Optional production Product Analytics app store (e.g. [`PgAnalyticsAppStore`]); overrides `analytics_apps` when set.
     pub analytics_app_store: Option<Arc<dyn AnalyticsAppStore>>,
     /// Optional distributed deduplication store (e.g. [`ValkeyDedupStore`]); overrides in-memory ledgers when set.
     pub distributed_dedup: Option<Arc<dyn DedupStore>>,
     /// Optional production specialized-feed store (e.g. [`PgSecondaryFeedStore`]); overrides `side_effects` when set.
     pub feed_store: Option<Arc<dyn SecondaryFeedStore>>,
+    /// Optional Vercel Marketplace integration client secret (`VERCEL_MARKETPLACE_CLIENT_SECRET`).
+    pub vercel_marketplace_client_secret: Option<String>,
 }
 
 impl std::fmt::Debug for TelemetryState {
@@ -1412,9 +1853,11 @@ impl TelemetryState {
             analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: None,
+            dsym_worker: Arc::new(DsymUploadWorker::new()),
             analytics_app_store: None,
             distributed_dedup: None,
             feed_store: None,
+            vercel_marketplace_client_secret: None,
         };
         (state, key_store, buffer, enqueuer, oidc)
     }
@@ -1452,10 +1895,20 @@ impl TelemetryState {
             analytics_apps: Arc::new(RwLock::new(HashMap::new())),
             dsyms: Arc::new(DsymStore::new()),
             dsym_store: Some(dsym_store),
+            dsym_worker: Arc::new(DsymUploadWorker::new()),
             analytics_app_store: Some(analytics_app_store),
             distributed_dedup,
             feed_store: Some(feed_store),
+            vercel_marketplace_client_secret: None,
         }
+    }
+
+    /// Configures `VERCEL_MARKETPLACE_CLIENT_SECRET` used to verify Vercel Marketplace log drain signatures.
+    pub fn with_vercel_marketplace_client_secret(mut self, secret: Option<String>) -> Self {
+        self.vercel_marketplace_client_secret = secret
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
     }
 
     /// Claims a deduplication key using `distributed_dedup` (Valkey) when configured,

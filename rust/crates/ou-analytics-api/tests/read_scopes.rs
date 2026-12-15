@@ -10,9 +10,14 @@ use async_trait::async_trait;
 use ou_analytics_api::read_scope::{
     restricted_ai_services, AiConnection, ReadScopes, ResourceScopeStore, COMPANY_TOOL_PROVIDERS,
 };
-use ou_analytics_api::scope::{authorize_and_scope_query, CallerContext, OperationKind};
+use ou_analytics_api::scope::{
+    authorize_and_scope_query, authorize_and_scope_query_with_columns,
+    check_create_row_scope_with_spec, owned_through_for_table, reaches_rows_of_no_resource,
+    CallerContext, CheckedColumns, OperationKind, OwnedThroughSpec, ScopeError,
+};
 use ou_analytics_api::AnalyticsApiError;
-use ou_db_pg::{OwnerTableEntry, PermissionScope, UserPermission};
+use ou_db_ch::{StatementGenerator, QUERY_OR_GROUPS_KEY};
+use ou_db_pg::{HeldPermissions, OwnerTableEntry, PermissionScope, UserPermission};
 use ou_schema_ir::{find_ch_table, ChTableDescriptor};
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
@@ -502,9 +507,9 @@ async fn a_caller_the_table_refuses_is_refused_with_nothing_looked_up() -> TestR
             ],
         ),
     ];
-    assert!(fixture["scopes"]["table-block"]["error"]
+    let expected_block_error = fixture["scopes"]["table-block"]["error"]
         .as_str()
-        .is_some_and(|e| e.contains("Night Shift")));
+        .ok_or("table-block error in fixture")?;
     for (scenario, rows) in refused {
         let store = Arc::new(NamingStore::default());
         let scopes = ReadScopes::new(Arc::clone(&store) as Arc<dyn ResourceScopeStore>);
@@ -529,7 +534,12 @@ async fn a_caller_the_table_refuses_is_refused_with_nothing_looked_up() -> TestR
         assert_eq!(caller.readable_resource_ids, None, "{scenario}");
         let refusal =
             authorize_and_scope_query(&caller, log, OperationKind::Read, &mut Map::new(), &[]);
-        assert!(refusal.is_err(), "{scenario}");
+        let err = refusal
+            .err()
+            .ok_or_else(|| format!("expected refusal for {scenario}"))?;
+        if scenario == "table-block" {
+            assert_eq!(err.to_string(), expected_block_error);
+        }
     }
     Ok(())
 }
@@ -681,8 +691,9 @@ async fn a_request_across_projects_reads_each_project_in_its_own_scope() -> Test
     assert_eq!(caller.readable_resource_ids, None);
     assert!(caller.blocked_permissions.is_empty());
 
-    // Read whole in one project and narrowed in another: one list of
-    // resources cannot read the first whole, so it reads the second's alone.
+    // Read whole in one project and narrowed in another: each project keeps its
+    // own scope in `project_scopes`, and `authorize_and_scope_query` emits OR
+    // branches (`$or`) so whole-project rows in P are never dropped.
     let caller = scopes
         .scope_to_table(
             member_across(vec![
@@ -694,9 +705,34 @@ async fn a_request_across_projects_reads_each_project_in_its_own_scope() -> Test
         )
         .await?;
     assert_eq!(caller.allowed_project_ids, vec![P, P2]);
-    let readable = shortened(&caller.readable_resource_ids.unwrap_or_default());
-    assert_eq!(readable.len(), 19);
-    assert!(readable.iter().all(|id| id.ends_with("|P2")));
+    assert_eq!(caller.project_scopes[P].readable_resource_ids, None);
+    let p2_readable = shortened(
+        caller.project_scopes[P2]
+            .readable_resource_ids
+            .as_deref()
+            .unwrap_or_default(),
+    );
+    assert_eq!(p2_readable.len(), 19);
+    assert!(p2_readable.iter().all(|id| id.ends_with("|P2")));
+
+    let mut mixed_query = Map::new();
+    authorize_and_scope_query(&caller, log, OperationKind::Read, &mut mixed_query, &[])?;
+    assert_eq!(
+        mixed_query["projectId"]["value"],
+        serde_json::json!([P, P2])
+    );
+    let branches = mixed_query[QUERY_OR_GROUPS_KEY]
+        .as_array()
+        .ok_or("expected $or branches for mixed whole + narrowed multi-project read")?;
+    assert_eq!(branches.len(), 2);
+    assert_eq!(branches[0]["projectId"], serde_json::json!(P));
+    assert!(branches[0].get("primaryEntityId").is_none());
+    assert_eq!(branches[1]["projectId"], serde_json::json!(P2));
+    assert_eq!(branches[1]["primaryEntityId"]["_type"], "Includes");
+    // Verify the OR query compiles cleanly into parameterized ClickHouse SQL.
+    let where_stmt =
+        StatementGenerator::new(log, "oneuptime").to_where_statement(&mixed_query, None)?;
+    assert!(where_stmt.sql.contains(" OR "), "{}", where_stmt.sql);
 
     // A project's restricted AI services stay out of a span read across projects.
     let caller = scopes
@@ -819,5 +855,585 @@ fn the_kinds_of_resource_a_scope_reads_are_nodes() -> TestResult {
         .map(|entry| entry.table_name.to_lowercase())
         .collect();
     assert_eq!(ours, kinds);
+    Ok(())
+}
+
+#[tokio::test]
+async fn refusal_words_match_node_for_missing_blocks_nobody_and_multi_project() -> TestResult {
+    let log = table("LogItemV3")?;
+    let audit = table("AuditLogV2")?;
+    let cost = table("CloudCostV1")?;
+    let scopes = ReadScopes::new(Arc::new(NamingStore::default()));
+
+    // Missing permission names the records and the granting permission titles.
+    let caller = member(vec![allow("ReadIncident")]);
+    let err = authorize_and_scope_query(&caller, log, OperationKind::Read, &mut Map::new(), &[])
+        .err()
+        .ok_or("expected missing permission refusal")?;
+    let msg = err.to_string();
+    assert!(
+        msg.contains("You do not have permission to read logs"),
+        "{msg}"
+    );
+    assert!(msg.contains("Read Logs"), "{msg}");
+    assert!(msg.contains("Project Member"), "{msg}");
+
+    // Multi-team block names every blocking team in Node's exact clause format.
+    let multi_team_block = member(vec![
+        allow("ProjectMember"),
+        row(
+            "ReadTelemetryServiceLog",
+            Row {
+                block: true,
+                team: Some((T1, "Night Shift")),
+                ..Row::default()
+            },
+        ),
+        row(
+            "ReadTelemetryServiceLog",
+            Row {
+                block: true,
+                team: Some((T2, "On-Call")),
+                ..Row::default()
+            },
+        ),
+    ]);
+    let err = authorize_and_scope_query(
+        &multi_team_block,
+        log,
+        OperationKind::Read,
+        &mut Map::new(),
+        &[],
+    )
+    .err()
+    .ok_or("expected multi-team block refusal")?;
+    assert_eq!(
+        err.to_string(),
+        "You are not authorized to read Log because Read Logs is in the \"Night Shift\", \"On-Call\" teams' permission block list."
+    );
+
+    // Unnamed-team block uses Node's fallback phrasing.
+    let unnamed_block = member(vec![
+        allow("ProjectMember"),
+        block("ReadTelemetryServiceLog", &[]),
+    ]);
+    let err = authorize_and_scope_query(
+        &unnamed_block,
+        log,
+        OperationKind::Read,
+        &mut Map::new(),
+        &[],
+    )
+    .err()
+    .ok_or("expected unnamed team block refusal")?;
+    assert_eq!(
+        err.to_string(),
+        "You are not authorized to read Log because Read Logs is in your team's permission block list."
+    );
+
+    // Empty-permission tables emit Node's nobody-may refusal.
+    let owner = CallerContext {
+        can_write: true,
+        ..member(vec![allow("ProjectOwner")])
+    };
+    let err = authorize_and_scope_query(&owner, audit, OperationKind::Delete, &mut Map::new(), &[])
+        .err()
+        .ok_or("expected AuditLog delete refusal")?;
+    assert_eq!(
+        err.to_string(),
+        "Audit Log records cannot be deleted through the Dashboard or the API: OneUptime keeps them itself."
+    );
+    let err = authorize_and_scope_query(&owner, cost, OperationKind::Create, &mut Map::new(), &[])
+        .err()
+        .ok_or("expected CloudCost create refusal")?;
+    assert_eq!(
+        err.to_string(),
+        "Cloud Cost records cannot be created through the Dashboard or the API: OneUptime keeps them itself."
+    );
+
+    // Read-for-write refusal: blocked read vs missing read.
+    let create_only_blocked_read = CallerContext {
+        can_write: true,
+        ..member(vec![
+            allow("CreateTelemetryServiceLog"),
+            allow("ReadTelemetryServiceLog"),
+            row(
+                "ReadTelemetryServiceLog",
+                Row {
+                    block: true,
+                    team: Some((T1, "Night Shift")),
+                    ..Row::default()
+                },
+            ),
+        ])
+    };
+    let err = authorize_and_scope_query(
+        &create_only_blocked_read,
+        log,
+        OperationKind::Create,
+        &mut Map::new(),
+        &[],
+    )
+    .err()
+    .ok_or("expected read-for-write blocked refusal")?;
+    assert_eq!(
+        err.to_string(),
+        "You are not authorized to create Log because you may not read it: Read Logs is in the \"Night Shift\" team's permission block list."
+    );
+
+    let create_only_no_read = CallerContext {
+        can_write: true,
+        ..member(vec![allow("CreateTelemetryServiceLog")])
+    };
+    let err = authorize_and_scope_query(
+        &create_only_no_read,
+        log,
+        OperationKind::Create,
+        &mut Map::new(),
+        &[],
+    )
+    .err()
+    .ok_or("expected read-for-write missing refusal")?;
+    assert!(
+        err.to_string()
+            .contains("You do not have permission to create logs: creating a record needs permission to read it too."),
+        "{err}"
+    );
+
+    // Multi-project read refused everywhere reports the LAST project's refusal.
+    let multi = scopes
+        .scope_to_table(
+            member_across(vec![
+                (P, vec![allow("ReadIncident")]),
+                (
+                    P2,
+                    vec![
+                        allow("ProjectMember"),
+                        row(
+                            "ReadTelemetryServiceLog",
+                            Row {
+                                block: true,
+                                team: Some((T1, "Night Shift")),
+                                ..Row::default()
+                            },
+                        ),
+                    ],
+                ),
+            ]),
+            log,
+            OperationKind::Read,
+        )
+        .await?;
+    let err = authorize_and_scope_query(&multi, log, OperationKind::Read, &mut Map::new(), &[])
+        .err()
+        .ok_or("expected multi-project last-project refusal")?;
+    assert_eq!(
+        err.to_string(),
+        "You are not authorized to read Log because Read Logs is in the \"Night Shift\" team's permission block list."
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn column_denials_protect_retention_date_and_narrow_rum_columns() -> TestResult {
+    let scopes = ReadScopes::new(Arc::new(NamingStore::default()));
+    let log = table("LogItemV3")?;
+    let span = table("SpanItemV3")?;
+    let audit = table("AuditLogV2")?;
+    let rum_session = table("RumSessionV1")?;
+    let rum_chunk = table("RumSessionChunkV1")?;
+
+    // 1. `retentionDate` is denied to every non-admin caller across tables on
+    //    query, select, sort (422) and create/update (400).
+    for tbl in [log, span, audit] {
+        let owner = scopes
+            .scope_to_table(
+                member(vec![allow("ProjectOwner")]),
+                tbl,
+                OperationKind::Read,
+            )
+            .await?;
+        assert!(
+            owner.denied_columns.contains("retentionDate"),
+            "{} should deny retentionDate",
+            tbl.table_name
+        );
+
+        let err = authorize_and_scope_query_with_columns(
+            &owner,
+            tbl,
+            OperationKind::Read,
+            &mut Map::new(),
+            CheckedColumns {
+                query: &["retentionDate".to_string()],
+                select: &[],
+                sort: &[],
+            },
+        )
+        .err()
+        .ok_or("expected retentionDate query refusal")?;
+        assert!(matches!(err, ScopeError::NotAuthorized(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "You do not have permissions to query on - retentionDate. No permission allows it: the column cannot be filtered on through the API."
+        );
+
+        let err = authorize_and_scope_query_with_columns(
+            &owner,
+            tbl,
+            OperationKind::Read,
+            &mut Map::new(),
+            CheckedColumns {
+                query: &[],
+                select: &["retentionDate".to_string()],
+                sort: &[],
+            },
+        )
+        .err()
+        .ok_or("expected retentionDate select refusal")?;
+        assert!(matches!(err, ScopeError::NotAuthorized(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "You do not have permissions to select on - retentionDate. No permission allows it: the column is not readable through the API."
+        );
+
+        let err = authorize_and_scope_query_with_columns(
+            &owner,
+            tbl,
+            OperationKind::Read,
+            &mut Map::new(),
+            CheckedColumns {
+                query: &[],
+                select: &[],
+                sort: &["retentionDate".to_string()],
+            },
+        )
+        .err()
+        .ok_or("expected retentionDate sort refusal")?;
+        assert!(matches!(err, ScopeError::NotAuthorized(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "You do not have permissions to sort on - retentionDate. No permission allows it: a list cannot be sorted by the column through the API."
+        );
+    }
+
+    // Create with `retentionDate` -> BadData (ColumnWriteRefusedException, 400).
+    let owner_create = CallerContext {
+        can_write: true,
+        ..member(vec![allow("ProjectOwner")])
+    };
+    let err = authorize_and_scope_query(
+        &owner_create,
+        log,
+        OperationKind::Create,
+        &mut Map::new(),
+        &["retentionDate".to_string()],
+    )
+    .err()
+    .ok_or("expected retentionDate create refusal")?;
+    assert!(matches!(err, ScopeError::BadData(_)), "{err:?}");
+    assert!(
+        err.to_string()
+            .contains("User is not allowed to create on retentionDate column of Log"),
+        "{err}"
+    );
+
+    // 2. RumSessionV1.{identifiedUserLabel,identifiedUserTraits} have narrower ACLs
+    //    than the table: ReadRumSessionReplay is refused, while ProjectOwner /
+    //    ReadRumSessionReplayPayload are allowed.
+    let meta_reader = scopes
+        .scope_to_table(
+            member(vec![allow("ReadRumSessionReplay")]),
+            rum_session,
+            OperationKind::Read,
+        )
+        .await?;
+    assert!(meta_reader.denied_columns.contains("identifiedUserLabel"));
+    assert!(meta_reader.denied_columns.contains("identifiedUserTraits"));
+    assert!(!meta_reader.denied_columns.contains("sessionId"));
+
+    for col in ["identifiedUserLabel", "identifiedUserTraits"] {
+        let err = authorize_and_scope_query_with_columns(
+            &meta_reader,
+            rum_session,
+            OperationKind::Read,
+            &mut Map::new(),
+            CheckedColumns {
+                query: &[],
+                select: &[col.to_string()],
+                sort: &[],
+            },
+        )
+        .err()
+        .ok_or_else(|| format!("expected refusal on RumSessionV1.{col}"))?;
+        assert!(matches!(err, ScopeError::NotAuthorized(_)), "{err:?}");
+        assert!(
+            err.to_string().contains(col) && err.to_string().contains("Project Owner"),
+            "{err}"
+        );
+    }
+
+    let payload_reader = scopes
+        .scope_to_table(
+            member(vec![
+                allow("ReadRumSessionReplay"),
+                allow("ReadRumSessionReplayPayload"),
+            ]),
+            rum_session,
+            OperationKind::Read,
+        )
+        .await?;
+    assert!(!payload_reader
+        .denied_columns
+        .contains("identifiedUserLabel"));
+    assert!(!payload_reader
+        .denied_columns
+        .contains("identifiedUserTraits"));
+    authorize_and_scope_query_with_columns(
+        &payload_reader,
+        rum_session,
+        OperationKind::Read,
+        &mut Map::new(),
+        CheckedColumns {
+            query: &[],
+            select: &[
+                "identifiedUserLabel".to_string(),
+                "identifiedUserTraits".to_string(),
+            ],
+            sort: &[],
+        },
+    )?;
+
+    // 3. RumSessionChunkV1.payload is denied to ReadRumSessionReplay, allowed to
+    //    ReadRumSessionReplayPayload.
+    let chunk_meta = scopes
+        .scope_to_table(
+            member(vec![allow("ReadRumSessionReplay")]),
+            rum_chunk,
+            OperationKind::Read,
+        )
+        .await?;
+    assert!(chunk_meta.denied_columns.contains("payload"));
+    let err = authorize_and_scope_query_with_columns(
+        &chunk_meta,
+        rum_chunk,
+        OperationKind::Read,
+        &mut Map::new(),
+        CheckedColumns {
+            query: &[],
+            select: &["payload".to_string()],
+            sort: &[],
+        },
+    )
+    .err()
+    .ok_or("expected refusal on RumSessionChunkV1.payload")?;
+    assert!(err.to_string().contains("payload"), "{err}");
+
+    let chunk_payload = scopes
+        .scope_to_table(
+            member(vec![
+                allow("ReadRumSessionReplay"),
+                allow("ReadRumSessionReplayPayload"),
+            ]),
+            rum_chunk,
+            OperationKind::Read,
+        )
+        .await?;
+    assert!(!chunk_payload.denied_columns.contains("payload"));
+
+    // 4. Multi-project column denial drops only the project denying the column,
+    //    and refuses if no project allows it.
+    let multi_rum = scopes
+        .scope_to_table(
+            member_across(vec![
+                (P, vec![allow("ProjectOwner")]),
+                (P2, vec![allow("ReadRumSessionReplay")]),
+            ]),
+            rum_session,
+            OperationKind::Read,
+        )
+        .await?;
+    let mut query = Map::new();
+    authorize_and_scope_query_with_columns(
+        &multi_rum,
+        rum_session,
+        OperationKind::Read,
+        &mut query,
+        CheckedColumns {
+            query: &[],
+            select: &["identifiedUserLabel".to_string()],
+            sort: &[],
+        },
+    )?;
+    assert_eq!(query["projectId"]["value"], serde_json::json!([P]));
+
+    let multi_rum_denied = scopes
+        .scope_to_table(
+            member_across(vec![
+                (P, vec![allow("ReadRumSessionReplay")]),
+                (P2, vec![allow("ReadRumSessionReplay")]),
+            ]),
+            rum_session,
+            OperationKind::Read,
+        )
+        .await?;
+    let err = authorize_and_scope_query_with_columns(
+        &multi_rum_denied,
+        rum_session,
+        OperationKind::Read,
+        &mut Map::new(),
+        CheckedColumns {
+            query: &[],
+            select: &["identifiedUserLabel".to_string()],
+            sort: &[],
+        },
+    )
+    .err()
+    .ok_or("expected multi-project column refusal")?;
+    assert!(err.to_string().contains("identifiedUserLabel"), "{err}");
+
+    // 5. Client-supplied `$or` in query is rejected with BadData (400).
+    let owner = member(vec![allow("ProjectOwner")]);
+    let mut injected = Map::new();
+    injected.insert(
+        QUERY_OR_GROUPS_KEY.to_string(),
+        serde_json::json!([{"projectId": P2}]),
+    );
+    let err = authorize_and_scope_query(&owner, log, OperationKind::Read, &mut injected, &[])
+        .err()
+        .ok_or("expected client $or rejection")?;
+    assert!(matches!(err, ScopeError::BadData(_)), "{err:?}");
+
+    Ok(())
+}
+
+#[test]
+fn reaches_rows_of_no_resource_matches_node_on_create_scope() -> TestResult {
+    let log = table("LogItemV3")?;
+    let base_spec = owned_through_for_table("LogItemV3").ok_or("LogItemV3 owned-through")?;
+    let unattributed_spec = OwnedThroughSpec {
+        include_unattributed: true,
+        ..*base_spec
+    };
+    let attributed_only_spec = OwnedThroughSpec {
+        include_unattributed: false,
+        ..*base_spec
+    };
+
+    // Owned read + Owned create reaches unattributed rows.
+    let owned_rows = vec![
+        owned("ReadTelemetryServiceLog", Some(T1)),
+        owned("CreateTelemetryServiceLog", Some(T1)),
+    ];
+    let held_owned = HeldPermissions::from_rows(&owned_rows, &[]);
+    assert!(reaches_rows_of_no_resource(
+        &held_owned,
+        log,
+        OperationKind::Read
+    ));
+    assert!(reaches_rows_of_no_resource(
+        &held_owned,
+        log,
+        OperationKind::Create
+    ));
+    let held_labels =
+        HeldPermissions::from_rows(&[labelled("ReadTelemetryServiceLog", &[L1])], &[]);
+    assert!(!reaches_rows_of_no_resource(
+        &held_labels,
+        log,
+        OperationKind::Read
+    ));
+
+    let owned_caller = CallerContext {
+        readable_resource_ids: Some(vec!["svc-1".to_string()]),
+        writable_resource_ids: Some(vec!["svc-1".to_string()]),
+        ..member(owned_rows)
+    };
+    let mut row_without_owner = Map::new();
+    row_without_owner.insert("body".to_string(), serde_json::json!("project-wide event"));
+
+    // Allowed when include_unattributed = true and both Read + Create reach unattributed rows.
+    check_create_row_scope_with_spec(&owned_caller, log, &unattributed_spec, &row_without_owner)?;
+
+    // Refused when include_unattributed = false.
+    let err = check_create_row_scope_with_spec(
+        &owned_caller,
+        log,
+        &attributed_only_spec,
+        &row_without_owner,
+    )
+    .err()
+    .ok_or("expected unattributed row refusal when include_unattributed = false")?;
+    assert!(
+        err.to_string()
+            .contains("names no Service ID: that belongs to the whole project."),
+        "{err}"
+    );
+
+    // Project-wide read + Owned create: both reach unattributed rows -> allowed.
+    let wide_read_owned_create = CallerContext {
+        readable_resource_ids: None,
+        writable_resource_ids: Some(vec!["svc-1".to_string()]),
+        ..member(vec![
+            allow("ReadTelemetryServiceLog"),
+            owned("CreateTelemetryServiceLog", Some(T1)),
+        ])
+    };
+    check_create_row_scope_with_spec(
+        &wide_read_owned_create,
+        log,
+        &unattributed_spec,
+        &row_without_owner,
+    )?;
+
+    // Label-limited read + Owned create: Read does NOT reach unattributed rows -> refused.
+    let label_read_owned_create = CallerContext {
+        readable_resource_ids: Some(vec!["svc-1".to_string()]),
+        writable_resource_ids: Some(vec!["svc-1".to_string()]),
+        ..member(vec![
+            labelled("ReadTelemetryServiceLog", &[L1]),
+            owned("CreateTelemetryServiceLog", Some(T1)),
+        ])
+    };
+    assert!(check_create_row_scope_with_spec(
+        &label_read_owned_create,
+        log,
+        &unattributed_spec,
+        &row_without_owner,
+    )
+    .is_err());
+
+    // Owned read + Label-limited create: Create does NOT reach unattributed rows -> refused.
+    let owned_read_label_create = CallerContext {
+        readable_resource_ids: Some(vec!["svc-1".to_string()]),
+        writable_resource_ids: Some(vec!["svc-1".to_string()]),
+        ..member(vec![
+            owned("ReadTelemetryServiceLog", Some(T1)),
+            labelled("CreateTelemetryServiceLog", &[L1]),
+        ])
+    };
+    assert!(check_create_row_scope_with_spec(
+        &owned_read_label_create,
+        log,
+        &unattributed_spec,
+        &row_without_owner,
+    )
+    .is_err());
+
+    // Table-wide block prevents reaching unattributed rows even with Owned grant.
+    let blocked_owned = HeldPermissions::from_rows(
+        &[
+            owned("ReadTelemetryServiceLog", Some(T1)),
+            block("ReadTelemetryServiceLog", &[]),
+        ],
+        &[],
+    );
+    assert!(!reaches_rows_of_no_resource(
+        &blocked_owned,
+        log,
+        OperationKind::Read
+    ));
+
     Ok(())
 }

@@ -170,8 +170,10 @@ fn nothing_secret_is_printed() {
                 resource_id: "dashboard-1".to_string(),
                 user_id: "private-1".to_string(),
                 refresh_token: secret(),
+                created_at: now,
                 expires_at: now,
                 is_revoked: false,
+                sso_binding: None,
             }
         ),
         format!(

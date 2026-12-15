@@ -13,7 +13,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Debug;
+use std::fmt::{self, Debug};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -130,7 +130,7 @@ pub struct ComponentDescriptor {
 }
 
 /// Result returned by executing one workflow component.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ComponentRunOutcome {
     /// Output values stored under `local.components.<nodeId>.returnValues`.
     pub return_values: Value,
@@ -142,6 +142,24 @@ pub struct ComponentRunOutcome {
     pub suspend_for_ms: Option<u64>,
     /// When `true`, resuming re-enters the current node (`RequestApproval`).
     pub reenter_current_component_on_resume: bool,
+}
+
+impl fmt::Debug for ComponentRunOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let return_keys: Option<Vec<&String>> =
+            self.return_values.as_object().map(|m| m.keys().collect());
+        f.debug_struct("ComponentRunOutcome")
+            .field("execute_port", &self.execute_port)
+            .field("execute_port_reason", &self.execute_port_reason)
+            .field("suspend_for_ms", &self.suspend_for_ms)
+            .field(
+                "reenter_current_component_on_resume",
+                &self.reenter_current_component_on_resume,
+            )
+            .field("return_value_keys", &return_keys)
+            .field("return_values", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl ComponentRunOutcome {
@@ -185,12 +203,30 @@ pub trait IntegrationBackend: Send + Sync + Debug {
 }
 
 /// Default in-memory recording `IntegrationBackend` used in tests and dry/stub deployments.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct RecordingIntegrationBackend {
     /// Recorded calls `(component_id, project_id, args)`.
     pub calls: Mutex<Vec<(String, String, Value)>>,
     /// Optional canned responses keyed by `component_id`.
     pub canned_responses: Mutex<BTreeMap<String, Value>>,
+}
+
+impl fmt::Debug for RecordingIntegrationBackend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let calls_guard = self.calls.lock();
+        let summaries: Vec<(&str, &str)> = calls_guard
+            .iter()
+            .map(|(cid, pid, _)| (cid.as_str(), pid.as_str()))
+            .collect();
+        let canned_guard = self.canned_responses.lock();
+        let canned_keys: Vec<&String> = canned_guard.keys().collect();
+        f.debug_struct("RecordingIntegrationBackend")
+            .field("calls", &summaries)
+            .field("call_args", &"[REDACTED]")
+            .field("canned_response_keys", &canned_keys)
+            .field("canned_responses", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl RecordingIntegrationBackend {

@@ -385,14 +385,17 @@ async fn hands_a_probe_its_due_monitors_as_node_does() -> TestResult {
     // Handed out: nothing is due until its next run.
     let (_, _, pending) = post(&api.router, "/monitor/pending-count", credentials.clone()).await?;
     assert_eq!(pending, json!({"count": 0}));
-    // Work lists that have no store yet answer as an idle probe's.
+    // Work lists with no pending devices answer an idle batch envelope.
     let (status, _, devices) = post(
         &api.router,
         "/probe/network-device/list",
         credentials.clone(),
     )
     .await?;
-    assert_eq!((status, devices), (StatusCode::OK, json!([])));
+    assert_eq!(
+        (status, devices),
+        (StatusCode::OK, json!({"devices": [], "isFullBatch": false}))
+    );
     let (status, headers, listed) =
         post(&api.router, "/ingestor/monitor/list", credentials.clone()).await?;
     assert_eq!(status, StatusCode::OK);
@@ -445,7 +448,7 @@ async fn hands_a_probe_its_due_monitors_as_node_does() -> TestResult {
         credentials.clone(),
     )
     .await?;
-    assert_eq!((status, busy), (StatusCode::OK, json!([])));
+    assert_eq!((status, busy), (StatusCode::OK, json!({"devices": []})));
     drop(held);
     Ok(())
 }

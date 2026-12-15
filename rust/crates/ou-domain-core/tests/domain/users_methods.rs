@@ -1050,20 +1050,45 @@ async fn critical_alert_settings_apply_to_every_one_of_the_callers_devices() -> 
         .json(json!({}))
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "criticalAlertsEnabled": true }));
+    assert_eq!(
+        reply.json,
+        json!({
+            "success": true,
+            "isCriticalAlertEnabled": true,
+            "criticalAlertsEnabled": true,
+            "devicesUpdated": 2,
+        })
+    );
     let reply = fx
         .post("/api/user-push/critical-alerts")
         .by_owner()
-        .json(json!({ "enabled": false }))
+        .json(json!({ "isEnabled": false }))
         .send()
         .await?;
-    assert_eq!(reply.json, json!({ "criticalAlertsEnabled": false }));
+    assert_eq!(
+        reply.json,
+        json!({
+            "success": true,
+            "isCriticalAlertEnabled": false,
+            "criticalAlertsEnabled": false,
+            "devicesUpdated": 2,
+        })
+    );
     fx.post("/api/user-push/critical-alerts")
         .by_owner()
         .json(json!({ "enabled": true }))
         .send()
         .await?
         .assert_ok();
+    fx.post("/api/user-push/critical-alerts")
+        .by_owner()
+        .json(json!({ "isEnabled": "not-a-bool" }))
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::BAD_REQUEST,
+            "isEnabled must be either true or false.",
+        );
 
     let prefs = json!({ "volume": 80, "sound": "siren" });
     let reply = fx
