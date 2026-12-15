@@ -3,6 +3,7 @@
 pub mod accept;
 pub mod assets;
 pub mod blog;
+pub mod blog_markdown;
 pub mod book_html;
 pub mod book_markup;
 pub mod books;

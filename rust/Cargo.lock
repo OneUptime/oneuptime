@@ -2702,6 +2702,7 @@ dependencies = [
  "md-5",
  "minijinja",
  "ou-http-kit",
+ "ou-markdown",
  "ou-runtime",
  "parking_lot",
  "percent-encoding",
