@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 OneUptime نمی‌تواند اسنپ‌شات‌های شما را ببیند، مگر آنکه به آن خبر دهند. ابزار پشتیبان‌گیری‌تان را طوری تنظیم کنید که هر بار پشتیبان‌گیری‌ای تمام می‌شود این فرمان را اجرا کند، و برای پشتیبان‌گیری‌ای که ناموفق ماند `failed` را به‌جای `succeeded` بگذارد:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 این فرمان در پاد برنامهٔ OneUptime اجرا می‌شود، که کلید خوشه را در خود دارد، و به OneUptime می‌گوید که همان لحظه یک پشتیبان‌گیری تمام شد. آن را هر جا که `kubectl` به خوشهٔ شما می‌رسد اجرا کنید.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 اگر پشتیبان‌گیری‌هایتان نمی‌توانند این فرمان را اجرا کنند، به‌جای آن در مورد نسخه‌های پشتیبان روی **از این سرور پشتیبان گرفته می‌شود** کلیک کنید، و OneUptime حرف شما را می‌پذیرد.

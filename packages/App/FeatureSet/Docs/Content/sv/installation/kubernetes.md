@@ -138,7 +138,7 @@ Med det här schemat säkerhetskopieras PostgreSQL varje dag kl. 03:00. CloudNat
 OneUptime kan inte se dina ögonblicksbilder om de inte säger till. Låt ditt säkerhetskopieringsverktyg köra det här kommandot varje gång en säkerhetskopiering blir klar, med `failed` i stället för `succeeded` för en som misslyckades:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 Kommandot körs i OneUptimes app-pod, som har klusternyckeln, och berättar för OneUptime att en säkerhetskopiering blev klar just då. Kör det var som helst där `kubectl` når ditt kluster.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Med något annat verktyg avslutar du skriptet som kör dina säkerhetskopieringa
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Om dina säkerhetskopieringar inte kan köra kommandot klickar du i stället på **Den här servern säkerhetskopieras** på punkten Säkerhetskopior, och OneUptime litar på ditt ord.

@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 OneUptime आपके स्नैपशॉट तब तक नहीं देख सकता जब तक वे उसे न बताएँ। अपने बैकअप टूल से हर बैकअप पूरा होने पर यह कमांड चलवाएँ, और विफल बैकअप के लिए `succeeded` की जगह `failed` लिखें:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 कमांड OneUptime के app पॉड में चलती है, जिसके पास क्लस्टर कुंजी है, और OneUptime को बताती है कि अभी-अभी एक बैकअप पूरा हुआ। इसे वहाँ चलाएँ जहाँ से `kubectl` आपके क्लस्टर तक पहुँचता है।
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 अगर आपके बैकअप यह कमांड नहीं चला सकते, तो इसके बजाय बैकअप वाले आइटम पर **इस सर्वर का बैकअप होता है** पर क्लिक करें, और OneUptime आपकी बात मान लेता है।

@@ -138,7 +138,7 @@ La programación de arriba hace una copia de PostgreSQL cada día a las 03:00. C
 OneUptime no puede ver tus instantáneas salvo que se lo digan. Haz que tu herramienta de copias de seguridad ejecute este comando cada vez que termine una copia, con `failed` en lugar de `succeeded` para una que falló:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 El comando se ejecuta en el pod de la aplicación de OneUptime, que tiene la clave del clúster, y le dice a OneUptime que una copia acaba de terminar. Ejecútalo desde cualquier lugar donde `kubectl` llegue a tu clúster.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Con cualquier otra herramienta, termina con el comando el script que ejecuta tus
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Si tus copias de seguridad no pueden ejecutar el comando, haz clic en **Este servidor tiene copias de seguridad** en el elemento Copias de seguridad, y OneUptime te toma la palabra.

@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 스냅샷은 알려 주지 않는 한 OneUptime이 볼 수 없습니다. 백업이 끝날 때마다 백업 도구가 이 명령을 실행하게 하고, 실패한 백업이라면 `succeeded` 대신 `failed`를 넣으세요:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 이 명령은 클러스터 키를 가진 OneUptime app 파드에서 실행되며, 방금 백업이 끝났다고 OneUptime에 알립니다. `kubectl`이 클러스터에 연결되는 곳이면 어디서든 실행하세요.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 백업에서 이 명령을 실행할 수 없다면 대신 백업 항목에서 **이 서버는 백업되고 있습니다**를 클릭하세요. 그러면 OneUptime이 그 말을 믿습니다.

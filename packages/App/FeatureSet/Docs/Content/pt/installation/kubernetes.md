@@ -138,7 +138,7 @@ Com este agendamento, o backup do PostgreSQL é feito todos os dias às 03:00. O
 O OneUptime não consegue ver os seus snapshots a menos que eles o avisem. Faça a sua ferramenta de backup executar este comando sempre que um backup terminar, com `failed` no lugar de `succeeded` para um que falhou:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 O comando roda no pod do app do OneUptime, que tem a chave do cluster, e avisa o OneUptime de que um backup acabou de terminar. Execute-o em qualquer lugar onde o `kubectl` alcance o seu cluster.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Com qualquer outra ferramenta, termine com o comando o script que executa os seu
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Se os seus backups não puderem executar o comando, clique em **Este servidor tem backup** no item Backups, e o OneUptime acredita na sua palavra.

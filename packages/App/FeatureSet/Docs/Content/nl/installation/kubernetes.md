@@ -138,7 +138,7 @@ Met dit schema wordt er elke dag om 03:00 een back-up van PostgreSQL gemaakt. Cl
 OneUptime kan uw snapshots niet zien, tenzij ze het vertellen. Laat uw back-uptool deze opdracht uitvoeren telkens wanneer een back-up klaar is, met `failed` in plaats van `succeeded` voor een back-up die mislukte:
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 De opdracht draait in de app-pod van OneUptime, die de clustersleutel heeft, en vertelt OneUptime dat er zojuist een back-up klaar is. Voer haar uit waar `kubectl` uw cluster bereikt.
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ Sluit met elk ander hulpmiddel het script dat uw back-ups uitvoert af met de opd
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 Kunnen uw back-ups de opdracht niet uitvoeren, klik dan in plaats daarvan op **Van deze server wordt een back-up gemaakt** bij het onderdeel Back-ups, en OneUptime gelooft u op uw woord.

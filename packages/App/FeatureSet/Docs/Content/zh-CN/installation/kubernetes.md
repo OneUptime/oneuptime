@@ -138,7 +138,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 除非你的快照告诉 OneUptime，否则它看不到它们。让你的备份工具在每次备份完成时运行这条命令，备份失败时把 `succeeded` 换成 `failed`：
 
 ```bash
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js succeeded
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in succeeded
 ```
 
 这条命令在持有集群密钥的 OneUptime app Pod 中运行，告诉 OneUptime 刚刚有一次备份完成。在 `kubectl` 能访问你的集群的任何地方运行它。
@@ -172,8 +172,8 @@ spec:
             - exec:
                 container: my-oneuptime-app
                 command:
-                  - node
-                  - /usr/src/app/scripts/backup-check-in.js
+                  - /usr/local/bin/oneuptime
+                  - backup-check-in
                   - succeeded
                 onError: Continue
 ```
@@ -182,7 +182,7 @@ spec:
 
 ```bash
 if <your backup command>; then outcome=succeeded; else outcome=failed; fi
-kubectl exec deploy/my-oneuptime-app -- node scripts/backup-check-in.js "$outcome"
+kubectl exec deploy/my-oneuptime-app -- oneuptime backup-check-in "$outcome"
 ```
 
 如果你的备份无法运行这条命令，请改为在备份一项上点击 **此服务器已有备份**，OneUptime 会采信你的说法。
