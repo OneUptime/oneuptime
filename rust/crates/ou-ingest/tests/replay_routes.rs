@@ -1139,6 +1139,48 @@ async fn a_refused_chunks_body_is_read_to_its_end_and_its_connection_kept() -> T
     Ok(())
 }
 
+/// An unauthenticated large chunk is refused with 401 while its body is
+/// drained in O(1) memory, so a reverse proxy streaming a 3 MiB request
+/// reads the 401 cleanly instead of hitting TCP RST (502 Bad Gateway).
+#[tokio::test]
+async fn a_large_unauthenticated_chunk_drains_and_answers_401_without_reset() -> TestResult {
+    let Some(replay) = build(Backend::Memory, Options::default()).await? else {
+        return Ok(());
+    };
+    replay.allow(true).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = replay.app.clone();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let exchanges = tokio::time::timeout(Duration::from_secs(60), async {
+        let mut connection = RawConnection {
+            stream: tokio::net::TcpStream::connect(address).await?,
+            unread: Vec::new(),
+        };
+        let piece = vec![b'x'; 64 * 1024];
+        let head = format!(
+            "POST {CHUNK} HTTP/1.1\r\nhost: replay.test\r\nx-oneuptime-app-identifier: shop\r\ncontent-length: 3145728\r\n\r\n"
+        );
+        connection.write(head.as_bytes()).await?;
+        // Stream all 3 MiB before reading the response, mirroring Nginx proxy buffering.
+        for _ in 0..48 {
+            connection.write(&piece).await?;
+        }
+        let refused = connection.response().await?;
+        assert_eq!(refused.status, 401);
+        assert!(!refused.head.to_ascii_lowercase().contains("connection: close"));
+
+        // The keep-alive connection stays usable for a subsequent request.
+        connection.write(&raw_config_request()).await?;
+        assert_eq!(connection.response().await?.status, 200);
+        Ok::<(), Failure>(())
+    })
+    .await;
+    server.abort();
+    exchanges??;
+    Ok(())
+}
+
 /// One HTTP/1.1 connection, written and read byte for byte.
 struct RawConnection {
     stream: tokio::net::TcpStream,
