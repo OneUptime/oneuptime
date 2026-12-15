@@ -11,6 +11,7 @@ use std::sync::Arc;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use http_body_util::BodyExt;
+use ou_base_api::session_token::{sign_ordered, sign_session_token, SessionTokenFields};
 use ou_base_api::{PgAuthResolver, PgAuthSettings};
 use ou_frontend_host::feeds::{
     affected_resource_labels, calendar_etag, describe_maintenance_window, escape_ical_text,
@@ -87,6 +88,25 @@ async fn send_req(
     uri: &str,
     extra_headers: &[(&str, &str)],
 ) -> Result<axum::response::Response, Box<dyn std::error::Error>> {
+    send_req_with_ip(
+        host,
+        method,
+        host_header,
+        uri,
+        extra_headers,
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+    )
+    .await
+}
+
+async fn send_req_with_ip(
+    host: &SpaHostState,
+    method: Method,
+    host_header: &str,
+    uri: &str,
+    extra_headers: &[(&str, &str)],
+    client_ip: IpAddr,
+) -> Result<axum::response::Response, Box<dyn std::error::Error>> {
     let mut headers = HeaderMap::new();
     if !host_header.is_empty() {
         headers.insert(header::HOST, HeaderValue::from_str(host_header)?);
@@ -99,12 +119,7 @@ async fn send_req(
     }
     let parsed_uri: Uri = uri.parse()?;
     Ok(host
-        .handle_request_with_method(
-            &method,
-            &headers,
-            &parsed_uri,
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-        )
+        .handle_request_with_method(&method, &headers, &parsed_uri, client_ip)
         .await)
 }
 
@@ -493,6 +508,7 @@ fn rss_xml_escaping_window_formatting_all_modes_and_sorting() -> TestResult {
         description: String::new(), // tests default description fallback
         is_search_engine_indexing_enabled: true,
         is_open_to_everyone: true,
+        has_read_access: None,
         incident_display_mode: IncidentDisplayMode::GroupedByEpisode,
         incidents: vec![
             StatusPageRssIncident {
@@ -1933,6 +1949,461 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     )
     .await?;
     assert_eq!(priv_ev.status(), StatusCode::UNAUTHORIZED);
+
+    // 4b. Private status page with valid private user session cookie -> RSS, .ics, and ?event= succeed with no-store!
+    let status_page_id = Uuid::parse_str(&status_page_str)?;
+    let private_user_id = Uuid::new_v4();
+    let private_session_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPagePrivateUser" ("_id", "version", "projectId", "statusPageId", "email", "isSsoUser")
+           VALUES ($1, 1, $2, $3, 'reader@acme.test', false)"#,
+    )
+    .bind(private_user_id)
+    .bind(project_id)
+    .bind(status_page_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "StatusPagePrivateUserSession"
+             ("_id", "version", "projectId", "statusPageId", "statusPagePrivateUserId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+           VALUES ($1, 1, $2, $3, $4, 'tok-hash-1', $5, false)"#,
+    )
+    .bind(private_session_id)
+    .bind(project_id)
+    .bind(status_page_id)
+    .bind(private_user_id)
+    .bind(now + Duration::days(7))
+    .execute(&pool)
+    .await?;
+
+    let exp_secs = (Utc::now() + Duration::hours(1)).timestamp();
+    let private_jwt = sign_ordered(
+        SIGNING_KEY,
+        &[
+            ("purpose", serde_json::json!("status-page-session")),
+            ("statusPageId", serde_json::json!(status_page_str)),
+            ("userId", serde_json::json!(private_user_id.to_string())),
+            (
+                "sessionId",
+                serde_json::json!(private_session_id.to_string()),
+            ),
+            ("exp", serde_json::json!(exp_secs)),
+        ],
+    );
+    let private_cookie = format!("user-token-{status_page_str}={private_jwt}");
+
+    let authed_rss = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        "/rss",
+        &[("cookie", &private_cookie)],
+    )
+    .await?;
+    assert_eq!(authed_rss.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&authed_rss, "cache-control").as_deref(),
+        Some(PRIVATE_FEED_CACHE_CONTROL)
+    );
+    assert!(header_str(&authed_rss, "etag").is_none());
+    let authed_rss_xml = body_string(authed_rss).await?;
+    assert!(authed_rss_xml.contains("Incident: Edge DNS Slowdown"));
+    assert!(authed_rss_xml.contains("Scheduled Maintenance: Upcoming Storage Maintenance"));
+
+    let authed_ics = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        "/maintenance.ics",
+        &[("cookie", &private_cookie)],
+    )
+    .await?;
+    assert_eq!(authed_ics.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&authed_ics, "cache-control").as_deref(),
+        Some(PRIVATE_FEED_CACHE_CONTROL)
+    );
+    assert_eq!(
+        unfold_ical(&body_string(authed_ics).await?)
+            .matches("BEGIN:VEVENT")
+            .count(),
+        3
+    );
+
+    let authed_ev = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("cookie", &private_cookie)],
+    )
+    .await?;
+    assert_eq!(authed_ev.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&authed_ev, "cache-control").as_deref(),
+        Some(PRIVATE_FEED_CACHE_CONTROL)
+    );
+    assert_eq!(
+        unfold_ical(&body_string(authed_ev).await?)
+            .matches("BEGIN:VEVENT")
+            .count(),
+        1
+    );
+
+    // Login-code session must NOT grant read access.
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUserSession"
+           SET "additionalInfo" = '{"oneuptimeStatusPageSessionPurpose": "login-code"}'::jsonb
+           WHERE "_id" = $1"#,
+    )
+    .bind(private_session_id)
+    .execute(&pool)
+    .await?;
+    let login_code_ev = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("cookie", &private_cookie)],
+    )
+    .await?;
+    assert_eq!(login_code_ev.status(), StatusCode::UNAUTHORIZED);
+
+    // Revoked session must NOT grant read access.
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUserSession"
+           SET "additionalInfo" = NULL, "isRevoked" = true
+           WHERE "_id" = $1"#,
+    )
+    .bind(private_session_id)
+    .execute(&pool)
+    .await?;
+    let revoked_ev = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("cookie", &private_cookie)],
+    )
+    .await?;
+    assert_eq!(revoked_ev.status(), StatusCode::UNAUTHORIZED);
+
+    // 4c. Require SSO for login: password session rejected; active StatusPageSSO session accepted;
+    // disabling SSO immediately revokes access.
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUserSession" SET "isRevoked" = false WHERE "_id" = $1"#,
+    )
+    .bind(private_session_id)
+    .execute(&pool)
+    .await?;
+    rows::set(
+        &pool,
+        "StatusPage",
+        &status_page_str,
+        "requireSsoForLogin",
+        true,
+    )
+    .await?;
+    let pwd_on_sso = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("cookie", &private_cookie)],
+    )
+    .await?;
+    assert_eq!(pwd_on_sso.status(), StatusCode::UNAUTHORIZED);
+
+    let sso_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "StatusPageSSO"
+             ("_id", "version", "projectId", "statusPageId", "name", "description", "signatureMethod",
+              "digestMethod", "signOnURL", "issuerURL", "publicCertificate", "isEnabled", "isTested")
+           VALUES ($1, 1, $2, $3, 'Okta', 'SSO', 'sha256', 'sha256', 'https://idp.test/sso',
+                   'https://idp.test', 'CERT', true, true)"#,
+    )
+    .bind(sso_id)
+    .bind(project_id)
+    .bind(status_page_id)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "StatusPagePrivateUserSession" SET "statusPageSsoId" = $1 WHERE "_id" = $2"#,
+    )
+    .bind(sso_id)
+    .bind(private_session_id)
+    .execute(&pool)
+    .await?;
+    let sso_ev = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("cookie", &private_cookie)],
+    )
+    .await?;
+    assert_eq!(sso_ev.status(), StatusCode::OK);
+
+    // Disable SSO provider -> immediately denied.
+    sqlx::query(r#"UPDATE "StatusPageSSO" SET "isEnabled" = false WHERE "_id" = $1"#)
+        .bind(sso_id)
+        .execute(&pool)
+        .await?;
+    let disabled_sso_ev = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("cookie", &private_cookie)],
+    )
+    .await?;
+    assert_eq!(disabled_sso_ev.status(), StatusCode::UNAUTHORIZED);
+    rows::set(
+        &pool,
+        "StatusPage",
+        &status_page_str,
+        "requireSsoForLogin",
+        false,
+    )
+    .await?;
+
+    // 4d. Master password cookie grants read access on private status page with master password enabled.
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "enableMasterPassword" = true, "masterPassword" = 'hashed-secret' WHERE "_id" = $1"#,
+    )
+    .bind(status_page_id)
+    .execute(&pool)
+    .await?;
+    let mp_jwt = sign_ordered(
+        SIGNING_KEY,
+        &[
+            ("statusPageId", serde_json::json!(status_page_str)),
+            ("type", serde_json::json!("status-page-master-password")),
+            ("exp", serde_json::json!(exp_secs)),
+        ],
+    );
+    let mp_cookie = format!("status-page-master-password-{status_page_str}={mp_jwt}");
+    let mp_rss = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        "/rss",
+        &[("cookie", &mp_cookie)],
+    )
+    .await?;
+    assert_eq!(mp_rss.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&mp_rss, "cache-control").as_deref(),
+        Some(PRIVATE_FEED_CACHE_CONTROL)
+    );
+    assert!(body_string(mp_rss)
+        .await?
+        .contains("Incident: Edge DNS Slowdown"));
+
+    let mp_ev = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("cookie", &mp_cookie)],
+    )
+    .await?;
+    assert_eq!(mp_ev.status(), StatusCode::OK);
+
+    // 4e. Project member auth (`Authorization: Bearer`) grants read access; non-member is denied.
+    sqlx::query(
+        r#"UPDATE "StatusPage" SET "enableMasterPassword" = false, "masterPassword" = NULL WHERE "_id" = $1"#,
+    )
+    .bind(status_page_id)
+    .execute(&pool)
+    .await?;
+    let member_user_id = Uuid::new_v4();
+    let member_session_id = Uuid::new_v4();
+    let outsider_user_id = Uuid::new_v4();
+    let outsider_session_id = Uuid::new_v4();
+    for (uid, sid, email, slug) in [
+        (
+            member_user_id,
+            member_session_id,
+            "member@acme.test",
+            "member-acme",
+        ),
+        (
+            outsider_user_id,
+            outsider_session_id,
+            "outsider@acme.test",
+            "outsider-acme",
+        ),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "email", "slug", "name", "isMasterAdmin", "isEmailVerified")
+               VALUES ($1, 1, $2, $3, 'Test User', false, true)"#,
+        )
+        .bind(uid)
+        .bind(email)
+        .bind(slug)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "UserSession" ("_id", "version", "userId", "refreshToken", "refreshTokenExpiresAt", "isRevoked")
+               VALUES ($1, 1, $2, $3, $4, false)"#,
+        )
+        .bind(sid)
+        .bind(uid)
+        .bind(format!("rt-{}", sid.simple()))
+        .bind(now + Duration::days(7))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "userId", "hasAcceptedInvitation")
+           VALUES ($1, 1, $2, $3, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(member_user_id)
+    .execute(&pool)
+    .await?;
+
+    let member_token = sign_session_token(
+        SIGNING_KEY,
+        &SessionTokenFields {
+            user_id: member_user_id.to_string(),
+            email: "member@acme.test".to_string(),
+            name: "Test User".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: false,
+            session_id: member_session_id.to_string(),
+            signed_in_at_ms: None,
+            last_active_at_ms: None,
+        },
+        Utc::now().timestamp(),
+        3600,
+    );
+    let outsider_token = sign_session_token(
+        SIGNING_KEY,
+        &SessionTokenFields {
+            user_id: outsider_user_id.to_string(),
+            email: "outsider@acme.test".to_string(),
+            name: "Test User".to_string(),
+            timezone: None,
+            is_master_admin: false,
+            is_global_login: false,
+            session_id: outsider_session_id.to_string(),
+            signed_in_at_ms: None,
+            last_active_at_ms: None,
+        },
+        Utc::now().timestamp(),
+        3600,
+    );
+    let member_bearer = format!("Bearer {member_token}");
+    let outsider_bearer = format!("Bearer {outsider_token}");
+
+    let member_rss = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        "/rss",
+        &[("authorization", &member_bearer)],
+    )
+    .await?;
+    assert_eq!(member_rss.status(), StatusCode::OK);
+    assert!(body_string(member_rss)
+        .await?
+        .contains("Incident: Edge DNS Slowdown"));
+
+    let outsider_ev = send_req(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("authorization", &outsider_bearer)],
+    )
+    .await?;
+    assert_eq!(outsider_ev.status(), StatusCode::UNAUTHORIZED);
+
+    // 4f. IP allowlist on public status page: allowlisted IP gets items with no-store;
+    // non-allowlisted IP is blocked even with a valid project-member Bearer token.
+    rows::set(
+        &pool,
+        "StatusPage",
+        &status_page_str,
+        "isPublicStatusPage",
+        true,
+    )
+    .await?;
+    rows::set(
+        &pool,
+        "StatusPage",
+        &status_page_str,
+        "ipWhitelist",
+        "10.20.30.0/24\n203.0.113.5",
+    )
+    .await?;
+    let allowed_ip = IpAddr::V4(Ipv4Addr::new(10, 20, 30, 99));
+    let blocked_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+
+    let ip_ok_rss = send_req_with_ip(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        "/rss",
+        &[],
+        allowed_ip,
+    )
+    .await?;
+    assert_eq!(ip_ok_rss.status(), StatusCode::OK);
+    assert_eq!(
+        header_str(&ip_ok_rss, "cache-control").as_deref(),
+        Some(PRIVATE_FEED_CACHE_CONTROL)
+    );
+    assert!(header_str(&ip_ok_rss, "etag").is_none());
+    assert!(body_string(ip_ok_rss)
+        .await?
+        .contains("Incident: Edge DNS Slowdown"));
+
+    let ip_ok_ev = send_req_with_ip(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[],
+        allowed_ip,
+    )
+    .await?;
+    assert_eq!(ip_ok_ev.status(), StatusCode::OK);
+
+    let ip_denied_rss = send_req_with_ip(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        "/rss",
+        &[("authorization", &member_bearer)],
+        blocked_ip,
+    )
+    .await?;
+    assert_eq!(ip_denied_rss.status(), StatusCode::OK);
+    assert!(!body_string(ip_denied_rss).await?.contains("<item>"));
+
+    let ip_denied_ev = send_req_with_ip(
+        &host,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[("authorization", &member_bearer)],
+        blocked_ip,
+    )
+    .await?;
+    assert_eq!(ip_denied_ev.status(), StatusCode::UNAUTHORIZED);
+    rows::set(
+        &pool,
+        "StatusPage",
+        &status_page_str,
+        "ipWhitelist",
+        Option::<&str>::None,
+    )
+    .await?;
 
     // 5. Block the project -> RSS, .ics, and llms.txt all return 404.
     rows::set(

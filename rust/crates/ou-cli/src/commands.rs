@@ -25,10 +25,11 @@ use crate::log_follow::{
 use crate::output::{format_json, format_value, render_grid, DisplayOptions, OutputFormat};
 use crate::resources::{
     build_custom_role_delete_choices, build_explicit_select, build_resource_catalog,
-    default_select_for, describe_fields, field_flag_options, find_person_id_by_email,
-    friendly_id_query, is_valid_uuid, normalize_person_email, parse_dynamic_field_flags,
-    person_fields, read_with_auto_strip, ActionSpecKind, FriendlyIdColumns, ResourceDescriptor,
-    ResourceModelType,
+    default_select_for, describe_fields, field_flag_options_for, find_person_id_by_email,
+    friendly_id_query, groupable_columns_pg, is_valid_uuid, normalize_person_email,
+    parse_dynamic_field_flags_for, parse_group_by_flag, person_fields, read_with_auto_strip,
+    ActionSpecKind, FieldFlagOperation, FriendlyIdColumns, ResourceDescriptor, ResourceModelType,
+    COUNT_BY_GROUP_MAX_GROUPS,
 };
 use crate::telemetry::{
     build_change_event, dsym_upload_retry_wait_seconds, evaluate_server_health_verdict,
@@ -40,7 +41,6 @@ use chrono::Utc;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use ou_config::EnvSource;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -175,7 +175,10 @@ impl CliRuntime {
             stdout_is_tty,
             stderr_is_tty: false,
             stdin_data: None,
-            cli_version: env!("CARGO_PKG_VERSION").to_string(),
+            cli_version: option_env!("ONEUPTIME_CLI_VERSION")
+                .filter(|v| !v.is_empty())
+                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                .to_string(),
             retry_wait_unit: Duration::from_secs(1),
             live_stderr: LiveStderr::default(),
             live_stdout: LiveStdout::default(),
@@ -1057,8 +1060,12 @@ fn resource_command(resource: &ResourceDescriptor, name: &str) -> CommandSpec {
         }
         "get" => runs(&["<id>"], &["--fields <names>"]),
         "create" | "update" => {
-            let args: &[&str] = if name == "update" { &["<id>"] } else { &[] };
-            field_flag_options(resource).iter().fold(
+            let (args, op): (&[&str], FieldFlagOperation) = if name == "update" {
+                (&["<id>"], FieldFlagOperation::Update)
+            } else {
+                (&[], FieldFlagOperation::Create)
+            };
+            field_flag_options_for(resource, op).iter().fold(
                 runs(args, &["--data <json>", "--file <path>"]),
                 |spec, flags| spec.with(OptionSpec::new(flags)),
             )
@@ -3096,7 +3103,7 @@ async fn cmd_resource_create(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let data = parse_write_payload(resource, parsed)?;
+    let data = parse_write_payload(resource, FieldFlagOperation::Create, parsed)?;
     if data.is_empty() {
         return Err(CliError::new(format!(
             "Give the new {}'s fields: with their flags (`oneuptime {} create --help` lists them), or as JSON with --data or --file.",
@@ -3143,7 +3150,7 @@ async fn cmd_resource_update(
         .config
         .resolve_credentials(cred_flags, &runtime.env)
         .map_err(CliError::new)?;
-    let data = parse_write_payload(resource, parsed)?;
+    let data = parse_write_payload(resource, FieldFlagOperation::Update, parsed)?;
     if data.is_empty() {
         return Err(CliError::new(format!(
             "Give the fields to change: with their flags (`oneuptime {} update --help` lists them), or as JSON with --data or --file.",
@@ -3290,24 +3297,13 @@ async fn cmd_resource_count_by_group(
     stderr_lines: &mut Vec<String>,
 ) -> Result<(String, CliExitCode), CliError> {
     let csv = parsed.text("--group-by").unwrap_or_default();
-    let mut fields = Vec::new();
-    let mut seen = BTreeSet::new();
-    for f in csv.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        if !seen.insert(f.to_string()) {
-            return Err(CliError::new(format!(
-                "Duplicate --group-by field \"{f}\"."
-            )));
-        }
-        fields.push(f.to_string());
-    }
-    if fields.is_empty() || fields.len() > 3 {
-        return Err(CliError::new("--group-by requires between 1 and 3 fields."));
-    }
+    let groupable_fields = resource
+        .pg_table
+        .map(groupable_columns_pg)
+        .unwrap_or_default();
+    let fields = parse_group_by_flag(csv, &resource.name, &groupable_fields)?;
 
-    let mut group_by = Map::new();
-    for f in &fields {
-        group_by.insert(f.clone(), Value::Bool(true));
-    }
+    let group_by = Value::Array(fields.iter().cloned().map(Value::String).collect());
 
     let creds = runtime
         .config
@@ -3316,21 +3312,40 @@ async fn cmd_resource_count_by_group(
     let query = json_option(parsed, "--query")?;
     let client = ApiClient::new(&creds.api_url, &creds.api_key)?;
     let resp = client
-        .count_by_group(&resource.api_path, query, Value::Object(group_by))
+        .count_by_group(&resource.api_path, query, group_by)
         .await?;
 
     if matches!(display.format, OutputFormat::Json | OutputFormat::Yaml) {
         return Ok((format_value(&resp.body, display), CliExitCode::Success));
     }
-    if resp.body.get("hasMore").and_then(Value::as_bool) == Some(true) {
-        stderr_lines.push("Warning: result truncated (more than 1000 groups).".to_string());
+    let Some(raw_groups) = resp.body.get("groups").and_then(Value::as_array) else {
+        return Err(CliError::new(
+            "OneUptime's answer to the grouped count held no groups.",
+        ));
+    };
+    let mut rows = Vec::with_capacity(raw_groups.len());
+    for group in raw_groups {
+        let mut row = Map::new();
+        let values = group.get("values").and_then(Value::as_object);
+        for field in &fields {
+            let val = values
+                .and_then(|v| v.get(field))
+                .or_else(|| group.get(field))
+                .cloned()
+                .unwrap_or(Value::Null);
+            row.insert(field.clone(), val);
+        }
+        row.insert(
+            "count".to_string(),
+            group.get("count").cloned().unwrap_or(Value::Null),
+        );
+        rows.push(Value::Object(row));
     }
-    let rows = resp
-        .body
-        .get("groups")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    if resp.body.get("hasMore").and_then(Value::as_bool) == Some(true) {
+        stderr_lines.push(format!(
+            "Warning: More than {COUNT_BY_GROUP_MAX_GROUPS} groups: these are the largest {COUNT_BY_GROUP_MAX_GROUPS}. Narrow --query, or group by fewer fields."
+        ));
+    }
     Ok((
         format_value(&Value::Array(rows), display),
         CliExitCode::Success,
@@ -3599,6 +3614,7 @@ fn id_of(value: Option<&Value>) -> String {
 
 fn parse_write_payload(
     resource: &ResourceDescriptor,
+    op: FieldFlagOperation,
     parsed: &Parsed,
 ) -> Result<Map<String, Value>, CliError> {
     let mut base = Map::new();
@@ -3619,7 +3635,7 @@ fn parse_write_payload(
     };
     spread_into(&mut base, given);
 
-    let parsed_dyn = parse_dynamic_field_flags(resource, parsed)?;
+    let parsed_dyn = parse_dynamic_field_flags_for(resource, op, parsed)?;
     for (k, v) in parsed_dyn.fields {
         base.insert(k, v);
     }
@@ -3900,7 +3916,7 @@ mod tests {
             .route(
                 "/api/incident/count-by-group",
                 post(|| async {
-                    Json(json!({ "groups": [{ "title": "DB", "count": 2 }], "hasMore": true }))
+                    Json(json!({ "groups": [{ "values": { "currentIncidentStateId": "DB" }, "count": 2 }], "hasMore": true }))
                 }),
             )
             .route(
@@ -4162,7 +4178,7 @@ mod tests {
                 "incident",
                 "count-by-group",
                 "--group-by",
-                "title",
+                "currentIncidentStateId",
                 "-o",
                 "table",
             ]),
@@ -4170,7 +4186,7 @@ mod tests {
         )
         .await;
         assert!(grp.stdout.contains("DB"));
-        assert!(grp.stderr.contains("truncated"));
+        assert!(grp.stderr.contains("More than 1000 groups"));
 
         // Incident actions (friendly ID + acknowledge + public note)
         let ack = run_cli(
@@ -4914,7 +4930,7 @@ mod tests {
                 "incident",
                 "count-by-group",
                 "--group-by",
-                "title",
+                "currentIncidentStateId",
                 "--json"
             ]),
             &rt
@@ -5457,7 +5473,7 @@ mod tests {
         let cases: &[(&[&str], &str)] = &[
             (
                 &[
-                    "on-call-duty-policy-user-override",
+                    "user-override",
                     "create",
                     "--data",
                     "{\"overrideUserId\":\"u0\"}",
@@ -5754,7 +5770,7 @@ mod tests {
                     "incident",
                     "count-by-group",
                     "--group-by",
-                    "title",
+                    "currentIncidentStateId",
                     "--query",
                     "{",
                 ],
@@ -7954,7 +7970,7 @@ mod tests {
         let out = run_cli(
             &args(&[
                 "oneuptime",
-                "on-call-duty-policy-user-override",
+                "user-override",
                 "create",
                 "--override-user-email",
                 "ADA@example.com",
@@ -7992,7 +8008,7 @@ mod tests {
         assert_fails(
             &rt,
             &[
-                "on-call-duty-policy-user-override",
+                "user-override",
                 "create",
                 "--override-user-email",
                 "eve@example.com",
@@ -8091,7 +8107,7 @@ mod tests {
         let out = run_cli(
             &args(&[
                 "oneuptime",
-                "on-call-duty-policy-user-override",
+                "user-override",
                 "update",
                 "o1",
                 "--route-alerts-to-user-email",
@@ -8310,7 +8326,7 @@ mod tests {
             Method::POST,
             "/api/incident/count-by-group",
             vec![Reply::ok(json!({
-                "groups": [{ "currentIncidentStateId": "s1", "count": 3 }],
+                "groups": [{ "values": { "currentIncidentStateId": "s1" }, "count": 3 }],
                 "hasMore": false,
             }))],
         )])
@@ -8349,8 +8365,48 @@ mod tests {
                 .await,
             [json!({
                 "query": { "title": "Disk full" },
-                "groupBy": { "currentIncidentStateId": true },
+                "groupBy": ["currentIncidentStateId"],
             })]
+        );
+
+        // Non-groupable field is refused locally with Node's message before hitting the server.
+        let bad = run_cli(
+            &args(&[
+                "oneuptime",
+                "incident",
+                "count-by-group",
+                "--group-by",
+                "title",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(bad.exit_code, CliExitCode::GeneralError);
+        assert!(
+            bad.stderr
+                .contains("incident can't be counted by \"title\". Group by one of these:"),
+            "unexpected stderr: {}",
+            bad.stderr
+        );
+
+        // team-member update must reject --user-email (create-only flag).
+        let upd_bad = run_cli(
+            &args(&[
+                "oneuptime",
+                "team-member",
+                "update",
+                INCIDENT_ID,
+                "--user-email",
+                "a@example.com",
+            ]),
+            &rt,
+        )
+        .await;
+        assert_eq!(upd_bad.exit_code, CliExitCode::GeneralError);
+        assert!(
+            upd_bad.stderr.contains("unknown option '--user-email'"),
+            "unexpected stderr: {}",
+            upd_bad.stderr
         );
         Ok(())
     }
@@ -8642,7 +8698,7 @@ mod tests {
         let rt = env_runtime(dir.path(), &base_url)?;
 
         let start = run_cli(
-            &args(&["oneuptime", "scheduled-maintenance", "start", "SM-5"]),
+            &args(&["oneuptime", "scheduled-maintenance-event", "start", "SM-5"]),
             &rt,
         )
         .await;
@@ -8650,7 +8706,7 @@ mod tests {
         assert_eq!(start.stdout, "Updated Maintenance Event sm1 to Ongoing.");
 
         let end = run_cli(
-            &args(&["oneuptime", "scheduled-maintenance", "end", "SM-5"]),
+            &args(&["oneuptime", "scheduled-maintenance-event", "end", "SM-5"]),
             &rt,
         )
         .await;

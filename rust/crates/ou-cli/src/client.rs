@@ -1192,7 +1192,7 @@ mod tests {
         assert_eq!(cnt.body["count"], 7);
 
         let grouped = client
-            .count_by_group("/incident", json!({}), json!({ "severity": true }))
+            .count_by_group("/incident", json!({}), json!(["severity"]))
             .await?;
         assert_eq!(grouped.body["hasMore"], false);
 

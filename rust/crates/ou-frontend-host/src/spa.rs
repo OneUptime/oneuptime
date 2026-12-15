@@ -599,6 +599,8 @@ pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
         &self,
         _id_or_host: &str,
         _is_preview: bool,
+        _headers: &HeaderMap,
+        _client_ip: Option<IpAddr>,
     ) -> Option<StatusPageRssFeedData> {
         None
     }
@@ -612,6 +614,8 @@ pub trait FrontendDomainResolver: Send + Sync + fmt::Debug {
         _id_or_host: &str,
         _is_preview: bool,
         _event_id: Option<&str>,
+        _headers: &HeaderMap,
+        _client_ip: Option<IpAddr>,
     ) -> Option<StatusPageMaintenanceFeedData> {
         None
     }
@@ -738,6 +742,8 @@ impl FrontendDomainResolver for InMemoryFrontendResolver {
         &self,
         id_or_host: &str,
         is_preview: bool,
+        _headers: &HeaderMap,
+        _client_ip: Option<IpAddr>,
     ) -> Option<StatusPageRssFeedData> {
         let key = normalize_hostname(id_or_host);
         if key.is_empty() {
@@ -767,7 +773,7 @@ impl FrontendDomainResolver for InMemoryFrontendResolver {
             if is_preview {
                 data.is_search_engine_indexing_enabled = false;
             }
-            if !data.is_open_to_everyone {
+            if !data.can_read() {
                 data.incidents.clear();
                 data.episodes.clear();
                 data.announcements.clear();
@@ -795,6 +801,8 @@ impl FrontendDomainResolver for InMemoryFrontendResolver {
         id_or_host: &str,
         is_preview: bool,
         event_id: Option<&str>,
+        _headers: &HeaderMap,
+        _client_ip: Option<IpAddr>,
     ) -> Option<StatusPageMaintenanceFeedData> {
         let key = normalize_hostname(id_or_host);
         if key.is_empty() {
@@ -821,7 +829,7 @@ impl FrontendDomainResolver for InMemoryFrontendResolver {
             })
             .cloned();
         if let Some(mut data) = direct {
-            if !data.is_open_to_everyone || !data.shows_maintenance {
+            if !data.can_read() || !data.shows_maintenance {
                 data.events.clear();
             } else if let Some(eid) = event_id {
                 let wanted = eid.trim().to_ascii_lowercase();
@@ -1258,7 +1266,7 @@ impl SpaHostState {
             "/maintenance.ics" => {
                 let hostname = crate::public_pages::request_hostname(raw_host);
                 return Some(
-                    self.handle_maintenance_ics(headers, uri, raw_host, hostname, false)
+                    self.handle_maintenance_ics(headers, uri, raw_host, hostname, false, client_ip)
                         .await,
                 );
             }
@@ -1284,7 +1292,7 @@ impl SpaHostState {
             if let Some(id) = rest.strip_suffix("/maintenance.ics") {
                 if !id.is_empty() && !id.contains('/') {
                     return Some(
-                        self.handle_maintenance_ics(headers, uri, raw_host, id, true)
+                        self.handle_maintenance_ics(headers, uri, raw_host, id, true, client_ip)
                             .await,
                     );
                 }
@@ -1558,7 +1566,7 @@ impl SpaHostState {
         }
         let Some(data) = self
             .resolver
-            .load_status_page_rss_data(id_or_host, is_preview)
+            .load_status_page_rss_data(id_or_host, is_preview, headers, Some(client_ip))
             .await
         else {
             return public_text_error_response(
@@ -1627,6 +1635,7 @@ impl SpaHostState {
         raw_host: &str,
         id_or_host: &str,
         is_preview: bool,
+        client_ip: IpAddr,
     ) -> Response {
         let requested_event = match parse_maintenance_event_query(uri) {
             MaintenanceEventQuery::All => None,
@@ -1646,6 +1655,8 @@ impl SpaHostState {
                 id_or_host,
                 is_preview,
                 requested_event.as_deref(),
+                headers,
+                Some(client_ip),
             )
             .await
         else {
@@ -1657,7 +1668,7 @@ impl SpaHostState {
         };
 
         let disposition = if let Some(ref event_id) = requested_event {
-            if !data.is_open_to_everyone {
+            if !data.can_read() {
                 return public_text_error_response(
                     StatusCode::UNAUTHORIZED,
                     STATUS_PAGE_CALENDAR_SIGN_IN_MESSAGE,
@@ -1718,19 +1729,6 @@ impl SpaHostState {
             resp_headers.insert(header::CONTENT_DISPOSITION, disp_val);
         }
         resp_headers.insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static(MAINTENANCE_CALENDAR_CACHE_CONTROL),
-        );
-        if let Ok(exp_val) = HeaderValue::from_str(&format_rfc2822_utc(expires_at)) {
-            resp_headers.insert(header::EXPIRES, exp_val);
-        }
-        if let Ok(etag_val) = HeaderValue::from_str(&etag) {
-            resp_headers.insert(header::ETAG, etag_val);
-        }
-        if let Ok(lm_val) = HeaderValue::from_str(&format_rfc2822_utc(last_modified)) {
-            resp_headers.insert(header::LAST_MODIFIED, lm_val);
-        }
-        resp_headers.insert(
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
@@ -1739,8 +1737,28 @@ impl SpaHostState {
             HeaderValue::from_static("noindex"),
         );
 
-        if if_none_match_matches(headers, &etag) {
-            return (StatusCode::NOT_MODIFIED, resp_headers, Body::empty()).into_response();
+        if data.is_open_to_everyone {
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(MAINTENANCE_CALENDAR_CACHE_CONTROL),
+            );
+            if let Ok(exp_val) = HeaderValue::from_str(&format_rfc2822_utc(expires_at)) {
+                resp_headers.insert(header::EXPIRES, exp_val);
+            }
+            if let Ok(etag_val) = HeaderValue::from_str(&etag) {
+                resp_headers.insert(header::ETAG, etag_val);
+            }
+            if let Ok(lm_val) = HeaderValue::from_str(&format_rfc2822_utc(last_modified)) {
+                resp_headers.insert(header::LAST_MODIFIED, lm_val);
+            }
+            if if_none_match_matches(headers, &etag) {
+                return (StatusCode::NOT_MODIFIED, resp_headers, Body::empty()).into_response();
+            }
+        } else {
+            resp_headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(PRIVATE_FEED_CACHE_CONTROL),
+            );
         }
 
         resp_headers.insert(

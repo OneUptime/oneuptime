@@ -16,19 +16,22 @@
 //! serve it within a minute.
 
 use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use chrono::{DateTime, Duration, Utc};
 use ou_admin::certificates::CustomDomainKind as DomainKind;
 use ou_admin::custom_domain_allowed::{CustomDomainRow, PgCustomDomainLookup};
 use ou_auth::account_links::js_trim;
-use ou_base_api::session_token::decode_session_token;
+use ou_base_api::session_token::{decode_session_token, object_id_text, verify_claims};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_db_pg::{DbError, PlanType};
 use ou_http_kit::request_host::normalize_request_host;
+use percent_encoding::percent_decode_str;
+use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -39,6 +42,7 @@ use crate::feeds::{
     MaintenanceCalendarEvent, ScheduledMaintenanceStateMeta, StatusPageMaintenanceFeedData,
     StatusPageResourceMeta, StatusPageRssAnnouncement, StatusPageRssEpisode, StatusPageRssFeedData,
     StatusPageRssIncident, StatusPageRssMaintenance, MAINTENANCE_CALENDAR_MAX_EVENTS,
+    STATUS_PAGE_CALENDAR_PRIVATE_REASON,
 };
 use crate::public_pages::{
     custom_domain_name, is_primary_status_page_host, is_search_engine_indexing_allowed, is_uuid,
@@ -114,6 +118,7 @@ SELECT
   sp."enableMasterPassword",
   COALESCE(sp."masterPassword", '') <> '' AS "hasMasterPassword",
   sp."requireSsoForLogin",
+  sp."privateUserSessionLengthInHours",
   sp."showIncidentsOnStatusPage",
   sp."showEpisodesOnStatusPage",
   sp."groupIncidentsByEpisode",
@@ -375,6 +380,73 @@ SELECT
 FROM "ScheduledMaintenanceLabel" sml
 INNER JOIN "Label" l ON l."_id" = sml."labelId" AND l."deletedAt" IS NULL
 WHERE sml."scheduledMaintenanceId" = ANY($1)"#;
+
+/// Active signed-in status page private user session (matches `StatusPageService.findSignedInSession`
+/// + `StatusPagePrivateUserSessionService.addSignInRule`).
+const STATUS_PAGE_PRIVATE_SESSION_SQL: &str = r#"
+SELECT s."additionalInfo"
+FROM "StatusPagePrivateUserSession" s
+INNER JOIN "StatusPagePrivateUser" u
+  ON u."_id" = s."statusPagePrivateUserId"
+LEFT JOIN "StatusPageSSO" sso
+  ON sso."_id" = s."statusPageSsoId"
+LEFT JOIN "StatusPageOIDC" oidc
+  ON oidc."_id" = s."statusPageOidcId"
+WHERE s."_id" = $1
+  AND s."statusPageId" = $2
+  AND s."statusPagePrivateUserId" = $3
+  AND s."deletedAt" IS NULL
+  AND u."statusPageId" = $2
+  AND u."deletedAt" IS NULL
+  AND s."isRevoked" = false
+  AND s."refreshTokenExpiresAt" > NOW()
+  AND (
+    (
+      s."statusPageSsoId" IS NOT NULL
+      AND sso."_id" = s."statusPageSsoId"
+      AND sso."statusPageId" = s."statusPageId"
+      AND sso."isEnabled" = true
+      AND sso."deletedAt" IS NULL
+      AND (sso."signInsEndedAt" IS NULL OR sso."signInsEndedAt" < s."createdAt")
+    )
+    OR (
+      s."statusPageOidcId" IS NOT NULL
+      AND oidc."_id" = s."statusPageOidcId"
+      AND oidc."statusPageId" = s."statusPageId"
+      AND oidc."isEnabled" = true
+      AND oidc."deletedAt" IS NULL
+      AND (oidc."signInsEndedAt" IS NULL OR oidc."signInsEndedAt" < s."createdAt")
+    )
+    OR (
+      $4 = false
+      AND s."statusPageSsoId" IS NULL
+      AND s."statusPageOidcId" IS NULL
+    )
+  )
+  AND (
+    $5::integer IS NULL
+    OR s."createdAt" > NOW() - make_interval(hours => $5::integer)
+  )
+LIMIT 1"#;
+
+/// Whether a signed-in OneUptime user is an active accepted member of `projectId`.
+const PROJECT_MEMBER_ACCESS_SQL: &str = r#"
+SELECT EXISTS (
+  SELECT 1
+  FROM "TeamMember" tm
+  LEFT JOIN "Team" t ON t."_id" = tm."teamId"
+  WHERE tm."projectId" = $1
+    AND tm."userId" = $2
+    AND tm."hasAcceptedInvitation" = true
+    AND tm."deletedAt" IS NULL
+    AND (tm."teamId" IS NULL OR (t."_id" IS NOT NULL AND t."deletedAt" IS NULL))
+)"#;
+
+const STATUS_PAGE_SESSION_PURPOSE: &str = "status-page-session";
+const STATUS_PAGE_MASTER_PASSWORD_COOKIE_PREFIX: &str = "status-page-master-password-";
+const STATUS_PAGE_MASTER_PASSWORD_TYPE: &str = "status-page-master-password";
+const STATUS_PAGE_LOGIN_CODE_PURPOSE_KEY: &str = "oneuptimeStatusPageSessionPurpose";
+const STATUS_PAGE_LOGIN_CODE_PURPOSE_VALUE: &str = "login-code";
 
 /// The installation's settings the pages depend on.
 #[derive(Debug, Clone, Default)]
@@ -681,10 +753,16 @@ impl PgFrontendResolver {
             return Ok(None);
         }
         let ip_whitelist: Option<String> = row.try_get("ipWhitelist")?;
-        let is_open_to_everyone = is_true("isPublicStatusPage")?
+        let is_public_status_page = is_true("isPublicStatusPage")?;
+        let enable_master_password = is_true("enableMasterPassword")?;
+        let has_master_password = is_true("hasMasterPassword")?;
+        let require_sso_for_login = is_true("requireSsoForLogin")?;
+        let private_user_session_length_in_hours: Option<i32> =
+            row.try_get("privateUserSessionLengthInHours")?;
+        let is_open_to_everyone = is_public_status_page
             && js_trim(ip_whitelist.as_deref().unwrap_or_default()).is_empty()
-            && !is_true("requireSsoForLogin")?
-            && !(is_true("enableMasterPassword")? && is_true("hasMasterPassword")?);
+            && !require_sso_for_login
+            && !(enable_master_password && has_master_password);
         let page_title: Option<String> = row.try_get("pageTitle")?;
         let name: Option<String> = row.try_get("name")?;
         let public_name = status_page_public_name(page_title.as_deref(), name.as_deref());
@@ -701,6 +779,13 @@ impl PgFrontendResolver {
             description,
             updated_at: row.try_get("updatedAt")?,
             indexing_flag: row.try_get("enableSearchEngineIndexing")?,
+            is_public_status_page,
+            ip_whitelist,
+            enable_master_password,
+            has_master_password,
+            require_sso_for_login,
+            private_user_session_length_in_hours: private_user_session_length_in_hours
+                .filter(|&h| h > 0),
             is_open_to_everyone,
             show_incidents: is_true("showIncidentsOnStatusPage")?,
             show_episodes: is_true("showEpisodesOnStatusPage")?,
@@ -856,10 +941,96 @@ impl PgFrontendResolver {
         Ok(states)
     }
 
+    /// Evaluates full status-page read access (`StatusPageService.hasReadAccess`) for RSS and
+    /// maintenance calendar requests: IP allowlist first, then public flag, then private user/SSO
+    /// session cookie, then master-password cookie, then signed-in project member / master admin.
+    async fn has_status_page_read_access(
+        &self,
+        page: &StatusPageFeedRow,
+        headers: &HeaderMap,
+        client_ip: Option<IpAddr>,
+    ) -> Result<bool, sqlx::Error> {
+        if let Some(ref whitelist_raw) = page.ip_whitelist {
+            if !js_trim(whitelist_raw).is_empty() {
+                let Some(ip) = client_ip else {
+                    return Ok(false);
+                };
+                if !is_ip_in_whitelist(ip, whitelist_raw) {
+                    return Ok(false);
+                }
+            }
+        }
+
+        if page.is_public_status_page {
+            return Ok(true);
+        }
+
+        let now_ms = Utc::now().timestamp_millis();
+        let signing_key = self.auth.signing_key();
+
+        // 1. Private status page user / SSO / OIDC session cookie (`user-token-{statusPageId}`).
+        if let Some((session_id, private_user_id)) =
+            verify_status_page_session_cookie(headers, page.id, signing_key, now_ms)
+        {
+            let row = sqlx::query(STATUS_PAGE_PRIVATE_SESSION_SQL)
+                .bind(session_id)
+                .bind(page.id)
+                .bind(private_user_id)
+                .bind(page.require_sso_for_login)
+                .bind(page.private_user_session_length_in_hours)
+                .fetch_optional(&self.pool)
+                .await?;
+            if let Some(session_row) = row {
+                let additional_info: Option<Value> = session_row.try_get("additionalInfo")?;
+                let is_login_code = additional_info
+                    .as_ref()
+                    .and_then(|v| v.get(STATUS_PAGE_LOGIN_CODE_PURPOSE_KEY))
+                    .and_then(Value::as_str)
+                    == Some(STATUS_PAGE_LOGIN_CODE_PURPOSE_VALUE);
+                if !is_login_code {
+                    return Ok(true);
+                }
+            }
+        }
+
+        // 2. Master password cookie (`status-page-master-password-{statusPageId}`).
+        if page.enable_master_password
+            && page.has_master_password
+            && verify_master_password_cookie(headers, page.id, signing_key, now_ms)
+        {
+            return Ok(true);
+        }
+
+        // 3. Signed-in OneUptime project member / master admin (`user-token` cookie or Bearer).
+        if let Some(token) = request_access_token(headers) {
+            if let Ok(claims) = self.auth.resolve_user_session(token).await {
+                if !matches!(self.auth.is_user_blocked(&claims.user_id).await, Ok(true)) {
+                    if claims.is_master_admin {
+                        return Ok(true);
+                    }
+                    if let Ok(user_uuid) = Uuid::parse_str(&claims.user_id) {
+                        let is_member: bool = sqlx::query_scalar(PROJECT_MEMBER_ACCESS_SQL)
+                            .bind(page.project_id)
+                            .bind(user_uuid)
+                            .fetch_one(&self.pool)
+                            .await?;
+                        if is_member {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(false)
+    }
+
     async fn rss_data_inner(
         &self,
         id_or_host: &str,
         is_preview: bool,
+        headers: &HeaderMap,
+        client_ip: Option<IpAddr>,
     ) -> Result<Option<StatusPageRssFeedData>, sqlx::Error> {
         let Some(page) = self.load_feed_page(id_or_host).await? else {
             return Ok(None);
@@ -876,13 +1047,18 @@ impl PgFrontendResolver {
             page.id.to_string()
         };
 
-        if !page.is_open_to_everyone {
+        let has_read_access = self
+            .has_status_page_read_access(&page, headers, client_ip)
+            .await?;
+
+        if !has_read_access {
             return Ok(Some(StatusPageRssFeedData {
                 status_page_id,
                 title: page.title,
                 description: page.description,
                 is_search_engine_indexing_enabled: indexing,
                 is_open_to_everyone: false,
+                has_read_access: Some(false),
                 incident_display_mode: mode,
                 incidents: Vec::new(),
                 episodes: Vec::new(),
@@ -1056,7 +1232,8 @@ impl PgFrontendResolver {
             title: page.title,
             description: page.description,
             is_search_engine_indexing_enabled: indexing,
-            is_open_to_everyone: true,
+            is_open_to_everyone: page.is_open_to_everyone,
+            has_read_access: Some(true),
             incident_display_mode: mode,
             incidents,
             episodes,
@@ -1071,6 +1248,8 @@ impl PgFrontendResolver {
         id_or_host: &str,
         is_preview: bool,
         event_id: Option<&str>,
+        headers: &HeaderMap,
+        client_ip: Option<IpAddr>,
     ) -> Result<Option<StatusPageMaintenanceFeedData>, sqlx::Error> {
         let Some(page) = self.load_feed_page(id_or_host).await? else {
             return Ok(None);
@@ -1081,12 +1260,31 @@ impl PgFrontendResolver {
             page.id.to_string()
         };
 
-        if !page.is_open_to_everyone || !page.show_scheduled_maintenance {
+        let has_read_access = self
+            .has_status_page_read_access(&page, headers, client_ip)
+            .await?;
+
+        if !has_read_access {
+            return Ok(Some(StatusPageMaintenanceFeedData {
+                status_page_id,
+                page_title: page.title,
+                is_open_to_everyone: false,
+                has_read_access: Some(false),
+                shows_maintenance: page.show_scheduled_maintenance,
+                events: Vec::new(),
+                empty_reason: Some(STATUS_PAGE_CALENDAR_PRIVATE_REASON.to_string()),
+                is_truncated: false,
+                last_modified: Some(page.updated_at),
+            }));
+        }
+
+        if !page.show_scheduled_maintenance {
             return Ok(Some(StatusPageMaintenanceFeedData {
                 status_page_id,
                 page_title: page.title,
                 is_open_to_everyone: page.is_open_to_everyone,
-                shows_maintenance: page.show_scheduled_maintenance,
+                has_read_access: Some(true),
+                shows_maintenance: false,
                 events: Vec::new(),
                 empty_reason: None,
                 is_truncated: false,
@@ -1106,7 +1304,8 @@ impl PgFrontendResolver {
                 return Ok(Some(StatusPageMaintenanceFeedData {
                     status_page_id,
                     page_title: page.title,
-                    is_open_to_everyone: true,
+                    is_open_to_everyone: page.is_open_to_everyone,
+                    has_read_access: Some(true),
                     shows_maintenance: true,
                     events: Vec::new(),
                     empty_reason: None,
@@ -1151,7 +1350,8 @@ impl PgFrontendResolver {
             return Ok(Some(StatusPageMaintenanceFeedData {
                 status_page_id,
                 page_title: page.title,
-                is_open_to_everyone: true,
+                is_open_to_everyone: page.is_open_to_everyone,
+                has_read_access: Some(true),
                 shows_maintenance: true,
                 events: Vec::new(),
                 empty_reason: None,
@@ -1256,7 +1456,8 @@ impl PgFrontendResolver {
         Ok(Some(StatusPageMaintenanceFeedData {
             status_page_id,
             page_title: page.title,
-            is_open_to_everyone: true,
+            is_open_to_everyone: page.is_open_to_everyone,
+            has_read_access: Some(true),
             shows_maintenance: true,
             events,
             empty_reason: None,
@@ -1273,6 +1474,12 @@ struct StatusPageFeedRow {
     description: String,
     updated_at: DateTime<Utc>,
     indexing_flag: Option<bool>,
+    is_public_status_page: bool,
+    ip_whitelist: Option<String>,
+    enable_master_password: bool,
+    has_master_password: bool,
+    require_sso_for_login: bool,
+    private_user_session_length_in_hours: Option<i32>,
     is_open_to_everyone: bool,
     show_incidents: bool,
     show_episodes: bool,
@@ -1496,11 +1703,16 @@ impl FrontendDomainResolver for PgFrontendResolver {
         &self,
         id_or_host: &str,
         is_preview: bool,
+        headers: &HeaderMap,
+        client_ip: Option<IpAddr>,
     ) -> Option<StatusPageRssFeedData> {
         if id_or_host.is_empty() {
             return None;
         }
-        match self.rss_data_inner(id_or_host, is_preview).await {
+        match self
+            .rss_data_inner(id_or_host, is_preview, headers, client_ip)
+            .await
+        {
             Ok(data) => data,
             Err(error) => {
                 tracing::error!(%error, "Error loading status page RSS feed data.");
@@ -1514,12 +1726,14 @@ impl FrontendDomainResolver for PgFrontendResolver {
         id_or_host: &str,
         is_preview: bool,
         event_id: Option<&str>,
+        headers: &HeaderMap,
+        client_ip: Option<IpAddr>,
     ) -> Option<StatusPageMaintenanceFeedData> {
         if id_or_host.is_empty() {
             return None;
         }
         match self
-            .maintenance_calendar_data_inner(id_or_host, is_preview, event_id)
+            .maintenance_calendar_data_inner(id_or_host, is_preview, event_id, headers, client_ip)
             .await
         {
             Ok(data) => data,
@@ -1528,5 +1742,165 @@ impl FrontendDomainResolver for PgFrontendResolver {
                 None
             }
         }
+    }
+}
+
+/// Extracts and percent-decodes the named cookie value from `Cookie` headers.
+fn extract_cookie_value(headers: &HeaderMap, cookie_name: &str) -> Option<String> {
+    let raw = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|cookie| cookie.trim().split_once('='))
+        .find(|(name, value)| *name == cookie_name && !value.is_empty())
+        .map(|(_, value)| value)?;
+    let decoded = percent_decode_str(raw).decode_utf8_lossy().into_owned();
+    (!decoded.is_empty()).then_some(decoded)
+}
+
+/// Verifies a status page private user / SSO session cookie (`user-token-{statusPageId}`),
+/// mirroring `StatusPageService.findSignedInSession` + `JSONWebToken.isFor(StatusPageSession)`.
+fn verify_status_page_session_cookie(
+    headers: &HeaderMap,
+    status_page_id: Uuid,
+    signing_key: &str,
+    now_ms: i64,
+) -> Option<(Uuid, Uuid)> {
+    let cookie_name = format!("user-token-{status_page_id}");
+    let token = extract_cookie_value(headers, &cookie_name)?;
+    let claims = verify_claims(&token, signing_key, now_ms).ok()?;
+
+    let claimed_page = object_id_text(claims.get("statusPageId"));
+    let claimed_session = object_id_text(claims.get("sessionId"));
+    let claimed_user = object_id_text(claims.get("userId"));
+    if claimed_page.is_empty() {
+        return None;
+    }
+
+    match claims.get("purpose") {
+        Some(Value::String(p)) if p == STATUS_PAGE_SESSION_PURPOSE => {}
+        None if !claimed_session.is_empty() => {}
+        _ => return None,
+    }
+
+    let token_page_id = Uuid::parse_str(&claimed_page).ok()?;
+    if token_page_id != status_page_id {
+        return None;
+    }
+    let session_id = Uuid::parse_str(&claimed_session).ok()?;
+    let user_id = Uuid::parse_str(&claimed_user).ok()?;
+    Some((session_id, user_id))
+}
+
+/// Verifies a status page master-password cookie (`status-page-master-password-{statusPageId}`),
+/// mirroring `StatusPageService.hasValidMasterPasswordCookie`.
+fn verify_master_password_cookie(
+    headers: &HeaderMap,
+    status_page_id: Uuid,
+    signing_key: &str,
+    now_ms: i64,
+) -> bool {
+    let cookie_name = format!("{STATUS_PAGE_MASTER_PASSWORD_COOKIE_PREFIX}{status_page_id}");
+    let Some(token) = extract_cookie_value(headers, &cookie_name) else {
+        return false;
+    };
+    let Ok(claims) = verify_claims(&token, signing_key, now_ms) else {
+        return false;
+    };
+    let claimed_page = object_id_text(claims.get("statusPageId"));
+    let Ok(token_page_id) = Uuid::parse_str(&claimed_page) else {
+        return false;
+    };
+    let claimed_type = claims.get("type").and_then(Value::as_str);
+    token_page_id == status_page_id && claimed_type == Some(STATUS_PAGE_MASTER_PASSWORD_TYPE)
+}
+
+/// Normalizes an IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) into its IPv4 form.
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    }
+}
+
+/// Checks whether `client_ip` matches any line in a newline-separated status page `ipWhitelist`
+/// (exact IPv4/IPv6 match or IPv4/IPv6 CIDR match; preserves Node's non-widening `/0` behavior).
+pub fn is_ip_in_whitelist(client_ip: IpAddr, whitelist_raw: &str) -> bool {
+    let normalized_client = normalize_ip(client_ip);
+    for raw_line in whitelist_raw.lines() {
+        let entry = raw_line.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        if let Some((net_str, prefix_str)) = entry.split_once('/') {
+            let Ok(prefix) = prefix_str.trim().parse::<u32>() else {
+                continue;
+            };
+            match (normalized_client, net_str.trim().parse::<IpAddr>()) {
+                (IpAddr::V4(ip_v4), Ok(IpAddr::V4(net_v4)))
+                    if prefix <= 32 && ipv4_cidr_matches(ip_v4, net_v4, prefix) =>
+                {
+                    return true;
+                }
+                (IpAddr::V6(ip_v6), Ok(IpAddr::V6(net_v6)))
+                    if prefix <= 128 && ipv6_cidr_matches(ip_v6, net_v6, prefix) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if let Ok(entry_ip) = entry.parse::<IpAddr>() {
+            if normalize_ip(entry_ip) == normalized_client {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn ipv4_cidr_matches(ip: Ipv4Addr, network: Ipv4Addr, prefix: u32) -> bool {
+    let ip_u32 = u32::from(ip);
+    let net_u32 = u32::from(network);
+    // Match Node's IP.isInWhitelist: `/0` degenerates to exact match rather than widening to 0.0.0.0/0.
+    if prefix == 0 {
+        return ip_u32 == net_u32;
+    }
+    let mask = !0u32 << (32 - prefix);
+    (ip_u32 & mask) == (net_u32 & mask)
+}
+
+fn ipv6_cidr_matches(ip: Ipv6Addr, network: Ipv6Addr, prefix: u32) -> bool {
+    let ip_u128 = u128::from(ip);
+    let net_u128 = u128::from(network);
+    if prefix == 0 {
+        return ip_u128 == net_u128;
+    }
+    let mask = !0u128 << (128 - prefix);
+    (ip_u128 & mask) == (net_u128 & mask)
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    #[test]
+    fn ip_whitelist_handles_exact_cidr_mapped_ipv6_and_zero_prefix() {
+        let v4: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 168, 10, 42));
+        assert!(is_ip_in_whitelist(v4, "10.0.0.1\n192.168.10.42\n"));
+        assert!(is_ip_in_whitelist(v4, "192.168.10.0/24"));
+        assert!(!is_ip_in_whitelist(v4, "192.168.11.0/24"));
+        // `/0` does not widen to all addresses (Node parity).
+        assert!(!is_ip_in_whitelist(v4, "0.0.0.0/0"));
+        // IPv4-mapped IPv6 normalizes cleanly to IPv4.
+        let mapped_v6: IpAddr = IpAddr::V6(Ipv4Addr::new(192, 168, 10, 42).to_ipv6_mapped());
+        assert!(is_ip_in_whitelist(mapped_v6, "192.168.10.0/24"));
+        // Pure IPv6 exact + CIDR
+        let v6: IpAddr = IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 0x42));
+        assert!(is_ip_in_whitelist(v6, "2001:db8::/32"));
+        assert!(!is_ip_in_whitelist(v6, "2001:db9::/32"));
+        assert!(!is_ip_in_whitelist(v4, "   \n\n  "));
     }
 }

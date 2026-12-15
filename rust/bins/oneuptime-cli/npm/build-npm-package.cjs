@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+
+const { SUPPORTED_TARGETS, archiveFileName } = require("./lib/platform.cjs");
+const { parseChecksums } = require("./lib/install.cjs");
+
+const REPO_ROOT = path.resolve(__dirname, "..", "..", "..", "..");
+const SEMVER_PATTERN =
+  /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
+function buildNpmPackage({
+  version,
+  checksumsPath,
+  outDir,
+  allowPartialChecksums = false,
+}) {
+  if (!version || !SEMVER_PATTERN.test(version)) {
+    throw new Error(`Invalid package version: "${version || ""}"`);
+  }
+  if (!outDir) {
+    throw new Error("--out-dir is required");
+  }
+  if (!checksumsPath || !fs.existsSync(checksumsPath)) {
+    throw new Error(`Checksums file not found: ${checksumsPath || "(none)"}`);
+  }
+
+  const parsedChecksums = parseChecksums(
+    fs.readFileSync(checksumsPath, "utf8"),
+  );
+  const expectedArchives = SUPPORTED_TARGETS.map((entry) => {
+    return archiveFileName(version, entry.target);
+  });
+
+  const bundledChecksums = {};
+  const missing = [];
+  for (const archive of expectedArchives) {
+    const digest = parsedChecksums[archive];
+    if (digest && SHA256_PATTERN.test(digest)) {
+      bundledChecksums[archive] = digest;
+    } else {
+      missing.push(archive);
+    }
+  }
+
+  if (!allowPartialChecksums && missing.length > 0) {
+    throw new Error(
+      `Checksums file ${checksumsPath} is missing entries for: ${missing.join(", ")}`,
+    );
+  }
+  if (Object.keys(bundledChecksums).length === 0) {
+    throw new Error(
+      `Checksums file ${checksumsPath} contains no matching archives for version ${version}`,
+    );
+  }
+
+  fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(path.join(outDir, "bin"), { recursive: true });
+  fs.mkdirSync(path.join(outDir, "lib"), { recursive: true });
+
+  const manifest = {
+    name: "@oneuptime/cli",
+    version,
+    description:
+      "Official OneUptime CLI (native Rust binary wrapper for npm and npx)",
+    license: "Apache-2.0",
+    author: "OneUptime",
+    homepage: "https://oneuptime.com",
+    repository: {
+      type: "git",
+      url: "https://github.com/OneUptime/oneuptime.git",
+      directory: "rust/bins/oneuptime-cli",
+    },
+    bugs: {
+      url: "https://github.com/OneUptime/oneuptime/issues",
+    },
+    keywords: [
+      "oneuptime",
+      "cli",
+      "monitoring",
+      "observability",
+      "incidents",
+      "status-page",
+      "on-call",
+    ],
+    bin: {
+      oneuptime: "./bin/oneuptime.cjs",
+    },
+    scripts: {
+      postinstall: "node ./lib/install.cjs",
+    },
+    files: ["bin/", "lib/", "checksums.json", "README.md", "LICENSE"],
+    engines: {
+      node: ">=18",
+    },
+    os: ["linux", "darwin", "win32"],
+    cpu: ["x64", "arm64"],
+  };
+
+  fs.writeFileSync(
+    path.join(outDir, "package.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+  fs.writeFileSync(
+    path.join(outDir, "checksums.json"),
+    `${JSON.stringify(bundledChecksums, null, 2)}\n`,
+  );
+
+  fs.copyFileSync(
+    path.join(__dirname, "README.md"),
+    path.join(outDir, "README.md"),
+  );
+  fs.copyFileSync(
+    path.join(REPO_ROOT, "LICENSE"),
+    path.join(outDir, "LICENSE"),
+  );
+  fs.copyFileSync(
+    path.join(__dirname, "bin", "oneuptime.cjs"),
+    path.join(outDir, "bin", "oneuptime.cjs"),
+  );
+  fs.chmodSync(path.join(outDir, "bin", "oneuptime.cjs"), 0o755);
+  fs.copyFileSync(
+    path.join(__dirname, "lib", "platform.cjs"),
+    path.join(outDir, "lib", "platform.cjs"),
+  );
+  fs.copyFileSync(
+    path.join(__dirname, "lib", "install.cjs"),
+    path.join(outDir, "lib", "install.cjs"),
+  );
+
+  return {
+    outDir,
+    manifest,
+    checksums: bundledChecksums,
+  };
+}
+
+function parseArgs(argv) {
+  const options = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--version") {
+      options.version = argv[++i];
+    } else if (arg === "--checksums") {
+      options.checksumsPath = argv[++i];
+    } else if (arg === "--out-dir") {
+      options.outDir = argv[++i];
+    } else if (arg === "--allow-partial-checksums") {
+      options.allowPartialChecksums = true;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  return options;
+}
+
+if (require.main === module) {
+  try {
+    const options = parseArgs(process.argv.slice(2));
+    const built = buildNpmPackage(options);
+    console.log(
+      `Built ${built.manifest.name}@${built.manifest.version} into ${built.outDir} (${Object.keys(built.checksums).length} platform checksums)`,
+    );
+  } catch (err) {
+    console.error(`build-npm-package failed: ${err.message}`);
+    process.exit(1);
+  }
+}
+
+module.exports = {
+  buildNpmPackage,
+};

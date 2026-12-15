@@ -917,6 +917,19 @@ describe(`${RELEASE}: what the release carries is built ahead of it and attached
       whenPublished: "skip",
       required: false,
     },
+    /*
+     * The native Rust CLI release archives and SHA-256 checksums: required so
+     * a release never ships without CLI binaries for @oneuptime/cli (#14071).
+     */
+    {
+      job: "oneuptime-cli-release-assets",
+      artifact: "release-oneuptime-cli",
+      directory: "release-assets/cli",
+      attach: "Attach the CLI binaries to release",
+      files: "release-assets/cli/*",
+      whenPublished: "skip",
+      required: true,
+    },
   ];
 
   test("the publish job publishes in its last step (the checks below are not vacuous)", () => {

@@ -13,6 +13,7 @@ pub mod k8s_ai;
 pub mod k8s_cost;
 pub mod k8s_logs;
 pub mod kubectl_guard;
+pub mod openstack_ai;
 pub mod otlp;
 pub mod proxmox;
 pub mod redact;

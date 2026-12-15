@@ -1133,6 +1133,7 @@ describe(`${RELEASE}: nothing writes the release once it is published`, () => {
       "Attach the Android agent to release",
       "Upload APK to GitHub Release",
       "Upload IPA to GitHub Release",
+      "Attach the CLI binaries to release",
     ]);
   });
 

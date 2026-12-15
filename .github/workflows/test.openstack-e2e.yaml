@@ -911,6 +911,21 @@ jobs:
         with:
           node-version: 26
 
+      - name: Setup Rust toolchain for oneuptime-agent
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/target/
+          key: ${{ runner.os }}-openstack-ai-agent-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-openstack-ai-agent-
+
       - name: Build the estate
         run: bash Tests/Ops/openstack-e2e/estate.sh
 

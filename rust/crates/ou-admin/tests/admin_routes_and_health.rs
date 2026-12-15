@@ -794,3 +794,590 @@ async fn admin_log_level_configuration_and_self_monitoring_end_to_end() -> TestR
 
     Ok(())
 }
+
+#[tokio::test]
+async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+
+    // GlobalConfig singleton row is already seeded by baseline migrations.
+
+    let master_id = Uuid::new_v4();
+    let regular_id = Uuid::new_v4();
+    let master_api_key = Uuid::new_v4();
+
+    let auth = Arc::new(InMemoryAuthResolver::new("doctor-jwt-secret"));
+    auth.set_master_api_key(master_api_key, Some(master_id.to_string()));
+    let exp = Some((Utc::now() + ChronoDuration::hours(1)).timestamp());
+    let regular_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: regular_id.to_string(),
+        session_id: Some("sess-regular".to_string()),
+        is_master_admin: false,
+        exp,
+    })?;
+    let regular_bearer = format!("Bearer {regular_jwt}");
+
+    let mut env = EnvSource::new();
+    env.set("ONEUPTIME_SECRET", "super-secret-must-not-leak");
+    env.set("HOST", "admin.example.test");
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_config_snapshot(AdminConfigSnapshot::from_env(&env))
+        .with_pg_installation_health(HealthThresholds::default());
+    let router = build_admin_router(state);
+
+    // 1. POST /api/admin/health/doctor requires clusterkey; missing/wrong keys are rejected.
+    let (st_missing, _, _) =
+        send(&router, Method::POST, "/api/admin/health/doctor", &[], None).await?;
+    assert!(
+        st_missing == StatusCode::BAD_REQUEST || st_missing == StatusCode::UNAUTHORIZED,
+        "missing clusterkey should be 400/401, got {st_missing}"
+    );
+    let (st_wrong, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/doctor",
+        &[("clusterkey", "wrong-key")],
+        None,
+    )
+    .await?;
+    assert!(
+        st_wrong == StatusCode::BAD_REQUEST || st_wrong == StatusCode::UNAUTHORIZED,
+        "wrong clusterkey should be 400/401, got {st_wrong}"
+    );
+
+    // Valid clusterkey -> 200 with addressProof, checked, unchecked, and doctor-compatible findings.
+    let (st_ok, _, doc_body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/doctor",
+        &[("clusterkey", "test-cluster-key")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_ok, StatusCode::OK, "POST doctor failed: {doc_body}");
+    assert!(doc_body["addressProof"].is_string());
+    assert!(doc_body["checked"].is_array());
+    assert!(doc_body["unchecked"].is_array());
+    assert_eq!(doc_body["postgres"]["reachable"], true);
+
+    // GET /api/admin/health/doctor does NOT accept clusterkey alone; accepts master session or master API key.
+    let (st_get_ck, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/doctor",
+        &[("clusterkey", "test-cluster-key")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_get_ck, StatusCode::UNAUTHORIZED);
+
+    let (st_get_key, _, get_doc) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/doctor",
+        &[("apikey", &master_api_key.to_string())],
+        None,
+    )
+    .await?;
+    assert_eq!(st_get_key, StatusCode::OK);
+    assert!(get_doc.get("addressProof").is_none());
+
+    // 2. POST & GET /api/admin/health/support-bundle (redacts secrets!)
+    let (st_sb_post, raw_sb, sb_body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/support-bundle",
+        &[("clusterkey", "test-cluster-key")],
+        None,
+    )
+    .await?;
+    assert_eq!(st_sb_post, StatusCode::OK);
+    assert!(!raw_sb.contains("super-secret-must-not-leak"));
+    assert!(sb_body["installationHealth"].is_object());
+    assert!(sb_body["migrations"].is_object());
+    assert!(sb_body["runningProcesses"].is_object());
+
+    let (st_sb_get_reg, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/support-bundle",
+        &[("authorization", regular_bearer.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(st_sb_get_reg, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (st_sb_get_ok, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/support-bundle",
+        &[("apikey", &master_api_key.to_string())],
+        None,
+    )
+    .await?;
+    assert_eq!(st_sb_get_ok, StatusCode::OK);
+
+    // 3. POST /api/admin/health/backup-run
+    let (st_bad_bk, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/backup-run",
+        &[("clusterkey", "test-cluster-key")],
+        Some(json!({ "succeeded": "yes" })),
+    )
+    .await?;
+    assert_eq!(st_bad_bk, StatusCode::BAD_REQUEST);
+
+    let (st_bk, _, bk_body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/backup-run",
+        &[("clusterkey", "test-cluster-key")],
+        Some(json!({
+            "succeeded": true,
+            "sizeInBytes": 1048576,
+            "source": "docker-compose"
+        })),
+    )
+    .await?;
+    assert_eq!(st_bk, StatusCode::OK, "backup-run failed: {bk_body}");
+    assert_eq!(bk_body["recorded"], true);
+    assert_eq!(bk_body["succeeded"], true);
+
+    let pg_backup: Option<Value> = sqlx::query_scalar(
+        r#"SELECT "backupScriptLastRun" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        pg_backup.as_ref().and_then(|v| v["sizeInBytes"].as_u64()),
+        Some(1048576)
+    );
+
+    // 4. POST /api/admin/health/host-checks
+    let (st_hc_bad, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/host-checks",
+        &[("clusterkey", "test-cluster-key")],
+        Some(json!({ "everyMinutes": 15, "report": { "schemaVersion": 99 } })),
+    )
+    .await?;
+    assert_eq!(st_hc_bad, StatusCode::BAD_REQUEST);
+
+    let (st_hc_ok, _, hc_body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/host-checks",
+        &[("clusterkey", "test-cluster-key")],
+        Some(json!({
+            "everyMinutes": 15,
+            "report": {
+                "schemaVersion": 1,
+                "tool": "npm-run-doctor",
+                "findings": [
+                    { "id": "disk-low", "level": "warn", "component": "disk", "title": "Disk low", "details": ["secret log line"] },
+                    { "id": "ok-check", "level": "ok", "component": "docker", "title": "Docker ok" }
+                ]
+            }
+        })),
+    )
+    .await?;
+    assert_eq!(st_hc_ok, StatusCode::OK, "host-checks failed: {hc_body}");
+    assert_eq!(hc_body["received"], true);
+    assert_eq!(hc_body["findings"], 1);
+
+    let (st_hc_stop, _, hc_stop) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/host-checks",
+        &[("clusterkey", "test-cluster-key")],
+        Some(json!({ "stopped": true, "tool": "npm-run-doctor" })),
+    )
+    .await?;
+    assert_eq!(st_hc_stop, StatusCode::OK);
+    assert_eq!(hc_stop["forgotten"], true);
+
+    // 5. POST /api/admin/health/address-check
+    let (st_addr, _, addr_body) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/address-check",
+        &[
+            ("clusterkey", "test-cluster-key"),
+            ("x-forwarded-host", "admin.example.test"),
+            ("x-forwarded-proto", "https"),
+        ],
+        None,
+    )
+    .await?;
+    assert_eq!(st_addr, StatusCode::OK);
+    assert_eq!(addr_body["result"]["hostsMatch"], true);
+    assert_eq!(addr_body["result"]["observedProto"], "https");
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_core_admin_health_routes_serve_live_pg_data_and_enforce_auth() -> TestResult {
+    let Some((_db, pool)) = fresh_pg().await? else {
+        return Ok(());
+    };
+
+    // Ensure clickhouseDataPruningEnabled starts false on the seeded GlobalConfig singleton.
+    sqlx::query(
+        r#"
+        UPDATE "GlobalConfig" SET "clickhouseDataPruningEnabled" = false WHERE "deletedAt" IS NULL
+        "#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO "Probe" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "probeVersion", "reportedVersion", "lastAlive", "isGlobalProbe", "connectionStatus")
+        VALUES ($1, NOW(), NOW(), 1, 'pk-1', 'Global-US', 'global-us', '18.8.0', '18.8.0', NOW(), true, 'connected')
+        "#,
+    )
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+
+    let runner_id = Uuid::new_v4();
+    sqlx::query(
+        r#"
+        INSERT INTO "Runner" ("_id", "createdAt", "updatedAt", "version", "key", "name", "slug", "agentVersion", "lastAlive", "isGlobalRunner", "connectionStatus")
+        VALUES ($1, NOW(), NOW(), 1, 'rk-1', 'Global-Runner-1', 'global-runner-1', '18.8.0', NOW(), true, 'connected')
+        "#,
+    )
+    .bind(runner_id)
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO "InstanceHealthLog" ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message")
+        VALUES ($1, NOW(), NOW(), 1, 'ClickhousePruning', 'Success', 'Pruned old partitions')
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO "InstanceHealthFindingPeriod" ("_id", "createdAt", "updatedAt", "version", "findingKey", "findingId", "level", "lastLevel", "openedAt", "lastSeenAt", "worstFinding", "lastFinding")
+        VALUES ($1, NOW(), NOW(), 1, 'disk-warn', 'disk-warn', 'warn', 'warn', NOW(), NOW(), '{}'::jsonb, '{}'::jsonb)
+        "#,
+    )
+    .bind(Uuid::new_v4())
+    .execute(&pool)
+    .await?;
+
+    let queue = PgJobQueue::new(pool.clone());
+    queue.ensure_schema().await?;
+    sqlx::query(
+        r#"
+        INSERT INTO "ou_job_dead_letters" ("original_job_id", "queue", "payload", "attempts", "last_error", "failed_at")
+        VALUES (101, 'alerts', '{"type":"send-alert"}'::jsonb, 5, 'SMTP timeout', NOW()),
+               (102, 'webhooks', '{"type":"post-webhook"}'::jsonb, 5, 'Connection reset', NOW())
+        "#,
+    )
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO "ou_cron_leases" ("job_name", "owner_id", "lease_expires_at", "updated_at")
+        VALUES ('health-check-cron', 'worker-1', NOW() + INTERVAL '5 minutes', NOW())
+        "#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let master_id = Uuid::new_v4();
+    let regular_id = Uuid::new_v4();
+    let master_api_key = Uuid::new_v4();
+    let auth = Arc::new(InMemoryAuthResolver::new("all-routes-jwt-secret"));
+    auth.set_master_api_key(master_api_key, Some(master_id.to_string()));
+    let exp = Some((Utc::now() + ChronoDuration::hours(1)).timestamp());
+    let master_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: master_id.to_string(),
+        session_id: Some("sess-master".to_string()),
+        is_master_admin: true,
+        exp,
+    })?;
+    let regular_jwt = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: regular_id.to_string(),
+        session_id: Some("sess-regular".to_string()),
+        is_master_admin: false,
+        exp,
+    })?;
+    let master_bearer = format!("Bearer {master_jwt}");
+    let regular_bearer = format!("Bearer {regular_jwt}");
+
+    let state = base_admin_state(pool.clone())
+        .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+        .with_pg_installation_health(HealthThresholds::default());
+    let router = build_admin_router(state);
+
+    let session_get_routes = [
+        "/api/admin/health/capacity",
+        "/api/admin/health/capacity/plan",
+        "/api/admin/health/fleet",
+        "/api/admin/health/probe-replicas",
+        "/api/admin/health/versions",
+        "/api/admin/health/running-processes",
+        "/api/admin/health/processes",
+        "/api/admin/health/job-failures",
+        "/api/admin/health/queue-failures",
+        "/api/admin/health/delivery",
+        "/api/admin/health/receiving",
+        "/api/admin/health/network",
+        "/api/admin/health/clickhouse-mutations",
+        "/api/admin/health/postgres-lock-waits",
+        "/api/admin/health/scheduled-jobs",
+        "/api/admin/health/visitor-addresses",
+    ];
+
+    let api_key_or_session_get_routes = [
+        "/api/admin/health/clickhouse-capacity",
+        "/api/admin/health/instance-health-logs",
+        "/api/admin/health/logs",
+        "/api/admin/health/migrations",
+        "/api/admin/health/findings-history",
+    ];
+
+    // Unauthenticated -> 401 and non-master user -> 403 across EVERY route.
+    for path in session_get_routes
+        .iter()
+        .chain(api_key_or_session_get_routes.iter())
+    {
+        let (st_unauth, _, _) = send(&router, Method::GET, path, &[], None).await?;
+        assert_eq!(st_unauth, StatusCode::UNAUTHORIZED, "{path} unauth");
+        let (st_forbid, _, _) = send(
+            &router,
+            Method::GET,
+            path,
+            &[("authorization", regular_bearer.as_str())],
+            None,
+        )
+        .await?;
+        assert_eq!(
+            st_forbid,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{path} non-admin"
+        );
+    }
+
+    // Master API key works on the API-key-allowed routes, and returns 401 on session-only routes.
+    for path in api_key_or_session_get_routes {
+        let (st, _, _) = send(
+            &router,
+            Method::GET,
+            path,
+            &[("apikey", &master_api_key.to_string())],
+            None,
+        )
+        .await?;
+        assert_eq!(st, StatusCode::OK, "master API key on {path}");
+    }
+    let (st_cap_key, _, _) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/capacity",
+        &[("apikey", &master_api_key.to_string())],
+        None,
+    )
+    .await?;
+    assert_eq!(st_cap_key, StatusCode::UNAUTHORIZED);
+
+    // Master session succeeds on ALL routes and returns live DB values.
+    let auth_hdr = [("authorization", master_bearer.as_str())];
+
+    let (st, _, fleet) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/fleet",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(fleet["globalProbes"][0]["name"], "Global-US");
+    assert_eq!(fleet["globalRunners"][0]["name"], "Global-Runner-1");
+
+    let (st, _, replicas) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/probe-replicas",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(replicas["checked"], true);
+    assert_eq!(replicas["probes"][0]["probeName"], "Global-US");
+    assert_eq!(
+        replicas["probes"][0]["replicas"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    let (st, _, logs) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/instance-health-logs",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(logs["logs"][0]["eventType"], "ClickhousePruning");
+
+    let (st, _, hist) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/findings-history?days=7",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hist["openCount"], 1);
+    assert_eq!(hist["periods"][0]["findingKey"], "disk-warn");
+
+    let (st, _, jf) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/job-failures",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(jf["isChecked"], true);
+    assert_eq!(jf["jobs"].as_array().map(Vec::len), Some(2));
+
+    let (st, _, qf) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/queue-failures",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(qf["checked"], true);
+    assert_eq!(qf["queues"].as_array().map(Vec::len), Some(2));
+
+    // Retry failed jobs on `alerts` queue and discard on `webhooks` queue.
+    let (st, _, retry_res) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/queues/alerts/failed-jobs/retry",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(retry_res["affected"], 1);
+
+    let (st, _, discard_res) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/queues/webhooks/failed-jobs/discard",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(discard_res["affected"], 1);
+
+    let (st, _, sched) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/scheduled-jobs",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(sched["jobs"][0]["name"], "health-check-cron");
+
+    for path in [
+        "/api/admin/health/capacity",
+        "/api/admin/health/capacity/plan",
+        "/api/admin/health/versions",
+        "/api/admin/health/running-processes",
+        "/api/admin/health/processes",
+        "/api/admin/health/delivery",
+        "/api/admin/health/receiving",
+        "/api/admin/health/clickhouse-mutations",
+        "/api/admin/health/clickhouse-capacity",
+        "/api/admin/health/postgres-lock-waits",
+        "/api/admin/health/visitor-addresses",
+        "/api/admin/health/migrations",
+        "/api/admin/health/logs",
+    ] {
+        let (st, _, body) = send(&router, Method::GET, path, &auth_hdr, None).await?;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "master session GET {path} failed: {body}"
+        );
+    }
+
+    // POST /api/admin/health/network populates cache for GET /api/admin/health/network.
+    let (st, _, net_post) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/network",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(net_post["checked"], true);
+    let (st, _, net_get) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health/network",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(net_get["checked"], true);
+
+    // POST /api/admin/health/actions/{kind}
+    let (st, _, act_ok) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/enable-clickhouse-pruning",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(act_ok["ok"], true);
+    let pruning_enabled: bool = sqlx::query_scalar(
+        r#"SELECT "clickhouseDataPruningEnabled" FROM "GlobalConfig" WHERE "deletedAt" IS NULL LIMIT 1"#,
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert!(pruning_enabled);
+
+    let (st_unknown, _, _) = send(
+        &router,
+        Method::POST,
+        "/api/admin/health/actions/not-a-real-action",
+        &auth_hdr,
+        None,
+    )
+    .await?;
+    assert_eq!(st_unknown, StatusCode::BAD_REQUEST);
+
+    Ok(())
+}
