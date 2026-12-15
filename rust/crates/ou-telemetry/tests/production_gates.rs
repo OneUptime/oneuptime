@@ -521,6 +521,7 @@ async fn valkey_queue_shedder_and_clickhouse_backpressure_integration() -> TestR
             refresh_interval: Duration::from_secs(10),
             stale_after: Duration::from_secs(60),
             shed_on_clickhouse_backpressure: true,
+            ..QueueShedderSettings::default()
         },
     );
 

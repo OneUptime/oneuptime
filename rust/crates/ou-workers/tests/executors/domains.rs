@@ -313,10 +313,31 @@ async fn on_call_executors_advance_and_settle_postgres_state() -> TestResult {
         .records_processed,
         1
     );
+    // Self-hosted (billing_enabled = false) retains on-call time logs indefinitely (#14397).
     assert_eq!(
         run_job(&deps, "OnCallDuty:DeleteOldTimeLogs", JobDeadline::none())
             .await?
             .records_processed,
+        0
+    );
+    let kept_on_self_hosted: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS(SELECT 1 FROM "OnCallDutyPolicyTimeLog" WHERE _id = $1)"#,
+    )
+    .bind(old_time_log_id)
+    .fetch_one(&pool)
+    .await?;
+    assert!(kept_on_self_hosted);
+
+    // Cloud (billing_enabled = true) prunes time logs > 200 days old.
+    let cloud_deps = deps.clone().with_billing_enabled(true);
+    assert_eq!(
+        run_job(
+            &cloud_deps,
+            "OnCallDuty:DeleteOldTimeLogs",
+            JobDeadline::none()
+        )
+        .await?
+        .records_processed,
         1
     );
 
@@ -386,11 +407,11 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     let al_sev = create_alert_severity(&pool, project_id).await?;
     let now = Utc::now();
 
-    // 1. Old resolved incident -> soft-deleted by Incident:DeleteResolvedIncidents
+    // 1. Old resolved incident -> hard-deleted by Incident:DeleteResolvedIncidents
     let old_inc_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Incident"
-           (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "updatedAt")
-           VALUES (1, $1, 'Old Resolved', $2, $3, $4, $5) RETURNING _id"#,
+           (version, "projectId", title, slug, "currentIncidentStateId", "incidentSeverityId", "createdAt", "updatedAt")
+           VALUES (1, $1, 'Old Resolved', $2, $3, $4, $5, $5) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(format!("inc-{}", Uuid::new_v4().simple()))
@@ -444,8 +465,8 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     // 3. Old resolved alert + open AlertEpisode ready for auto-resolve
     let old_alert_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Alert"
-           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "updatedAt")
-           VALUES (1, $1, 'Old Alert', $2, $3, $4) RETURNING _id"#,
+           (version, "projectId", title, "currentAlertStateId", "alertSeverityId", "createdAt", "updatedAt")
+           VALUES (1, $1, 'Old Alert', $2, $3, $4, $4) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(al_resolved)
@@ -553,14 +574,14 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
     );
 
     let inc_deleted: bool =
-        sqlx::query_scalar(r#"SELECT "deletedAt" IS NOT NULL FROM "Incident" WHERE _id = $1"#)
+        sqlx::query_scalar(r#"SELECT NOT EXISTS(SELECT 1 FROM "Incident" WHERE _id = $1)"#)
             .bind(old_inc_id)
             .fetch_one(&pool)
             .await?;
     assert!(inc_deleted);
 
     let al_deleted: bool =
-        sqlx::query_scalar(r#"SELECT "deletedAt" IS NOT NULL FROM "Alert" WHERE _id = $1"#)
+        sqlx::query_scalar(r#"SELECT NOT EXISTS(SELECT 1 FROM "Alert" WHERE _id = $1)"#)
             .bind(old_alert_id)
             .fetch_one(&pool)
             .await?;
@@ -612,7 +633,11 @@ async fn incidents_episodes_sla_postmortem_and_subscriber_timeout_work_on_postgr
 async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() -> TestResult {
     ou_testkit::trace_everything();
     let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let (deps, _cache) = deps(&pool, Vec::new());
+    let (base_deps, _cache) = deps(&pool, Vec::new());
+    let deps = base_deps.with_env(EnvSource::from_pairs([(
+        "ENCRYPTION_SECRET",
+        "ops-test-encryption-secret",
+    )]));
 
     let project_id = create_project(&pool, "OpsTest").await?;
     let op_status = create_monitor_status(&pool, project_id, "Operational", 1, true, false).await?;
@@ -643,11 +668,11 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .execute(&pool)
     .await?;
 
-    // 2. Stale connected Probe -> Disconnected
+    // 2. Stale connected Probe -> disconnected
     let probe_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "Probe"
            (version, "projectId", key, name, slug, "probeVersion", "connectionStatus", "lastAlive")
-           VALUES (1, $1, 'k', 'US-East', $2, '18.7.0', 'Connected', $3) RETURNING _id"#,
+           VALUES (1, $1, 'k', 'US-East', $2, '18.7.0', 'connected', $3) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(format!("probe-{}", Uuid::new_v4().simple()))
@@ -655,11 +680,11 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     .fetch_one(&pool)
     .await?;
 
-    // 3. Stale Discovered InventoryItem (KubernetesPod >24h) vs Manual InventoryItem (must NOT be pruned!)
+    // 3. Stale discovered InventoryItem (KubernetesPod >24h) vs manual InventoryItem (must NOT be pruned!)
     let stale_pod_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "InventoryItem"
            (version, "projectId", "entityType", "entityKey", "displayName", source, "firstSeenAt", "lastSeenAt")
-           VALUES (1, $1, 'KubernetesPod', 'k8s:pod:stale', 'stale-pod', 'Discovered', $2, $2) RETURNING _id"#,
+           VALUES (1, $1, 'KubernetesPod', 'k8s:pod:stale', 'stale-pod', 'discovered', $2, $2) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(now - ChronoDuration::hours(48))
@@ -668,7 +693,7 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     let manual_item_id: Uuid = sqlx::query_scalar(
         r#"INSERT INTO "InventoryItem"
            (version, "projectId", "entityType", "entityKey", "displayName", source, "firstSeenAt", "lastSeenAt")
-           VALUES (1, $1, 'KubernetesPod', 'k8s:pod:manual', 'manual-pod', 'Manual', $2, $2) RETURNING _id"#,
+           VALUES (1, $1, 'KubernetesPod', 'k8s:pod:manual', 'manual-pod', 'manual', $2, $2) RETURNING _id"#,
     )
     .bind(project_id)
     .bind(now - ChronoDuration::hours(48))
@@ -755,7 +780,7 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         run_job(&deps, "PresentedKeys:ProtectAtRest", JobDeadline::none())
             .await?
             .records_processed,
-        1
+        2
     );
     assert_eq!(
         run_job(&deps, "Probe:UpdateConnectionStatus", JobDeadline::none())
@@ -829,7 +854,7 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
     );
 
     let mon_row = sqlx::query(
-        r#"SELECT "currentMonitorStatusId", "incomingRequestSecretKeyHash" FROM "Monitor" WHERE _id = $1"#,
+        r#"SELECT "currentMonitorStatusId", "incomingRequestSecretKey", "incomingRequestSecretKeyHash" FROM "Monitor" WHERE _id = $1"#,
     )
     .bind(monitor_id)
     .fetch_one(&pool)
@@ -838,16 +863,24 @@ async fn monitors_telemetry_ai_health_and_security_executors_work_on_postgres() 
         mon_row.try_get::<Uuid, _>("currentMonitorStatusId")?,
         off_status
     );
-    assert!(mon_row
-        .try_get::<Option<String>, _>("incomingRequestSecretKeyHash")?
-        .is_some());
+    let stored_mon_key: String = mon_row.try_get("incomingRequestSecretKey")?;
+    assert!(stored_mon_key.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
+    assert_eq!(
+        mon_row
+            .try_get::<Option<String>, _>("incomingRequestSecretKeyHash")?
+            .as_deref(),
+        Some(
+            ou_crypto::legacy_hash_bare("secret-monitor-key", "ops-test-encryption-secret")
+                .as_str()
+        )
+    );
 
     let probe_status: String =
         sqlx::query_scalar(r#"SELECT "connectionStatus" FROM "Probe" WHERE _id = $1"#)
             .bind(probe_id)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(probe_status, "Disconnected");
+    assert_eq!(probe_status, "disconnected");
 
     let stale_gone: bool =
         sqlx::query_scalar(r#"SELECT NOT EXISTS(SELECT 1 FROM "InventoryItem" WHERE _id = $1)"#)
@@ -1016,12 +1049,14 @@ async fn owner_notifications_dispatch_and_executor_settle_postgres_rows() -> Tes
     .bind(delivery_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(delivery_row.try_get::<String, _>("status")?, "Sent");
+    // MonitorOwnerAdded has no direct resume sender in this worker, so a stalled
+    // Pending row must be marked Failed / NotWritten rather than falsely marked Sent (#14407).
+    assert_eq!(delivery_row.try_get::<String, _>("status")?, "Failed");
     assert_eq!(
         delivery_row
             .try_get::<Option<String>, _>("feedStatus")?
             .as_deref(),
-        Some("Sent")
+        Some("NotWritten")
     );
     assert_eq!(delivery_row.try_get::<i32, _>("attempts")?, 2);
 

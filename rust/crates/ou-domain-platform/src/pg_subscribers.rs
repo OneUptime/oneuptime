@@ -471,6 +471,87 @@ impl PgPlatformStore {
         Ok(found.is_some())
     }
 
+    pub(crate) async fn pg_has_active_status_page_private_session(
+        &self,
+        status_page_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+    ) -> StoreResult<bool> {
+        let (Some(page_uuid), Some(session_uuid), Some(user_uuid)) = (
+            id_of(status_page_id),
+            id_of(session_id),
+            id_of(private_user_id),
+        ) else {
+            return Ok(false);
+        };
+        let row = sqlx::query(
+            r#"SELECT s."additionalInfo"
+               FROM "StatusPagePrivateUserSession" s
+               INNER JOIN "StatusPage" sp
+                 ON sp."_id" = s."statusPageId"
+                 AND sp."deletedAt" IS NULL
+               INNER JOIN "StatusPagePrivateUser" u
+                 ON u."_id" = s."statusPagePrivateUserId"
+               LEFT JOIN "StatusPageSSO" sso
+                 ON sso."_id" = s."statusPageSsoId"
+               LEFT JOIN "StatusPageOIDC" oidc
+                 ON oidc."_id" = s."statusPageOidcId"
+               WHERE s."_id" = $1
+                 AND s."statusPageId" = $2
+                 AND s."statusPagePrivateUserId" = $3
+                 AND s."deletedAt" IS NULL
+                 AND u."statusPageId" = $2
+                 AND u."deletedAt" IS NULL
+                 AND s."isRevoked" = false
+                 AND s."refreshTokenExpiresAt" > NOW()
+                 AND (
+                   (
+                     s."statusPageSsoId" IS NOT NULL
+                     AND sso."_id" = s."statusPageSsoId"
+                     AND sso."statusPageId" = s."statusPageId"
+                     AND sso."isEnabled" = true
+                     AND sso."deletedAt" IS NULL
+                     AND (sso."signInsEndedAt" IS NULL OR sso."signInsEndedAt" < s."createdAt")
+                   )
+                   OR (
+                     s."statusPageOidcId" IS NOT NULL
+                     AND oidc."_id" = s."statusPageOidcId"
+                     AND oidc."statusPageId" = s."statusPageId"
+                     AND oidc."isEnabled" = true
+                     AND oidc."deletedAt" IS NULL
+                     AND (oidc."signInsEndedAt" IS NULL OR oidc."signInsEndedAt" < s."createdAt")
+                   )
+                   OR (
+                     COALESCE(sp."requireSsoForLogin", false) = false
+                     AND s."statusPageSsoId" IS NULL
+                     AND s."statusPageOidcId" IS NULL
+                   )
+                 )
+                 AND (
+                   sp."privateUserSessionLengthInHours" IS NULL
+                   OR s."createdAt" > NOW() - make_interval(hours => sp."privateUserSessionLengthInHours"::integer)
+                 )
+               LIMIT 1"#,
+        )
+        .bind(session_uuid)
+        .bind(page_uuid)
+        .bind(user_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let Some(row) = row else {
+            return Ok(false);
+        };
+        let additional_info: Option<Value> = row.try_get("additionalInfo").map_err(failed)?;
+        let is_login_code = additional_info
+            .as_ref()
+            .and_then(|v| v.get("oneuptimeStatusPageSessionPurpose"))
+            .and_then(Value::as_str)
+            == Some("login-code");
+        Ok(!is_login_code)
+    }
+
     pub(crate) async fn pg_validate_status_page_resource_ids(
         &self,
         status_page_id: &str,

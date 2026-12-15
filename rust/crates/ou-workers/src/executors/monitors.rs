@@ -480,7 +480,7 @@ async fn check_server_monitor_online_status(
     Ok(transitioned)
 }
 
-/// Marks probes whose `lastAlive` heartbeat expired as `'Disconnected'`.
+/// Marks probes whose `lastAlive` heartbeat expired as `'disconnected'`.
 async fn update_probe_connection_status(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -491,13 +491,13 @@ async fn update_probe_connection_status(
     let cutoff = Utc::now() - ChronoDuration::minutes(PROBE_OFFLINE_AFTER_MINUTES);
     let res = sqlx::query(
         r#"UPDATE "Probe"
-           SET "connectionStatus" = 'Disconnected',
+           SET "connectionStatus" = 'disconnected',
                "updatedAt" = NOW()
            WHERE "_id" IN (
                SELECT "_id"
                FROM "Probe"
                WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'Connected'
+                 AND "connectionStatus" = 'connected'
                  AND ("lastAlive" IS NULL OR "lastAlive" <= $1)
                ORDER BY "_id" ASC
                LIMIT $2
@@ -511,7 +511,7 @@ async fn update_probe_connection_status(
     Ok(res.rows_affected())
 }
 
-/// Clears probe lag markers when probes are connected and have no overdue checks.
+/// Clears probe lag markers when probes are disconnected and have no overdue checks.
 async fn update_probe_behind(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -529,7 +529,7 @@ async fn update_probe_behind(
                SELECT "_id"
                FROM "Probe"
                WHERE "deletedAt" IS NULL
-                 AND "connectionStatus" = 'Disconnected'
+                 AND "connectionStatus" = 'disconnected'
                  AND ("checksLateSince" IS NOT NULL OR "devicePollsLateSince" IS NOT NULL)
                ORDER BY "_id" ASC
                LIMIT $2
@@ -555,7 +555,7 @@ async fn notify_probe_major_release_behind(
         r#"SELECT COUNT(*)
            FROM "Probe"
            WHERE "deletedAt" IS NULL
-             AND "connectionStatus" = 'Connected'
+             AND "connectionStatus" = 'connected'
              AND "reportedVersion" IS NOT NULL"#,
     )
     .fetch_one(&deps.pool)

@@ -20,9 +20,10 @@ pub mod tls;
 pub mod wal;
 
 pub use client::{
-    is_clickhouse_timeout_response, is_lightweight_delete_refusal, ClickHouseClient,
+    is_clickhouse_timeout_response, is_lightweight_delete_refusal,
+    is_permanent_clickhouse_insert_error, is_too_many_partitions_error, ClickHouseClient,
     ClickHouseConfig, ClickHouseError, RowDeletionKind, RowDeletionStatements,
-    TableCompatibilityReport,
+    TableCompatibilityReport, WalFlushReport,
 };
 pub use query::{
     append_attribute_filters, append_attribute_operator_filter, attribute_values_present,
@@ -52,15 +53,17 @@ pub use schema::{
     ClickHouseSchemaPlan, ClickHouseSchemaReport, ClusterTarget, ObjectKind,
 };
 pub use settings::{
-    QueryGuardrailLimits, QueryGuardrailTier, QuerySettings, SettingValue, TimeoutOverflowMode,
-    AGGREGATION_SCAN_MAX_BLOCK_SIZE, AGGREGATION_SCAN_MAX_THREADS,
-    AGGREGATION_SCAN_PREFERRED_BLOCK_SIZE_BYTES, DEFAULT_BACKGROUND_MAX_BYTES_TO_READ,
-    DEFAULT_BACKGROUND_MAX_RESULT_ROWS, DEFAULT_BACKGROUND_MAX_ROWS_TO_READ,
-    DEFAULT_EXPORT_MAX_BYTES_TO_READ, DEFAULT_EXPORT_MAX_RESULT_ROWS,
-    DEFAULT_EXPORT_MAX_ROWS_TO_READ, DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ,
-    DEFAULT_INTERACTIVE_MAX_RESULT_ROWS, DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ,
-    DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY, DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT,
-    DEFAULT_MAX_MEMORY_USAGE_BYTES, DEFAULT_SUGGESTION_MAX_BYTES_TO_READ,
+    ClickHouseInsertSettings, QueryGuardrailLimits, QueryGuardrailTier, QuerySettings,
+    SettingValue, TimeoutOverflowMode, AGGREGATION_SCAN_MAX_BLOCK_SIZE,
+    AGGREGATION_SCAN_MAX_THREADS, AGGREGATION_SCAN_PREFERRED_BLOCK_SIZE_BYTES,
+    DEFAULT_ASYNC_INSERT_BUSY_TIMEOUT_MS, DEFAULT_ASYNC_INSERT_MAX_DATA_SIZE_BYTES,
+    DEFAULT_BACKGROUND_MAX_BYTES_TO_READ, DEFAULT_BACKGROUND_MAX_RESULT_ROWS,
+    DEFAULT_BACKGROUND_MAX_ROWS_TO_READ, DEFAULT_EXPORT_MAX_BYTES_TO_READ,
+    DEFAULT_EXPORT_MAX_RESULT_ROWS, DEFAULT_EXPORT_MAX_ROWS_TO_READ,
+    DEFAULT_INTERACTIVE_MAX_BYTES_TO_READ, DEFAULT_INTERACTIVE_MAX_RESULT_ROWS,
+    DEFAULT_INTERACTIVE_MAX_ROWS_TO_READ, DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
+    DEFAULT_MAX_BYTES_BEFORE_EXTERNAL_SORT, DEFAULT_MAX_MEMORY_USAGE_BYTES,
+    DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK, DEFAULT_SUGGESTION_MAX_BYTES_TO_READ,
     DEFAULT_SUGGESTION_MAX_RESULT_ROWS, DEFAULT_SUGGESTION_MAX_ROWS_TO_READ,
     INTERACTIVE_MAX_EXECUTION_TIME_SECS, SUGGESTION_MAX_EXECUTION_TIME_SECS,
 };
@@ -72,7 +75,10 @@ pub use statement::{
     ChParamType, ParamOptions, QualifiedColumn, Statement, MAX_HEX_PARAMETER_LENGTH,
     MAX_WILDCARD_PATTERNS,
 };
-pub use wal::{IngestBuffer, LocalDiskWal, WalConfig, WalRecord};
+pub use wal::{
+    IngestBuffer, LocalDiskWal, WalConfig, WalRecord, DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,
+    DEFAULT_WAL_MAX_SEGMENT_BYTES, DEFAULT_WAL_MAX_TOTAL_BYTES,
+};
 
 /// Compresses `bytes` using standard gzip (RFC 1952).
 pub fn gzip_compress(bytes: &[u8]) -> Result<Vec<u8>, std::io::Error> {

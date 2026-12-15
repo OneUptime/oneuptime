@@ -9,14 +9,15 @@ use crate::executors::support::{failed, ExecutorDeps};
 use crate::user_notifications::{ChannelDispatcher, NotificationAbout};
 use chrono::{DateTime, Datelike, Duration as ChronoDuration, Utc};
 use ou_crypto::{encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_db_ch::ClickHouseClient;
 use ou_i18n::to_reader_language;
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_notifications::messaging_push::ExpoPushClient;
 use ou_notifications::teams::{MicrosoftTeamsClient, MicrosoftTeamsCloud};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use sqlx::Row;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -29,6 +30,23 @@ const SIGN_IN_CLEARED_DEDUPE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const EXPO_PUSH_PENDING_KEY: &str = "expo-push-pending-tickets";
 const TELEGRAM_OFFSET_KEY: &str = "telegram-poll-updates-offset";
 const SERVER_ALERT_STATE_KEY: &str = "server-alert-active-findings";
+const DEFAULT_CLICKHOUSE_CLUSTER_NAME: &str = "oneuptime";
+const MAX_PARTITIONS_PER_BATCH: usize = 25;
+const RECLAIM_CHECK_DELAY_MINUTES: i64 = 10;
+const RETRY_COOLDOWN_MINUTES: i64 = 60;
+
+/// Prunable ClickHouse local storage tables (date-partitioned high-volume telemetry tables).
+/// Excludes audit logs, mutable lifecycle tables, and monthly rollups (Node `ClickhouseCapacity.ts`).
+pub const PRUNABLE_LOCAL_TABLES: [&str; 8] = [
+    "LogItemV3Local",
+    "MetricItemV3Local",
+    "SpanItemV3Local",
+    "ExceptionItemV3Local",
+    "MonitorLogV4Local",
+    "MonitorLogV3Local",
+    "ProfileItemV3Local",
+    "ProfileSampleItemV3Local",
+];
 
 /// Custom-domain table kinds managed by `StatusPageCerts:*`, `DashboardCerts:*`, `FormCerts:*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,7 +95,7 @@ pub enum CustomDomainCertAction {
 // ============================================================================
 
 /// `CredentialsAtRest:EncryptInPlace` (`run_on_startup: true`): iterates the
-/// credential tables, skips completed `"DataMigration"` markers, encrypts
+/// credential tables, skips completed `"DataMigrations"` markers, encrypts
 /// plaintext secrets with `ou_crypto::encrypt` (skipping already-encrypted
 /// `U2FsdGVkX1` values), and records completion markers.
 pub async fn encrypt_credentials_at_rest(
@@ -146,14 +164,14 @@ pub async fn encrypt_credentials_at_rest(
         }
         let already_done: bool = sqlx::query_scalar(
             r#"SELECT EXISTS(
-                   SELECT 1 FROM "DataMigration"
+                   SELECT 1 FROM "DataMigrations"
                    WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
                )"#,
         )
         .bind(marker)
         .fetch_one(&deps.pool)
         .await
-        .unwrap_or(false);
+        .map_err(failed)?;
         if already_done {
             continue;
         }
@@ -181,7 +199,16 @@ pub async fn encrypt_credentials_at_rest(
                 .await
             {
                 Ok(r) => r,
-                Err(_) => continue,
+                Err(err) => {
+                    tracing::error!(
+                        table,
+                        column = *col,
+                        error = %err,
+                        "CredentialsAtRest:EncryptInPlace failed to select plaintext rows"
+                    );
+                    remaining_plaintext = true;
+                    continue;
+                }
             };
             if rows.len() as i64 >= BATCH_LIMIT {
                 remaining_plaintext = true;
@@ -202,28 +229,51 @@ pub async fn encrypt_credentials_at_rest(
                        SET "{col}" = $2, "updatedAt" = NOW()
                        WHERE "_id" = $1 AND "{col}" NOT LIKE $3 AND "deletedAt" IS NULL"#
                 );
-                if let Ok(res) = sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
+                match sqlx::query(sqlx::AssertSqlSafe(upd.as_str()))
                     .bind(id)
                     .bind(ciphertext)
                     .bind(format!("{ENCRYPTED_VALUE_PREFIX}%"))
                     .execute(&deps.pool)
                     .await
                 {
-                    encrypted_rows = encrypted_rows.saturating_add(res.rows_affected());
+                    Ok(res) => {
+                        encrypted_rows = encrypted_rows.saturating_add(res.rows_affected());
+                    }
+                    Err(err) => {
+                        remaining_plaintext = true;
+                        tracing::error!(
+                            table,
+                            column = *col,
+                            row_id = %id,
+                            error = %err,
+                            "CredentialsAtRest:EncryptInPlace failed to encrypt row"
+                        );
+                    }
                 }
             }
         }
 
         if !remaining_plaintext {
-            let _ = sqlx::query(
-                r#"INSERT INTO "DataMigration"
+            if let Err(err) = sqlx::query(
+                r#"INSERT INTO "DataMigrations"
                    ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-                   VALUES ($1, NOW(), NOW(), 1, $2, TRUE, NOW())"#,
+                   SELECT $1, NOW(), NOW(), 1, $2, TRUE, NOW()
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM "DataMigrations"
+                       WHERE "name" = $2 AND "executed" = TRUE AND "deletedAt" IS NULL
+                   )"#,
             )
             .bind(Uuid::new_v4())
             .bind(marker)
             .execute(&deps.pool)
-            .await;
+            .await
+            {
+                tracing::error!(
+                    marker,
+                    error = %err,
+                    "CredentialsAtRest:EncryptInPlace failed to record DataMigrations marker"
+                );
+            }
         }
     }
 
@@ -264,14 +314,14 @@ pub async fn record_missed_shown_images(
     const MARKER: &str = "ShownImages:RecordMissedDuringUpgrade";
     let done: bool = sqlx::query_scalar(
         r#"SELECT EXISTS(
-               SELECT 1 FROM "DataMigration"
+               SELECT 1 FROM "DataMigrations"
                WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL
            )"#,
     )
     .bind(MARKER)
     .fetch_one(&deps.pool)
     .await
-    .unwrap_or(false);
+    .map_err(failed)?;
     if done {
         return Ok(0);
     }
@@ -284,6 +334,7 @@ pub async fn record_missed_shown_images(
     ];
 
     let mut recorded = 0u64;
+    let mut had_errors = false;
     for (table, col) in SOURCES {
         if deadline.has_passed() {
             break;
@@ -303,7 +354,16 @@ pub async fn record_missed_shown_images(
             .await
         {
             Ok(r) => r,
-            Err(_) => continue,
+            Err(err) => {
+                had_errors = true;
+                tracing::error!(
+                    table,
+                    column = col,
+                    error = %err,
+                    "ShownImages:RecordMissedDuringUpgrade failed to read markdown source rows"
+                );
+                continue;
+            }
         };
         for row in rows {
             let Ok(record_id) = row.try_get::<Uuid, _>("_id") else {
@@ -316,7 +376,7 @@ pub async fn record_missed_shown_images(
                 continue;
             };
             for file_id in extract_shown_image_file_ids(&body) {
-                let exists: bool = sqlx::query_scalar(
+                let exists: bool = match sqlx::query_scalar(
                     r#"SELECT EXISTS(
                            SELECT 1 FROM "ShownImage"
                            WHERE "projectId" = $1
@@ -332,11 +392,24 @@ pub async fn record_missed_shown_images(
                 .bind(table)
                 .fetch_one(&deps.pool)
                 .await
-                .unwrap_or(true);
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        had_errors = true;
+                        tracing::error!(
+                            table,
+                            record_id = %record_id,
+                            file_id = %file_id,
+                            error = %err,
+                            "ShownImages:RecordMissedDuringUpgrade failed to check existing ShownImage"
+                        );
+                        continue;
+                    }
+                };
                 if exists {
                     continue;
                 }
-                let res = sqlx::query(
+                match sqlx::query(
                     r#"INSERT INTO "ShownImage"
                        ("_id", "createdAt", "updatedAt", "version", "projectId",
                         "fileId", "recordId", "recordTableName")
@@ -348,24 +421,44 @@ pub async fn record_missed_shown_images(
                 .bind(record_id)
                 .bind(table)
                 .execute(&deps.pool)
-                .await;
-                if res.is_ok() {
-                    recorded += 1;
+                .await
+                {
+                    Ok(_) => recorded += 1,
+                    Err(err) => {
+                        tracing::warn!(
+                            table,
+                            record_id = %record_id,
+                            file_id = %file_id,
+                            error = %err,
+                            "ShownImages:RecordMissedDuringUpgrade failed to insert ShownImage"
+                        );
+                    }
                 }
             }
         }
     }
 
-    if !deadline.has_passed() {
-        let _ = sqlx::query(
-            r#"INSERT INTO "DataMigration"
+    if !had_errors && !deadline.has_passed() {
+        if let Err(err) = sqlx::query(
+            r#"INSERT INTO "DataMigrations"
                ("_id", "createdAt", "updatedAt", "version", "name", "executed", "executedAt")
-               VALUES ($1, NOW(), NOW(), 1, $2, TRUE, NOW())"#,
+               SELECT $1, NOW(), NOW(), 1, $2, TRUE, NOW()
+               WHERE NOT EXISTS (
+                   SELECT 1 FROM "DataMigrations"
+                   WHERE "name" = $2 AND "executed" = TRUE AND "deletedAt" IS NULL
+               )"#,
         )
         .bind(Uuid::new_v4())
         .bind(MARKER)
         .execute(&deps.pool)
-        .await;
+        .await
+        {
+            tracing::error!(
+                marker = MARKER,
+                error = %err,
+                "ShownImages:RecordMissedDuringUpgrade failed to record DataMigrations marker"
+            );
+        }
     }
 
     Ok(recorded)
@@ -1044,9 +1137,630 @@ pub async fn run_custom_domain_cert_job(
 // 3. Instance Health, Server Alerts & AI Jobs
 // ============================================================================
 
-/// `InstanceHealth:EvaluateClickhouseCapacity`: when `GlobalConfig.clickhouseDataPruningEnabled`
-/// is on and ClickHouse disk utilization exceeds threshold, drops up to 25 oldest
-/// prunable partitions down to targetPercent and logs an `InstanceHealthLog` entry.
+fn de_u64_from_str_or_num<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StrOrU64 {
+        Num(u64),
+        Signed(i64),
+        Str(String),
+    }
+    match StrOrU64::deserialize(deserializer)? {
+        StrOrU64::Num(n) => Ok(n),
+        StrOrU64::Signed(n) => Ok(u64::try_from(n).unwrap_or(0)),
+        StrOrU64::Str(s) => Ok(s.trim().parse::<u64>().unwrap_or(0)),
+    }
+}
+
+/// Physical writable local disk snapshot returned by ClickHouse `system.disks`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClickhouseDiskSnapshot {
+    pub shard_num: u64,
+    pub host: String,
+    pub disk_name: String,
+    pub path: String,
+    pub free_in_bytes: u64,
+    pub unreserved_in_bytes: u64,
+    pub total_in_bytes: u64,
+    pub used_in_bytes: u64,
+    pub utilization_percent: f64,
+}
+
+/// Raw `system.parts` aggregation row for a local storage table partition on one disk.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ClickhousePartRow {
+    #[serde(default, deserialize_with = "de_u64_from_str_or_num")]
+    pub shard_num: u64,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub disk_name: String,
+    pub table: String,
+    #[serde(default)]
+    pub partition: String,
+    pub partition_id: String,
+    #[serde(default, deserialize_with = "de_u64_from_str_or_num")]
+    pub bytes: u64,
+}
+
+/// Footprint of a prunable partition on one replica/disk.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClickhousePartitionLocation {
+    pub shard_num: u64,
+    pub host: String,
+    pub disk_name: String,
+    pub size_in_bytes: u64,
+}
+
+/// A historical daily partition eligible for emergency ClickHouse capacity pruning.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClickhousePartitionCandidate {
+    pub table_name: String,
+    pub partition_id: String,
+    pub partition: String,
+    pub locations: Vec<ClickhousePartitionLocation>,
+    pub total_size_in_bytes: u64,
+}
+
+/// One partition selected by [`build_clickhouse_pruning_plan`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClickhousePlannedPartition {
+    pub table_name: String,
+    pub partition_id: String,
+    pub estimated_freed_bytes: u64,
+}
+
+/// Bounded pruning plan produced by [`build_clickhouse_pruning_plan`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ClickhousePruningPlan {
+    pub partitions: Vec<ClickhousePlannedPartition>,
+    pub estimated_freed_bytes: u64,
+    pub projected_max_utilization_percent: f64,
+    pub target_reachable: bool,
+}
+
+/// Returns `true` when `table_name` is in the [`PRUNABLE_LOCAL_TABLES`] allow-list.
+pub fn is_prunable_local_table(table_name: &str) -> bool {
+    PRUNABLE_LOCAL_TABLES.contains(&table_name)
+}
+
+/// Returns `true` when `partition_id` is an 8-digit daily ClickHouse partition ID (`YYYYMMDD`).
+pub fn is_daily_partition_id(partition_id: &str) -> bool {
+    partition_id.len() == 8 && partition_id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn escape_ch_string_literal(value: &str) -> String {
+    value.replace('\'', "''")
+}
+
+fn quote_ch_identifier(value: &str) -> String {
+    format!("`{}`", value.replace('`', "``"))
+}
+
+/// Selects prunable historical daily partition candidates from active `system.parts` rows.
+///
+/// Enforces [`PRUNABLE_LOCAL_TABLES`] + `YYYYMMDD` daily partition ID validation and
+/// **always protects the newest partition of every table** (even if ingest stopped and it
+/// is no longer today's date), matching Node `ClickhouseCapacity.getClickhousePrunablePartitions`.
+pub fn select_prunable_candidates(rows: &[ClickhousePartRow]) -> Vec<ClickhousePartitionCandidate> {
+    let mut latest_by_table: HashMap<&str, &str> = HashMap::new();
+    for row in rows {
+        if !is_prunable_local_table(&row.table) || !is_daily_partition_id(&row.partition_id) {
+            continue;
+        }
+        latest_by_table
+            .entry(row.table.as_str())
+            .and_modify(|latest| {
+                if row.partition_id.as_str() > *latest {
+                    *latest = row.partition_id.as_str();
+                }
+            })
+            .or_insert(row.partition_id.as_str());
+    }
+
+    let mut by_key: HashMap<(String, String), ClickhousePartitionCandidate> = HashMap::new();
+    for row in rows {
+        if !is_prunable_local_table(&row.table)
+            || !is_daily_partition_id(&row.partition_id)
+            || latest_by_table.get(row.table.as_str()) == Some(&row.partition_id.as_str())
+        {
+            continue;
+        }
+        let key = (row.table.clone(), row.partition_id.clone());
+        let entry = by_key
+            .entry(key)
+            .or_insert_with(|| ClickhousePartitionCandidate {
+                table_name: row.table.clone(),
+                partition_id: row.partition_id.clone(),
+                partition: if row.partition.is_empty() {
+                    row.partition_id.clone()
+                } else {
+                    row.partition.clone()
+                },
+                locations: Vec::new(),
+                total_size_in_bytes: 0,
+            });
+        entry.locations.push(ClickhousePartitionLocation {
+            shard_num: row.shard_num,
+            host: row.host.clone(),
+            disk_name: row.disk_name.clone(),
+            size_in_bytes: row.bytes,
+        });
+        entry.total_size_in_bytes = entry.total_size_in_bytes.saturating_add(row.bytes);
+    }
+
+    let mut candidates: Vec<ClickhousePartitionCandidate> = by_key.into_values().collect();
+    candidates.sort_by(|a, b| {
+        a.partition_id
+            .cmp(&b.partition_id)
+            .then_with(|| a.table_name.cmp(&b.table_name))
+    });
+    candidates
+}
+
+fn disk_projection_key(host: &str, disk_name: &str) -> String {
+    format!("{host}\0{disk_name}")
+}
+
+fn disk_utilization_percent(total_bytes: u64, used_bytes: u64) -> f64 {
+    if total_bytes == 0 {
+        return 0.0;
+    }
+    (used_bytes as f64 / total_bytes as f64) * 100.0
+}
+
+/// Plans a bounded batch of oldest historical partitions to drop so every physical disk
+/// drops at or below `target_percent`, matching Node `ClickhouseCapacity.buildClickhousePruningPlan`.
+///
+/// Stops immediately once every disk's projected utilization is `<= target_percent` (or when
+/// `max_partitions`, capped at 25, is reached).
+pub fn build_clickhouse_pruning_plan(
+    disks: &[ClickhouseDiskSnapshot],
+    candidates: &[ClickhousePartitionCandidate],
+    target_percent: f64,
+    max_partitions: usize,
+) -> ClickhousePruningPlan {
+    let limit = max_partitions.clamp(1, MAX_PARTITIONS_PER_BATCH);
+    let mut projected: HashMap<String, (u64, u64)> = HashMap::new();
+    for disk in disks {
+        projected.insert(
+            disk_projection_key(&disk.host, &disk.disk_name),
+            (disk.total_in_bytes, disk.used_in_bytes),
+        );
+    }
+
+    let is_over_target = |(total, used): (u64, u64)| -> bool {
+        total > 0 && disk_utilization_percent(total, used) > target_percent
+    };
+
+    let mut sorted = candidates.to_vec();
+    sorted.sort_by(|a, b| {
+        a.partition_id
+            .cmp(&b.partition_id)
+            .then_with(|| a.table_name.cmp(&b.table_name))
+    });
+
+    let mut selected = Vec::new();
+    let mut estimated_freed_bytes = 0u64;
+
+    for candidate in sorted {
+        if selected.len() >= limit {
+            break;
+        }
+        let relieves_over_target = candidate.locations.iter().any(|loc| {
+            projected
+                .get(&disk_projection_key(&loc.host, &loc.disk_name))
+                .copied()
+                .is_some_and(is_over_target)
+        });
+        if !relieves_over_target {
+            continue;
+        }
+
+        selected.push(ClickhousePlannedPartition {
+            table_name: candidate.table_name.clone(),
+            partition_id: candidate.partition_id.clone(),
+            estimated_freed_bytes: candidate.total_size_in_bytes,
+        });
+        estimated_freed_bytes = estimated_freed_bytes.saturating_add(candidate.total_size_in_bytes);
+
+        for loc in &candidate.locations {
+            if let Some((_, used)) =
+                projected.get_mut(&disk_projection_key(&loc.host, &loc.disk_name))
+            {
+                *used = used.saturating_sub(loc.size_in_bytes);
+            }
+        }
+
+        if projected
+            .values()
+            .copied()
+            .all(|proj| !is_over_target(proj))
+        {
+            break;
+        }
+    }
+
+    let projected_max_utilization_percent = projected
+        .values()
+        .copied()
+        .map(|(total, used)| disk_utilization_percent(total, used))
+        .fold(0.0_f64, f64::max);
+
+    ClickhousePruningPlan {
+        partitions: selected,
+        estimated_freed_bytes,
+        projected_max_utilization_percent,
+        target_reachable: projected_max_utilization_percent <= target_percent,
+    }
+}
+
+/// Builds a safe ClickHouse `ALTER TABLE ... DROP PARTITION ID ... SETTINGS max_partition_size_to_drop = 0`
+/// DDL statement for a validated prunable `*Local` table and `YYYYMMDD` partition ID,
+/// emitting `ON CLUSTER '<cluster>'` whenever `cluster` is `Some` and non-empty.
+pub fn build_drop_partition_sql(
+    database: &str,
+    table_name: &str,
+    partition_id: &str,
+    cluster: Option<&str>,
+) -> Result<String, String> {
+    if !is_prunable_local_table(table_name) {
+        return Err(format!(
+            "ClickHouse table is not eligible for pruning: {table_name}"
+        ));
+    }
+    if !is_daily_partition_id(partition_id) {
+        return Err(format!(
+            "Invalid ClickHouse daily partition id: {partition_id}"
+        ));
+    }
+    let db = quote_ch_identifier(database);
+    let table = quote_ch_identifier(table_name);
+    let pid = escape_ch_string_literal(partition_id);
+    match cluster.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(cluster_name) => {
+            let escaped_cluster = escape_ch_string_literal(cluster_name);
+            Ok(format!(
+                "ALTER TABLE {db}.{table} ON CLUSTER '{escaped_cluster}' DROP PARTITION ID '{pid}' SETTINGS max_partition_size_to_drop = 0"
+            ))
+        }
+        None => Ok(format!(
+            "ALTER TABLE {db}.{table} DROP PARTITION ID '{pid}' SETTINGS max_partition_size_to_drop = 0"
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDiskRow {
+    #[serde(default, deserialize_with = "de_u64_from_str_or_num")]
+    shard_num: u64,
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    disk_name: String,
+    #[serde(default)]
+    path: String,
+    #[serde(default, deserialize_with = "de_u64_from_str_or_num")]
+    free_space: u64,
+    #[serde(default, deserialize_with = "de_u64_from_str_or_num")]
+    unreserved_space: u64,
+    #[serde(default, deserialize_with = "de_u64_from_str_or_num")]
+    total_space: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReclaimRow {
+    #[serde(default, deserialize_with = "de_u64_from_str_or_num")]
+    part_count: u64,
+    #[serde(default, deserialize_with = "de_u64_from_str_or_num")]
+    bytes: u64,
+}
+
+fn is_unknown_cluster_error(err: &str) -> bool {
+    err.contains("UNKNOWN_CLUSTER")
+        || err.contains("Requested cluster")
+        || err.contains("There is no cluster")
+}
+
+async fn query_clickhouse_disks(
+    ch: &ClickHouseClient,
+    cluster: &str,
+) -> Result<(Vec<ClickhouseDiskSnapshot>, bool), String> {
+    let escaped_cluster = escape_ch_string_literal(cluster);
+    let clustered_sql = format!(
+        "SELECT _shard_num AS shard_num, hostName() AS host, name AS disk_name, path, \
+         free_space, unreserved_space, total_space \
+         FROM clusterAllReplicas('{escaped_cluster}', system.disks) \
+         WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
+         ORDER BY shard_num ASC, host ASC, disk_name ASC"
+    );
+    let (rows, is_clustered) = match ch
+        .query_readonly_json_rows::<RawDiskRow>(&clustered_sql, 10)
+        .await
+    {
+        Ok(rows) => (rows, true),
+        Err(err) if is_unknown_cluster_error(&err.to_string()) => {
+            let local_sql = "SELECT 1 AS shard_num, hostName() AS host, name AS disk_name, path, \
+                             free_space, unreserved_space, total_space \
+                             FROM system.disks \
+                             WHERE total_space > 0 AND is_remote = 0 AND is_read_only = 0 AND is_broken = 0 \
+                             ORDER BY host ASC, disk_name ASC";
+            let local_rows = ch
+                .query_readonly_json_rows::<RawDiskRow>(local_sql, 10)
+                .await
+                .map_err(|e| e.to_string())?;
+            (local_rows, false)
+        }
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let snapshots = rows
+        .into_iter()
+        .map(|row| {
+            let used = row.total_space.saturating_sub(row.free_space);
+            ClickhouseDiskSnapshot {
+                shard_num: row.shard_num,
+                host: row.host,
+                disk_name: row.disk_name,
+                path: row.path,
+                free_in_bytes: row.free_space,
+                unreserved_in_bytes: row.unreserved_space,
+                total_in_bytes: row.total_space,
+                used_in_bytes: used,
+                utilization_percent: disk_utilization_percent(row.total_space, used),
+            }
+        })
+        .collect();
+    Ok((snapshots, is_clustered))
+}
+
+async fn query_clickhouse_prunable_candidates(
+    ch: &ClickHouseClient,
+    cluster: Option<&str>,
+) -> Result<Vec<ClickhousePartitionCandidate>, String> {
+    let db = escape_ch_string_literal(ch.database());
+    let table_list = PRUNABLE_LOCAL_TABLES
+        .iter()
+        .map(|t| format!("'{}'", escape_ch_string_literal(t)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = match cluster {
+        Some(cluster_name) => {
+            let escaped = escape_ch_string_literal(cluster_name);
+            format!(
+                "SELECT _shard_num AS shard_num, hostName() AS host, disk_name, table, partition, \
+                 partition_id, sum(bytes_on_disk) AS bytes \
+                 FROM clusterAllReplicas('{escaped}', system.parts) \
+                 WHERE active AND database = '{db}' AND table IN ({table_list}) \
+                 GROUP BY shard_num, host, disk_name, table, partition, partition_id \
+                 ORDER BY partition_id ASC, table ASC"
+            )
+        }
+        None => format!(
+            "SELECT 1 AS shard_num, hostName() AS host, disk_name, table, partition, \
+             partition_id, sum(bytes_on_disk) AS bytes \
+             FROM system.parts \
+             WHERE active AND database = '{db}' AND table IN ({table_list}) \
+             GROUP BY host, disk_name, table, partition, partition_id \
+             ORDER BY partition_id ASC, table ASC"
+        ),
+    };
+    let rows = ch
+        .query_readonly_json_rows::<ClickhousePartRow>(&sql, 15)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(select_prunable_candidates(&rows))
+}
+
+async fn query_clickhouse_reclaim_state(
+    ch: &ClickHouseClient,
+    cluster: Option<&str>,
+    partitions: &[ClickhousePlannedPartition],
+) -> Result<(u64, u64), String> {
+    if partitions.is_empty() {
+        return Ok((0, 0));
+    }
+    let mut seen = HashSet::new();
+    let mut tuples = Vec::new();
+    for p in partitions {
+        if !is_prunable_local_table(&p.table_name) {
+            return Err(format!(
+                "ClickHouse table is not eligible for pruning reconciliation: {}",
+                p.table_name
+            ));
+        }
+        if !is_daily_partition_id(&p.partition_id) {
+            return Err(format!(
+                "Invalid ClickHouse daily partition id for reconciliation: {}",
+                p.partition_id
+            ));
+        }
+        if seen.insert((p.table_name.as_str(), p.partition_id.as_str())) {
+            tuples.push(format!(
+                "('{}', '{}')",
+                escape_ch_string_literal(&p.table_name),
+                escape_ch_string_literal(&p.partition_id)
+            ));
+        }
+    }
+    let db = escape_ch_string_literal(ch.database());
+    let tuple_list = tuples.join(", ");
+    let from_clause = match cluster {
+        Some(c) => format!(
+            "clusterAllReplicas('{}', system.parts)",
+            escape_ch_string_literal(c)
+        ),
+        None => "system.parts".to_string(),
+    };
+    let sql = format!(
+        "SELECT count() AS part_count, coalesce(sum(bytes_on_disk), 0) AS bytes \
+         FROM {from_clause} \
+         WHERE active = 0 AND database = '{db}' AND (table, partition_id) IN ({tuple_list})"
+    );
+    let rows = ch
+        .query_readonly_json_rows::<ReclaimRow>(&sql, 10)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(first) = rows.first() else {
+        return Ok((0, 0));
+    };
+    Ok((first.part_count, first.bytes))
+}
+
+struct LatestPruningLog {
+    id: Uuid,
+    status: String,
+    next_check_at: Option<DateTime<Utc>>,
+    metadata: Value,
+}
+
+fn merge_log_metadata(base: &Value, additions: Value) -> Value {
+    let mut obj = base.as_object().cloned().unwrap_or_default();
+    if let Value::Object(add_map) = additions {
+        for (k, v) in add_map {
+            obj.insert(k, v);
+        }
+    }
+    Value::Object(obj)
+}
+
+fn extract_partitions_to_reconcile(metadata: &Value) -> Vec<ClickhousePlannedPartition> {
+    let mut raw: Vec<&Value> = Vec::new();
+    if let Some(arr) = metadata.get("droppedPartitions").and_then(Value::as_array) {
+        raw.extend(arr.iter());
+    }
+    if let Some(arr) = metadata
+        .get("unconfirmedPartitions")
+        .and_then(Value::as_array)
+    {
+        raw.extend(arr.iter());
+    }
+    if raw.is_empty() {
+        if let Some(arr) = metadata.get("partitions").and_then(Value::as_array) {
+            raw.extend(arr.iter());
+        }
+    }
+    raw.into_iter()
+        .filter_map(|v| {
+            let table_name = v.get("tableName").and_then(Value::as_str)?.trim();
+            let partition_id = v.get("partitionId").and_then(Value::as_str)?.trim();
+            if table_name.is_empty() || partition_id.is_empty() {
+                return None;
+            }
+            let estimated_freed_bytes = v
+                .get("estimatedFreedBytes")
+                .and_then(|n| {
+                    n.as_u64()
+                        .or_else(|| n.as_str().and_then(|s| s.parse::<u64>().ok()))
+                })
+                .unwrap_or(0);
+            Some(ClickhousePlannedPartition {
+                table_name: table_name.to_string(),
+                partition_id: partition_id.to_string(),
+                estimated_freed_bytes,
+            })
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn insert_pruning_health_log(
+    pool: &sqlx::PgPool,
+    now: DateTime<Utc>,
+    status: &str,
+    message: &str,
+    completed_at: Option<DateTime<Utc>>,
+    next_check_at: Option<DateTime<Utc>>,
+    capacity_before: Option<f64>,
+    capacity_after: Option<f64>,
+    threshold_percent: i32,
+    target_percent: i32,
+    estimated_freed_bytes: Option<i64>,
+    metadata: Value,
+) -> Result<Uuid, HandlerError> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "InstanceHealthLog"
+           ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
+            "completedAt", "nextCheckAt", "capacityBeforePercent", "capacityAfterPercent",
+            "thresholdPercent", "targetPercent", "estimatedFreedBytes", "metadata")
+           VALUES ($1, $2, $2, 1, 'ClickHouseDataPruning', $3, $4, $5, $6,
+                   $7::float8::numeric, $8::float8::numeric, $9, $10, $11, $12)"#,
+    )
+    .bind(id)
+    .bind(now)
+    .bind(status)
+    .bind(message)
+    .bind(completed_at)
+    .bind(next_check_at)
+    .bind(capacity_before)
+    .bind(capacity_after)
+    .bind(threshold_percent)
+    .bind(target_percent)
+    .bind(estimated_freed_bytes)
+    .bind(metadata)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    Ok(id)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn update_pruning_health_log(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    now: DateTime<Utc>,
+    status: &str,
+    message: &str,
+    completed_at: Option<DateTime<Utc>>,
+    next_check_at: Option<DateTime<Utc>>,
+    capacity_after: Option<f64>,
+    metadata: Option<Value>,
+) -> Result<(), HandlerError> {
+    sqlx::query(
+        r#"UPDATE "InstanceHealthLog"
+           SET "status" = $2,
+               "message" = $3,
+               "completedAt" = $4,
+               "nextCheckAt" = $5,
+               "capacityAfterPercent" = COALESCE($6::float8::numeric, "capacityAfterPercent"),
+               "metadata" = COALESCE($7, "metadata"),
+               "updatedAt" = $8
+           WHERE "_id" = $1"#,
+    )
+    .bind(id)
+    .bind(status)
+    .bind(message)
+    .bind(completed_at)
+    .bind(next_check_at)
+    .bind(capacity_after)
+    .bind(metadata)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+/// `InstanceHealth:EvaluateClickhouseCapacity` (`#14401`): ports Node's
+/// `EvaluateClickhouseCapacity` + `ClickhouseCapacity` state machine:
+/// - Inspects the 8 prunable `*Local` storage tables (across the ClickHouse cluster, with
+///   single-node fallback only when ClickHouse has no cluster configured).
+/// - Always protects the newest partition of every table.
+/// - Plans oldest-first per-disk drops, stopping immediately once every disk drops `<= targetPercent`
+///   (capped at 25 partitions per batch).
+/// - Emits `ALTER TABLE ... [ON CLUSTER '...'] DROP PARTITION ID '...' SETTINGS max_partition_size_to_drop = 0`.
+/// - Persists valid `InstanceHealthLogStatus` states (`Running`, `WaitingForReclaim`, `Succeeded`,
+///   `Partial`, `TargetUnreachable`, `Failed`, `Resolved` — never `'Success'`) and verifies
+///   inactive parts have left disk before planning another batch.
 pub async fn evaluate_clickhouse_pruning(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -1057,6 +1771,7 @@ pub async fn evaluate_clickhouse_pruning(
     let Some(ref ch) = deps.clickhouse else {
         return Ok(0);
     };
+
     let cfg: Option<(Option<bool>, Option<i32>, Option<i32>)> = sqlx::query_as(
         r#"SELECT "clickhouseDataPruningEnabled",
                   "clickhouseDataPruningThresholdPercent",
@@ -1071,109 +1786,516 @@ pub async fn evaluate_clickhouse_pruning(
     .map_err(failed)?;
 
     let (enabled, threshold, target) = match cfg {
-        Some((Some(true), t, tgt)) => (
-            true,
-            t.unwrap_or(90).clamp(50, 99),
-            tgt.unwrap_or(80).clamp(40, 95),
-        ),
-        _ => return Ok(0),
+        Some((en, thr, tgt)) => (en.unwrap_or(false), thr.unwrap_or(90), tgt.unwrap_or(80)),
+        None => (false, 90, 80),
     };
-    if !enabled {
-        return Ok(0);
-    }
 
-    #[derive(Debug, Deserialize)]
-    struct DiskInfo {
-        free_space: u64,
-        total_space: u64,
-    }
-    let disks = ch
-        .query_readonly_json_rows::<DiskInfo>(
-            "SELECT free_space, total_space FROM system.disks WHERE total_space > 0 AND is_remote = 0",
-            10,
-        )
-        .await
-        .unwrap_or_default();
-    let max_pct = disks
-        .iter()
-        .map(|d| {
-            ((d.total_space.saturating_sub(d.free_space) as f64) / (d.total_space as f64)) * 100.0
+    let now = Utc::now();
+    let latest_row = sqlx::query(
+        r#"SELECT "_id", "status", "nextCheckAt", "metadata"
+           FROM "InstanceHealthLog"
+           WHERE "deletedAt" IS NULL
+             AND "eventType" = 'ClickHouseDataPruning'
+           ORDER BY "createdAt" DESC
+           LIMIT 1"#,
+    )
+    .fetch_optional(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    let latest: Option<LatestPruningLog> = latest_row.and_then(|r| {
+        Some(LatestPruningLog {
+            id: r.try_get("_id").ok()?,
+            status: r.try_get("status").ok()?,
+            next_check_at: r.try_get("nextCheckAt").ok().flatten(),
+            metadata: r
+                .try_get::<Option<Value>, _>("metadata")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| json!({})),
         })
-        .fold(0.0_f64, f64::max);
-    if max_pct < f64::from(threshold) {
+    });
+
+    if !enabled && latest.as_ref().is_some_and(|l| l.status == "Partial") {
+        insert_pruning_health_log(
+            &deps.pool,
+            now,
+            "Resolved",
+            "The incomplete ClickHouse pruning cycle was cancelled because automatic pruning was disabled.",
+            Some(now),
+            None,
+            None,
+            None,
+            threshold,
+            target,
+            None,
+            json!({ "resolutionReason": "PruningDisabled" }),
+        )
+        .await?;
         return Ok(0);
     }
 
-    #[derive(Debug, Deserialize)]
-    struct PartRow {
-        table: String,
-        partition_id: String,
-        bytes: u64,
+    let has_outstanding_work = latest
+        .as_ref()
+        .is_some_and(|l| matches!(l.status.as_str(), "Running" | "WaitingForReclaim"));
+    if !enabled && !has_outstanding_work {
+        return Ok(0);
     }
-    let db = ch.database();
-    let parts = ch
-        .query_readonly_json_rows::<PartRow>(
-            &format!(
-                "SELECT table, partition_id, sum(bytes_on_disk) AS bytes \
-                 FROM system.parts \
-                 WHERE active AND database = '{db}' \
-                   AND table IN ('LogItemV3', 'SpanItemV3', 'MetricItemV3') \
-                 GROUP BY table, partition_id \
-                 ORDER BY partition_id ASC \
-                 LIMIT 25"
-            ),
-            15,
-        )
-        .await
-        .unwrap_or_default();
 
-    let mut dropped = 0u64;
-    let mut freed_bytes = 0i64;
-    for part in parts {
+    let cluster_name = deps
+        .env
+        .get_non_empty("CLICKHOUSE_CLUSTER_NAME")
+        .unwrap_or_else(|| DEFAULT_CLICKHOUSE_CLUSTER_NAME.to_string());
+
+    let (disks, is_clustered) = match query_clickhouse_disks(ch, &cluster_name).await {
+        Ok(res) => res,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                "InstanceHealth:EvaluateClickhouseCapacity failed to read ClickHouse disks"
+            );
+            return Ok(0);
+        }
+    };
+    let cluster_opt = is_clustered.then_some(cluster_name.as_str());
+
+    let Some(worst_disk) = disks
+        .iter()
+        .max_by(|a, b| a.utilization_percent.total_cmp(&b.utilization_percent))
+    else {
+        return Ok(0);
+    };
+    let max_pct = worst_disk.utilization_percent;
+    let target_f = f64::from(target);
+    let threshold_f = f64::from(threshold);
+
+    if let Some(ref log) = latest {
+        if log.status == "Partial" && max_pct <= target_f {
+            update_pruning_health_log(
+                &deps.pool,
+                log.id,
+                now,
+                "Succeeded",
+                &format!(
+                    "ClickHouse capacity reached {max_pct:.2}%, at or below the {target}% target after a partial pruning batch."
+                ),
+                Some(now),
+                None,
+                Some(max_pct),
+                None,
+            )
+            .await?;
+            return Ok(0);
+        }
+    }
+
+    let mut should_continue_toward_target =
+        max_pct > target_f && latest.as_ref().is_some_and(|l| l.status == "Partial");
+
+    if let Some(ref log) = latest {
+        if log.status == "Running" {
+            let next_check = now + ChronoDuration::minutes(RECLAIM_CHECK_DELAY_MINUTES);
+            let mut additions = json!({
+                "recoveredInterruptedBatchAt": now.to_rfc3339(),
+            });
+            if !enabled {
+                if let Some(obj) = additions.as_object_mut() {
+                    obj.insert("cancelAfterReclaim".to_string(), Value::Bool(true));
+                }
+            }
+            update_pruning_health_log(
+                &deps.pool,
+                log.id,
+                now,
+                "WaitingForReclaim",
+                "The pruning worker stopped before recording the DDL result. Waiting before another destructive batch while ClickHouse state is reconciled.",
+                None,
+                Some(next_check),
+                None,
+                Some(merge_log_metadata(&log.metadata, additions)),
+            )
+            .await?;
+            return Ok(0);
+        }
+
+        if matches!(log.status.as_str(), "TargetUnreachable" | "Failed")
+            && log.next_check_at.is_some_and(|nc| nc > now)
+        {
+            return Ok(0);
+        }
+
+        if log.status == "WaitingForReclaim" {
+            let mut metadata = log.metadata.clone();
+            let mut cancel_after_reclaim = metadata
+                .get("cancelAfterReclaim")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !enabled && !cancel_after_reclaim {
+                metadata = merge_log_metadata(&metadata, json!({ "cancelAfterReclaim": true }));
+                update_pruning_health_log(
+                    &deps.pool,
+                    log.id,
+                    now,
+                    "WaitingForReclaim",
+                    "Automatic pruning was disabled. Waiting for the already-issued batch to reclaim before cancelling this pruning cycle.",
+                    None,
+                    log.next_check_at,
+                    None,
+                    Some(metadata.clone()),
+                )
+                .await?;
+                cancel_after_reclaim = true;
+            }
+
+            if log.next_check_at.is_some_and(|nc| nc > now) {
+                return Ok(0);
+            }
+
+            let to_reconcile = extract_partitions_to_reconcile(&metadata);
+            if to_reconcile.is_empty() {
+                let next_check = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
+                update_pruning_health_log(
+                    &deps.pool,
+                    log.id,
+                    now,
+                    "WaitingForReclaim",
+                    "Waiting to continue pruning because the prior batch has no partition metadata to reconcile safely.",
+                    None,
+                    Some(next_check),
+                    None,
+                    Some(merge_log_metadata(
+                        &metadata,
+                        json!({
+                            "reclaimReconciliationError": "PartitionMetadataMissing",
+                            "reclaimCheckedAt": now.to_rfc3339(),
+                        }),
+                    )),
+                )
+                .await?;
+                return Ok(0);
+            }
+
+            match query_clickhouse_reclaim_state(ch, cluster_opt, &to_reconcile).await {
+                Ok((inactive_parts, inactive_bytes))
+                    if inactive_parts > 0 || inactive_bytes > 0 =>
+                {
+                    let next_check = now + ChronoDuration::minutes(RECLAIM_CHECK_DELAY_MINUTES);
+                    update_pruning_health_log(
+                        &deps.pool,
+                        log.id,
+                        now,
+                        "WaitingForReclaim",
+                        &format!(
+                            "Waiting for {inactive_parts} inactive ClickHouse part(s) ({inactive_bytes} bytes) from the prior pruning batch to leave disk."
+                        ),
+                        None,
+                        Some(next_check),
+                        None,
+                        Some(merge_log_metadata(
+                            &metadata,
+                            json!({
+                                "remainingInactivePartCount": inactive_parts,
+                                "remainingInactiveBytes": inactive_bytes,
+                                "reclaimCheckedAt": now.to_rfc3339(),
+                            }),
+                        )),
+                    )
+                    .await?;
+                    return Ok(0);
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    let next_check = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
+                    update_pruning_health_log(
+                        &deps.pool,
+                        log.id,
+                        now,
+                        "WaitingForReclaim",
+                        "Waiting to continue pruning because ClickHouse reclaim state could not be verified safely.",
+                        None,
+                        Some(next_check),
+                        None,
+                        Some(merge_log_metadata(
+                            &metadata,
+                            json!({
+                                "reclaimReconciliationError": err,
+                                "reclaimCheckedAt": now.to_rfc3339(),
+                            }),
+                        )),
+                    )
+                    .await?;
+                    tracing::error!(
+                        error = %err,
+                        "InstanceHealth:EvaluateClickhouseCapacity reclaim reconciliation failed"
+                    );
+                    return Ok(0);
+                }
+            }
+
+            if max_pct <= target_f {
+                update_pruning_health_log(
+                    &deps.pool,
+                    log.id,
+                    now,
+                    "Succeeded",
+                    &format!(
+                        "ClickHouse reclaimed capacity after pruning. Current capacity is {max_pct:.2}%, at or below the {target}% target."
+                    ),
+                    Some(now),
+                    None,
+                    Some(max_pct),
+                    None,
+                )
+                .await?;
+                return Ok(0);
+            }
+
+            update_pruning_health_log(
+                &deps.pool,
+                log.id,
+                now,
+                "Partial",
+                &format!(
+                    "ClickHouse reclaimed some capacity after pruning, but remains at {max_pct:.2}%, above the {target}% target."
+                ),
+                Some(now),
+                None,
+                Some(max_pct),
+                None,
+            )
+            .await?;
+
+            if cancel_after_reclaim {
+                insert_pruning_health_log(
+                    &deps.pool,
+                    now,
+                    "Resolved",
+                    "The incomplete ClickHouse pruning cycle was cancelled after reclaim because automatic pruning was disabled.",
+                    Some(now),
+                    None,
+                    None,
+                    Some(max_pct),
+                    threshold,
+                    target,
+                    None,
+                    json!({ "resolutionReason": "PruningDisabled" }),
+                )
+                .await?;
+                return Ok(0);
+            }
+
+            should_continue_toward_target = true;
+        }
+    }
+
+    if !enabled || (!should_continue_toward_target && max_pct < threshold_f) {
+        return Ok(0);
+    }
+
+    if target >= threshold {
+        tracing::error!(
+            threshold,
+            target,
+            "InstanceHealth:EvaluateClickhouseCapacity refusing to prune because target must be below threshold"
+        );
+        return Ok(0);
+    }
+
+    let candidates = match query_clickhouse_prunable_candidates(ch, cluster_opt).await {
+        Ok(c) => c,
+        Err(err) => {
+            let next_check = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
+            let _ = insert_pruning_health_log(
+                &deps.pool,
+                now,
+                "Failed",
+                &format!("ClickHouse pruning planning failed: {err}"),
+                Some(now),
+                Some(next_check),
+                Some(max_pct),
+                None,
+                threshold,
+                target,
+                None,
+                json!({ "error": err, "worstDisk": worst_disk }),
+            )
+            .await;
+            tracing::error!(
+                error = %err,
+                "InstanceHealth:EvaluateClickhouseCapacity failed to list prunable partitions"
+            );
+            return Ok(0);
+        }
+    };
+
+    let plan =
+        build_clickhouse_pruning_plan(&disks, &candidates, target_f, MAX_PARTITIONS_PER_BATCH);
+    if plan.partitions.is_empty() {
+        let next_check = now + ChronoDuration::minutes(RETRY_COOLDOWN_MINUTES);
+        insert_pruning_health_log(
+            &deps.pool,
+            now,
+            "TargetUnreachable",
+            &format!(
+                "ClickHouse capacity is {max_pct:.2}%, but no safe historical partition is available to prune. The newest partition of each table is protected."
+            ),
+            Some(now),
+            Some(next_check),
+            Some(max_pct),
+            None,
+            threshold,
+            target,
+            None,
+            json!({
+                "candidateCount": candidates.len(),
+                "worstDisk": worst_disk,
+                "plan": plan,
+            }),
+        )
+        .await?;
+        return Ok(0);
+    }
+
+    let running_metadata = json!({
+        "maxPartitionsPerBatch": MAX_PARTITIONS_PER_BATCH,
+        "targetReachableInBatch": plan.target_reachable,
+        "projectedMaxUtilizationPercent": plan.projected_max_utilization_percent,
+        "worstDisk": worst_disk,
+        "partitions": plan.partitions,
+    });
+    let running_log_id = insert_pruning_health_log(
+        &deps.pool,
+        now,
+        "Running",
+        &format!(
+            "Starting a bounded ClickHouse pruning batch of {} partition(s) at {max_pct:.2}% capacity.",
+            plan.partitions.len()
+        ),
+        None,
+        None,
+        Some(max_pct),
+        None,
+        threshold,
+        target,
+        Some(i64::try_from(plan.estimated_freed_bytes).unwrap_or(i64::MAX)),
+        running_metadata.clone(),
+    )
+    .await?;
+
+    let mut dropped_partitions: Vec<ClickhousePlannedPartition> = Vec::new();
+    let mut drop_error: Option<(ClickhousePlannedPartition, String)> = None;
+
+    for part in plan.partitions {
         if deadline.has_passed() {
             break;
         }
-        if !matches!(
-            part.table.as_str(),
-            "LogItemV3" | "SpanItemV3" | "MetricItemV3"
+        let drop_sql = match build_drop_partition_sql(
+            ch.database(),
+            &part.table_name,
+            &part.partition_id,
+            cluster_opt,
         ) {
-            continue;
-        }
-        if !part
-            .partition_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            continue;
-        }
-        let drop_sql = format!(
-            "ALTER TABLE {} DROP PARTITION ID '{}'",
-            part.table, part.partition_id
-        );
-        if ch.execute(&drop_sql).await.is_ok() {
-            dropped += 1;
-            freed_bytes = freed_bytes.saturating_add(i64::try_from(part.bytes).unwrap_or(0));
+            Ok(sql) => sql,
+            Err(err) => {
+                drop_error = Some((part, err));
+                break;
+            }
+        };
+        match ch.execute(&drop_sql).await {
+            Ok(_) => dropped_partitions.push(part),
+            Err(err) => {
+                drop_error = Some((part, err.to_string()));
+                break;
+            }
         }
     }
 
-    if dropped > 0 {
-        let _ = sqlx::query(
-            r#"INSERT INTO "InstanceHealthLog"
-               ("_id", "createdAt", "updatedAt", "version", "eventType", "status", "message",
-                "completedAt", "capacityBeforePercent", "thresholdPercent", "targetPercent", "estimatedFreedBytes")
-               VALUES ($1, NOW(), NOW(), 1, 'ClickHouseDataPruning', 'Success', $2, NOW(), $3::float8::numeric, $4, $5, $6)"#,
+    let finished_at = Utc::now();
+    if let Some((unconfirmed_part, err_msg)) = drop_error {
+        let unconfirmed = vec![unconfirmed_part];
+        let issued_count = dropped_partitions.len().saturating_add(unconfirmed.len());
+        let next_check = finished_at
+            + ChronoDuration::minutes(if dropped_partitions.is_empty() {
+                RETRY_COOLDOWN_MINUTES
+            } else {
+                RECLAIM_CHECK_DELAY_MINUTES
+            });
+        let status = if issued_count > 0 {
+            "WaitingForReclaim"
+        } else {
+            "Failed"
+        };
+        let completed_at = if issued_count > 0 {
+            None
+        } else {
+            Some(finished_at)
+        };
+        let message = if dropped_partitions.is_empty() {
+            format!(
+                "Issued {} ClickHouse partition drop(s) whose outcome is unknown. Waiting for reclaim before evaluating another batch. Error: {err_msg}",
+                unconfirmed.len()
+            )
+        } else {
+            format!(
+                "Dropped {} ClickHouse partition(s) and issued {} more whose outcome is unknown. Waiting for reclaim before evaluating another batch. Error: {err_msg}",
+                dropped_partitions.len(),
+                unconfirmed.len()
+            )
+        };
+        update_pruning_health_log(
+            &deps.pool,
+            running_log_id,
+            finished_at,
+            status,
+            &message,
+            completed_at,
+            Some(next_check),
+            None,
+            Some(merge_log_metadata(
+                &running_metadata,
+                json!({
+                    "error": err_msg,
+                    "droppedPartitionCount": dropped_partitions.len(),
+                    "droppedPartitions": dropped_partitions,
+                    "unconfirmedPartitionCount": unconfirmed.len(),
+                    "unconfirmedPartitions": unconfirmed,
+                }),
+            )),
         )
-        .bind(Uuid::new_v4())
-        .bind(format!("Pruned {dropped} oldest ClickHouse partition(s) to reclaim space."))
-        .bind(max_pct)
-        .bind(threshold)
-        .bind(target)
-        .bind(freed_bytes)
-        .execute(&deps.pool)
-        .await;
+        .await?;
+        tracing::error!(
+            error = %err_msg,
+            dropped = dropped_partitions.len(),
+            "InstanceHealth:EvaluateClickhouseCapacity partition drop failed"
+        );
+        return Ok(u64::try_from(dropped_partitions.len()).unwrap_or(0));
     }
 
-    Ok(dropped)
+    let next_check = finished_at + ChronoDuration::minutes(RECLAIM_CHECK_DELAY_MINUTES);
+    update_pruning_health_log(
+        &deps.pool,
+        running_log_id,
+        finished_at,
+        "WaitingForReclaim",
+        &format!(
+            "Dropped {} ClickHouse partition(s). Waiting until {} for inactive parts and filesystem space to be reclaimed.",
+            dropped_partitions.len(),
+            next_check.to_rfc3339()
+        ),
+        None,
+        Some(next_check),
+        None,
+        Some(merge_log_metadata(
+            &running_metadata,
+            json!({
+                "droppedPartitionCount": dropped_partitions.len(),
+                "droppedPartitions": dropped_partitions,
+            }),
+        )),
+    )
+    .await?;
+
+    Ok(u64::try_from(dropped_partitions.len()).unwrap_or(0))
 }
 
 /// `InstanceHealth:WeeklyHealthDigest`: reads 7-day `InstanceHealthFindingPeriod`
@@ -1498,24 +2620,40 @@ pub async fn scan_for_ai_insights(
         .map(|r| r.rows_affected())
         .unwrap_or(0);
         if updated == 0 {
-            let res = sqlx::query(
+            let severity = if count >= 500 { "High" } else { "Medium" };
+            let title = format!("Elevated exception frequency: {exc_type} ({count} occurrences)");
+            let detail_markdown = format!(
+                "Recurring unresolved exception `{exc_type}` recorded **{count}** occurrences in the last 24 hours."
+            );
+            match sqlx::query(
                 r#"INSERT INTO "AIInsight"
                    ("_id", "createdAt", "updatedAt", "version", "projectId",
-                    "insightType", "fingerprint", "title", "severity", "status",
-                    "telemetryExceptionId", "occurrenceCount", "firstSeenAt", "lastSeenAt")
-                   VALUES ($1, $6, $6, 1, $2, 'ExceptionSpike', $3, $4, 'Warning', 'Open', $5, $7, $6, $6)"#,
+                    "insightType", "fingerprint", "title", "detailMarkdown",
+                    "severity", "status", "telemetryExceptionId",
+                    "occurrenceCount", "firstSeenAt", "lastSeenAt")
+                   VALUES ($1, $7, $7, 1, $2, 'ExceptionSpike', $3, $4, $5, $6, 'Detected', $8, $9, $7, $7)"#,
             )
             .bind(Uuid::new_v4())
             .bind(project_id)
             .bind(&fp)
-            .bind(format!("Elevated exception frequency: {exc_type} ({count} occurrences)"))
-            .bind(exc_id)
+            .bind(&title)
+            .bind(&detail_markdown)
+            .bind(severity)
             .bind(now)
+            .bind(exc_id)
             .bind(i32::try_from(count).unwrap_or(i32::MAX))
             .execute(&deps.pool)
-            .await;
-            if res.is_ok() {
-                created += 1;
+            .await
+            {
+                Ok(_) => created += 1,
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        exception_id = %exc_id,
+                        error = %err,
+                        "AIInsight:ScanForInsights failed to insert AIInsight"
+                    );
+                }
             }
         }
     }
@@ -1912,7 +3050,7 @@ pub async fn delete_transcripts_of_removed_video_sign_ins(
         r#"UPDATE "IncidentVideoCall"
            SET "transcript" = NULL,
                "callSummary" = NULL,
-               "transcriptFetchStatus" = 'Deleted',
+               "transcriptFetchStatus" = 'Stopped',
                "updatedAt" = NOW()
            WHERE "_id" IN (
                SELECT "_id"
@@ -1951,7 +3089,7 @@ pub async fn get_incident_call_transcripts(
                SELECT "_id"
                FROM "IncidentVideoCall"
                WHERE "deletedAt" IS NULL
-                 AND "transcriptFetchStatus" = 'Pending'
+                 AND "transcriptFetchStatus" = 'Waiting'
                  AND ("transcriptFetchNextAttemptAt" IS NULL OR "transcriptFetchNextAttemptAt" <= $1)
                ORDER BY "_id" ASC
                LIMIT $3

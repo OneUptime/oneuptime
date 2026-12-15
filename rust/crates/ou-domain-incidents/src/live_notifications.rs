@@ -1139,7 +1139,7 @@ impl LiveNotificationDispatcher {
         eval_policy: UserRuleEvaluationPolicy,
     ) -> Result<Vec<&'a DispatchTargetMethod>, DomainError> {
         let push_turned_off: bool = sqlx::query_scalar(
-            r#"SELECT COALESCE("pushNotificationsTurnedOff", FALSE)
+            r#"SELECT COALESCE("disablePushNotifications", FALSE)
                FROM "GlobalConfig"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
         )
@@ -1648,7 +1648,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         // Record executed rule claims + transition UserOnCallLog.status (`Executing` vs `Completed`).
         let now_str = Utc::now().to_rfc3339();
         for key in &claimed_keys {
-            let _ = sqlx::query(
+            sqlx::query(
                 r#"UPDATE "UserOnCallLog"
                    SET "executedNotificationRules" = jsonb_set(
                          COALESCE("executedNotificationRules", '{}'::jsonb),
@@ -1663,12 +1663,13 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
             .bind(key)
             .bind(&now_str)
             .execute(&self.pool)
-            .await;
+            .await
+            .map_err(db_unavailable)?;
         }
 
         if planned.is_empty() {
             if has_delayed_or_repeating_rules {
-                let _ = sqlx::query(
+                sqlx::query(
                     r#"UPDATE "UserOnCallLog"
                        SET "status" = $2,
                            "statusMessage" = 'Waiting for scheduled notification rules.',
@@ -1679,7 +1680,8 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
                 .bind(page.user_on_call_log_id)
                 .bind(UserOnCallPageStatus::Executing.as_str())
                 .execute(&self.pool)
-                .await;
+                .await
+                .map_err(db_unavailable)?;
             }
             return Ok(false);
         }
@@ -1707,7 +1709,7 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         } else {
             "All notification rules executed."
         };
-        let _ = sqlx::query(
+        sqlx::query(
             r#"UPDATE "UserOnCallLog"
                SET "status" = $2,
                    "statusMessage" = $3,
@@ -1720,7 +1722,8 @@ impl NotificationDispatcher for LiveNotificationDispatcher {
         .bind(next_log_status)
         .bind(next_log_msg)
         .execute(&self.pool)
-        .await;
+        .await
+        .map_err(db_unavailable)?;
 
         Ok(any_succeeded)
     }

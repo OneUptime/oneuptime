@@ -190,6 +190,7 @@ fn model_hooks(deps: &ModelHookDeps) -> Vec<(&'static str, Arc<dyn ModelHooks>)>
                 "onCallDutyPolicyScheduleLayerId",
             ])),
         ),
+        ("StatusPage", Arc::new(resource_defaults::StatusPageHooks)),
         (
             "StatusPageGroup",
             Arc::new(resource_defaults::NumberedListAppendHooks::new(&[
@@ -300,6 +301,7 @@ mod tests {
             "TelemetryIngestionKey",
             "OnCallDutyPolicyScheduleLayer",
             "OnCallDutyPolicyScheduleLayerUser",
+            "StatusPage",
             "StatusPageGroup",
             "StatusPageResource",
             "IncidentCustomField",

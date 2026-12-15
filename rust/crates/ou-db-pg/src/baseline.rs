@@ -23,7 +23,7 @@
 //! release would have made.
 
 use crate::sql_script::split_statements;
-use crate::PgError;
+use crate::{validate_online_ddl, PgError};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Connection, Executor, PgConnection, Row};
@@ -34,6 +34,43 @@ const SCHEMA_SQL: &str = include_str!("../baseline/schema.sql");
 const TYPEORM_MIGRATIONS_TSV: &str = include_str!("../baseline/typeorm_migrations.tsv");
 const DATA_MIGRATIONS_TXT: &str = include_str!("../baseline/data_migrations.txt");
 const GLOBAL_CONFIG_JSON: &str = include_str!("../baseline/global_config.json");
+const POST_18_7_0_POSTMORTEM_SQL: &str =
+    include_str!("../migrations/1809352000000-AddPostmortemMentionedByUserIds.sql");
+const POST_18_7_0_ENTERPRISE_LICENSE_SQL: &str =
+    include_str!("../migrations/1809353779000-AddEnterpriseLicenseCustomerAccess.sql");
+
+/// A post-18.7.0 TypeORM migration that was merged after the last published
+/// Node release (`18.7.0`) and baked into the frozen baseline. `oneuptime
+/// migrate` applies any of these missing from an 18.7.0 database and records
+/// them in `public.migrations` before the baseline check runs (`#14395`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BridgeTypeOrmMigration {
+    /// `migrations.timestamp`.
+    pub timestamp: i64,
+    /// `migrations.name`.
+    pub name: &'static str,
+    /// Idempotent SQL equivalent of the TypeORM migration's `up()`.
+    pub sql: &'static str,
+    /// Runs each statement outside a transaction (`CREATE INDEX CONCURRENTLY`).
+    pub non_transactional: bool,
+}
+
+/// Post-18.7.0 TypeORM migrations shipped in the frozen baseline that this
+/// release applies idempotently when upgrading from OneUptime `18.7.0` (`#14395`).
+pub const BRIDGE_TYPEORM_MIGRATIONS: &[BridgeTypeOrmMigration] = &[
+    BridgeTypeOrmMigration {
+        timestamp: 1_809_352_000_000,
+        name: "AddPostmortemMentionedByUserIds1809352000000",
+        sql: POST_18_7_0_POSTMORTEM_SQL,
+        non_transactional: false,
+    },
+    BridgeTypeOrmMigration {
+        timestamp: 1_809_353_779_000,
+        name: "AddEnterpriseLicenseCustomerAccess1809353779000",
+        sql: POST_18_7_0_ENTERPRISE_LICENSE_SQL,
+        non_transactional: true,
+    },
+];
 
 /// Data migrations of the Node release that this release does not run yet:
 /// none. `Scripts/RustCodegen/GenerateDatabaseBaseline.js` leaves the same
@@ -391,6 +428,146 @@ pub async fn inspect_database(conn: &mut PgConnection) -> Result<DatabaseState, 
     })
 }
 
+/// Returns the [`BRIDGE_TYPEORM_MIGRATIONS`] still missing from a migrated
+/// database in `state` when **every** missing baseline TypeORM migration is
+/// covered by the bridge (an 18.7.0 database upgrading to the Rust server).
+///
+/// Returns an empty vector when the database is empty/interrupted/foreign,
+/// already holds the full baseline, or is missing any earlier (pre-18.7.0)
+/// TypeORM migration that this bridge does not cover.
+pub fn pending_bridge_migrations(
+    state: &DatabaseState,
+    baseline: &Baseline,
+) -> Vec<&'static BridgeTypeOrmMigration> {
+    let DatabaseState::Migrated {
+        typeorm_migrations, ..
+    } = state
+    else {
+        return Vec::new();
+    };
+    let mut pending = Vec::new();
+    for migration in baseline.typeorm_migrations() {
+        if typeorm_migrations.contains(&migration.name) {
+            continue;
+        }
+        let Some(bridge) = BRIDGE_TYPEORM_MIGRATIONS
+            .iter()
+            .find(|candidate| candidate.name == migration.name)
+        else {
+            return Vec::new();
+        };
+        pending.push(bridge);
+    }
+    pending
+}
+
+/// Like [`decide`], but accounts for [`BRIDGE_TYPEORM_MIGRATIONS`] that
+/// `oneuptime migrate` can apply idempotently on an 18.7.0 database before
+/// reaching the frozen baseline (`#14395`).
+pub fn decide_with_bridge(
+    state: &DatabaseState,
+    baseline: &Baseline,
+) -> Result<(BaselineStep, Vec<&'static BridgeTypeOrmMigration>), PgError> {
+    let pending = pending_bridge_migrations(state, baseline);
+    if pending.is_empty() {
+        return decide(state, baseline).map(|step| (step, Vec::new()));
+    }
+    let DatabaseState::Migrated {
+        typeorm_migrations,
+        data_migrations,
+    } = state
+    else {
+        return decide(state, baseline).map(|step| (step, Vec::new()));
+    };
+    let mut bridged_typeorm = typeorm_migrations.clone();
+    for bridge in &pending {
+        bridged_typeorm.insert(bridge.name.to_string());
+    }
+    let bridged_state = DatabaseState::Migrated {
+        typeorm_migrations: bridged_typeorm,
+        data_migrations: data_migrations.clone(),
+    };
+    let step = decide(&bridged_state, baseline)?;
+    Ok((step, pending))
+}
+
+/// Applies any missing [`BRIDGE_TYPEORM_MIGRATIONS`] on an existing 18.7.0
+/// database and records each applied migration in `public.migrations` so the
+/// database reaches the frozen baseline before [`decide`] runs.
+///
+/// Returns the names of the bridge migrations that ran, in order.
+pub async fn apply_bridge_migrations(
+    conn: &mut PgConnection,
+    baseline: &Baseline,
+) -> Result<Vec<String>, PgError> {
+    let state = inspect_database(conn).await?;
+    let pending = pending_bridge_migrations(&state, baseline);
+    if pending.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut applied = Vec::new();
+    for bridge in pending {
+        let violations = validate_online_ddl(bridge.sql);
+        if !violations.is_empty() {
+            return Err(PgError::OnlineDdlViolation {
+                migration: bridge.name.to_string(),
+                violations,
+            });
+        }
+        apply_one_bridge_migration(conn, bridge).await?;
+        tracing::info!(
+            migration = bridge.name,
+            "applied post-18.7.0 bridge schema migration"
+        );
+        applied.push(bridge.name.to_string());
+    }
+    Ok(applied)
+}
+
+async fn apply_one_bridge_migration(
+    conn: &mut PgConnection,
+    bridge: &BridgeTypeOrmMigration,
+) -> Result<(), PgError> {
+    let failed = |statement: &str, err: sqlx::Error| PgError::MigrationStatement {
+        migration: bridge.name.to_string(),
+        statement: preview(statement).to_string(),
+        reason: err.to_string(),
+    };
+    const RECORD: &str = "INSERT INTO public.migrations (\"timestamp\", name) \
+        SELECT $1::bigint, $2::varchar \
+        WHERE NOT EXISTS (SELECT 1 FROM public.migrations WHERE name = $2::varchar)";
+
+    if bridge.non_transactional {
+        for statement in split_statements(bridge.sql) {
+            (&mut *conn)
+                .execute(sqlx::AssertSqlSafe(statement.as_str()))
+                .await
+                .map_err(|err| failed(&statement, err))?;
+        }
+        sqlx::query(RECORD)
+            .bind(bridge.timestamp)
+            .bind(bridge.name)
+            .execute(&mut *conn)
+            .await?;
+        return Ok(());
+    }
+
+    let mut tx = conn.begin().await?;
+    for statement in split_statements(bridge.sql) {
+        (&mut *tx)
+            .execute(sqlx::AssertSqlSafe(statement.as_str()))
+            .await
+            .map_err(|err| failed(&statement, err))?;
+    }
+    sqlx::query(RECORD)
+        .bind(bridge.timestamp)
+        .bind(bridge.name)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Decides what to do with `baseline` in a database in `state`, or why
 /// nothing can be done.
 pub fn decide(state: &DatabaseState, baseline: &Baseline) -> Result<BaselineStep, PgError> {
@@ -442,6 +619,10 @@ pub fn decide(state: &DatabaseState, baseline: &Baseline) -> Result<BaselineStep
                 .data_migrations
                 .iter()
                 .filter(|name| !data_migrations.contains(*name))
+                // Names containing `:` (such as `MergeBackExceptionsSplitByFailedLookups:Swept`)
+                // are written by deferred background worker jobs rather than the migrate job,
+                // so a freshly migrated 18.7.0 database may legitimately lack them (#14395).
+                .filter(|name| !name.contains(':'))
                 .filter(|name| !DATA_MIGRATIONS_NOT_YET_PORTED.contains(&name.as_str()))
                 .filter(|name| !DATA_MIGRATIONS_RUN_BY_THIS_RELEASE.contains(&name.as_str()))
                 .cloned()
@@ -850,6 +1031,149 @@ mod tests {
             serde_json::json!({"kind": "apply", "fromStatement": 3, "statements": 9})
         );
         assert_eq!(serde_json::from_value::<BaselineStep>(value)?, step);
+        Ok(())
+    }
+
+    #[test]
+    fn bridge_migrations_are_ordered_in_baseline_and_online_ddl_safe(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let embedded = Baseline::embedded()?;
+        assert_eq!(BRIDGE_TYPEORM_MIGRATIONS.len(), 2);
+        let mut last_ts = i64::MIN;
+        for bridge in BRIDGE_TYPEORM_MIGRATIONS {
+            assert!(
+                bridge.timestamp > last_ts,
+                "bridge migration {} out of timestamp order",
+                bridge.name
+            );
+            last_ts = bridge.timestamp;
+            let found = embedded
+                .typeorm_migrations()
+                .iter()
+                .find(|m| m.name == bridge.name)
+                .ok_or_else(|| format!("{} missing from embedded baseline", bridge.name))?;
+            assert_eq!(found.timestamp, bridge.timestamp);
+            assert!(
+                !split_statements(bridge.sql).is_empty(),
+                "{} has no SQL statements",
+                bridge.name
+            );
+            let violations = validate_online_ddl(bridge.sql);
+            assert!(
+                violations.is_empty(),
+                "{} violates OnlineDdl rules: {violations:?}",
+                bridge.name
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_18_7_0_database_is_bridged_cleanly_while_older_ones_are_still_refused(
+    ) -> Result<(), PgError> {
+        let embedded = Baseline::embedded()?;
+        let all_typeorm: BTreeSet<String> = embedded
+            .typeorm_migrations()
+            .iter()
+            .map(|m| m.name.clone())
+            .collect();
+        let all_data: BTreeSet<String> = embedded.data_migrations().iter().cloned().collect();
+
+        // 18.7.0 lacks the 2 post-18.7.0 TypeORM migrations and may lack the
+        // background-swept `:Swept` data migration marker.
+        let mut typeorm_18_7_0 = all_typeorm.clone();
+        typeorm_18_7_0.remove("AddPostmortemMentionedByUserIds1809352000000");
+        typeorm_18_7_0.remove("AddEnterpriseLicenseCustomerAccess1809353779000");
+        let mut data_without_swept = all_data.clone();
+        data_without_swept.remove("MergeBackExceptionsSplitByFailedLookups:Swept");
+        let state_18_7_0 = DatabaseState::Migrated {
+            typeorm_migrations: typeorm_18_7_0.clone(),
+            data_migrations: data_without_swept.clone(),
+        };
+
+        // Raw `decide` still reports BehindBaseline so non-migrating pods wait.
+        assert!(matches!(
+            decide(&state_18_7_0, embedded),
+            Err(PgError::BehindBaseline {
+                missing: 2,
+                first_missing
+            }) if first_missing == "AddPostmortemMentionedByUserIds1809352000000"
+        ));
+
+        // `decide_with_bridge` plans both bridge migrations and succeeds.
+        let (step, pending) = decide_with_bridge(&state_18_7_0, embedded)?;
+        assert_eq!(
+            step,
+            BaselineStep::AlreadyApplied {
+                newer_typeorm_migrations: Vec::new()
+            }
+        );
+        let pending_names: Vec<&str> = pending.iter().map(|b| b.name).collect();
+        assert_eq!(
+            pending_names,
+            vec![
+                "AddPostmortemMentionedByUserIds1809352000000",
+                "AddEnterpriseLicenseCustomerAccess1809353779000",
+            ]
+        );
+
+        // Partial bridge (only the second post-18.7.0 migration missing).
+        let mut typeorm_partial = typeorm_18_7_0.clone();
+        typeorm_partial.insert("AddPostmortemMentionedByUserIds1809352000000".to_string());
+        let state_partial = DatabaseState::Migrated {
+            typeorm_migrations: typeorm_partial,
+            data_migrations: data_without_swept.clone(),
+        };
+        let (_, pending_partial) = decide_with_bridge(&state_partial, embedded)?;
+        assert_eq!(
+            pending_partial.iter().map(|b| b.name).collect::<Vec<_>>(),
+            vec!["AddEnterpriseLicenseCustomerAccess1809353779000"]
+        );
+
+        // Pre-18.7.0 database (missing an earlier migration too) is still refused.
+        let mut typeorm_older = typeorm_18_7_0;
+        typeorm_older.remove("OptimizeAlertAndIncidentCountIndexes1809351000000");
+        let state_older = DatabaseState::Migrated {
+            typeorm_migrations: typeorm_older,
+            data_migrations: data_without_swept,
+        };
+        assert!(pending_bridge_migrations(&state_older, embedded).is_empty());
+        assert!(matches!(
+            decide_with_bridge(&state_older, embedded),
+            Err(PgError::BehindBaseline {
+                missing: 3,
+                first_missing
+            }) if first_missing == "OptimizeAlertAndIncidentCountIndexes1809351000000"
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn background_worker_data_migration_markers_with_colon_are_not_required() -> Result<(), PgError>
+    {
+        let b = Baseline::parse(
+            SCHEMA,
+            TSV,
+            "SeedOne\nMergeBackExceptionsSplitByFailedLookups:Swept\nUpdateGlobalConfigFromEnv\n",
+            CONFIG,
+        )?;
+        assert_eq!(
+            decide(&migrated(&["First1", "Second2"], &["SeedOne"]), &b)?,
+            BaselineStep::AlreadyApplied {
+                newer_typeorm_migrations: Vec::new()
+            }
+        );
+        // Real data migrations without `:` are still required.
+        assert!(matches!(
+            decide(
+                &migrated(
+                    &["First1", "Second2"],
+                    &["MergeBackExceptionsSplitByFailedLookups:Swept"]
+                ),
+                &b
+            ),
+            Err(PgError::DataMigrationsBehind { missing }) if missing == ["SeedOne"]
+        ));
         Ok(())
     }
 }

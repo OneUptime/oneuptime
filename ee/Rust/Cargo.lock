@@ -2249,6 +2249,7 @@ dependencies = [
  "crc32fast",
  "flate2",
  "hex",
+ "ou-config",
  "ou-http-kit",
  "ou-schema-ir",
  "ou-testkit",
@@ -2264,6 +2265,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tracing",
 ]
 
 [[package]]
@@ -2933,6 +2935,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "flate2",
  "http",
  "hyper",
  "ou-base-api",
@@ -3085,6 +3088,7 @@ dependencies = [
  "hyper-util",
  "ou-billing",
  "ou-cache",
+ "ou-config",
  "ou-crypto",
  "ou-db-ch",
  "ou-db-pg",

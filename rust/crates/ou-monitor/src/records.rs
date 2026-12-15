@@ -137,6 +137,27 @@ impl RecordKind {
         }
     }
 
+    const fn on_call_policy_join_table(self) -> &'static str {
+        match self {
+            Self::Incident => "IncidentOnCallDutyPolicy",
+            Self::Alert => "AlertOnCallDutyPolicy",
+        }
+    }
+
+    const fn triggered_by_column(self) -> &'static str {
+        match self {
+            Self::Incident => "triggeredByIncidentId",
+            Self::Alert => "triggeredByAlertId",
+        }
+    }
+
+    const fn notification_event_type(self) -> &'static str {
+        match self {
+            Self::Incident => "Incident Created",
+            Self::Alert => "Alert Created",
+        }
+    }
+
     /// The switch that stops Node opening any (`DisableAutomatic*Creation`).
     pub const fn disabling_env(self) -> &'static str {
         match self {
@@ -931,7 +952,164 @@ impl MonitorRecords {
             .get("_id")
             .and_then(Value::as_str)
             .and_then(|id| Uuid::parse_str(id).ok());
+        if let Some(record_id) = id {
+            if let Err(err) = self
+                .schedule_on_call_policies_if_unstarted(kind, project_id, record_id)
+                .await
+            {
+                tracing::error!(
+                    monitor_id = %monitor_id,
+                    project_id = %project_id,
+                    record_id = %record_id,
+                    error = %err,
+                    "Failed scheduling on-call policies for monitor-created {noun}"
+                );
+            }
+        }
         Ok(id)
+    }
+
+    /// Fallback real on-call policy scheduling for monitor-opened incidents and alerts (`#14413`).
+    ///
+    /// When `PgService` has `ou-domain-incidents` hooks registered (the production server),
+    /// `RecordHooks::on_create_success` already evaluates on-call rules, stamps
+    /// `onCallPoliciesStartedAt`, and schedules real `OnCallDutyPolicyExecutionLog` rows, so this
+    /// check exits immediately with zero duplicate work. When `MonitorRecords` runs against a
+    /// `PgService` without those hooks, this claims `onCallPoliciesStartedAt` and schedules real
+    /// (`is_test_page = false`) `OnCallDutyPolicyExecutionLog` rows for every attached policy so
+    /// `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions` immediately pages responders.
+    async fn schedule_on_call_policies_if_unstarted(
+        &self,
+        kind: RecordKind,
+        project_id: Uuid,
+        record_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        let already_started: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "onCallPoliciesStartedAt" IS NOT NULL
+               FROM "{table}"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            table = kind.table(),
+        )))
+        .bind(record_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if already_started != Some(false) {
+            return Ok(());
+        }
+
+        let policy_ids: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "onCallDutyPolicyId"
+               FROM "{join}"
+               WHERE "{rec_col}" = $1
+               ORDER BY "onCallDutyPolicyId" ASC"#,
+            join = kind.on_call_policy_join_table(),
+            rec_col = kind.timeline_record_column(),
+        )))
+        .bind(record_id)
+        .fetch_all(&self.pool)
+        .await?;
+        if policy_ids.is_empty() {
+            return Ok(());
+        }
+
+        let policies: Vec<(Uuid, bool)> = sqlx::query_as(
+            r#"SELECT "_id", COALESCE("isArchived", FALSE)
+               FROM "OnCallDutyPolicy"
+               WHERE "projectId" = $1
+                 AND "_id" = ANY($2)
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(project_id)
+        .bind(&policy_ids)
+        .fetch_all(&self.pool)
+        .await?;
+        if policies.is_empty() {
+            return Ok(());
+        }
+
+        let claimed: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{table}"
+               SET "onCallPoliciesStartedAt" = now(),
+                   "updatedAt" = now()
+               WHERE "_id" = $1
+                 AND "onCallPoliciesStartedAt" IS NULL
+                 AND "deletedAt" IS NULL
+               RETURNING "_id""#,
+            table = kind.table(),
+        )))
+        .bind(record_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if claimed.is_none() {
+            return Ok(());
+        }
+
+        let existing_runs: HashSet<Uuid> =
+            sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(format!(
+                r#"SELECT DISTINCT "onCallDutyPolicyId"
+                   FROM "OnCallDutyPolicyExecutionLog"
+                   WHERE "{triggered_col}" = $1
+                     AND "onCallDutyPolicyId" IS NOT NULL
+                     AND "deletedAt" IS NULL"#,
+                triggered_col = kind.triggered_by_column(),
+            )))
+            .bind(record_id)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .collect();
+
+        let insert_sql = format!(
+            r#"INSERT INTO "OnCallDutyPolicyExecutionLog" (
+                   "_id", "projectId", "onCallDutyPolicyId", "{triggered_col}",
+                   "status", "statusMessage", "userNotificationEventType",
+                   "lastExecutedEscalationRuleOrder", "executeNextEscalationRuleInMinutes",
+                   "onCallPolicyExecutionRepeatCount", "pagingStartsAt",
+                   "isObserverPage", "testPageWalksEscalation",
+                   "version", "createdByActorType", "createdAt", "updatedAt"
+               )
+               VALUES (
+                   $1, $2, $3, $4,
+                   $5, $6, $7,
+                   0, 0,
+                   1, CASE WHEN $8 THEN now() ELSE NULL END,
+                   FALSE, FALSE,
+                   1, 'System', now(), now()
+               )"#,
+            triggered_col = kind.triggered_by_column(),
+        );
+
+        let archived_by_id: HashMap<Uuid, bool> = policies.into_iter().collect();
+        for policy_id in policy_ids {
+            if existing_runs.contains(&policy_id) {
+                continue;
+            }
+            let Some(&is_archived) = archived_by_id.get(&policy_id) else {
+                continue;
+            };
+            let (status, status_message, schedule_now) = if is_archived {
+                (
+                    "Error",
+                    "Not executed: this on-call policy is archived, so it paged no one. Unarchive it to use it again.",
+                    false,
+                )
+            } else {
+                ("Scheduled", "Scheduled for execution.", true)
+            };
+            sqlx::query(sqlx::AssertSqlSafe(insert_sql.as_str()))
+                .bind(Uuid::new_v4())
+                .bind(project_id)
+                .bind(policy_id)
+                .bind(record_id)
+                .bind(status)
+                .bind(status_message)
+                .bind(kind.notification_event_type())
+                .bind(schedule_now)
+                .execute(&self.pool)
+                .await?;
+        }
+
+        Ok(())
     }
 
     /// The template's severity when the project has it, else the project's

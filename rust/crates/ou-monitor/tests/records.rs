@@ -1694,3 +1694,168 @@ async fn one_evaluation_of_a_monitor_runs_at_a_time_as_node_runs_it() -> TestRes
     sticky.evaluate_probe_response(&base["check"], now).await?;
     Ok(())
 }
+
+/// `#14413`: When a monitor evaluation opens an `Incident` or `Alert` with on-call duty
+/// policies, `MonitorRecords` ensures `onCallPoliciesStartedAt` is stamped and a real
+/// (`is_test_page = false`, `status = 'Scheduled'`, `pagingStartsAt IS NOT NULL`)
+/// `OnCallDutyPolicyExecutionLog` row is created for each attached policy without duplicates.
+#[tokio::test]
+async fn monitor_opened_incidents_and_alerts_schedule_real_on_call_policy_executions() -> TestResult
+{
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let node = Node::load()?;
+    let scenario = node.scenario("offline-opens")?;
+    seed_project(&pool, &node, scenario).await?;
+    let monitor_id = node.monitor_id()?;
+    let project_id = node.project_id()?;
+    let policy_id = node.id("policy")?;
+    seed_monitor(
+        &pool,
+        &node,
+        monitor_id,
+        "Shop",
+        node.steps(),
+        node.id("online")?,
+    )
+    .await?;
+
+    let stand_ins = StandIns::new(&pool);
+    let records = records_on(&pool, &stand_ins, &EnvSource::new())?;
+    let criteria = node.criteria_named("cOff")?;
+    let identity = node.identity()?;
+    let opening = Opening {
+        monitor: &identity,
+        monitor_id,
+        project_id,
+        criteria,
+        root_cause: "Monitor offline",
+        check: &scenario["check"],
+    };
+
+    let incidents = records
+        .open_for_criteria(
+            RecordKind::Incident,
+            opening,
+            &[],
+            &DependencySuppression::default(),
+        )
+        .await;
+    let alerts = records
+        .open_for_criteria(
+            RecordKind::Alert,
+            opening,
+            &[],
+            &DependencySuppression::default(),
+        )
+        .await;
+    assert!(
+        !incidents.is_empty(),
+        "expected monitor to open an incident"
+    );
+    assert!(!alerts.is_empty(), "expected monitor to open an alert");
+
+    // Verify incident(s) with policy_id attached have onCallPoliciesStartedAt + real execution log.
+    let mut verified_incident_run = false;
+    for inc_id in &incidents {
+        let has_policy: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "IncidentOnCallDutyPolicy"
+                   WHERE "incidentId" = $1 AND "onCallDutyPolicyId" = $2
+               )"#,
+        )
+        .bind(inc_id)
+        .bind(policy_id)
+        .fetch_one(&pool)
+        .await?;
+        if !has_policy {
+            continue;
+        }
+        verified_incident_run = true;
+        let started: bool = sqlx::query_scalar(
+            r#"SELECT "onCallPoliciesStartedAt" IS NOT NULL FROM "Incident" WHERE "_id" = $1"#,
+        )
+        .bind(inc_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(started, "Incident.onCallPoliciesStartedAt must be stamped");
+
+        let runs: Vec<(Uuid, String, String, Option<String>, bool, bool)> = sqlx::query_as(
+            r#"SELECT "onCallDutyPolicyId", "status", "userNotificationEventType",
+                      "testPageRecordKind", "isObserverPage", "pagingStartsAt" IS NOT NULL
+               FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "triggeredByIncidentId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(inc_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            runs,
+            vec![(
+                policy_id,
+                "Scheduled".to_string(),
+                "Incident Created".to_string(),
+                None,
+                false,
+                true,
+            )]
+        );
+    }
+    assert!(
+        verified_incident_run,
+        "fixture cOff should open at least one incident with policy attached"
+    );
+
+    // Verify alert(s) with policy_id attached have onCallPoliciesStartedAt + real execution log.
+    let mut verified_alert_run = false;
+    for alert_id in &alerts {
+        let has_policy: bool = sqlx::query_scalar(
+            r#"SELECT EXISTS(
+                   SELECT 1 FROM "AlertOnCallDutyPolicy"
+                   WHERE "alertId" = $1 AND "onCallDutyPolicyId" = $2
+               )"#,
+        )
+        .bind(alert_id)
+        .bind(policy_id)
+        .fetch_one(&pool)
+        .await?;
+        if !has_policy {
+            continue;
+        }
+        verified_alert_run = true;
+        let started: bool = sqlx::query_scalar(
+            r#"SELECT "onCallPoliciesStartedAt" IS NOT NULL FROM "Alert" WHERE "_id" = $1"#,
+        )
+        .bind(alert_id)
+        .fetch_one(&pool)
+        .await?;
+        assert!(started, "Alert.onCallPoliciesStartedAt must be stamped");
+
+        let runs: Vec<(Uuid, String, String, Option<String>, bool, bool)> = sqlx::query_as(
+            r#"SELECT "onCallDutyPolicyId", "status", "userNotificationEventType",
+                      "testPageRecordKind", "isObserverPage", "pagingStartsAt" IS NOT NULL
+               FROM "OnCallDutyPolicyExecutionLog"
+               WHERE "triggeredByAlertId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(alert_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            runs,
+            vec![(
+                policy_id,
+                "Scheduled".to_string(),
+                "Alert Created".to_string(),
+                None,
+                false,
+                true,
+            )]
+        );
+    }
+    assert!(
+        verified_alert_run,
+        "fixture cOff should open at least one alert with policy attached"
+    );
+    Ok(())
+}

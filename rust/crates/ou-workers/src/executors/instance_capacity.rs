@@ -1410,7 +1410,7 @@ async fn read_probe_backlog_capacity(
             continue;
         };
         let status: Option<String> = row.try_get("connectionStatus").ok().flatten();
-        if status.as_deref() == Some("Connected") {
+        if status.as_deref() == Some("connected") {
             let name: String = row
                 .try_get::<Option<String>, _>("name")
                 .ok()

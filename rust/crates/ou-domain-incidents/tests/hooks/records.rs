@@ -5,6 +5,7 @@
 use crate::common::{member, row, service, service_with, TestResult, PROJECT, USER_A, USER_B};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
     CreateBy, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
@@ -15,6 +16,13 @@ use ou_domain_incidents::hooks::{
     register_model_hooks, unreadable_status_pages_message, IncidentsHookDeps,
     MISSING_ON_CALL_POLICY_MESSAGE, NO_POSTGRES_MESSAGE,
 };
+use ou_domain_incidents::pg::PgOnCallStore;
+use ou_domain_incidents::policy_runs::execute_pending::{execute_pending_runs, ExecutePendingDeps};
+use ou_domain_incidents::policy_runs::run_message::RunMessageConfig;
+use ou_domain_incidents::state::{
+    OnCallStore, RecordingNotificationDispatcher, StateTimelineRecordKind,
+};
+use ou_domain_incidents::state_timeline::only_state_delete_message;
 use ou_model_hooks::service_references::register_service_reference_hooks;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -1726,6 +1734,915 @@ async fn scheduled_maintenance_state_timeline_transitions_stitching_and_deletes(
         .await?
         .as_deref(),
         Some(sm_scheduled)
+    );
+
+    Ok(())
+}
+
+/// `#14413`: Creating an `Incident`, `Alert`, `IncidentEpisode`, or `AlertEpisode` with an
+/// on-call duty policy (directly attached OR matched by a project on-call rule) stamps
+/// `onCallPoliciesStartedAt`, creates a real (`is_test_page = false`) `OnCallDutyPolicyExecutionLog`
+/// row, and kicks off real Level 1 paging through `execute_pending_runs`.
+#[tokio::test]
+async fn creating_incidents_alerts_and_episodes_schedules_and_pages_real_on_call_policies(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+
+    let policy_rule = "c7c7c7c7-0002-4000-8000-000000000002";
+    let policy_observer = "c7c7c7c7-0003-4000-8000-000000000003";
+    let esc_1 = Uuid::new_v4();
+    let esc_2 = Uuid::new_v4();
+    let esc_3 = Uuid::new_v4();
+    let esc_u1 = Uuid::new_v4();
+    let esc_u2 = Uuid::new_v4();
+    let esc_u3 = Uuid::new_v4();
+
+    // Seed two additional policies and a Level 1 escalation rule targeting USER_A on each policy.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "OnCallDutyPolicy" ("_id", "version", "projectId", "name", "slug") VALUES
+               ('{policy_rule}', 1, '{PROJECT}', 'Rule Policy', 'rule-policy'),
+               ('{policy_observer}', 1, '{PROJECT}', 'Observer Policy', 'observer-policy');
+           INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "version", "projectId", "onCallDutyPolicyId", "name", "order", "escalateAfterInMinutes") VALUES
+               ('{esc_1}', 1, '{PROJECT}', '{POLICY}', 'Level 1', 1, 15),
+               ('{esc_2}', 1, '{PROJECT}', '{policy_rule}', 'Level 1', 1, 15),
+               ('{esc_3}', 1, '{PROJECT}', '{policy_observer}', 'Level 1', 1, 15);
+           INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("_id", "version", "projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId") VALUES
+               ('{esc_u1}', 1, '{PROJECT}', '{POLICY}', '{esc_1}', '{USER_A}'),
+               ('{esc_u2}', 1, '{PROJECT}', '{policy_rule}', '{esc_2}', '{USER_A}'),
+               ('{esc_u3}', 1, '{PROJECT}', '{policy_observer}', '{esc_3}', '{USER_A}');"#
+    )))
+    .execute(&pool)
+    .await?;
+
+    // Seed catch-all / filtered project On-Call Rules (including an Observers rule for Incidents).
+    let inc_rule_id = Uuid::new_v4();
+    let inc_obs_rule_id = Uuid::new_v4();
+    let alert_rule_id = Uuid::new_v4();
+    let inc_ep_rule_id = Uuid::new_v4();
+    let alert_ep_rule_id = Uuid::new_v4();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "IncidentOnCallRule" ("_id", "version", "projectId", "name", "isEnabled", "whenToPage", "pageAs")
+           VALUES ('{inc_rule_id}', 1, '{PROJECT}', 'All Incidents', true, 'Right Away', 'Responders'),
+                  ('{inc_obs_rule_id}', 1, '{PROJECT}', 'Observe Checkout', true, 'Right Away', 'Observers');
+           UPDATE "IncidentOnCallRule" SET "incidentTitlePattern" = 'Checkout' WHERE "_id" = '{inc_obs_rule_id}';
+           INSERT INTO "IncidentOnCallRuleOnCallDutyPolicy" ("incidentOnCallRuleId", "onCallDutyPolicyId")
+           VALUES ('{inc_rule_id}', '{policy_rule}'),
+                  ('{inc_obs_rule_id}', '{policy_observer}');
+
+           INSERT INTO "AlertOnCallRule" ("_id", "version", "projectId", "name", "isEnabled", "whenToPage", "pageAs")
+           VALUES ('{alert_rule_id}', 1, '{PROJECT}', 'All Alerts', true, 'Right Away', 'Responders');
+           INSERT INTO "AlertOnCallRuleOnCallDutyPolicy" ("alertOnCallRuleId", "onCallDutyPolicyId")
+           VALUES ('{alert_rule_id}', '{policy_rule}');
+
+           INSERT INTO "IncidentEpisodeOnCallRule" ("_id", "version", "projectId", "name", "isEnabled", "whenToPage", "pageAs")
+           VALUES ('{inc_ep_rule_id}', 1, '{PROJECT}', 'All Incident Episodes', true, 'Right Away', 'Responders');
+           INSERT INTO "IncidentEpisodeOnCallRuleOnCallDutyPolicy" ("incidentEpisodeOnCallRuleId", "onCallDutyPolicyId")
+           VALUES ('{inc_ep_rule_id}', '{policy_rule}');
+
+           INSERT INTO "AlertEpisodeOnCallRule" ("_id", "version", "projectId", "name", "isEnabled", "whenToPage", "pageAs")
+           VALUES ('{alert_ep_rule_id}', 1, '{PROJECT}', 'All Alert Episodes', true, 'Right Away', 'Responders');
+           INSERT INTO "AlertEpisodeOnCallRuleOnCallDutyPolicy" ("alertEpisodeOnCallRuleId", "onCallDutyPolicyId")
+           VALUES ('{alert_ep_rule_id}', '{policy_rule}');"#
+    )))
+    .execute(&pool)
+    .await?;
+
+    let svc = records(&pool)?;
+    let root = root_in_project();
+
+    // 1. Open Incident with direct POLICY -> schedules POLICY (direct), policy_rule (rule), and policy_observer (observer).
+    let inc = create(
+        &svc,
+        "Incident",
+        json!({
+            "projectId": PROJECT,
+            "title": "Checkout DB unreachable",
+            "incidentSeverityId": SEVERITY,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?;
+    let inc_id = id(&inc);
+    assert!(
+        column(&pool, "Incident", "onCallPoliciesStartedAt", &inc_id)
+            .await?
+            .is_some(),
+        "Incident.onCallPoliciesStartedAt must be stamped"
+    );
+
+    let inc_runs: Vec<(String, String, String, Option<String>, bool)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyId"::text, "status", "userNotificationEventType",
+                  "testPageRecordKind", "isObserverPage"
+           FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "triggeredByIncidentId" = $1::uuid AND "deletedAt" IS NULL
+           ORDER BY "onCallDutyPolicyId""#,
+    )
+    .bind(&inc_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(inc_runs.len(), 3);
+    assert_eq!(
+        inc_runs,
+        vec![
+            (
+                POLICY.to_string(),
+                "Scheduled".to_string(),
+                "Incident Created".to_string(),
+                None,
+                false
+            ),
+            (
+                policy_rule.to_string(),
+                "Scheduled".to_string(),
+                "Incident Created".to_string(),
+                None,
+                false
+            ),
+            (
+                policy_observer.to_string(),
+                "Scheduled".to_string(),
+                "Incident Created".to_string(),
+                None,
+                true
+            ),
+        ]
+    );
+    // Observer policy must NOT be attached to IncidentOnCallDutyPolicy; responder rule policy MUST be attached.
+    let inc_attached: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "onCallDutyPolicyId"::text FROM "IncidentOnCallDutyPolicy"
+           WHERE "incidentId" = $1::uuid ORDER BY "onCallDutyPolicyId""#,
+    )
+    .bind(&inc_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(inc_attached, vec![POLICY, policy_rule]);
+
+    // 1b. Incident created ALREADY Acknowledged must NOT page on call.
+    let ack_inc = create(
+        &svc,
+        "Incident",
+        json!({
+            "projectId": PROJECT,
+            "title": "Already acknowledged incident",
+            "incidentSeverityId": SEVERITY,
+            "currentIncidentStateId": ACKNOWLEDGED,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?;
+    let ack_inc_id = id(&ack_inc);
+    let ack_runs: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "OnCallDutyPolicyExecutionLog" WHERE "triggeredByIncidentId" = $1::uuid"#,
+    )
+    .bind(&ack_inc_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ack_runs, 0, "acknowledged-at-create incident must not page");
+
+    // 2. Open Alert with direct POLICY -> schedules POLICY + policy_rule.
+    let alert = create(
+        &svc,
+        "Alert",
+        json!({
+            "projectId": PROJECT,
+            "title": "High CPU alert",
+            "alertSeverityId": ALERT_SEVERITY,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?;
+    let alert_id = id(&alert);
+    assert!(column(&pool, "Alert", "onCallPoliciesStartedAt", &alert_id)
+        .await?
+        .is_some());
+    let alert_runs: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyId"::text, "status", "userNotificationEventType", "testPageRecordKind"
+           FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "triggeredByAlertId" = $1::uuid AND "deletedAt" IS NULL
+           ORDER BY "onCallDutyPolicyId""#,
+    )
+    .bind(&alert_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        alert_runs,
+        vec![
+            (
+                POLICY.to_string(),
+                "Scheduled".to_string(),
+                "Alert Created".to_string(),
+                None
+            ),
+            (
+                policy_rule.to_string(),
+                "Scheduled".to_string(),
+                "Alert Created".to_string(),
+                None
+            ),
+        ]
+    );
+
+    // 3. Open IncidentEpisode with direct POLICY -> schedules POLICY + policy_rule.
+    let inc_ep = create(
+        &svc,
+        "IncidentEpisode",
+        json!({
+            "projectId": PROJECT,
+            "title": "Checkout Outage Episode",
+            "incidentSeverityId": SEVERITY,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?;
+    let inc_ep_id = id(&inc_ep);
+    assert!(column(
+        &pool,
+        "IncidentEpisode",
+        "onCallPoliciesStartedAt",
+        &inc_ep_id
+    )
+    .await?
+    .is_some());
+    assert_eq!(
+        column(
+            &pool,
+            "IncidentEpisode",
+            "isOnCallPolicyExecuted",
+            &inc_ep_id
+        )
+        .await?
+        .as_deref(),
+        Some("true")
+    );
+    let inc_ep_runs: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyId"::text, "status", "userNotificationEventType", "testPageRecordKind"
+           FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "triggeredByIncidentEpisodeId" = $1::uuid AND "deletedAt" IS NULL
+           ORDER BY "onCallDutyPolicyId""#,
+    )
+    .bind(&inc_ep_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        inc_ep_runs,
+        vec![
+            (
+                POLICY.to_string(),
+                "Scheduled".to_string(),
+                "Incident Episode Created".to_string(),
+                None
+            ),
+            (
+                policy_rule.to_string(),
+                "Scheduled".to_string(),
+                "Incident Episode Created".to_string(),
+                None
+            ),
+        ]
+    );
+
+    // 4. Open AlertEpisode with direct POLICY -> schedules POLICY + policy_rule.
+    let alert_ep = create(
+        &svc,
+        "AlertEpisode",
+        json!({
+            "projectId": PROJECT,
+            "title": "CPU Spike Episode",
+            "alertSeverityId": ALERT_SEVERITY,
+            "onCallDutyPolicies": [{"_id": POLICY}],
+        }),
+        &root,
+    )
+    .await?;
+    let alert_ep_id = id(&alert_ep);
+    assert!(column(
+        &pool,
+        "AlertEpisode",
+        "onCallPoliciesStartedAt",
+        &alert_ep_id
+    )
+    .await?
+    .is_some());
+    assert_eq!(
+        column(
+            &pool,
+            "AlertEpisode",
+            "isOnCallPolicyExecuted",
+            &alert_ep_id
+        )
+        .await?
+        .as_deref(),
+        Some("true")
+    );
+    let alert_ep_runs: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        r#"SELECT "onCallDutyPolicyId"::text, "status", "userNotificationEventType", "testPageRecordKind"
+           FROM "OnCallDutyPolicyExecutionLog"
+           WHERE "triggeredByAlertEpisodeId" = $1::uuid AND "deletedAt" IS NULL
+           ORDER BY "onCallDutyPolicyId""#,
+    )
+    .bind(&alert_ep_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        alert_ep_runs,
+        vec![
+            (
+                POLICY.to_string(),
+                "Scheduled".to_string(),
+                "Alert Episode Created".to_string(),
+                None
+            ),
+            (
+                policy_rule.to_string(),
+                "Scheduled".to_string(),
+                "Alert Episode Created".to_string(),
+                None
+            ),
+        ]
+    );
+
+    // 5. Run `execute_pending_runs` (the worker job) -> promotes every Scheduled run and pages USER_A!
+    let cache = LocalCacheBackend::new(128);
+    let oncall_store: Arc<dyn OnCallStore> =
+        Arc::new(PgOnCallStore::new(pool.clone(), String::new(), None));
+    let dispatcher = Arc::new(RecordingNotificationDispatcher::paging_through(Arc::clone(
+        &oncall_store,
+    )));
+    let msg_cfg = RunMessageConfig::default();
+    let report = execute_pending_runs(
+        ExecutePendingDeps {
+            pool: &pool,
+            cache: &cache,
+            oncall_store: Arc::clone(&oncall_store),
+            dispatcher: dispatcher.clone(),
+            run_message_config: &msg_cfg,
+        },
+        Utc::now() + chrono::Duration::seconds(5),
+        &|| false,
+    )
+    .await?;
+    assert_eq!(
+        report.advanced, 9,
+        "all 9 scheduled runs (3 incident + 2 alert + 2 inc ep + 2 alert ep) must advance"
+    );
+    let sent = dispatcher.sent();
+    assert!(
+        sent.len() >= 4,
+        "at least one real page dispatched per created record (incident, alert, inc ep, alert ep), got: {}",
+        sent.len()
+    );
+    assert!(sent.iter().all(|msg| msg.target_id == USER_A));
+    Ok(())
+}
+
+/// `#14406`: State timeline delete hooks for `IncidentStateTimeline`, `AlertStateTimeline`,
+/// `IncidentEpisodeStateTimeline`, and `AlertEpisodeStateTimeline`: refuse deleting the sole
+/// remaining row, re-stitch neighbor `endsAt`, restore `current*StateId`, and clear/restore
+/// episode `resolvedAt`.
+#[tokio::test]
+async fn state_timeline_delete_hooks_protect_sole_row_restitch_and_restore_all_four_tables(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+
+    let alert_resolved = "c2c2c2c2-0003-4000-8000-000000000003";
+    sqlx::query(
+        r#"INSERT INTO "AlertState" ("_id", "version", "projectId", "name", "color", "order", "isCreatedState", "isAcknowledgedState", "isResolvedState")
+           VALUES ($1::uuid, 1, $2::uuid, 'Resolved', '#00FF00', 3, false, false, true)"#,
+    )
+    .bind(alert_resolved)
+    .bind(PROJECT)
+    .execute(&pool)
+    .await?;
+
+    let svc = records(&pool)?;
+    let ada = member(USER_A);
+    let root = root_in_project();
+    let t1 = "2026-12-20T00:00:00.000Z";
+    let t2 = "2026-12-20T00:30:00.000Z";
+    let t3 = "2026-12-20T01:00:00.000Z";
+
+    // 1. IncidentStateTimeline
+    {
+        let inc = create(
+            &svc,
+            "Incident",
+            json!({
+                "projectId": PROJECT,
+                "title": "Timeline delete incident",
+                "incidentSeverityId": SEVERITY,
+                "declaredAt": t1,
+            }),
+            &root,
+        )
+        .await?;
+        let inc_id = id(&inc);
+        let tl_table = find_table("IncidentStateTimeline").ok_or("IncidentStateTimeline")?;
+        let first_id: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "IncidentStateTimeline" WHERE "incidentId" = $1::uuid"#,
+        )
+        .bind(&inc_id)
+        .fetch_one(&pool)
+        .await?;
+
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(first_id, ada.clone()))
+                .await
+                .err(),
+            Some(DbError::BadData(
+                only_state_delete_message(StateTimelineRecordKind::Incident).to_string()
+            ))
+        );
+
+        let ack = create(
+            &svc,
+            "IncidentStateTimeline",
+            json!({"projectId": PROJECT, "incidentId": inc_id, "incidentStateId": ACKNOWLEDGED, "startsAt": t2}),
+            &ada,
+        )
+        .await?;
+        let ack_id = Uuid::parse_str(&id(&ack))?;
+        let res = create(
+            &svc,
+            "IncidentStateTimeline",
+            json!({"projectId": PROJECT, "incidentId": inc_id, "incidentStateId": RESOLVED, "startsAt": t3}),
+            &ada,
+        )
+        .await?;
+        let res_id = Uuid::parse_str(&id(&res))?;
+
+        // Delete middle row (Acknowledged) -> re-stitches first.endsAt = t3, keeps Resolved.
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(ack_id, ada.clone()))
+                .await?,
+            1
+        );
+        let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "incidentStateId"::text, "startsAt", "endsAt"
+               FROM "IncidentStateTimeline" WHERE "incidentId" = $1::uuid AND "deletedAt" IS NULL
+               ORDER BY "startsAt""#,
+        )
+        .bind(&inc_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            rows,
+            vec![
+                (CREATED.to_string(), at(t1)?, Some(at(t3)?)),
+                (RESOLVED.to_string(), at(t3)?, None),
+            ]
+        );
+        assert_eq!(
+            column(&pool, "Incident", "currentIncidentStateId", &inc_id)
+                .await?
+                .as_deref(),
+            Some(RESOLVED)
+        );
+
+        // Delete latest row (Resolved) -> clears first.endsAt and restores current state to CREATED.
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(res_id, ada.clone()))
+                .await?,
+            1
+        );
+        let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "incidentStateId"::text, "startsAt", "endsAt"
+               FROM "IncidentStateTimeline" WHERE "incidentId" = $1::uuid AND "deletedAt" IS NULL
+               ORDER BY "startsAt""#,
+        )
+        .bind(&inc_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows, vec![(CREATED.to_string(), at(t1)?, None)]);
+        assert_eq!(
+            column(&pool, "Incident", "currentIncidentStateId", &inc_id)
+                .await?
+                .as_deref(),
+            Some(CREATED)
+        );
+    }
+
+    // 2. AlertStateTimeline
+    {
+        let alert = create(
+            &svc,
+            "Alert",
+            json!({
+                "projectId": PROJECT,
+                "title": "Timeline delete alert",
+                "alertSeverityId": ALERT_SEVERITY,
+            }),
+            &root,
+        )
+        .await?;
+        let alert_id = id(&alert);
+        let tl_table = find_table("AlertStateTimeline").ok_or("AlertStateTimeline")?;
+        let first_id: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "AlertStateTimeline" WHERE "alertId" = $1::uuid"#,
+        )
+        .bind(&alert_id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(r#"UPDATE "AlertStateTimeline" SET "startsAt" = $2 WHERE "_id" = $1"#)
+            .bind(first_id)
+            .bind(at(t1)?)
+            .execute(&pool)
+            .await?;
+
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(first_id, ada.clone()))
+                .await
+                .err(),
+            Some(DbError::BadData(
+                only_state_delete_message(StateTimelineRecordKind::Alert).to_string()
+            ))
+        );
+
+        let ack = create(
+            &svc,
+            "AlertStateTimeline",
+            json!({"projectId": PROJECT, "alertId": alert_id, "alertStateId": ALERT_ACKNOWLEDGED, "startsAt": t2}),
+            &ada,
+        )
+        .await?;
+        let ack_id = Uuid::parse_str(&id(&ack))?;
+        let res = create(
+            &svc,
+            "AlertStateTimeline",
+            json!({"projectId": PROJECT, "alertId": alert_id, "alertStateId": alert_resolved, "startsAt": t3}),
+            &ada,
+        )
+        .await?;
+        let res_id = Uuid::parse_str(&id(&res))?;
+
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(ack_id, ada.clone()))
+                .await?,
+            1
+        );
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(res_id, ada.clone()))
+                .await?,
+            1
+        );
+        let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "alertStateId"::text, "startsAt", "endsAt"
+               FROM "AlertStateTimeline" WHERE "alertId" = $1::uuid AND "deletedAt" IS NULL
+               ORDER BY "startsAt""#,
+        )
+        .bind(&alert_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows, vec![(ALERT_CREATED.to_string(), at(t1)?, None)]);
+        assert_eq!(
+            column(&pool, "Alert", "currentAlertStateId", &alert_id)
+                .await?
+                .as_deref(),
+            Some(ALERT_CREATED)
+        );
+    }
+
+    // 3. IncidentEpisodeStateTimeline
+    {
+        let ep = create(
+            &svc,
+            "IncidentEpisode",
+            json!({
+                "projectId": PROJECT,
+                "title": "Timeline delete incident episode",
+                "incidentSeverityId": SEVERITY,
+                "declaredAt": t1,
+            }),
+            &root,
+        )
+        .await?;
+        let ep_id = id(&ep);
+        let tl_table =
+            find_table("IncidentEpisodeStateTimeline").ok_or("IncidentEpisodeStateTimeline")?;
+        let first_id: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "IncidentEpisodeStateTimeline" WHERE "incidentEpisodeId" = $1::uuid"#,
+        )
+        .bind(&ep_id)
+        .fetch_one(&pool)
+        .await?;
+
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(first_id, ada.clone()))
+                .await
+                .err(),
+            Some(DbError::BadData(
+                only_state_delete_message(StateTimelineRecordKind::IncidentEpisode).to_string()
+            ))
+        );
+
+        let ack = create(
+            &svc,
+            "IncidentEpisodeStateTimeline",
+            json!({"projectId": PROJECT, "incidentEpisodeId": ep_id, "incidentStateId": ACKNOWLEDGED, "startsAt": t2}),
+            &ada,
+        )
+        .await?;
+        let ack_id = Uuid::parse_str(&id(&ack))?;
+        let res = create(
+            &svc,
+            "IncidentEpisodeStateTimeline",
+            json!({"projectId": PROJECT, "incidentEpisodeId": ep_id, "incidentStateId": RESOLVED, "startsAt": t3}),
+            &ada,
+        )
+        .await?;
+        let res_id = Uuid::parse_str(&id(&res))?;
+        assert!(
+            column(&pool, "IncidentEpisode", "resolvedAt", &ep_id)
+                .await?
+                .is_some(),
+            "resolving episode must set resolvedAt"
+        );
+
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(ack_id, ada.clone()))
+                .await?,
+            1
+        );
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(res_id, ada.clone()))
+                .await?,
+            1
+        );
+        let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "incidentStateId"::text, "startsAt", "endsAt"
+               FROM "IncidentEpisodeStateTimeline" WHERE "incidentEpisodeId" = $1::uuid AND "deletedAt" IS NULL
+               ORDER BY "startsAt""#,
+        )
+        .bind(&ep_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows, vec![(CREATED.to_string(), at(t1)?, None)]);
+        assert_eq!(
+            column(&pool, "IncidentEpisode", "currentIncidentStateId", &ep_id)
+                .await?
+                .as_deref(),
+            Some(CREATED)
+        );
+        assert_eq!(
+            column(&pool, "IncidentEpisode", "resolvedAt", &ep_id).await?,
+            None,
+            "deleting resolved state row must clear episode resolvedAt"
+        );
+    }
+
+    // 4. AlertEpisodeStateTimeline
+    {
+        let ep = create(
+            &svc,
+            "AlertEpisode",
+            json!({
+                "projectId": PROJECT,
+                "title": "Timeline delete alert episode",
+                "alertSeverityId": ALERT_SEVERITY,
+            }),
+            &root,
+        )
+        .await?;
+        let ep_id = id(&ep);
+        let tl_table =
+            find_table("AlertEpisodeStateTimeline").ok_or("AlertEpisodeStateTimeline")?;
+        let first_id: Uuid = sqlx::query_scalar(
+            r#"SELECT "_id" FROM "AlertEpisodeStateTimeline" WHERE "alertEpisodeId" = $1::uuid"#,
+        )
+        .bind(&ep_id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query(r#"UPDATE "AlertEpisodeStateTimeline" SET "startsAt" = $2 WHERE "_id" = $1"#)
+            .bind(first_id)
+            .bind(at(t1)?)
+            .execute(&pool)
+            .await?;
+
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(first_id, ada.clone()))
+                .await
+                .err(),
+            Some(DbError::BadData(
+                only_state_delete_message(StateTimelineRecordKind::AlertEpisode).to_string()
+            ))
+        );
+
+        let ack = create(
+            &svc,
+            "AlertEpisodeStateTimeline",
+            json!({"projectId": PROJECT, "alertEpisodeId": ep_id, "alertStateId": ALERT_ACKNOWLEDGED, "startsAt": t2}),
+            &ada,
+        )
+        .await?;
+        let ack_id = Uuid::parse_str(&id(&ack))?;
+        let res = create(
+            &svc,
+            "AlertEpisodeStateTimeline",
+            json!({"projectId": PROJECT, "alertEpisodeId": ep_id, "alertStateId": alert_resolved, "startsAt": t3}),
+            &ada,
+        )
+        .await?;
+        let res_id = Uuid::parse_str(&id(&res))?;
+        assert!(
+            column(&pool, "AlertEpisode", "resolvedAt", &ep_id)
+                .await?
+                .is_some(),
+            "resolving alert episode must set resolvedAt"
+        );
+
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(ack_id, ada.clone()))
+                .await?,
+            1
+        );
+        assert_eq!(
+            svc.delete_by(tl_table, DeleteBy::by_id(res_id, ada))
+                .await?,
+            1
+        );
+        let rows: Vec<(String, DateTime<Utc>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            r#"SELECT "alertStateId"::text, "startsAt", "endsAt"
+               FROM "AlertEpisodeStateTimeline" WHERE "alertEpisodeId" = $1::uuid AND "deletedAt" IS NULL
+               ORDER BY "startsAt""#,
+        )
+        .bind(&ep_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows, vec![(ALERT_CREATED.to_string(), at(t1)?, None)]);
+        assert_eq!(
+            column(&pool, "AlertEpisode", "currentAlertStateId", &ep_id)
+                .await?
+                .as_deref(),
+            Some(ALERT_CREATED)
+        );
+        assert_eq!(
+            column(&pool, "AlertEpisode", "resolvedAt", &ep_id).await?,
+            None,
+            "deleting resolved state row must clear alert episode resolvedAt"
+        );
+    }
+
+    Ok(())
+}
+
+/// `#14443` Finding 8: updating `Incident.statusPages` recomputes `isScopedToStatusPages`,
+/// strips direct client writes to `isScopedToStatusPages`, refuses adding status pages the
+/// caller cannot read, and preserves hidden status pages already on the incident.
+#[tokio::test]
+async fn incident_update_recomputes_status_page_scope_and_enforces_read_access() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    seed(&pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "StatusPage" ("_id", "version", "projectId", "name", "slug")
+           VALUES ('{LABELLED_PAGE}', 1, '{PROJECT}', 'Shop Page', 'shop-page');
+           INSERT INTO "StatusPageLabel" ("statusPageId", "labelId")
+           VALUES ('{LABELLED_PAGE}', '{LABEL}');"#
+    )))
+    .execute(&pool)
+    .await?;
+
+    let svc = records(&pool)?;
+    let root = root_in_project();
+    let incident_table = find_table("Incident").ok_or("Incident")?;
+
+    // Editor who can edit incidents and read ONLY status pages carrying `LABEL` (`LABELLED_PAGE`).
+    let mut read_shop_pages = UserPermission::allow("ReadProjectStatusPage");
+    read_shop_pages.label_ids = vec![LABEL.to_string()];
+    let editor = holding(
+        Some(USER_A),
+        vec![
+            UserPermission::allow("ReadProjectIncident"),
+            UserPermission::allow("EditProjectIncident"),
+            read_shop_pages,
+        ],
+    );
+
+    // 1. Start with an unscoped incident (`isScopedToStatusPages == false`).
+    let created = create(
+        &svc,
+        "Incident",
+        json!({"projectId": PROJECT, "title": "API slowdown", "incidentSeverityId": SEVERITY}),
+        &root,
+    )
+    .await?;
+    let inc_id = id(&created);
+    let inc_uuid = Uuid::parse_str(&inc_id)?;
+    assert_eq!(
+        column(&pool, "Incident", "isScopedToStatusPages", &inc_id)
+            .await?
+            .as_deref(),
+        Some("false")
+    );
+
+    // 2. Trying to flip `isScopedToStatusPages` directly without writing `statusPages` is ignored.
+    svc.update_one_by_id(
+        incident_table,
+        inc_uuid,
+        row(json!({"isScopedToStatusPages": true, "title": "API slowdown updated"})),
+        None,
+        &editor,
+    )
+    .await?;
+    assert_eq!(
+        column(&pool, "Incident", "isScopedToStatusPages", &inc_id)
+            .await?
+            .as_deref(),
+        Some("false")
+    );
+
+    // 3. Editor adds `LABELLED_PAGE` (readable) -> sets `isScopedToStatusPages = true`.
+    svc.update_one_by_id(
+        incident_table,
+        inc_uuid,
+        row(json!({"statusPages": [{"_id": LABELLED_PAGE}]})),
+        None,
+        &editor,
+    )
+    .await?;
+    assert_eq!(
+        column(&pool, "Incident", "isScopedToStatusPages", &inc_id)
+            .await?
+            .as_deref(),
+        Some("true")
+    );
+
+    // 4. Editor tries to add `STATUS_PAGE` (unreadable to editor) -> refused with NotAuthorized.
+    let denied = svc
+        .update_one_by_id(
+            incident_table,
+            inc_uuid,
+            row(json!({"statusPages": [{"_id": LABELLED_PAGE}, {"_id": STATUS_PAGE}]})),
+            None,
+            &editor,
+        )
+        .await;
+    assert_eq!(
+        denied.err(),
+        Some(DbError::NotAuthorized(unreadable_status_pages_message(
+            "incident"
+        )))
+    );
+
+    // 5. Root scopes the incident to BOTH `LABELLED_PAGE` and `STATUS_PAGE` (hidden from editor).
+    svc.update_one_by_id(
+        incident_table,
+        inc_uuid,
+        row(json!({"statusPages": [{"_id": LABELLED_PAGE}, {"_id": STATUS_PAGE}]})),
+        None,
+        &root,
+    )
+    .await?;
+
+    // 6. Editor sends `statusPages: []` (clearing what they can see) -> `STATUS_PAGE` is preserved
+    //    and `isScopedToStatusPages` stays `true`!
+    svc.update_one_by_id(
+        incident_table,
+        inc_uuid,
+        row(json!({"statusPages": []})),
+        None,
+        &editor,
+    )
+    .await?;
+    let remaining_pages: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "statusPageId"::text FROM "IncidentStatusPage" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&inc_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(remaining_pages, vec![STATUS_PAGE]);
+    assert_eq!(
+        column(&pool, "Incident", "isScopedToStatusPages", &inc_id)
+            .await?
+            .as_deref(),
+        Some("true")
+    );
+
+    // 7. Root clears all status pages -> `IncidentStatusPage` is empty and `isScopedToStatusPages` becomes `false`.
+    svc.update_one_by_id(
+        incident_table,
+        inc_uuid,
+        row(json!({"statusPages": []})),
+        None,
+        &root,
+    )
+    .await?;
+    let cleared_pages: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "statusPageId"::text FROM "IncidentStatusPage" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&inc_id)
+    .fetch_all(&pool)
+    .await?;
+    assert!(cleared_pages.is_empty());
+    assert_eq!(
+        column(&pool, "Incident", "isScopedToStatusPages", &inc_id)
+            .await?
+            .as_deref(),
+        Some("false")
     );
 
     Ok(())

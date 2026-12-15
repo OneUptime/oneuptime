@@ -14,7 +14,7 @@ use crate::record_ownership::read_record_ownership;
 use crate::wire_response::encode_row_for_wire;
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -26,6 +26,7 @@ use ou_db_pg::{
     PgExecutor, PgHooks, PgService, PgServiceConfig, ReadReplicaRouter, UpdateBy,
 };
 use ou_schema_ir::{pg_tables, PgTableDescriptor};
+use ou_security::LARGE_REQUEST_BODY_BYTES;
 use ou_wire::{
     build_error_response, deserialize_value, format_fields_left_out, serialize_value, ErrorField,
     ExceptionCode, ListData, PaginationQuery, WireErrorResponse, DEFAULT_LIMIT,
@@ -181,17 +182,20 @@ impl BaseApiRouter {
             let base = format!("{prefix}{crud_path}");
 
             // POST <path> (createItem)
-            router = router.route(
-                &base,
-                post(
-                    move |State(st): State<BaseApiState>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>,
-                          body: Bytes| async move {
-                        handle_create(&st, table, headers, qp, body).await
-                    },
-                ),
+            let create_route = post(
+                move |State(st): State<BaseApiState>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>,
+                      body: Bytes| async move {
+                    handle_create(&st, table, headers, qp, body).await
+                },
             );
+            let create_route = if crud_create_uses_large_body_limit(crud_path) {
+                create_route.layer(DefaultBodyLimit::max(LARGE_REQUEST_BODY_BYTES))
+            } else {
+                create_route
+            };
+            router = router.route(&base, create_route);
 
             // POST|GET <path>/get-list
             let list_path = format!("{base}/get-list");
@@ -267,42 +271,48 @@ impl BaseApiRouter {
 
             // PUT <path>/{id} and DELETE <path>/{id}
             let by_id_path = format!("{base}/{{id}}");
-            router = router.route(
-                &by_id_path,
-                put(
-                    move |State(st): State<BaseApiState>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>,
-                          body: Bytes| async move {
-                        handle_update_item(&st, table, id, headers, qp, body).await
-                    },
-                )
-                .delete(
-                    move |State(st): State<BaseApiState>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>,
-                          body: Bytes| async move {
-                        handle_delete_item(&st, table, id, headers, qp, body).await
-                    },
-                ),
+            let by_id_route = put(
+                move |State(st): State<BaseApiState>,
+                      Path(id): Path<String>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>,
+                      body: Bytes| async move {
+                    handle_update_item(&st, table, id, headers, qp, body).await
+                },
+            )
+            .delete(
+                move |State(st): State<BaseApiState>,
+                      Path(id): Path<String>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>,
+                      body: Bytes| async move {
+                    handle_delete_item(&st, table, id, headers, qp, body).await
+                },
             );
+            let by_id_route = if crud_update_uses_large_body_limit(crud_path) {
+                by_id_route.layer(DefaultBodyLimit::max(LARGE_REQUEST_BODY_BYTES))
+            } else {
+                by_id_route
+            };
+            router = router.route(&by_id_path, by_id_route);
 
             // POST <path>/{id}/update-item
             let update_item_path = format!("{base}/{{id}}/update-item");
-            router = router.route(
-                &update_item_path,
-                post(
-                    move |State(st): State<BaseApiState>,
-                          Path(id): Path<String>,
-                          headers: HeaderMap,
-                          Query(qp): Query<HashMap<String, String>>,
-                          body: Bytes| async move {
-                        handle_update_item(&st, table, id, headers, qp, body).await
-                    },
-                ),
+            let update_item_route = post(
+                move |State(st): State<BaseApiState>,
+                      Path(id): Path<String>,
+                      headers: HeaderMap,
+                      Query(qp): Query<HashMap<String, String>>,
+                      body: Bytes| async move {
+                    handle_update_item(&st, table, id, headers, qp, body).await
+                },
             );
+            let update_item_route = if crud_update_uses_large_body_limit(crud_path) {
+                update_item_route.layer(DefaultBodyLimit::max(LARGE_REQUEST_BODY_BYTES))
+            } else {
+                update_item_route
+            };
+            router = router.route(&update_item_path, update_item_route);
 
             // POST <path>/{id}/delete-item
             let delete_item_path = format!("{base}/{{id}}/delete-item");
@@ -429,6 +439,35 @@ impl BaseApiRouter {
 
         (router.with_state(state), summary)
     }
+}
+
+/// CRUD paths that Node's `RequestBodyLimit.ts` grants 50 MiB on `POST /api<path>`
+/// (`POST /api/file` uploads travel as JSON byte arrays where 10 MB is ~36 MB JSON;
+/// status pages, notification templates, dashboards, and AI agent tasks carry large
+/// inline HTML/CSS/scripts, widgets, or prompts).
+fn crud_create_uses_large_body_limit(crud_path: &str) -> bool {
+    matches!(
+        crud_path,
+        "/file"
+            | "/status-page"
+            | "/status-page-subscriber-notification-template"
+            | "/dashboard"
+            | "/ai-agent-task"
+            | "/ai-agent-task-log"
+    )
+}
+
+/// CRUD paths that Node's `RequestBodyLimit.ts` grants 50 MiB on `PUT /api<path>/:id`
+/// and `POST /api<path>/:id/update-item`.
+fn crud_update_uses_large_body_limit(crud_path: &str) -> bool {
+    matches!(
+        crud_path,
+        "/status-page"
+            | "/status-page-subscriber-notification-template"
+            | "/dashboard"
+            | "/ai-agent-task"
+            | "/ai-agent-task-log"
+    )
 }
 
 // ============================================================================

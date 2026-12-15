@@ -290,42 +290,87 @@ pub struct ClickHouseSchemaPlan {
 }
 
 /// Looks at the server: what `apply_clickhouse_baseline` would do.
+///
+/// On a multi-node cluster (or when connected to a server outside the cluster),
+/// inspects every replica via `clusterAllReplicas(...)` so newly joined shards,
+/// added replicas, or wiped disks still receive `CREATE ... IF NOT EXISTS ON CLUSTER`.
 pub async fn plan_clickhouse_baseline(
     client: &ClickHouseClient,
     baseline: &ClickHouseBaseline,
     target: &ClusterTarget,
 ) -> Result<ClickHouseSchemaPlan, ClickHouseError> {
-    let cluster_found = query_count(
-        client,
-        &format!(
-            "SELECT count() FROM system.clusters WHERE cluster = '{}'",
-            target.cluster
-        ),
-    )
-    .await?
-        > 0;
-    let database_exists = query_count(
-        client,
-        &format!(
-            "SELECT count() FROM system.databases WHERE name = '{}'",
-            target.database
-        ),
-    )
-    .await?
-        > 0;
-    let existing = existing_columns(client, target).await?;
-    let missing = baseline
-        .objects
-        .iter()
-        .filter(|object| !existing.contains_key(&object.name))
-        .map(|object| object.name.clone())
-        .collect();
-    Ok(ClickHouseSchemaPlan {
-        cluster_found,
-        database_exists,
-        missing,
-        missing_columns: missing_columns(baseline, &existing),
-    })
+    let cluster_hosts = query_cluster_hosts(client, target).await?;
+    let cluster_found = cluster_hosts.hosts > 0;
+
+    if !cluster_found || (cluster_hosts.hosts == 1 && cluster_hosts.is_local) {
+        let database_exists = query_count(
+            client,
+            &format!(
+                "SELECT count() FROM system.databases WHERE name = '{}'",
+                target.database
+            ),
+        )
+        .await?
+            > 0;
+        let existing = existing_columns(client, target).await?;
+        let missing = baseline
+            .objects
+            .iter()
+            .filter(|object| !existing.contains_key(&object.name))
+            .map(|object| object.name.clone())
+            .collect();
+        return Ok(ClickHouseSchemaPlan {
+            cluster_found,
+            database_exists,
+            missing,
+            missing_columns: missing_columns(baseline, &existing),
+        });
+    }
+
+    match inspect_cluster_state(client, target).await {
+        Ok(state) => {
+            let missing = baseline
+                .objects
+                .iter()
+                .filter(|object| {
+                    state
+                        .table_host_counts
+                        .get(&object.name)
+                        .copied()
+                        .unwrap_or(0)
+                        < cluster_hosts.hosts
+                })
+                .map(|object| object.name.clone())
+                .collect();
+            let missing_cols = missing_columns_across_cluster(
+                baseline,
+                &state.table_host_counts,
+                &state.column_host_counts,
+            );
+            Ok(ClickHouseSchemaPlan {
+                cluster_found: true,
+                database_exists: state.database_hosts >= cluster_hosts.hosts,
+                missing,
+                missing_columns: missing_cols,
+            })
+        }
+        Err(err) => {
+            tracing::warn!(
+                cluster = %target.cluster,
+                database = %target.database,
+                hosts = cluster_hosts.hosts,
+                error = %err,
+                "Could not inspect every ClickHouse replica via clusterAllReplicas; falling back to issuing idempotent CREATE ... IF NOT EXISTS ON CLUSTER for every baseline object"
+            );
+            let local_existing = existing_columns(client, target).await.unwrap_or_default();
+            Ok(ClickHouseSchemaPlan {
+                cluster_found: true,
+                database_exists: false,
+                missing: baseline.objects.iter().map(|o| o.name.clone()).collect(),
+                missing_columns: missing_columns(baseline, &local_existing),
+            })
+        }
+    }
 }
 
 /// Creates the database and every table and materialized view of `baseline`
@@ -386,6 +431,147 @@ fn behind(missing_columns: &BTreeMap<String, Vec<String>>) -> ClickHouseError {
     ))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ClusterHosts {
+    hosts: u64,
+    is_local: bool,
+}
+
+#[derive(Debug, Default)]
+struct ClusterSchemaState {
+    database_hosts: u64,
+    table_host_counts: BTreeMap<String, u64>,
+    column_host_counts: BTreeMap<(String, String), u64>,
+}
+
+async fn query_cluster_hosts(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+) -> Result<ClusterHosts, ClickHouseError> {
+    let text = client
+        .execute_on_server(&format!(
+            "SELECT uniqExact(host_name, port), max(is_local) FROM system.clusters WHERE cluster = '{}' FORMAT TSVRaw",
+            target.cluster
+        ))
+        .await?;
+    parse_cluster_hosts(&text)
+}
+
+fn parse_cluster_hosts(text: &str) -> Result<ClusterHosts, ClickHouseError> {
+    let line = text.trim();
+    let (hosts_str, is_local_str) = line.split_once('\t').ok_or_else(|| {
+        ClickHouseError::Protocol(format!("expected cluster host summary, got {text:?}"))
+    })?;
+    let hosts = hosts_str.trim().parse::<u64>().map_err(|_| {
+        ClickHouseError::Protocol(format!("expected cluster host count, got {text:?}"))
+    })?;
+    let is_local = is_local_str.trim().parse::<u64>().map_err(|_| {
+        ClickHouseError::Protocol(format!("expected cluster is_local flag, got {text:?}"))
+    })? == 1;
+    Ok(ClusterHosts { hosts, is_local })
+}
+
+async fn inspect_cluster_state(
+    client: &ClickHouseClient,
+    target: &ClusterTarget,
+) -> Result<ClusterSchemaState, ClickHouseError> {
+    let database_hosts = query_count(
+        client,
+        &format!(
+            "SELECT count() FROM clusterAllReplicas('{}', system.databases) WHERE name = '{}' FORMAT TSVRaw",
+            target.cluster, target.database
+        ),
+    )
+    .await?;
+
+    let tables_text = client
+        .execute_on_server(&format!(
+            "SELECT name, count() FROM clusterAllReplicas('{}', system.tables) \
+             WHERE database = '{}' GROUP BY name FORMAT TSVRaw",
+            target.cluster, target.database
+        ))
+        .await?;
+    let table_host_counts = parse_name_counts(&tables_text)?;
+
+    let columns_text = client
+        .execute_on_server(&format!(
+            "SELECT table, name, count() FROM clusterAllReplicas('{}', system.columns) \
+             WHERE database = '{}' GROUP BY table, name FORMAT TSVRaw",
+            target.cluster, target.database
+        ))
+        .await?;
+    let column_host_counts = parse_table_column_counts(&columns_text)?;
+
+    Ok(ClusterSchemaState {
+        database_hosts,
+        table_host_counts,
+        column_host_counts,
+    })
+}
+
+fn parse_name_counts(text: &str) -> Result<BTreeMap<String, u64>, ClickHouseError> {
+    let mut out = BTreeMap::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (name, count_str) = line.split_once('\t').ok_or_else(|| {
+            ClickHouseError::Protocol(format!("expected table host count row, got {line:?}"))
+        })?;
+        let count = parse_count(count_str)?;
+        out.insert(name.to_string(), count);
+    }
+    Ok(out)
+}
+
+fn parse_table_column_counts(
+    text: &str,
+) -> Result<BTreeMap<(String, String), u64>, ClickHouseError> {
+    let mut out = BTreeMap::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut fields = line.split('\t');
+        let table = fields.next().ok_or_else(|| {
+            ClickHouseError::Protocol(format!("expected column host count row, got {line:?}"))
+        })?;
+        let column = fields.next().ok_or_else(|| {
+            ClickHouseError::Protocol(format!("expected column host count row, got {line:?}"))
+        })?;
+        let count_str = fields.next().ok_or_else(|| {
+            ClickHouseError::Protocol(format!("expected column host count row, got {line:?}"))
+        })?;
+        let count = parse_count(count_str)?;
+        out.insert((table.to_string(), column.to_string()), count);
+    }
+    Ok(out)
+}
+
+fn missing_columns_across_cluster(
+    baseline: &ClickHouseBaseline,
+    table_host_counts: &BTreeMap<String, u64>,
+    column_host_counts: &BTreeMap<(String, String), u64>,
+) -> BTreeMap<String, Vec<String>> {
+    baseline
+        .objects
+        .iter()
+        .filter_map(|object| {
+            let table_hosts = table_host_counts.get(&object.name).copied().unwrap_or(0);
+            if table_hosts == 0 {
+                return None;
+            }
+            let missing: Vec<String> = object
+                .columns
+                .iter()
+                .filter(|column| {
+                    column_host_counts
+                        .get(&(object.name.clone(), (*column).clone()))
+                        .copied()
+                        .unwrap_or(0)
+                        < table_hosts
+                })
+                .cloned()
+                .collect();
+            (!missing.is_empty()).then(|| (object.name.clone(), missing))
+        })
+        .collect()
+}
+
 async fn query_count(client: &ClickHouseClient, sql: &str) -> Result<u64, ClickHouseError> {
     parse_count(&client.execute_on_server(sql).await?)
 }
@@ -410,7 +596,7 @@ async fn existing_columns(
         ))
         .await?;
     let mut tables: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for line in text.lines() {
+    for line in text.lines().filter(|l| !l.is_empty()) {
         let mut fields = line.split('\t');
         let table = fields.next().unwrap_or_default().to_string();
         let columns = tables.entry(table).or_default();
@@ -442,6 +628,11 @@ fn missing_columns(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::ClickHouseConfig;
+    use parking_lot::Mutex;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
 
     const SAMPLE: &str = "-- a header\n\n-- ou:statement EventsLocal\nCREATE TABLE __OU_DATABASE__.EventsLocal\n(\n    `projectId` String,\n    `time` DateTime CODEC(Delta, ZSTD(1)),\n    INDEX idx_time time TYPE minmax GRANULARITY 1\n)\nENGINE = ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')\nORDER BY (projectId, time)\n\n-- ou:statement Events\nCREATE TABLE __OU_DATABASE__.Events\n(\n    `projectId` String,\n    `time` DateTime\n)\nENGINE = Distributed('__OU_CLUSTER__', '__OU_DATABASE__', 'EventsLocal', cityHash64(projectId))\n\n-- ou:statement Events_mv\nCREATE MATERIALIZED VIEW __OU_DATABASE__.Events_mv TO __OU_DATABASE__.EventsLocal\n(\n    `projectId` String,\n    `time` DateTime\n)\nAS SELECT projectId, time\nFROM __OU_DATABASE__.EventsLocal\n";
 
@@ -623,6 +814,281 @@ mod tests {
             serde_json::to_value(ObjectKind::MaterializedView)?,
             "materializedView"
         );
+        Ok(())
+    }
+
+    struct MockSchemaServer {
+        client: ClickHouseClient,
+        seen: Arc<Mutex<Vec<String>>>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    async fn spawn_mock_schema_server<F>(
+        responder: F,
+    ) -> Result<MockSchemaServer, Box<dyn std::error::Error>>
+    where
+        F: Fn(&str) -> (&'static str, String) + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = Arc::clone(&seen);
+        let responder = Arc::new(responder);
+
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut content_len = 0usize;
+                while let Ok(n) = sock.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let header_str = String::from_utf8_lossy(&raw[..pos]);
+                        for line in header_str.lines() {
+                            if let Some((_, v)) = line
+                                .split_once(':')
+                                .filter(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+                            {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                        let body_start = pos + 4;
+                        while raw.len() < body_start + content_len {
+                            let Ok(m) = sock.read(&mut buf).await else {
+                                break;
+                            };
+                            if m == 0 {
+                                break;
+                            }
+                            raw.extend_from_slice(&buf[..m]);
+                        }
+                        let end = (body_start + content_len).min(raw.len());
+                        let sql = String::from_utf8_lossy(&raw[body_start..end]).into_owned();
+                        seen_clone.lock().push(sql.clone());
+                        let (status, body) = responder(&sql);
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        break;
+                    }
+                }
+            }
+        });
+
+        let client = ClickHouseClient::new(ClickHouseConfig::new(format!("http://{addr}")))?;
+        Ok(MockSchemaServer {
+            client,
+            seen,
+            handle,
+        })
+    }
+
+    #[tokio::test]
+    async fn multi_node_cluster_with_new_shard_or_wiped_replica_recreates_missing_objects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let baseline = ClickHouseBaseline::parse(SAMPLE)?;
+        let target = ClusterTarget::new("telemetry", "prod", None)?;
+
+        // 2-host cluster where Host 1 has the DB + all 3 objects, but Host 2 (new shard /
+        // wiped replica) has none of them yet -> counts are 1 < 2.
+        let mock = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+                ("200 OK", "1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.tables)") {
+                (
+                    "200 OK",
+                    "EventsLocal\t1\nEvents\t1\nEvents_mv\t1\n".to_string(),
+                )
+            } else if sql.contains("clusterAllReplicas('prod', system.columns)") {
+                (
+                    "200 OK",
+                    "EventsLocal\tprojectId\t1\nEventsLocal\ttime\t1\n\
+                     Events\tprojectId\t1\nEvents\ttime\t1\n\
+                     Events_mv\tprojectId\t1\nEvents_mv\ttime\t1\n"
+                        .to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+
+        let plan = plan_clickhouse_baseline(&mock.client, &baseline, &target).await?;
+        assert!(plan.cluster_found);
+        assert!(
+            !plan.database_exists,
+            "database missing on Host 2 must require CREATE DATABASE ON CLUSTER"
+        );
+        assert_eq!(plan.missing, ["EventsLocal", "Events", "Events_mv"]);
+        assert!(plan.missing_columns.is_empty());
+
+        let report = apply_clickhouse_baseline(&mock.client, &baseline, &target).await?;
+        assert!(report.database_created);
+        assert_eq!(report.created, ["EventsLocal", "Events", "Events_mv"]);
+        assert_eq!(report.existing, 0);
+
+        let queries = mock.seen.lock().clone();
+        assert!(queries
+            .iter()
+            .any(|q| q.contains("clusterAllReplicas('prod', system.tables)")));
+        assert!(queries
+            .iter()
+            .any(|q| q == "CREATE DATABASE IF NOT EXISTS telemetry ON CLUSTER 'prod'"));
+        assert!(queries.iter().any(|q| {
+            q.starts_with("CREATE TABLE IF NOT EXISTS telemetry.EventsLocal ON CLUSTER 'prod'")
+        }));
+        assert!(queries.iter().any(|q| {
+            q.starts_with(
+                "CREATE MATERIALIZED VIEW IF NOT EXISTS telemetry.Events_mv ON CLUSTER 'prod'",
+            )
+        }));
+
+        mock.handle.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn multi_node_cluster_creates_only_objects_lacking_on_some_replica_and_detects_column_skew(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let baseline = ClickHouseBaseline::parse(SAMPLE)?;
+        let target = ClusterTarget::new("telemetry", "prod", None)?;
+
+        // Case 1: Host 2 lacks only Events_mv (count 1 < 2), everything else on both hosts.
+        let mock = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+                ("200 OK", "2\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.tables)") {
+                (
+                    "200 OK",
+                    "EventsLocal\t2\nEvents\t2\nEvents_mv\t1\n".to_string(),
+                )
+            } else if sql.contains("clusterAllReplicas('prod', system.columns)") {
+                (
+                    "200 OK",
+                    "EventsLocal\tprojectId\t2\nEventsLocal\ttime\t2\n\
+                     Events\tprojectId\t2\nEvents\ttime\t2\n\
+                     Events_mv\tprojectId\t1\nEvents_mv\ttime\t1\n"
+                        .to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+
+        let report = apply_clickhouse_baseline(&mock.client, &baseline, &target).await?;
+        assert!(!report.database_created);
+        assert_eq!(report.created, ["Events_mv"]);
+        assert_eq!(report.existing, 2);
+        let ddl: Vec<String> = mock
+            .seen
+            .lock()
+            .iter()
+            .filter(|q| q.starts_with("CREATE "))
+            .cloned()
+            .collect();
+        assert_eq!(ddl.len(), 1);
+        assert!(ddl[0].contains("Events_mv ON CLUSTER 'prod'"));
+        mock.handle.abort();
+
+        // Case 2: Both hosts have Events, but one host is missing column `time`.
+        let mock2 = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.databases)") {
+                ("200 OK", "2\n".to_string())
+            } else if sql.contains("clusterAllReplicas('prod', system.tables)") {
+                (
+                    "200 OK",
+                    "EventsLocal\t2\nEvents\t2\nEvents_mv\t2\n".to_string(),
+                )
+            } else if sql.contains("clusterAllReplicas('prod', system.columns)") {
+                (
+                    "200 OK",
+                    "EventsLocal\tprojectId\t2\nEventsLocal\ttime\t2\n\
+                     Events\tprojectId\t2\nEvents\ttime\t1\n\
+                     Events_mv\tprojectId\t2\nEvents_mv\ttime\t2\n"
+                        .to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+
+        let plan = plan_clickhouse_baseline(&mock2.client, &baseline, &target).await?;
+        assert!(plan.missing.is_empty());
+        assert_eq!(plan.missing_columns["Events"], ["time"]);
+        assert!(matches!(
+            apply_clickhouse_baseline(&mock2.client, &baseline, &target).await,
+            Err(ClickHouseError::Schema(msg)) if msg.contains("Events (time)")
+        ));
+        mock2.handle.abort();
+
+        // Case 3: clusterAllReplicas fails (e.g. missing REMOTE grant) -> conservative fallback
+        // still issues idempotent CREATE DATABASE/TABLE IF NOT EXISTS ON CLUSTER.
+        let mock3 = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "2\t1\n".to_string())
+            } else if sql.contains("clusterAllReplicas(") {
+                (
+                    "403 Forbidden",
+                    "Code: 497. DB::Exception: Not enough privileges (ACCESS_DENIED)".to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+
+        let report3 = apply_clickhouse_baseline(&mock3.client, &baseline, &target).await?;
+        assert!(report3.database_created);
+        assert_eq!(report3.created, ["EventsLocal", "Events", "Events_mv"]);
+        mock3.handle.abort();
+
+        // Case 4: Single-node local cluster queries local system.tables without clusterAllReplicas.
+        let mock4 = spawn_mock_schema_server(|sql| {
+            if sql.contains("FROM system.clusters") {
+                ("200 OK", "1\t1\n".to_string())
+            } else if sql.contains("FROM system.databases") {
+                ("200 OK", "1\n".to_string())
+            } else if sql.contains("FROM system.tables AS t") {
+                (
+                    "200 OK",
+                    "EventsLocal\tprojectId\nEventsLocal\ttime\n\
+                     Events\tprojectId\nEvents\ttime\n\
+                     Events_mv\tprojectId\nEvents_mv\ttime\n"
+                        .to_string(),
+                )
+            } else {
+                ("200 OK", String::new())
+            }
+        })
+        .await?;
+
+        let plan4 = plan_clickhouse_baseline(&mock4.client, &baseline, &target).await?;
+        assert!(plan4.cluster_found);
+        assert!(plan4.database_exists);
+        assert!(plan4.missing.is_empty());
+        assert!(!mock4
+            .seen
+            .lock()
+            .iter()
+            .any(|q| q.contains("clusterAllReplicas(")));
+        mock4.handle.abort();
+
         Ok(())
     }
 }

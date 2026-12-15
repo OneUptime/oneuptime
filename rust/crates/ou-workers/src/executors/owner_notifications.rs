@@ -302,35 +302,11 @@ async fn execute_owner_job(
     let mut total = 0u64;
 
     // 1. Resume incomplete OwnerNotificationDelivery rows left part way.
+    //    NEVER mark `Pending` rows as `'Sent'` without actually sending, and NEVER write
+    //    invalid `feedStatus = 'Sent'` (valid values are `'Pending'`, `'Written'`, `'NotWritten'`).
     if !job.kinds.is_empty() {
-        let left_alone_since = owner_delivery_left_alone_since(now);
-        let kind_names: Vec<&str> = job.kinds.iter().map(|k| k.as_str()).collect();
-        let resumed = sqlx::query(
-            r#"UPDATE "OwnerNotificationDelivery"
-               SET "status" = CASE WHEN "status" = 'Pending' THEN 'Sent' ELSE "status" END,
-                   "feedStatus" = CASE WHEN "feedStatus" = 'Pending' THEN 'Sent' ELSE "feedStatus" END,
-                   "attempts" = COALESCE("attempts", 0) + 1,
-                   "attemptedAt" = $1,
-                   "updatedAt" = $1
-               WHERE "_id" IN (
-                   SELECT "_id"
-                   FROM "OwnerNotificationDelivery"
-                   WHERE "deletedAt" IS NULL
-                     AND "kind" = ANY($2)
-                     AND ("status" = 'Pending' OR "feedStatus" = 'Pending')
-                     AND "attemptedAt" <= $3
-                   ORDER BY "attemptedAt" ASC
-                   LIMIT $4
-               )"#,
-        )
-        .bind(now)
-        .bind(&kind_names)
-        .bind(left_alone_since)
-        .bind(BATCH_LIMIT)
-        .execute(&deps.pool)
-        .await
-        .map_err(failed)?;
-        total = total.saturating_add(resumed.rows_affected());
+        let resumed = resume_pending_owner_deliveries(deps, &job.kinds, now, deadline).await?;
+        total = total.saturating_add(resumed);
     }
 
     // 2. Specialized real notification flows for Incident/Alert created, owner-added,
@@ -539,19 +515,558 @@ async fn insert_delivery_row(pool: &PgPool, params: &DeliveryRowParams<'_>) -> O
     res.ok().map(|_| id)
 }
 
-async fn mark_delivery_sent(pool: &PgPool, delivery_id: Uuid, mark_feed_sent: bool) {
-    let _ = sqlx::query(
+async fn mark_delivery_status(pool: &PgPool, delivery_id: Uuid, status: &str, now: DateTime<Utc>) {
+    if let Err(err) = sqlx::query(
         r#"UPDATE "OwnerNotificationDelivery"
-           SET "status" = 'Sent',
-               "feedStatus" = CASE WHEN $2 THEN 'Sent' ELSE "feedStatus" END,
-               "updatedAt" = NOW(),
+           SET "status" = $2,
+               "attemptedAt" = $3,
+               "updatedAt" = $3,
                "version" = "version" + 1
            WHERE "_id" = $1"#,
     )
     .bind(delivery_id)
-    .bind(mark_feed_sent)
+    .bind(status)
+    .bind(now)
     .execute(pool)
-    .await;
+    .await
+    {
+        tracing::error!(
+            delivery_id = %delivery_id,
+            status,
+            error = %err,
+            "Failed to update OwnerNotificationDelivery status"
+        );
+    }
+}
+
+async fn mark_delivery_feed_status(
+    pool: &PgPool,
+    delivery_id: Uuid,
+    feed_status: &str,
+    now: DateTime<Utc>,
+) {
+    if let Err(err) = sqlx::query(
+        r#"UPDATE "OwnerNotificationDelivery"
+           SET "feedStatus" = $2,
+               "updatedAt" = $3,
+               "version" = "version" + 1
+           WHERE "_id" = $1"#,
+    )
+    .bind(delivery_id)
+    .bind(feed_status)
+    .bind(now)
+    .execute(pool)
+    .await
+    {
+        tracing::error!(
+            delivery_id = %delivery_id,
+            feed_status,
+            error = %err,
+            "Failed to update OwnerNotificationDelivery feedStatus"
+        );
+    }
+}
+
+async fn write_incident_owner_feed(
+    pool: &PgPool,
+    project_id: Uuid,
+    incident_id: Uuid,
+    feed_msg: &str,
+    now: DateTime<Utc>,
+) -> bool {
+    match sqlx::query(
+        r#"INSERT INTO "IncidentFeed"
+           ("_id", "version", "projectId", "incidentId", "feedInfoInMarkdown",
+            "incidentFeedEventType", "displayColor", "postedAt", "createdByActorType",
+            "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'OwnerNotificationSent', $5, $6, 'System', $6, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(incident_id)
+    .bind(feed_msg)
+    .bind(FEED_DISPLAY_COLOR)
+    .bind(now)
+    .execute(pool)
+    .await
+    {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::error!(
+                project_id = %project_id,
+                incident_id = %incident_id,
+                error = %err,
+                "Failed to insert IncidentFeed for owner notification"
+            );
+            false
+        }
+    }
+}
+
+async fn write_alert_owner_feed(
+    pool: &PgPool,
+    project_id: Uuid,
+    alert_id: Uuid,
+    feed_msg: &str,
+    now: DateTime<Utc>,
+) -> bool {
+    match sqlx::query(
+        r#"INSERT INTO "AlertFeed"
+           ("_id", "version", "projectId", "alertId", "feedInfoInMarkdown",
+            "alertFeedEventType", "displayColor", "postedAt", "createdByActorType",
+            "createdAt", "updatedAt")
+           VALUES ($1, 1, $2, $3, $4, 'OwnerNotificationSent', $5, $6, 'System', $6, $6)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(alert_id)
+    .bind(feed_msg)
+    .bind(FEED_DISPLAY_COLOR)
+    .bind(now)
+    .execute(pool)
+    .await
+    {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::error!(
+                project_id = %project_id,
+                alert_id = %alert_id,
+                error = %err,
+                "Failed to insert AlertFeed for owner notification"
+            );
+            false
+        }
+    }
+}
+
+/// Resumes stalled `OwnerNotificationDelivery` rows left part way (`#14407`).
+///
+/// For `IncidentCreated` and `AlertCreated`, claims the row (`Pending` -> `Sending`),
+/// loads the live resource, sends the real notification via `UserNotificationService`,
+/// and records `'Sent'` + `'Written'` ONLY when delivery and feed writes actually succeed.
+/// For missing/deleted resources, delivery errors, or kinds without a real sender here,
+/// settles honestly to `'Failed'` and `'NotWritten'` — NEVER marking unsent rows `'Sent'`.
+async fn resume_pending_owner_deliveries(
+    deps: &ExecutorDeps,
+    kinds: &[crate::owner_dispatch::OwnerNotificationKind],
+    now: DateTime<Utc>,
+    deadline: &JobDeadline,
+) -> Result<u64, HandlerError> {
+    let left_alone_since = owner_delivery_left_alone_since(now);
+    let kind_names: Vec<&str> = kinds.iter().map(|k| k.as_str()).collect();
+    let rows = sqlx::query(
+        r#"SELECT "_id", "projectId", "kind", "resourceId", "userId",
+                  "isProjectOwner", "status", "feedStatus"
+           FROM "OwnerNotificationDelivery"
+           WHERE "deletedAt" IS NULL
+             AND "kind" = ANY($1)
+             AND ("status" = 'Pending' OR "feedStatus" = 'Pending')
+             AND "attemptedAt" <= $2
+           ORDER BY "attemptedAt" ASC
+           LIMIT $3"#,
+    )
+    .bind(&kind_names)
+    .bind(left_alone_since)
+    .bind(BATCH_LIMIT)
+    .fetch_all(&deps.pool)
+    .await
+    .map_err(failed)?;
+
+    let notif_service = UserNotificationService::from_executor_deps(deps);
+    let base_url = deps.public_base_url();
+    let mut handled = 0u64;
+
+    for row in rows {
+        if deadline.has_passed() {
+            break;
+        }
+        let delivery_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_id: Uuid = row.try_get("projectId").map_err(failed)?;
+        let kind: String = row.try_get("kind").map_err(failed)?;
+        let resource_id: Uuid = row.try_get("resourceId").map_err(failed)?;
+        let user_id: Uuid = row.try_get("userId").map_err(failed)?;
+        let is_project_owner: bool = row.try_get("isProjectOwner").unwrap_or(false);
+        let status: String = row.try_get("status").map_err(failed)?;
+        let feed_status: Option<String> = row.try_get("feedStatus").ok().flatten();
+
+        if status == "Pending" {
+            let claimed = sqlx::query(
+                r#"UPDATE "OwnerNotificationDelivery"
+                   SET "status" = 'Sending',
+                       "attempts" = COALESCE("attempts", 0) + 1,
+                       "attemptedAt" = $2,
+                       "updatedAt" = $2,
+                       "version" = "version" + 1
+                   WHERE "_id" = $1
+                     AND "status" = 'Pending'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(delivery_id)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            if claimed.rows_affected() == 0 {
+                continue;
+            }
+            handled = handled.saturating_add(1);
+
+            let sent_ok = match kind.as_str() {
+                "IncidentCreated" => {
+                    resume_send_incident_created(
+                        deps,
+                        &notif_service,
+                        &base_url,
+                        project_id,
+                        resource_id,
+                        user_id,
+                        is_project_owner,
+                        now,
+                    )
+                    .await
+                }
+                "AlertCreated" => {
+                    resume_send_alert_created(
+                        deps,
+                        &notif_service,
+                        &base_url,
+                        project_id,
+                        resource_id,
+                        user_id,
+                        is_project_owner,
+                        now,
+                    )
+                    .await
+                }
+                other => {
+                    tracing::warn!(
+                        delivery_id = %delivery_id,
+                        kind = other,
+                        resource_id = %resource_id,
+                        user_id = %user_id,
+                        "Stalled OwnerNotificationDelivery kind has no direct resume sender; marking Failed/NotWritten instead of Sent"
+                    );
+                    false
+                }
+            };
+
+            if sent_ok {
+                mark_delivery_status(&deps.pool, delivery_id, "Sent", now).await;
+                if feed_status.as_deref() == Some("Pending") {
+                    let wrote_feed = match kind.as_str() {
+                        "IncidentCreated" => {
+                            write_incident_owner_feed(
+                                &deps.pool,
+                                project_id,
+                                resource_id,
+                                "Owner creation notification resumed and delivered.",
+                                now,
+                            )
+                            .await
+                        }
+                        "AlertCreated" => {
+                            write_alert_owner_feed(
+                                &deps.pool,
+                                project_id,
+                                resource_id,
+                                "Owner creation notification resumed and delivered.",
+                                now,
+                            )
+                            .await
+                        }
+                        _ => false,
+                    };
+                    mark_delivery_feed_status(
+                        &deps.pool,
+                        delivery_id,
+                        if wrote_feed { "Written" } else { "NotWritten" },
+                        now,
+                    )
+                    .await;
+                }
+            } else {
+                mark_delivery_status(&deps.pool, delivery_id, "Failed", now).await;
+                if feed_status.as_deref() == Some("Pending") {
+                    mark_delivery_feed_status(&deps.pool, delivery_id, "NotWritten", now).await;
+                }
+            }
+        } else if feed_status.as_deref() == Some("Pending") {
+            let claimed = sqlx::query(
+                r#"UPDATE "OwnerNotificationDelivery"
+                   SET "attempts" = COALESCE("attempts", 0) + 1,
+                       "attemptedAt" = $2,
+                       "updatedAt" = $2,
+                       "version" = "version" + 1
+                   WHERE "_id" = $1
+                     AND "feedStatus" = 'Pending'
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(delivery_id)
+            .bind(now)
+            .execute(&deps.pool)
+            .await
+            .map_err(failed)?;
+            if claimed.rows_affected() == 0 {
+                continue;
+            }
+            handled = handled.saturating_add(1);
+
+            let wrote_feed = if status == "Sent" {
+                match kind.as_str() {
+                    "IncidentCreated" => {
+                        write_incident_owner_feed(
+                            &deps.pool,
+                            project_id,
+                            resource_id,
+                            "Owner creation notification delivered.",
+                            now,
+                        )
+                        .await
+                    }
+                    "AlertCreated" => {
+                        write_alert_owner_feed(
+                            &deps.pool,
+                            project_id,
+                            resource_id,
+                            "Owner creation notification delivered.",
+                            now,
+                        )
+                        .await
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            mark_delivery_feed_status(
+                &deps.pool,
+                delivery_id,
+                if wrote_feed { "Written" } else { "NotWritten" },
+                now,
+            )
+            .await;
+        }
+    }
+
+    Ok(handled)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resume_send_incident_created(
+    deps: &ExecutorDeps,
+    notif_service: &UserNotificationService,
+    base_url: &str,
+    project_id: Uuid,
+    incident_id: Uuid,
+    user_id: Uuid,
+    is_project_owner: bool,
+    now: DateTime<Utc>,
+) -> bool {
+    let row = match sqlx::query(
+        r#"SELECT i."title", i."description", i."rootCause", i."remediationNotes",
+                  i."incidentNumber", i."incidentNumberWithPrefix",
+                  i."declaredAt", i."createdAt",
+                  p."name" AS "projectName",
+                  st."name" AS "stateName", st."color" AS "stateColor",
+                  sev."name" AS "sevName", sev."color" AS "sevColor"
+           FROM "Incident" i
+           LEFT JOIN "Project" p ON p."_id" = i."projectId" AND p."deletedAt" IS NULL
+           LEFT JOIN "IncidentState" st ON st."_id" = i."currentIncidentStateId" AND st."deletedAt" IS NULL
+           LEFT JOIN "IncidentSeverity" sev ON sev."_id" = i."incidentSeverityId" AND sev."deletedAt" IS NULL
+           WHERE i."_id" = $1 AND i."projectId" = $2 AND i."deletedAt" IS NULL"#,
+    )
+    .bind(incident_id)
+    .bind(project_id)
+    .fetch_optional(&deps.pool)
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return false,
+        Err(err) => {
+            tracing::error!(incident_id = %incident_id, error = %err, "Failed to load Incident for owner delivery resume");
+            return false;
+        }
+    };
+
+    let title: String = row.try_get("title").unwrap_or_default();
+    let inc_num: Option<i32> = row.try_get("incidentNumber").ok().flatten();
+    let number_label: String = row
+        .try_get::<Option<String>, _>("incidentNumberWithPrefix")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| inc_num.map_or_else(|| "#".to_string(), |n| format!("#{n}")));
+    let project_name: String = row
+        .try_get::<Option<String>, _>("projectName")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "OneUptime".to_string());
+    let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
+    let subject = format!("[New Incident {number_label}] - {title}");
+    let mut vars = Map::new();
+    vars.insert("incidentTitle".to_string(), Value::String(title.clone()));
+    vars.insert(
+        "incidentNumber".to_string(),
+        Value::String(number_label.clone()),
+    );
+    vars.insert(
+        "projectName".to_string(),
+        Value::String(project_name.clone()),
+    );
+    vars.insert("preheader".to_string(), Value::String(subject.clone()));
+    vars.insert(
+        "incidentViewLink".to_string(),
+        Value::String(view_link.clone()),
+    );
+    vars.insert("declaredAt".to_string(), Value::String(now.to_rfc3339()));
+    if !is_project_owner {
+        vars.insert("isOwner".to_string(), Value::String("true".to_string()));
+    }
+    let req = SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: EVENT_INCIDENT_CREATED_OWNER.to_string(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject: subject.clone(),
+            is_subject_literal: true,
+            template_type: Some("IncidentOwnerResourceCreated.hbs".to_string()),
+            vars,
+            body: None,
+            language: None,
+        },
+        sms_message: format!(
+            "OneUptime: New incident {number_label} ({title}) in {project_name}. View: {view_link}"
+        ),
+        call_message: format!(
+            "This is a notification from OneUptime. New incident {number_label}, {title}, was created in {project_name}."
+        ),
+        push_title: subject,
+        push_body: title,
+        push_url: Some(view_link),
+        whatsapp: None,
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout {
+            project_id: Some(project_id),
+            user_id: Some(user_id),
+            incident_id: Some(incident_id),
+            ..NotificationAbout::default()
+        },
+    };
+    match notif_service.send_user_notification(&req).await {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::warn!(incident_id = %incident_id, user_id = %user_id, error = %err, "Failed to resume incident created owner notification");
+            false
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn resume_send_alert_created(
+    deps: &ExecutorDeps,
+    notif_service: &UserNotificationService,
+    base_url: &str,
+    project_id: Uuid,
+    alert_id: Uuid,
+    user_id: Uuid,
+    is_project_owner: bool,
+    now: DateTime<Utc>,
+) -> bool {
+    let row = match sqlx::query(
+        r#"SELECT a."title", a."alertNumber", a."alertNumberWithPrefix",
+                  p."name" AS "projectName"
+           FROM "Alert" a
+           LEFT JOIN "Project" p ON p."_id" = a."projectId" AND p."deletedAt" IS NULL
+           WHERE a."_id" = $1 AND a."projectId" = $2 AND a."deletedAt" IS NULL"#,
+    )
+    .bind(alert_id)
+    .bind(project_id)
+    .fetch_optional(&deps.pool)
+    .await
+    {
+        Ok(Some(r)) => r,
+        Ok(None) => return false,
+        Err(err) => {
+            tracing::error!(alert_id = %alert_id, error = %err, "Failed to load Alert for owner delivery resume");
+            return false;
+        }
+    };
+
+    let title: String = row.try_get("title").unwrap_or_default();
+    let alert_num: Option<i32> = row.try_get("alertNumber").ok().flatten();
+    let number_label: String = row
+        .try_get::<Option<String>, _>("alertNumberWithPrefix")
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| alert_num.map_or_else(|| "#".to_string(), |n| format!("#{n}")));
+    let project_name: String = row
+        .try_get::<Option<String>, _>("projectName")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "OneUptime".to_string());
+    let view_link = format!("{base_url}/dashboard/{project_id}/alerts/{alert_id}");
+    let subject = format!("[New Alert {number_label}] - {title}");
+    let mut vars = Map::new();
+    vars.insert("alertTitle".to_string(), Value::String(title.clone()));
+    vars.insert(
+        "alertNumber".to_string(),
+        Value::String(number_label.clone()),
+    );
+    vars.insert(
+        "projectName".to_string(),
+        Value::String(project_name.clone()),
+    );
+    vars.insert("preheader".to_string(), Value::String(subject.clone()));
+    vars.insert(
+        "alertViewLink".to_string(),
+        Value::String(view_link.clone()),
+    );
+    vars.insert("declaredAt".to_string(), Value::String(now.to_rfc3339()));
+    if !is_project_owner {
+        vars.insert("isOwner".to_string(), Value::String("true".to_string()));
+    }
+    let req = SendUserNotificationRequest {
+        project_id,
+        user_id,
+        event_type: EVENT_ALERT_CREATED_OWNER.to_string(),
+        channels: NotificationChannelsScope::All,
+        email_envelope: EmailEnvelope {
+            subject: subject.clone(),
+            is_subject_literal: true,
+            template_type: Some("AlertOwnerResourceCreated.hbs".to_string()),
+            vars,
+            body: None,
+            language: None,
+        },
+        sms_message: format!(
+            "OneUptime: New alert {number_label} ({title}) in {project_name}. View: {view_link}"
+        ),
+        call_message: format!(
+            "This is a notification from OneUptime. New alert {number_label}, {title}, was created in {project_name}."
+        ),
+        push_title: subject,
+        push_body: title,
+        push_url: Some(view_link),
+        whatsapp: None,
+        telegram_html: None,
+        workspace_markdown: None,
+        about: NotificationAbout {
+            project_id: Some(project_id),
+            user_id: Some(user_id),
+            alert_id: Some(alert_id),
+            ..NotificationAbout::default()
+        },
+    };
+    match notif_service.send_user_notification(&req).await {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::warn!(alert_id = %alert_id, user_id = %user_id, error = %err, "Failed to resume alert created owner notification");
+            false
+        }
+    }
 }
 
 /// Sends `IncidentOwnerResourceCreated.hbs` to incident owners (or falls back to
@@ -829,48 +1344,46 @@ async fn send_incident_created_owner_emails(
                     ..NotificationAbout::default()
                 },
             };
-            if let Err(err) = notif_service.send_user_notification(&req).await {
-                tracing::warn!(
-                    incident_id = %incident_id,
-                    user_id = %uid,
-                    "Failed to send incident created owner notification: {err}"
-                );
-            }
-            if let Some(did) = delivery_id {
-                mark_delivery_sent(&deps.pool, did, false).await;
-                delivery_ids.push(did);
+            match notif_service.send_user_notification(&req).await {
+                Ok(_) => {
+                    if let Some(did) = delivery_id {
+                        mark_delivery_status(&deps.pool, did, "Sent", now).await;
+                        delivery_ids.push(did);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        incident_id = %incident_id,
+                        user_id = %uid,
+                        "Failed to send incident created owner notification: {err}"
+                    );
+                    if let Some(did) = delivery_id {
+                        mark_delivery_status(&deps.pool, did, "Failed", now).await;
+                        mark_delivery_feed_status(&deps.pool, did, "NotWritten", now).await;
+                    }
+                }
             }
         }
 
-        let feed_msg = if is_project_owners {
-            format!(
-                "Owner creation notification sent to {} project owner(s) for incident {number_label}.",
-                recipients.len()
-            )
-        } else {
-            format!(
-                "Owner creation notification sent to {} owner(s) for incident {number_label}.",
-                recipients.len()
-            )
-        };
-        let _ = sqlx::query(
-            r#"INSERT INTO "IncidentFeed"
-               ("_id", "version", "projectId", "incidentId", "feedInfoInMarkdown",
-                "incidentFeedEventType", "displayColor", "postedAt", "createdByActorType",
-                "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, 'OwnerNotificationSent', $5, $6, 'System', $6, $6)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(incident_id)
-        .bind(&feed_msg)
-        .bind(FEED_DISPLAY_COLOR)
-        .bind(now)
-        .execute(&deps.pool)
-        .await;
-
-        for did in delivery_ids {
-            mark_delivery_sent(&deps.pool, did, true).await;
+        if !delivery_ids.is_empty() {
+            let feed_msg = if is_project_owners {
+                format!(
+                    "Owner creation notification sent to {} project owner(s) for incident {number_label}.",
+                    delivery_ids.len()
+                )
+            } else {
+                format!(
+                    "Owner creation notification sent to {} owner(s) for incident {number_label}.",
+                    delivery_ids.len()
+                )
+            };
+            let wrote_feed =
+                write_incident_owner_feed(&deps.pool, project_id, incident_id, &feed_msg, now)
+                    .await;
+            let feed_status = if wrote_feed { "Written" } else { "NotWritten" };
+            for did in delivery_ids {
+                mark_delivery_feed_status(&deps.pool, did, feed_status, now).await;
+            }
         }
     }
 
@@ -1164,48 +1677,45 @@ async fn send_alert_created_owner_emails(
                     ..NotificationAbout::default()
                 },
             };
-            if let Err(err) = notif_service.send_user_notification(&req).await {
-                tracing::warn!(
-                    alert_id = %alert_id,
-                    user_id = %uid,
-                    "Failed to send alert created owner notification: {err}"
-                );
-            }
-            if let Some(did) = delivery_id {
-                mark_delivery_sent(&deps.pool, did, false).await;
-                delivery_ids.push(did);
+            match notif_service.send_user_notification(&req).await {
+                Ok(_) => {
+                    if let Some(did) = delivery_id {
+                        mark_delivery_status(&deps.pool, did, "Sent", now).await;
+                        delivery_ids.push(did);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        alert_id = %alert_id,
+                        user_id = %uid,
+                        "Failed to send alert created owner notification: {err}"
+                    );
+                    if let Some(did) = delivery_id {
+                        mark_delivery_status(&deps.pool, did, "Failed", now).await;
+                        mark_delivery_feed_status(&deps.pool, did, "NotWritten", now).await;
+                    }
+                }
             }
         }
 
-        let feed_msg = if is_project_owners {
-            format!(
-                "Owner creation notification sent to {} project owner(s) for alert {number_label}.",
-                recipients.len()
-            )
-        } else {
-            format!(
-                "Owner creation notification sent to {} owner(s) for alert {number_label}.",
-                recipients.len()
-            )
-        };
-        let _ = sqlx::query(
-            r#"INSERT INTO "AlertFeed"
-               ("_id", "version", "projectId", "alertId", "feedInfoInMarkdown",
-                "alertFeedEventType", "displayColor", "postedAt", "createdByActorType",
-                "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, 'OwnerNotificationSent', $5, $6, 'System', $6, $6)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(alert_id)
-        .bind(&feed_msg)
-        .bind(FEED_DISPLAY_COLOR)
-        .bind(now)
-        .execute(&deps.pool)
-        .await;
-
-        for did in delivery_ids {
-            mark_delivery_sent(&deps.pool, did, true).await;
+        if !delivery_ids.is_empty() {
+            let feed_msg = if is_project_owners {
+                format!(
+                    "Owner creation notification sent to {} project owner(s) for alert {number_label}.",
+                    delivery_ids.len()
+                )
+            } else {
+                format!(
+                    "Owner creation notification sent to {} owner(s) for alert {number_label}.",
+                    delivery_ids.len()
+                )
+            };
+            let wrote_feed =
+                write_alert_owner_feed(&deps.pool, project_id, alert_id, &feed_msg, now).await;
+            let feed_status = if wrote_feed { "Written" } else { "NotWritten" };
+            for did in delivery_ids {
+                mark_delivery_feed_status(&deps.pool, did, feed_status, now).await;
+            }
         }
     }
 
@@ -1312,7 +1822,14 @@ async fn send_incident_owner_added_emails(
                 ..NotificationAbout::default()
             },
         };
-        let _ = notif_service.send_user_notification(&req).await;
+        if let Err(err) = notif_service.send_user_notification(&req).await {
+            tracing::warn!(
+                incident_id = %incident_id,
+                user_id = %user_id,
+                error = %err,
+                "Failed to send incident owner-added notification"
+            );
+        }
     }
 
     // 2. Team owners added
@@ -1417,7 +1934,15 @@ async fn send_incident_owner_added_emails(
                     ..NotificationAbout::default()
                 },
             };
-            let _ = notif_service.send_user_notification(&req).await;
+            if let Err(err) = notif_service.send_user_notification(&req).await {
+                tracing::warn!(
+                    incident_id = %incident_id,
+                    team_id = %team_id,
+                    user_id = %uid,
+                    error = %err,
+                    "Failed to send incident team-owner-added notification"
+                );
+            }
         }
     }
 
@@ -1521,7 +2046,14 @@ async fn send_alert_owner_added_emails(
                 ..NotificationAbout::default()
             },
         };
-        let _ = notif_service.send_user_notification(&req).await;
+        if let Err(err) = notif_service.send_user_notification(&req).await {
+            tracing::warn!(
+                alert_id = %alert_id,
+                user_id = %user_id,
+                error = %err,
+                "Failed to send alert owner-added notification"
+            );
+        }
     }
 
     let team_rows = sqlx::query(
@@ -1625,7 +2157,15 @@ async fn send_alert_owner_added_emails(
                     ..NotificationAbout::default()
                 },
             };
-            let _ = notif_service.send_user_notification(&req).await;
+            if let Err(err) = notif_service.send_user_notification(&req).await {
+                tracing::warn!(
+                    alert_id = %alert_id,
+                    team_id = %team_id,
+                    user_id = %uid,
+                    error = %err,
+                    "Failed to send alert team-owner-added notification"
+                );
+            }
         }
     }
 
@@ -1796,6 +2336,7 @@ async fn send_incident_unresolved_reminders(
         let view_link = format!("{base_url}/dashboard/{project_id}/incidents/{incident_id}");
         let subject = format!("[Reminder] Incident {number_label} ({title}) is still open");
 
+        let mut sent_owners = 0usize;
         for &uid in &owners {
             let mut vars = Map::new();
             vars.insert("incidentTitle".to_string(), Value::String(title.clone()));
@@ -1879,27 +2420,25 @@ async fn send_incident_unresolved_reminders(
                     ..NotificationAbout::default()
                 },
             };
-            let _ = notif_service.send_user_notification(&req).await;
+            match notif_service.send_user_notification(&req).await {
+                Ok(_) => sent_owners += 1,
+                Err(err) => {
+                    tracing::warn!(
+                        incident_id = %incident_id,
+                        user_id = %uid,
+                        error = %err,
+                        "Failed to send incident unresolved reminder notification"
+                    );
+                }
+            }
         }
 
-        let _ = sqlx::query(
-            r#"INSERT INTO "IncidentFeed"
-               ("_id", "version", "projectId", "incidentId", "feedInfoInMarkdown",
-                "incidentFeedEventType", "displayColor", "postedAt", "createdByActorType",
-                "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, 'OwnerNotificationSent', $5, $6, 'System', $6, $6)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(incident_id)
-        .bind(format!(
-            "Unresolved reminder sent to {} owner(s) for incident {number_label}.",
-            owners.len()
-        ))
-        .bind(FEED_DISPLAY_COLOR)
-        .bind(now)
-        .execute(&deps.pool)
-        .await;
+        if sent_owners > 0 {
+            let feed_msg = format!(
+                "Unresolved reminder sent to {sent_owners} owner(s) for incident {number_label}."
+            );
+            write_incident_owner_feed(&deps.pool, project_id, incident_id, &feed_msg, now).await;
+        }
     }
 
     Ok(processed)
@@ -2069,6 +2608,7 @@ async fn send_alert_unresolved_reminders(
         let view_link = format!("{base_url}/dashboard/{project_id}/alerts/{alert_id}");
         let subject = format!("[Reminder] Alert {number_label} ({title}) is still open");
 
+        let mut sent_owners = 0usize;
         for &uid in &owners {
             let mut vars = Map::new();
             vars.insert("alertTitle".to_string(), Value::String(title.clone()));
@@ -2149,27 +2689,25 @@ async fn send_alert_unresolved_reminders(
                     ..NotificationAbout::default()
                 },
             };
-            let _ = notif_service.send_user_notification(&req).await;
+            match notif_service.send_user_notification(&req).await {
+                Ok(_) => sent_owners += 1,
+                Err(err) => {
+                    tracing::warn!(
+                        alert_id = %alert_id,
+                        user_id = %uid,
+                        error = %err,
+                        "Failed to send alert unresolved reminder notification"
+                    );
+                }
+            }
         }
 
-        let _ = sqlx::query(
-            r#"INSERT INTO "AlertFeed"
-               ("_id", "version", "projectId", "alertId", "feedInfoInMarkdown",
-                "alertFeedEventType", "displayColor", "postedAt", "createdByActorType",
-                "createdAt", "updatedAt")
-               VALUES ($1, 1, $2, $3, $4, 'OwnerNotificationSent', $5, $6, 'System', $6, $6)"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(project_id)
-        .bind(alert_id)
-        .bind(format!(
-            "Unresolved reminder sent to {} owner(s) for alert {number_label}.",
-            owners.len()
-        ))
-        .bind(FEED_DISPLAY_COLOR)
-        .bind(now)
-        .execute(&deps.pool)
-        .await;
+        if sent_owners > 0 {
+            let feed_msg = format!(
+                "Unresolved reminder sent to {sent_owners} owner(s) for alert {number_label}."
+            );
+            write_alert_owner_feed(&deps.pool, project_id, alert_id, &feed_msg, now).await;
+        }
     }
 
     Ok(processed)
@@ -2396,7 +2934,14 @@ async fn send_scheduled_maintenance_unresolved_reminders(
                     ..NotificationAbout::default()
                 },
             };
-            let _ = notif_service.send_user_notification(&req).await;
+            if let Err(err) = notif_service.send_user_notification(&req).await {
+                tracing::warn!(
+                    scheduled_maintenance_id = %sm_id,
+                    user_id = %uid,
+                    error = %err,
+                    "Failed to send scheduled maintenance unresolved reminder notification"
+                );
+            }
         }
     }
 

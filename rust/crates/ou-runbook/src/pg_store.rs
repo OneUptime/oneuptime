@@ -91,30 +91,11 @@ fn slug_for(name: &str, id: Uuid) -> String {
 }
 
 fn execution_status_to_str(status: RunbookExecutionStatus) -> &'static str {
-    match status {
-        RunbookExecutionStatus::Scheduled => "Scheduled",
-        RunbookExecutionStatus::Running => "Running",
-        RunbookExecutionStatus::WaitingForManualStep => "WaitingForManualStep",
-        RunbookExecutionStatus::WaitingOnRunner => "WaitingOnRunner",
-        RunbookExecutionStatus::Completed => "Completed",
-        RunbookExecutionStatus::Failed => "Failed",
-        RunbookExecutionStatus::Cancelled => "Cancelled",
-    }
+    status.as_wire_str()
 }
 
 fn execution_status_from_str(raw: &str) -> RunbookExecutionStatus {
-    match raw {
-        "Scheduled" => RunbookExecutionStatus::Scheduled,
-        "Running" => RunbookExecutionStatus::Running,
-        "WaitingForManualStep" | "Waiting for Manual Step" => {
-            RunbookExecutionStatus::WaitingForManualStep
-        }
-        "WaitingOnRunner" | "Waiting on Runner" => RunbookExecutionStatus::WaitingOnRunner,
-        "Completed" => RunbookExecutionStatus::Completed,
-        "Failed" => RunbookExecutionStatus::Failed,
-        "Cancelled" => RunbookExecutionStatus::Cancelled,
-        _ => RunbookExecutionStatus::Scheduled,
-    }
+    RunbookExecutionStatus::from_wire_str(raw).unwrap_or(RunbookExecutionStatus::Scheduled)
 }
 
 fn trigger_type_from_str(raw: Option<&str>) -> RunbookTriggerType {
@@ -175,28 +156,11 @@ fn step_type_from_str(raw: &str) -> RunbookStepType {
 }
 
 fn job_status_to_str(status: RunnerJobStatus) -> &'static str {
-    match status {
-        RunnerJobStatus::Pending => "Pending",
-        RunnerJobStatus::Claimed => "Claimed",
-        RunnerJobStatus::Running => "Running",
-        RunnerJobStatus::Completed => "Completed",
-        RunnerJobStatus::Failed => "Failed",
-        RunnerJobStatus::Cancelled => "Cancelled",
-        RunnerJobStatus::TimedOut => "TimedOut",
-    }
+    status.as_str()
 }
 
 fn job_status_from_str(raw: &str) -> RunnerJobStatus {
-    match raw {
-        "Pending" => RunnerJobStatus::Pending,
-        "Claimed" => RunnerJobStatus::Claimed,
-        "Running" => RunnerJobStatus::Running,
-        "Completed" => RunnerJobStatus::Completed,
-        "Failed" => RunnerJobStatus::Failed,
-        "Cancelled" => RunnerJobStatus::Cancelled,
-        "TimedOut" => RunnerJobStatus::TimedOut,
-        _ => RunnerJobStatus::Pending,
-    }
+    RunnerJobStatus::from_wire_str(raw).unwrap_or(RunnerJobStatus::Pending)
 }
 
 fn job_origin_to_str(origin: RunnerJobOrigin) -> &'static str {
@@ -349,9 +313,23 @@ impl PgRunbookStore {
         let steps_json: Option<Value> = row.try_get("steps")?;
         let steps: Vec<RunbookStep> = match steps_json {
             Some(Value::Array(arr)) => {
-                serde_json::from_value(Value::Array(arr)).unwrap_or_default()
+                serde_json::from_value(Value::Array(arr)).map_err(|err| {
+                    tracing::error!(
+                        runbook_id = %id,
+                        error = %err,
+                        "failed to deserialize Runbook.steps JSON from PostgreSQL"
+                    );
+                    PgRunbookStoreError::Json(err)
+                })?
             }
-            _ => Vec::new(),
+            Some(Value::Null) | None => Vec::new(),
+            Some(other) => {
+                tracing::error!(
+                    runbook_id = %id,
+                    "unexpected non-array JSON in Runbook.steps column"
+                );
+                serde_json::from_value(other)?
+            }
         };
         Ok(Some(Runbook {
             id: row.try_get("_id")?,
@@ -467,17 +445,51 @@ impl PgRunbookStore {
         Ok(Some(Self::row_to_execution(&row)?))
     }
 
+    /// Reads only the current `"status"` of a non-deleted `RunbookExecution` by ID.
+    /// Used at step boundaries to detect cross-replica cancellations quickly.
+    pub async fn get_execution_status(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<RunbookExecutionStatus>, PgRunbookStoreError> {
+        let status_raw: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT "status"
+            FROM "RunbookExecution"
+            WHERE "_id" = $1 AND "deletedAt" IS NULL
+            "#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(status_raw.as_deref().map(execution_status_from_str))
+    }
+
     fn row_to_execution(
         row: &sqlx::postgres::PgRow,
     ) -> Result<RunbookExecution, PgRunbookStoreError> {
+        let exec_id: Uuid = row.try_get("_id")?;
         let status_raw: String = row.try_get("status")?;
         let version_i32: i32 = row.try_get("version")?;
         let step_execs_json: Option<Value> = row.try_get("stepExecutions")?;
         let step_executions: Vec<RunbookStepExecutionState> = match step_execs_json {
             Some(Value::Array(arr)) => {
-                serde_json::from_value(Value::Array(arr)).unwrap_or_default()
+                serde_json::from_value(Value::Array(arr)).map_err(|err| {
+                    tracing::error!(
+                        execution_id = %exec_id,
+                        error = %err,
+                        "failed to deserialize RunbookExecution.stepExecutions JSON from PostgreSQL"
+                    );
+                    PgRunbookStoreError::Json(err)
+                })?
             }
-            _ => Vec::new(),
+            Some(Value::Null) | None => Vec::new(),
+            Some(other) => {
+                tracing::error!(
+                    execution_id = %exec_id,
+                    "unexpected non-array JSON in RunbookExecution.stepExecutions column"
+                );
+                serde_json::from_value(other)?
+            }
         };
         let inputs_json: Option<Value> = row.try_get("inputs")?;
         let inputs: Map<String, Value> = match inputs_json {
@@ -527,11 +539,16 @@ impl PgRunbookStore {
         })
     }
 
-    /// Inserts or updates a `RunbookExecution` row in PostgreSQL.
-    pub async fn upsert_execution(
+    /// Inserts a new `RunbookExecution` or updates an active one in PostgreSQL.
+    ///
+    /// Returns `Ok(true)` if the row was inserted or updated, and `Ok(false)` if the
+    /// existing row already reached a terminal state (`Cancelled`, `Completed`, `Failed`),
+    /// preventing stale worker snapshots from overwriting a cross-replica Cancel (#14460).
+    /// Also refuses to overwrite a non-empty stored `stepExecutions` array with `[]`.
+    pub async fn upsert_execution_if_active(
         &self,
         exec: &RunbookExecution,
-    ) -> Result<(), PgRunbookStoreError> {
+    ) -> Result<bool, PgRunbookStoreError> {
         let step_executions_json = serde_json::to_value(&exec.step_executions)?;
         let inputs_json = Value::Object(exec.inputs.clone());
         let trigger_details_json = if exec.trigger_details.is_some() || exec.next_look_at.is_some()
@@ -553,7 +570,7 @@ impl PgRunbookStore {
         let version_i32 = i32::try_from(exec.version).unwrap_or(i32::MAX);
         let name_snap: String = exec.runbook_name_snapshot.chars().take(100).collect();
 
-        sqlx::query(
+        let res = sqlx::query(
             r#"
             INSERT INTO "RunbookExecution" (
                 "_id", "createdAt", "updatedAt", "version", "projectId", "runbookId",
@@ -568,14 +585,21 @@ impl PgRunbookStore {
             )
             ON CONFLICT ("_id") DO UPDATE SET
                 "updatedAt" = NOW(),
-                "version" = EXCLUDED."version",
+                "version" = GREATEST("RunbookExecution"."version" + 1, EXCLUDED."version"),
                 "status" = EXCLUDED."status",
-                "stepExecutions" = EXCLUDED."stepExecutions",
-                "startedAt" = EXCLUDED."startedAt",
+                "stepExecutions" = CASE
+                    WHEN EXCLUDED."stepExecutions" = '[]'::jsonb
+                         AND jsonb_typeof("RunbookExecution"."stepExecutions") = 'array'
+                         AND "RunbookExecution"."stepExecutions" <> '[]'::jsonb
+                    THEN "RunbookExecution"."stepExecutions"
+                    ELSE EXCLUDED."stepExecutions"
+                END,
+                "startedAt" = COALESCE("RunbookExecution"."startedAt", EXCLUDED."startedAt"),
                 "completedAt" = EXCLUDED."completedAt",
                 "failureReason" = EXCLUDED."failureReason",
                 "triggerDetails" = EXCLUDED."triggerDetails",
                 "stuckAfter" = EXCLUDED."stuckAfter"
+            WHERE "RunbookExecution"."status" NOT IN ('Cancelled', 'Completed', 'Failed')
             "#,
         )
         .bind(exec.id)
@@ -599,6 +623,16 @@ impl PgRunbookStore {
         .bind(exec.stuck_after)
         .execute(&self.pool)
         .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Inserts or updates a `RunbookExecution` row in PostgreSQL, preserving any
+    /// already-terminal row (`Cancelled`, `Completed`, `Failed`).
+    pub async fn upsert_execution(
+        &self,
+        exec: &RunbookExecution,
+    ) -> Result<(), PgRunbookStoreError> {
+        let _ = self.upsert_execution_if_active(exec).await?;
         Ok(())
     }
 
@@ -1236,6 +1270,7 @@ impl PgRunbookStore {
                 "claimedAt" = COALESCE(EXCLUDED."claimedAt", "RunnerJob"."claimedAt"),
                 "leaseExpiresAt" = EXCLUDED."leaseExpiresAt",
                 "completedAt" = COALESCE(EXCLUDED."completedAt", "RunnerJob"."completedAt")
+            WHERE "RunnerJob"."status" NOT IN ('Succeeded', 'Completed', 'Failed', 'Cancelled', 'TimedOut')
             "#,
         )
         .bind(job.job_id)
@@ -1505,9 +1540,9 @@ impl PgRunbookStore {
         now: DateTime<Utc>,
     ) -> Result<Option<Option<Uuid>>, PgRunbookStoreError> {
         let final_status = if result.success {
-            "Completed"
+            job_status_to_str(RunnerJobStatus::Completed)
         } else {
-            "Failed"
+            job_status_to_str(RunnerJobStatus::Failed)
         };
         let row = sqlx::query(
             r#"
@@ -2432,7 +2467,9 @@ impl PgRunbookServerState {
         let queue = Arc::new(PgRunbookQueueDispatcher::new(PgJobQueue::new(
             store.pool().clone(),
         )));
-        let engine = Arc::new(RunbookExecutionEngine::new(queue, worker_executor));
+        let engine = Arc::new(
+            RunbookExecutionEngine::new(queue, worker_executor).with_pg_store(store.clone()),
+        );
 
         let mut state = RunbookServerState::with_security(engine.clone(), security)
             .with_pg_store(store.clone());

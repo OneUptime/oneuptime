@@ -56,6 +56,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt as _;
 use parking_lot::Mutex;
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use thiserror::Error;
@@ -209,6 +210,23 @@ pub struct IngestResultStats {
     pub exception_rows: usize,
 }
 
+fn push_ndjson_batch<T: Serialize>(
+    batches: &mut Vec<(String, Vec<u8>, usize)>,
+    table: &str,
+    rows: &[T],
+) -> Result<(), WalWriterError> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut buf = Vec::with_capacity(rows.len().saturating_mul(128));
+    for row in rows {
+        serde_json::to_writer(&mut buf, row)?;
+        buf.push(b'\n');
+    }
+    batches.push((table.to_string(), buf, rows.len()));
+    Ok(())
+}
+
 fn resource_attr_map(
     resource: Option<&OtlpResource>,
     pinned_service: Option<&str>,
@@ -289,6 +307,7 @@ impl OtlpIngestService {
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
         let mut sidecars = ScrubSidecars::default();
+        let mut pending_batches: Vec<(String, Vec<u8>, usize)> = Vec::new();
 
         match signal {
             BudgetSignal::Logs => {
@@ -378,12 +397,8 @@ impl OtlpIngestService {
 
                 stats.accepted_rows = log_rows.len();
                 stats.exception_rows = exc_rows.len();
-                self.wal_writer
-                    .enqueue_rows(TABLE_LOG_V3, &log_rows)
-                    .await?;
-                self.wal_writer
-                    .enqueue_rows(TABLE_EXCEPTION_V3, &exc_rows)
-                    .await?;
+                push_ndjson_batch(&mut pending_batches, TABLE_LOG_V3, &log_rows)?;
+                push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
             }
             BudgetSignal::Traces => {
                 // Fail-closed: load trace scrub rules BEFORE accepting any spans.
@@ -475,12 +490,8 @@ impl OtlpIngestService {
 
                 stats.accepted_rows = span_rows.len();
                 stats.exception_rows = exc_rows.len();
-                self.wal_writer
-                    .enqueue_rows(TABLE_SPAN_V3, &span_rows)
-                    .await?;
-                self.wal_writer
-                    .enqueue_rows(TABLE_EXCEPTION_V3, &exc_rows)
-                    .await?;
+                push_ndjson_batch(&mut pending_batches, TABLE_SPAN_V3, &span_rows)?;
+                push_ndjson_batch(&mut pending_batches, TABLE_EXCEPTION_V3, &exc_rows)?;
             }
             BudgetSignal::Metrics => {
                 let req = if is_protobuf {
@@ -528,9 +539,7 @@ impl OtlpIngestService {
                 }
 
                 stats.accepted_rows = metric_rows.len();
-                self.wal_writer
-                    .enqueue_rows(TABLE_METRIC_V3, &metric_rows)
-                    .await?;
+                push_ndjson_batch(&mut pending_batches, TABLE_METRIC_V3, &metric_rows)?;
             }
             BudgetSignal::Profiles => {
                 let req = if is_protobuf {
@@ -571,28 +580,33 @@ impl OtlpIngestService {
                 }
 
                 stats.accepted_rows = profile_rows.len();
-                self.wal_writer
-                    .enqueue_rows(TABLE_PROFILE_V3, &profile_rows)
-                    .await?;
-                self.wal_writer
-                    .enqueue_rows(TABLE_PROFILE_SAMPLE_V3, &sample_rows)
-                    .await?;
-                self.wal_writer
-                    .enqueue_rows(TABLE_PROFILE_STACK_V1, &stack_rows)
-                    .await?;
+                push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_V3, &profile_rows)?;
+                push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_SAMPLE_V3, &sample_rows)?;
+                push_ndjson_batch(&mut pending_batches, TABLE_PROFILE_STACK_V1, &stack_rows)?;
             }
             BudgetSignal::SecurityEvents => {}
         }
 
-        // Persist sidecars (address vault, user vault, scrub rule value counts)
+        // Persist primary rows and sidecars (address vault, user vault, scrub rule value counts)
+        // atomically to the fsynced local-disk WAL before returning 200 OK.
+        push_ndjson_batch(
+            &mut pending_batches,
+            TABLE_SECURITY_ADDRESS_VAULT_V1,
+            &sidecars.address_vault,
+        )?;
+        push_ndjson_batch(
+            &mut pending_batches,
+            TABLE_SECURITY_USER_VAULT_V1,
+            &sidecars.user_vault,
+        )?;
+        push_ndjson_batch(
+            &mut pending_batches,
+            TABLE_SCRUB_RULE_VALUE_COUNT_V1,
+            &sidecars.value_counts,
+        )?;
+
         self.wal_writer
-            .enqueue_rows(TABLE_SECURITY_ADDRESS_VAULT_V1, &sidecars.address_vault)
-            .await?;
-        self.wal_writer
-            .enqueue_rows(TABLE_SECURITY_USER_VAULT_V1, &sidecars.user_vault)
-            .await?;
-        self.wal_writer
-            .enqueue_rows(TABLE_SCRUB_RULE_VALUE_COUNT_V1, &sidecars.value_counts)
+            .commit_request_batches_for_project(project_id, pending_batches)
             .await?;
 
         Ok(stats)

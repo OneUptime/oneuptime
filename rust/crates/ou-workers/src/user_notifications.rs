@@ -3351,23 +3351,33 @@ impl UserNotificationService {
             }
         }
 
-        // 9. Custom Notification Channels
+        // 9. Custom Notification Channels (server-scoped — CustomNotificationChannel has no projectId)
         if allow_non_chat
             && setting
                 .try_get::<bool, _>("alertByCustomChannel")
                 .unwrap_or(false)
         {
-            let channels: Vec<(Option<String>, String)> = sqlx::query_as(
+            let channels: Vec<(Option<String>, String)> = match sqlx::query_as(
                 r#"SELECT "webhookUrl", "secret" FROM "CustomNotificationChannel"
-                   WHERE "projectId" = $1
-                     AND COALESCE("isEnabled", TRUE) = TRUE
+                   WHERE "isEnabled" = TRUE
                      AND "deletedAt" IS NULL
-                     AND "webhookUrl" IS NOT NULL"#,
+                     AND "webhookUrl" IS NOT NULL
+                   ORDER BY "name" ASC"#,
             )
-            .bind(req.project_id)
             .fetch_all(pool)
             .await
-            .unwrap_or_default();
+            {
+                Ok(rows) => rows,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        user_id = %req.user_id,
+                        project_id = %req.project_id,
+                        "Failed to load enabled CustomNotificationChannel rows"
+                    );
+                    Vec::new()
+                }
+            };
             let payload = json!({
                 "eventType": "notification",
                 "timestamp": Utc::now().to_rfc3339(),

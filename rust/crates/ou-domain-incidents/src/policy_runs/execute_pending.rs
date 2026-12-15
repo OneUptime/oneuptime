@@ -284,7 +284,7 @@ async fn fetch_pending_page(
            WHERE e."deletedAt" IS NULL
              AND (
                e."status" IN ('Executing', 'Waiting')
-               OR (e."status" = 'Scheduled' AND e."pagingStartsAt" IS NOT NULL AND e."pagingStartsAt" <= $1)
+               OR (e."status" = 'Scheduled' AND (e."pagingStartsAt" IS NULL OR e."pagingStartsAt" <= $1))
              )
              AND ($2::uuid IS NULL OR e."_id" > $2)
            ORDER BY e."_id" ASC

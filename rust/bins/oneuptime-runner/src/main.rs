@@ -78,6 +78,7 @@ pub fn format_config_summary(cli: &RunnerCli, cfg: &RunnerConfig) -> String {
         "isGlobalRunner": cfg.is_global_runner,
         "isKubernetesAgentMode": cfg.is_kubernetes_agent_mode,
         "takesCodeFixes": cfg.takes_code_fixes(),
+        "otlpTelemetryEnabled": cfg.otlp_telemetry_enabled(),
         "mcpStdioAllowlistCount": cfg.mcp_stdio_allowlist.len(),
     })
     .to_string()
@@ -146,6 +147,14 @@ async fn run_runner_cli(
             "runtimeInfo": info,
         })
         .to_string());
+    }
+
+    if cfg.otlp_telemetry_enabled() {
+        tracing::info!(
+            endpoint = cfg.otlp_endpoint.as_deref().unwrap_or(""),
+            service_name = %cfg.otlp_service_name,
+            "Runner OTLP self-telemetry export enabled"
+        );
     }
 
     // Once asked to stop, the runner has GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS to sign off, or
@@ -623,6 +632,142 @@ mod tests {
         assert!(
             err.contains("un-sandboxed host command execution is not permitted on a Global Runner"),
             "{err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn otlp_self_telemetry_is_enabled_from_env_and_disabled_by_flag(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_tx, rx) = watch::channel(false);
+
+        let default_out = run_runner_cli_async(
+            ["oneuptime-runner", "--check-config"],
+            &EnvSource::new(),
+            rx.clone(),
+        )
+        .await?;
+        let default_json: serde_json::Value = serde_json::from_str(&default_out)?;
+        assert_eq!(default_json["otlpTelemetryEnabled"], false);
+
+        let otlp_env = EnvSource::from_pairs([
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
+                "http://127.0.0.1:4318",
+            ),
+            (
+                "OPENTELEMETRY_EXPORTER_OTLP_HEADERS",
+                "x-oneuptime-token=secret-otlp-token",
+            ),
+        ]);
+        let enabled_out = run_runner_cli_async(
+            ["oneuptime-runner", "--check-config"],
+            &otlp_env,
+            rx.clone(),
+        )
+        .await?;
+        let enabled_json: serde_json::Value = serde_json::from_str(&enabled_out)?;
+        assert_eq!(enabled_json["otlpTelemetryEnabled"], true);
+        assert!(!enabled_out.contains("secret-otlp-token"));
+
+        let std_otel_env = EnvSource::from_pairs([
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"),
+            ("DISABLE_TELEMETRY", "true"),
+        ]);
+        let disabled_out =
+            run_runner_cli_async(["oneuptime-runner", "--check-config"], &std_otel_env, rx).await?;
+        let disabled_json: serde_json::Value = serde_json::from_str(&disabled_out)?;
+        assert_eq!(disabled_json["otlpTelemetryEnabled"], false);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_kubernetes_agent_chart_config_registers_and_disconnects(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (calls_tx, mut calls) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let calls_tx = calls_tx.clone();
+            async move {
+                let path = uri.path().to_string();
+                let _ = calls_tx.send(path.clone());
+                if path == "/runner-ingest/register-kubernetes-agent" {
+                    return (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({
+                            "runnerId": "22222222-2222-2222-2222-222222222222",
+                            "runnerKey": "registered-k8s-runner-key-xyz",
+                            "clusterId": "eks-legacy",
+                            "isBoundToCluster": true,
+                            "bindingState": "first_bind",
+                            "capabilities": {
+                                "canRunRunbooks": false,
+                                "canRunCodeFixTasks": false,
+                                "canRunAiCommands": true,
+                            }
+                        })),
+                    );
+                }
+                (
+                    axum::http::StatusCode::OK,
+                    axum::Json(json!({ "status": "ok", "job": null })),
+                )
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let temp = tempfile::TempDir::new()?;
+        let port = free_port()?;
+        let tmp_dir = temp.path().display().to_string();
+        let env = EnvSource::from_pairs([
+            ("ONEUPTIME_URL", url.as_str()),
+            ("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "eks-legacy"),
+            ("ONEUPTIME_INGESTION_KEY", "legacy-ingest-token-123"),
+            ("PORT", port.as_str()),
+            ("TMPDIR", tmp_dir.as_str()),
+        ]);
+        let (tx, rx) = watch::channel(false);
+        let stop_after_heartbeat = async {
+            let mut saw_register = false;
+            let mut saw_heartbeat = false;
+            while let Some(path) = calls.recv().await {
+                if path == "/runner-ingest/register-kubernetes-agent" {
+                    saw_register = true;
+                }
+                if path == "/runner-ingest/heartbeat" {
+                    saw_heartbeat = true;
+                }
+                if saw_register && saw_heartbeat {
+                    let _ = tx.send(true);
+                    break;
+                }
+            }
+            (saw_register, saw_heartbeat)
+        };
+        let (out, (saw_register, saw_heartbeat)) =
+            tokio::time::timeout(Duration::from_secs(30), async {
+                tokio::join!(
+                    run_runner_cli_async(["oneuptime-runner"], &env, rx),
+                    stop_after_heartbeat
+                )
+            })
+            .await?;
+        assert!(saw_register);
+        assert!(saw_heartbeat);
+        assert_eq!(
+            out?,
+            r#"{"binary":"oneuptime-runner","status":"disconnected"}"#
+        );
+        let mut later = Vec::new();
+        while let Ok(call) = calls.try_recv() {
+            later.push(call);
+        }
+        assert!(
+            later.iter().any(|call| call == "/runner-ingest/disconnect"),
+            "{later:?}"
         );
         Ok(())
     }

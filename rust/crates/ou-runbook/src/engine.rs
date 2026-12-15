@@ -7,12 +7,15 @@ use crate::governance::{
     GovernanceError, HourlyAiQuotaTracker, RunbookInputsRefusal, RunbookStepType, RunnerJob,
     RunnerJobOrigin, RunnerJobResult, RunnerJobStatus, JOB_LEASE_MS,
 };
+use crate::pg_store::PgRunbookStore;
 use crate::variables::RunbookVariableRecord;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use ou_http_kit::{send_pinned_request, HttpClientError, RetryConfig, SsrfPolicy};
 use parking_lot::RwLock;
+use serde::de::{self, Deserializer};
+use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -118,7 +121,7 @@ impl RunbookTriggerType {
 }
 
 /// Lifecycle status of a `RunbookExecution`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunbookExecutionStatus {
     /// Created and queued on the `Runbook` queue, not yet picked up.
     Scheduled,
@@ -127,6 +130,8 @@ pub enum RunbookExecutionStatus {
     /// Paused awaiting an operator to complete or skip a `Manual` step.
     WaitingForManualStep,
     /// Parked non-blockingly waiting for a Runner or Resource AI agent (#12161).
+    /// Serialized on the wire and in PostgreSQL as `"Running"`, matching Dashboard's
+    /// `RunbookExecutionStatus.ts`.
     WaitingOnRunner,
     /// All steps succeeded (or skipped/continued-on-error).
     Completed,
@@ -137,6 +142,32 @@ pub enum RunbookExecutionStatus {
 }
 
 impl RunbookExecutionStatus {
+    /// Canonical Dashboard / PostgreSQL wire string matching `RunbookExecutionStatus.ts`.
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Scheduled => "Scheduled",
+            Self::Running | Self::WaitingOnRunner => "Running",
+            Self::WaitingForManualStep => "WaitingForManualStep",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+
+    /// Parses a Dashboard / PostgreSQL wire string (including legacy `"WaitingOnRunner"`).
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "Scheduled" => Some(Self::Scheduled),
+            "Running" => Some(Self::Running),
+            "WaitingForManualStep" | "Waiting for Manual Step" => Some(Self::WaitingForManualStep),
+            "WaitingOnRunner" | "Waiting on Runner" => Some(Self::WaitingOnRunner),
+            "Completed" => Some(Self::Completed),
+            "Failed" => Some(Self::Failed),
+            "Cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if execution is still active (counts toward webhook concurrency cap).
     pub fn is_active(self) -> bool {
         matches!(
@@ -151,16 +182,42 @@ impl RunbookExecutionStatus {
     }
 }
 
+impl Serialize for RunbookExecutionStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for RunbookExecutionStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_wire_str(&raw).ok_or_else(|| {
+            de::Error::unknown_variant(
+                &raw,
+                &[
+                    "Scheduled",
+                    "Running",
+                    "WaitingForManualStep",
+                    "WaitingOnRunner",
+                    "Completed",
+                    "Failed",
+                    "Cancelled",
+                ],
+            )
+        })
+    }
+}
+
 /// Per-step execution status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunbookStepExecutionStatus {
     /// Waiting to execute.
     Pending,
-    /// Executing on worker.
+    /// Executing on worker or Runner.
     Running,
-    /// Paused on manual operator action.
+    /// Paused on manual operator action (Dashboard wire value: `"WaitingForUser"`).
     WaitingForManualStep,
-    /// Parked waiting on Runner / AI Agent job.
+    /// Parked waiting on Runner / AI Agent job (Dashboard wire value: `"Running"`).
     WaitingOnRunner,
     /// Step succeeded.
     Completed,
@@ -168,6 +225,75 @@ pub enum RunbookStepExecutionStatus {
     Failed,
     /// Step skipped by operator.
     Skipped,
+    /// Step cancelled when the execution was cancelled.
+    Cancelled,
+}
+
+impl RunbookStepExecutionStatus {
+    /// Canonical Dashboard / PostgreSQL wire string matching `RunbookStepExecutionStatus.ts`.
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Running | Self::WaitingOnRunner => "Running",
+            Self::WaitingForManualStep => "WaitingForUser",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+            Self::Skipped => "Skipped",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+
+    /// Parses both Dashboard/Node (`"WaitingForUser"`, `"Cancelled"`, `"Running"`) and
+    /// legacy Rust (`"WaitingForManualStep"`, `"WaitingOnRunner"`) wire values.
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "Pending" => Some(Self::Pending),
+            "Running" => Some(Self::Running),
+            "WaitingForUser" | "WaitingForManualStep" => Some(Self::WaitingForManualStep),
+            "WaitingOnRunner" => Some(Self::WaitingOnRunner),
+            "Completed" => Some(Self::Completed),
+            "Failed" => Some(Self::Failed),
+            "Skipped" => Some(Self::Skipped),
+            "Cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when this step has reached a final state that must not be overwritten.
+    pub fn is_settled(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Skipped | Self::Cancelled
+        )
+    }
+}
+
+impl Serialize for RunbookStepExecutionStatus {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_wire_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for RunbookStepExecutionStatus {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_wire_str(&raw).ok_or_else(|| {
+            de::Error::unknown_variant(
+                &raw,
+                &[
+                    "Pending",
+                    "Running",
+                    "WaitingForUser",
+                    "WaitingForManualStep",
+                    "WaitingOnRunner",
+                    "Completed",
+                    "Failed",
+                    "Skipped",
+                    "Cancelled",
+                ],
+            )
+        })
+    }
 }
 
 /// Action taken by an operator on a paused `Manual` step.
@@ -336,61 +462,414 @@ pub fn is_approval_needed_before_running(step_exec: &RunbookStepExecutionState) 
 }
 
 /// Runbook step definition.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// Deserializes BOTH the Dashboard/Node wire format (`{ id, order, type, title,
+/// description, continueOnFailure, requireApprovalBeforeRunning, requireApproval,
+/// config: { script, instructions, url, method, headersJson, body, prompt, agentId,
+/// timeoutInMs, claimTimeoutInMs, host, username, port, signIn, passphrase, hostKey,
+/// kubeconfig, ... } }`) AND the flat Rust test format (`{ id, name, stepType, order,
+/// script, payload, runnerId, timeoutInMs, claimTimeoutMs, continueOnError, ... }`).
+/// Serializes cleanly in the Dashboard/Node wire format so the Dashboard editor and
+/// execution viewer always read back valid `RunbookStep` objects.
+#[derive(Debug, Clone)]
 pub struct RunbookStep {
     /// Unique step ID within the runbook.
     pub id: String,
-    /// Human-readable step name.
+    /// Human-readable step name (`title` on the wire).
     pub name: String,
-    /// Step kind.
+    /// Step kind (`type` on the wire).
     pub step_type: RunbookStepType,
-    /// Script body (`Bash`, `JavaScript`, or kubectl script).
-    #[serde(default)]
+    /// Script body (`Bash`, `JavaScript`, or kubectl/SSH script).
     pub script: String,
-    /// Structured step configuration (`url`, `method`, `headers`, `body`, `args`, `prompt`, etc.).
-    #[serde(default)]
+    /// Structured step configuration (`url`, `method`, `headers`, `headersJson`, `body`,
+    /// `args`, `prompt`, `host`, `username`, `signIn`, `kubeconfig`, `description`, etc.).
     pub payload: Value,
     /// Target Runner ID (optional; `None` allows Global Runner for `JavaScript`).
-    #[serde(default)]
     pub runner_id: Option<Uuid>,
     /// Target Resource AI Agent ID when `step_type == ResourceCommand`.
-    #[serde(default)]
     pub resource_ai_agent_id: Option<Uuid>,
     /// Target cluster identifier for in-cluster `Kubectl` steps.
-    #[serde(default)]
     pub cluster_identifier: Option<String>,
     /// Target resource identifier for `ResourceCommand` steps.
-    #[serde(default)]
     pub resource_identifier: Option<String>,
     /// External MCP server ID for `McpProxy` steps.
-    #[serde(default)]
     pub external_mcp_server_id: Option<Uuid>,
     /// Secret variable names referenced by this step (resolved ephemerally at claim time only).
-    #[serde(default)]
     pub secret_variable_names: Vec<String>,
     /// Optional claim timeout override (clamped to `1s..=1h`).
-    #[serde(default)]
     pub claim_timeout_ms: Option<u64>,
     /// Step execution timeout in milliseconds.
-    #[serde(default = "default_step_timeout")]
     pub timeout_in_ms: u64,
-    /// Continue runbook even if this step fails.
-    #[serde(default)]
+    /// Continue runbook even if this step fails (`continueOnFailure` on the wire).
     pub continue_on_error: bool,
     /// Optional explicit execution order (`RunbookStep.order`).
-    #[serde(default)]
     pub order: Option<i64>,
     /// Pause the execution for human approval before running this step (`requireApprovalBeforeRunning`).
-    #[serde(default)]
     pub require_approval_before_running: bool,
     /// Legacy post-step approval flag (`requireApproval`), rewritten by `move_approvals_before_their_steps`.
-    #[serde(default)]
     pub require_approval: bool,
 }
 
-fn default_step_timeout() -> u64 {
-    DEFAULT_STEP_TIMEOUT_MS
+fn parse_step_opt_i64(value: &Value) -> Option<i64> {
+    value
+        .as_i64()
+        .or_else(|| value.as_u64().and_then(|u| i64::try_from(u).ok()))
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|f| f.is_finite())
+                .map(|f| f.trunc() as i64)
+        })
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+}
+
+fn parse_step_opt_u64(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|i| u64::try_from(i).ok()))
+        .or_else(|| {
+            value
+                .as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| f.trunc() as u64)
+        })
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+fn parse_step_opt_uuid(value: &Value) -> Option<Uuid> {
+    let text = value.as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Uuid::parse_str(text).ok()
+}
+
+fn parse_step_opt_runner_uuid(value: &Value) -> Option<Uuid> {
+    let text = value.as_str()?.trim();
+    if text.is_empty() || text.eq_ignore_ascii_case("global") {
+        return None;
+    }
+    Uuid::parse_str(text).ok()
+}
+
+impl Serialize for RunbookStep {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut out = Map::new();
+        out.insert("id".to_string(), Value::String(self.id.clone()));
+        out.insert("order".to_string(), json!(self.order.unwrap_or(0)));
+        let step_type_val =
+            serde_json::to_value(self.step_type).map_err(serde::ser::Error::custom)?;
+        out.insert("type".to_string(), step_type_val);
+        out.insert("title".to_string(), Value::String(self.name.clone()));
+
+        let mut config = match &self.payload {
+            Value::Object(map) => map.clone(),
+            _ => Map::new(),
+        };
+        if let Some(desc) = config.remove("description") {
+            if !desc.is_null() {
+                out.insert("description".to_string(), desc);
+            }
+        }
+        if !self.script.is_empty() {
+            config.insert("script".to_string(), Value::String(self.script.clone()));
+        }
+        if let Some(runner_id) = self.runner_id {
+            config.remove("runnerId");
+            config.insert("agentId".to_string(), Value::String(runner_id.to_string()));
+        } else {
+            // Preserve explicit "" or "global" choice, but drop stale UUIDs if runner_id was cleared.
+            let keep_choice = config
+                .get("agentId")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.is_empty() || s.eq_ignore_ascii_case("global"));
+            if !keep_choice {
+                config.remove("agentId");
+                config.remove("runnerId");
+            }
+        }
+        if self.timeout_in_ms != DEFAULT_STEP_TIMEOUT_MS || config.contains_key("timeoutInMs") {
+            config.insert("timeoutInMs".to_string(), json!(self.timeout_in_ms));
+        }
+        if let Some(claim_timeout_ms) = self.claim_timeout_ms {
+            config.remove("claimTimeoutMs");
+            config.insert("claimTimeoutInMs".to_string(), json!(claim_timeout_ms));
+        }
+        if let Some(id) = self.resource_ai_agent_id {
+            config.insert("resourceAiAgentId".to_string(), json!(id));
+        }
+        if let Some(ref cid) = self.cluster_identifier {
+            config.insert("clusterIdentifier".to_string(), Value::String(cid.clone()));
+        }
+        if let Some(ref rid) = self.resource_identifier {
+            config.insert("resourceIdentifier".to_string(), Value::String(rid.clone()));
+        }
+        if let Some(id) = self.external_mcp_server_id {
+            config.insert("externalMcpServerId".to_string(), json!(id));
+        }
+        if !self.secret_variable_names.is_empty() {
+            config.insert(
+                "secretVariableNames".to_string(),
+                json!(self.secret_variable_names),
+            );
+        }
+
+        if self.continue_on_error {
+            out.insert("continueOnFailure".to_string(), Value::Bool(true));
+        }
+        if self.require_approval_before_running {
+            out.insert(
+                "requireApprovalBeforeRunning".to_string(),
+                Value::Bool(true),
+            );
+        }
+        if self.require_approval {
+            out.insert("requireApproval".to_string(), Value::Bool(true));
+        }
+        out.insert("config".to_string(), Value::Object(config));
+
+        Value::Object(out).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RunbookStep {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let Some(obj) = value.as_object() else {
+            return Err(de::Error::custom("runbook step must be a JSON object"));
+        };
+
+        let id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        let name = obj
+            .get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| obj.get("name").and_then(Value::as_str))
+            .or_else(|| obj.get("title").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+
+        let step_type_val = obj
+            .get("type")
+            .filter(|v| !v.is_null())
+            .or_else(|| obj.get("stepType").filter(|v| !v.is_null()))
+            .ok_or_else(|| de::Error::missing_field("type"))?;
+        let step_type: RunbookStepType =
+            serde_json::from_value(step_type_val.clone()).map_err(de::Error::custom)?;
+
+        let config_obj = obj.get("config").and_then(Value::as_object);
+
+        let mut payload_map = match obj.get("payload") {
+            Some(Value::Object(map)) => map.clone(),
+            _ => Map::new(),
+        };
+        if let Some(cfg) = config_obj {
+            for (k, v) in cfg {
+                payload_map.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        if let Some(desc) = obj.get("description").filter(|v| !v.is_null()) {
+            payload_map
+                .entry("description".to_string())
+                .or_insert_with(|| desc.clone());
+        }
+        if let Some(instructions) = obj.get("instructions").filter(|v| !v.is_null()) {
+            payload_map
+                .entry("instructions".to_string())
+                .or_insert_with(|| instructions.clone());
+        }
+
+        let script = obj
+            .get("script")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("script"))
+                    .and_then(Value::as_str)
+            })
+            .or_else(|| obj.get("script").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+
+        let runner_id = obj
+            .get("runnerId")
+            .and_then(parse_step_opt_runner_uuid)
+            .or_else(|| obj.get("agentId").and_then(parse_step_opt_runner_uuid))
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("agentId"))
+                    .and_then(parse_step_opt_runner_uuid)
+            })
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("runnerId"))
+                    .and_then(parse_step_opt_runner_uuid)
+            });
+
+        let resource_ai_agent_id = obj
+            .get("resourceAiAgentId")
+            .and_then(parse_step_opt_uuid)
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("resourceAiAgentId"))
+                    .and_then(parse_step_opt_uuid)
+            });
+
+        let cluster_identifier = obj
+            .get("clusterIdentifier")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("clusterIdentifier"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(ToOwned::to_owned);
+
+        let resource_identifier = obj
+            .get("resourceIdentifier")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("resourceIdentifier"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .map(ToOwned::to_owned);
+
+        let external_mcp_server_id = obj
+            .get("externalMcpServerId")
+            .and_then(parse_step_opt_uuid)
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("externalMcpServerId"))
+                    .and_then(parse_step_opt_uuid)
+            });
+
+        let secret_variable_names = obj
+            .get("secretVariableNames")
+            .or_else(|| config_obj.and_then(|c| c.get("secretVariableNames")))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let claim_timeout_ms = obj
+            .get("claimTimeoutMs")
+            .and_then(parse_step_opt_u64)
+            .or_else(|| obj.get("claimTimeoutInMs").and_then(parse_step_opt_u64))
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("claimTimeoutInMs"))
+                    .and_then(parse_step_opt_u64)
+            })
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("claimTimeoutMs"))
+                    .and_then(parse_step_opt_u64)
+            });
+
+        let timeout_in_ms = obj
+            .get("timeoutInMs")
+            .and_then(parse_step_opt_u64)
+            .or_else(|| {
+                config_obj
+                    .and_then(|c| c.get("timeoutInMs"))
+                    .and_then(parse_step_opt_u64)
+            })
+            .unwrap_or(DEFAULT_STEP_TIMEOUT_MS);
+
+        let continue_on_error = obj
+            .get("continueOnFailure")
+            .or_else(|| obj.get("continueOnError"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let order = obj
+            .get("order")
+            .filter(|v| !v.is_null())
+            .and_then(parse_step_opt_i64);
+
+        let require_approval_before_running = obj
+            .get("requireApprovalBeforeRunning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let require_approval = obj
+            .get("requireApproval")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        Ok(Self {
+            id,
+            name,
+            step_type,
+            script,
+            payload: Value::Object(payload_map),
+            runner_id,
+            resource_ai_agent_id,
+            cluster_identifier,
+            resource_identifier,
+            external_mcp_server_id,
+            secret_variable_names,
+            claim_timeout_ms,
+            timeout_in_ms,
+            continue_on_error,
+            order,
+            require_approval_before_running,
+            require_approval,
+        })
+    }
+}
+
+fn deserialize_opt_uuid_tolerant<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Uuid>, D::Error> {
+    let opt = Option::<String>::deserialize(deserializer)?;
+    match opt {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Uuid::parse_str(trimmed)
+                    .map(Some)
+                    .map_err(de::Error::custom)
+            }
+        }
+    }
+}
+
+fn deserialize_opt_datetime_tolerant<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DateTime<Utc>>, D::Error> {
+    let opt = Option::<String>::deserialize(deserializer)?;
+    match opt {
+        None => Ok(None),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                DateTime::parse_from_rfc3339(trimmed)
+                    .map(|dt| Some(dt.with_timezone(&Utc)))
+                    .map_err(de::Error::custom)
+            }
+        }
+    }
 }
 
 /// Per-step runtime execution state persisted on `RunbookExecution`.
@@ -402,27 +881,70 @@ pub struct RunbookStepExecutionState {
     /// Current step status.
     pub status: RunbookStepExecutionStatus,
     /// Associated `RunnerJob` ID when dispatched to a Runner / AI agent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_uuid_tolerant"
+    )]
     pub runner_job_id: Option<Uuid>,
     /// Output captured from execution (redacted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
+    /// Validated structured JSON returned by an AI step (`structuredOutput` in Node/Dashboard).
+    #[serde(
+        rename = "structuredOutput",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub structured_output: Option<Value>,
     /// Error message if failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
     /// Exit code if applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    /// Operator note for manual complete/skip.
+    /// Operator note for manual complete/skip (`notes` on the wire, accepting legacy `note`).
+    #[serde(
+        rename = "notes",
+        alias = "note",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
     pub note: Option<String>,
     /// Timestamp when step started.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_datetime_tolerant"
+    )]
     pub started_at: Option<DateTime<Utc>>,
     /// Timestamp when step finished.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_datetime_tolerant"
+    )]
     pub completed_at: Option<DateTime<Utc>>,
     /// Timestamp when an operator approved this step to run (pre-step approval).
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_datetime_tolerant"
+    )]
     pub approved_at: Option<DateTime<Utc>>,
     /// Operator who approved this step to run.
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_uuid_tolerant"
+    )]
     pub approved_by_user_id: Option<Uuid>,
     /// Operator who completed or skipped this step.
-    #[serde(default)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_uuid_tolerant"
+    )]
     pub completed_by_user_id: Option<Uuid>,
 }
 
@@ -647,6 +1169,9 @@ pub enum EngineError {
     /// Queue dispatch failed (after rolling back state).
     #[error("queue dispatch failed: {0}")]
     QueueDispatchFailed(String),
+    /// Backing database persistence failed.
+    #[error("storage error: {0}")]
+    Storage(String),
     /// Governance error (kill switch, quota, policy).
     #[error("governance error: {0}")]
     Governance(#[from] GovernanceError),
@@ -964,10 +1489,31 @@ impl DefaultWorkerStepExecutor {
             (None, _) => Vec::new(),
         };
 
-        // The step's headers as axios sends them; a name or a value Node's
-        // http module will not send fails the step, in its words.
+        // The step's headers as axios sends them; accept both an object
+        // (`payload.headers`) and Dashboard's JSON string (`config.headersJson`).
+        // A name or value Node's http module will not send fails the step, in its words.
         let mut headers = HeaderMap::new();
-        let step_headers = step.payload.get("headers").and_then(Value::as_object);
+        let parsed_headers_json: Option<Map<String, Value>> = match step
+            .payload
+            .get("headersJson")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw_json) => match serde_json::from_str::<Value>(raw_json) {
+                Ok(Value::Object(map)) => Some(map),
+                Ok(_) => {
+                    return Err("Invalid headers JSON: headers must be a JSON object.".to_string());
+                }
+                Err(err) => return Err(format!("Invalid headers JSON: {err}")),
+            },
+            None => None,
+        };
+        let step_headers = step
+            .payload
+            .get("headers")
+            .and_then(Value::as_object)
+            .or(parsed_headers_json.as_ref());
         for (name, value) in step_headers.into_iter().flatten() {
             let values = header_values(value);
             if values.is_empty() {
@@ -1107,6 +1653,8 @@ pub struct RunbookExecutionEngine {
     /// The agent that claimed each job (Node's `RunnerJob.assignedAgentId`):
     /// the only one whose heartbeats and result the job takes.
     job_claimers: RwLock<HashMap<Uuid, Uuid>>,
+    /// Optional PostgreSQL persistence store for write-before-enqueue and cross-replica cancel checks.
+    pg_store: RwLock<Option<Arc<PgRunbookStore>>>,
     /// AI command kill switch.
     pub kill_switch: Arc<AiCommandKillSwitch>,
     /// Per-project hourly AI command ceilings.
@@ -1154,6 +1702,7 @@ impl RunbookExecutionEngine {
             audit_logs: RwLock::new(Vec::new()),
             runner_heartbeats: RwLock::new(HashMap::new()),
             job_claimers: RwLock::new(HashMap::new()),
+            pg_store: RwLock::new(None),
             kill_switch: Arc::new(AiCommandKillSwitch::new()),
             ai_quotas: Arc::new(HourlyAiQuotaTracker::new()),
             queue,
@@ -1169,6 +1718,22 @@ impl RunbookExecutionEngine {
             Arc::new(DefaultWorkerStepExecutor::default()),
         );
         (engine, queue)
+    }
+
+    /// Attaches a [`PgRunbookStore`] to this engine so `start_execution` writes
+    /// before enqueueing and `run_execution` detects cross-replica cancellations.
+    pub fn with_pg_store(self, store: Arc<PgRunbookStore>) -> Self {
+        *self.pg_store.write() = Some(store);
+        self
+    }
+
+    /// Attaches or replaces the backing [`PgRunbookStore`] on a shared engine instance.
+    pub fn set_pg_store(&self, store: Arc<PgRunbookStore>) {
+        *self.pg_store.write() = Some(store);
+    }
+
+    fn attached_pg_store(&self) -> Option<Arc<PgRunbookStore>> {
+        self.pg_store.read().clone()
     }
 
     /// Registers or updates a runbook definition.
@@ -1402,6 +1967,7 @@ impl RunbookExecutionEngine {
                 status: RunbookStepExecutionStatus::Pending,
                 runner_job_id: None,
                 output: None,
+                structured_output: None,
                 error_message: None,
                 exit_code: None,
                 note: None,
@@ -1436,6 +2002,17 @@ impl RunbookExecutionEngine {
             status_message: None,
         };
 
+        let pg_store = self.attached_pg_store();
+        // Write the `RunbookExecution` row to PostgreSQL BEFORE enqueueing the
+        // 1-attempt `Runbook:Execute` job so a fast worker on another replica
+        // never claims the job before the row exists (#14460 Finding 7).
+        if let Some(ref store) = pg_store {
+            store
+                .upsert_execution(&execution)
+                .await
+                .map_err(|err| EngineError::Storage(err.to_string()))?;
+        }
+
         self.executions
             .write()
             .insert(execution.id, execution.clone());
@@ -1452,6 +2029,23 @@ impl RunbookExecutionEngine {
 
         if let Err(err) = enqueue_res {
             self.executions.write().remove(&execution.id);
+            if let Some(ref store) = pg_store {
+                let mut failed = execution.clone();
+                failed.status = RunbookExecutionStatus::Failed;
+                failed.completed_at = Some(now);
+                failed.status_message = Some(
+                    "OneUptime could not queue this run, so none of its steps ran. Run the runbook again."
+                        .to_string(),
+                );
+                failed.version += 1;
+                if let Err(pg_err) = store.upsert_execution(&failed).await {
+                    tracing::error!(
+                        execution_id = %execution.id,
+                        error = %pg_err,
+                        "failed to mark RunbookExecution Failed after queue dispatch error"
+                    );
+                }
+            }
             return Err(EngineError::QueueDispatchFailed(err));
         }
 
@@ -1560,12 +2154,13 @@ impl RunbookExecutionEngine {
             let step = exec.step_executions[idx].step.clone();
             // A settled step is walked past; a failed one, like one that
             // fails now, is weighed below.
-            if !matches!(
-                exec.step_executions[idx].status,
-                RunbookStepExecutionStatus::Completed
-                    | RunbookStepExecutionStatus::Skipped
-                    | RunbookStepExecutionStatus::Failed
-            ) {
+            if !exec.step_executions[idx].status.is_settled() {
+                // Check before starting the step whether another process (e.g. an API
+                // replica handling Cancel) already ended this execution in PostgreSQL.
+                if let Some(ended) = self.ended_execution_live(execution_id).await {
+                    return Ok(ended);
+                }
+
                 // Already waiting for operator approval (or manual action), or requires
                 // approval before running and has not been approved yet.
                 if exec.step_executions[idx].status
@@ -1612,7 +2207,7 @@ impl RunbookExecutionEngine {
                         // A run cancelled while its step ran keeps its end:
                         // the result is not recorded and nothing more runs
                         // (runExecution's hasReachedTerminalState).
-                        if let Some(ended) = self.ended_execution(execution_id) {
+                        if let Some(ended) = self.ended_execution_live(execution_id).await {
                             return Ok(ended);
                         }
                         result
@@ -1638,6 +2233,8 @@ impl RunbookExecutionEngine {
                     | RunbookStepType::ResourceCommand => {
                         let claim_timeout_ms = clamp_claim_timeout_ms(step.claim_timeout_ms);
                         match self.look_at_step_job(
+                            exec.id,
+                            &step.id,
                             exec.step_executions[idx].runner_job_id,
                             exec.next_look_at,
                             claim_timeout_ms,
@@ -1673,6 +2270,9 @@ impl RunbookExecutionEngine {
                                 return Ok(exec);
                             }
                             StepJobLook::Send => {
+                                if let Some(ended) = self.ended_execution_live(execution_id).await {
+                                    return Ok(ended);
+                                }
                                 return Ok(self
                                     .send_step_job(exec, idx, claim_timeout_ms, now)
                                     .await);
@@ -1705,6 +2305,12 @@ impl RunbookExecutionEngine {
             }
         }
 
+        // Re-check terminal state before finalizing across replicas so a concurrent
+        // Cancel is never overwritten with Completed or Failed.
+        if let Some(ended) = self.ended_execution_live(execution_id).await {
+            return Ok(ended);
+        }
+
         // Node's markExecutionFailed, or markExecutionCompleted when every
         // step is settled.
         if let Some(reason) = failure_reason(&exec) {
@@ -1721,7 +2327,7 @@ impl RunbookExecutionEngine {
         Ok(exec)
     }
 
-    /// The run as stored, if it has ended.
+    /// The run as stored, if it has ended in memory.
     fn ended_execution(&self, execution_id: Uuid) -> Option<RunbookExecution> {
         self.executions
             .read()
@@ -1730,19 +2336,69 @@ impl RunbookExecutionEngine {
             .cloned()
     }
 
+    /// Checks both local memory and PostgreSQL (when attached) for a terminal status
+    /// so a Cancel issued on another replica stops this worker immediately (#14460 Finding 7).
+    async fn ended_execution_live(&self, execution_id: Uuid) -> Option<RunbookExecution> {
+        if let Some(ended) = self.ended_execution(execution_id) {
+            return Some(ended);
+        }
+        let store = self.attached_pg_store()?;
+        match store.get_execution_status(execution_id).await {
+            Ok(Some(status)) if status.is_terminal() => {
+                match store.get_execution(execution_id).await {
+                    Ok(Some(pg_exec)) => {
+                        self.executions.write().insert(pg_exec.id, pg_exec.clone());
+                        Some(pg_exec)
+                    }
+                    Ok(None) => None,
+                    Err(err) => {
+                        tracing::error!(
+                            execution_id = %execution_id,
+                            error = %err,
+                            "failed to reload terminal RunbookExecution from PostgreSQL"
+                        );
+                        let mut fallback = self.executions.read().get(&execution_id).cloned()?;
+                        fallback.status = status;
+                        self.executions
+                            .write()
+                            .insert(fallback.id, fallback.clone());
+                        Some(fallback)
+                    }
+                }
+            }
+            Ok(_) => None,
+            Err(err) => {
+                tracing::warn!(
+                    execution_id = %execution_id,
+                    error = %err,
+                    "failed to check RunbookExecution status in PostgreSQL"
+                );
+                None
+            }
+        }
+    }
+
     /// What the job a runner-side step sent says now (#12161), as Node's
     /// dispatchToAgent reads the job a step already has. No job - none sent
     /// yet, or its record gone, where Node finds no latest job for the step
     /// - means one is to be sent.
     fn look_at_step_job(
         &self,
+        execution_id: Uuid,
+        step_id: &str,
         job_id: Option<Uuid>,
         claim_deadline: Option<DateTime<Utc>>,
         claim_timeout_ms: u64,
         now: DateTime<Utc>,
     ) -> StepJobLook {
         let mut jobs = self.jobs.write();
-        let Some(job) = job_id.and_then(|id| jobs.get_mut(&id)) else {
+        let resolved_id = job_id.or_else(|| {
+            jobs.values()
+                .filter(|j| j.runbook_execution_id == Some(execution_id) && j.step_id == step_id)
+                .max_by_key(|j| (j.created_at, j.job_id))
+                .map(|j| j.job_id)
+        });
+        let Some(job) = resolved_id.and_then(|id| jobs.get_mut(&id)) else {
             return StepJobLook::Send;
         };
         if job.status.is_terminal() {
@@ -1928,6 +2584,25 @@ impl RunbookExecutionEngine {
 
         let (before, after, resumes_execution) = previous;
 
+        // Persist the updated step state to PostgreSQL BEFORE enqueueing the
+        // resume job so a fast worker never reads stale WaitingForManualStep state.
+        let pg_store = self.attached_pg_store();
+        if let Some(ref store) = pg_store {
+            match store.upsert_execution_if_active(&after).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.executions.write().insert(execution_id, before);
+                    return Err(EngineError::Conflict(
+                        "execution is already terminal".to_string(),
+                    ));
+                }
+                Err(err) => {
+                    self.executions.write().insert(execution_id, before);
+                    return Err(EngineError::Storage(err.to_string()));
+                }
+            }
+        }
+
         // Enqueue resume job only when advancing the step the run was paused on;
         // rollback execution CAS state atomically on dispatch failure!
         if resumes_execution {
@@ -1944,7 +2619,16 @@ impl RunbookExecutionEngine {
                 })
                 .await
             {
-                self.executions.write().insert(execution_id, before);
+                self.executions.write().insert(execution_id, before.clone());
+                if let Some(ref store) = pg_store {
+                    if let Err(pg_err) = store.upsert_execution_if_active(&before).await {
+                        tracing::error!(
+                            execution_id = %execution_id,
+                            error = %pg_err,
+                            "failed to roll back RunbookExecution in PostgreSQL after resume enqueue failure"
+                        );
+                    }
+                }
                 return Err(EngineError::QueueDispatchFailed(err));
             }
         }
@@ -1996,6 +2680,12 @@ impl RunbookExecutionEngine {
             exec.next_look_at = None;
             exec.stuck_after = None;
             exec.status_message = Some("Execution cancelled by operator.".to_string());
+            for step_exec in &mut exec.step_executions {
+                if !step_exec.status.is_settled() {
+                    step_exec.status = RunbookStepExecutionStatus::Cancelled;
+                    step_exec.completed_at = Some(now);
+                }
+            }
             exec.version += 1;
             // Its jobs are cancelled before the run's lock is let go, so no
             // agent finds a cancelled run whose job it may still run.

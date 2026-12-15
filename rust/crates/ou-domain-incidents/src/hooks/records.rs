@@ -1,15 +1,12 @@
-//! The hooks of incidents' and alerts' own records and of their state timelines
-//! (`IncidentService`, `AlertService`, `IncidentStateTimelineService`,
-//! `AlertStateTimelineService`, `ScheduledMaintenanceStateTimelineService`): what a new incident
-//! or alert is given before it is written - its project's starting state and its number among it -
-//! the first row of its state timeline once it is, the owners and roles its create hands over, and
-//! the state each row its timeline gains (or loses on delete) moves it to.
-//!
-//! What Node's services also start on these writes, and Rust has no engine for yet - privacy,
-//! owner, label and on-call rules, the on-call policies' pages, the AI first responder,
-//! runbooks, grouping, workspace messages, feeds, the follow-up job, custom fields, and on a
-//! resolve the monitors, alerts, episodes and calls it touches - is left to the crates that
-//! port them: the create and state path works without them.
+//! The hooks of incidents', alerts', and episodes' own records and of their state timelines
+//! (`IncidentService`, `AlertService`, `IncidentEpisodeService`, `AlertEpisodeService`,
+//! `IncidentStateTimelineService`, `AlertStateTimelineService`,
+//! `IncidentEpisodeStateTimelineService`, `AlertEpisodeStateTimelineService`,
+//! `ScheduledMaintenanceStateTimelineService`): what a new incident, alert, or episode is given
+//! before it is written - its project's starting state and its number among it - the first row of
+//! its state timeline once it is, the owners and roles its create hands over, its on-call rules
+//! and policies' real pages, its status-page scope updates, and the state each row its timeline
+//! gains (or loses on delete) moves it to.
 
 use super::incident_templates::{
     readable_status_pages, status_pages_of_readable_templates, unreadable_status_pages_message,
@@ -18,8 +15,10 @@ use super::{
     columns, find_rows, id_of, is_project_member, is_set, is_uuid, millis_text, moment_of,
     now_text, object, read, refuse, table, IncidentsHookDeps,
 };
+use crate::escalation::TriggeredRecordKind;
 use crate::grouping::group_record_in_postgres;
 use crate::record_locks::{RecordLockGuard, RecordLocks};
+use crate::record_on_call::schedule_on_call_policies_for_record;
 use crate::state::{
     is_acknowledged_among, is_resolved_among, EpisodeKind, StateDefinition, StateTimelineRecordKind,
 };
@@ -33,7 +32,8 @@ use ou_db_pg::relation_id::{
 };
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
-    ModelHooks, OnCreate, OnDelete, PgHookRegistry, PgRow, PostgresErrorTranslator,
+    ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, PostgresErrorTranslator,
+    UpdateBy,
 };
 use ou_model_hooks::js;
 use ou_model_hooks::owner_picks::{check_owners_picked_on_create, OwnerPicks};
@@ -45,7 +45,7 @@ use std::fmt::Display;
 use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
 
-/// Registers the hooks of incidents' and alerts' records and of their state timelines.
+/// Registers the hooks of incidents', alerts', and episodes' records and of their state timelines.
 pub(super) fn register(
     registry: &mut PgHookRegistry,
     deps: &IncidentsHookDeps,
@@ -60,6 +60,17 @@ pub(super) fn register(
         registry.register(
             record.names().timeline_table,
             Arc::new(TimelineHooks { record }),
+        )?;
+    }
+    for episode in [EpisodeRecord::Incident, EpisodeRecord::Alert] {
+        let hooks = EpisodeHooks {
+            episode,
+            postgres: deps.postgres.clone(),
+        };
+        registry.register(episode.names().table, Arc::new(hooks))?;
+        registry.register(
+            episode.names().timeline_table,
+            Arc::new(EpisodeTimelineHooks { episode }),
         )?;
     }
     registry.register(
@@ -217,13 +228,24 @@ const TEMPLATE_LISTS: [&str; 9] = [
 /// The incident's switch that says whether status page subscribers hear of it.
 const NOTIFIES_SUBSCRIBERS_ON_CREATE: &str =
     "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated";
+/// The incident episode's switch that says whether status page subscribers hear of it.
+const NOTIFIES_SUBSCRIBERS_ON_EPISODE_CREATE: &str =
+    "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated";
 
 /// What a status page subscriber notification that is not sent says.
 const SUBSCRIBERS_SKIPPED_ON_CREATE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident.";
 const SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE: &str =
     "Notifications skipped as subscribers are not to be notified for this incident state change.";
+const SUBSCRIBERS_SKIPPED_ON_EPISODE_CREATE_MESSAGE: &str =
+    "Notifications skipped as subscribers are not to be notified for this incident episode.";
+const SUBSCRIBERS_SKIPPED_ON_INCIDENT_EPISODE_STATE_CHANGE_MESSAGE: &str =
+    "Notifications skipped as subscribers are not to be notified for this incident episode state change.";
 const SUBSCRIBERS_SKIPPED_ON_SCHEDULED_MAINTENANCE_STATE_CHANGE_MESSAGE: &str = "Notifications skipped as subscribers are not to be notified for this scheduled maintenance state change.";
+
+/// What a multi-incident status page scope update is told when matched incidents hold different
+/// status pages that the caller cannot read (`IncidentService.getScopedStatusPageIdsHiddenFromCaller`).
+const DIFFERENT_HIDDEN_STATUS_PAGES_MESSAGE: &str = "These incidents are limited to different status pages that you do not have access to, so their status pages cannot be changed together. Change them one at a time.";
 
 /// How long the owners' "Created" notification is held at most, as Node's log line says it
 /// (`CreatedNotificationHold.HELD_FOR_AT_MOST_MINUTES`).
@@ -452,15 +474,15 @@ fn project_of_create(names: &Names, create_by: &CreateBy) -> Result<String, DbEr
     }
 }
 
-/// The project's states of `names`' kind, read as OneUptime reads them, top of the list first.
-async fn project_states(
+/// The project's states of `state_table`, read as OneUptime reads them, top of the list first.
+async fn project_states_for_table(
     ctx: HookContext<'_>,
-    names: &Names,
+    state_table: &str,
     project_id: &str,
 ) -> Result<Vec<StateDefinition>, DbError> {
     let rows = read(
         ctx,
-        names.state_table,
+        state_table,
         object([("projectId", json!(project_id))]),
         &[
             "_id",
@@ -492,11 +514,20 @@ async fn project_states(
         .collect())
 }
 
-/// Node's `getCreatedIncidentStateId` / `getCreatedAlertStateId`: the project's created
-/// state, refused in Node's words when it has none.
-async fn created_state_id(
+/// The project's states of `names`' kind, read as OneUptime reads them, top of the list first.
+async fn project_states(
     ctx: HookContext<'_>,
     names: &Names,
+    project_id: &str,
+) -> Result<Vec<StateDefinition>, DbError> {
+    project_states_for_table(ctx, names.state_table, project_id).await
+}
+
+/// The project's created state from `state_table`, refused with `missing_message` when none exists.
+async fn created_state_id_for_table(
+    ctx: HookContext<'_>,
+    state_table: &str,
+    missing_message: &str,
     project_id: &str,
 ) -> Result<String, DbError> {
     let query = object([
@@ -505,7 +536,7 @@ async fn created_state_id(
     ]);
     let rows = find_rows(
         ctx,
-        names.state_table,
+        state_table,
         query,
         columns(&["_id"]),
         Some(("_id", "ASC")),
@@ -514,24 +545,35 @@ async fn created_state_id(
     .await?;
     match rows.first().map(|row| id_of(row, "_id")) {
         Some(id) if !id.is_empty() => Ok(id),
-        _ => refuse(names.no_created_state_message),
+        _ => refuse(missing_message),
     }
 }
 
-/// Node's `ProjectService.takeNextNumber`: the project's next number of `names`' kind, and its
-/// prefix, taken in one statement - safe across servers - from the project's counter, never
-/// below where its numbers start.
-async fn take_next_number(
-    postgres: Option<&PgPool>,
+/// Node's `getCreatedIncidentStateId` / `getCreatedAlertStateId`: the project's created
+/// state, refused in Node's words when it has none.
+async fn created_state_id(
+    ctx: HookContext<'_>,
     names: &Names,
+    project_id: &str,
+) -> Result<String, DbError> {
+    created_state_id_for_table(
+        ctx,
+        names.state_table,
+        names.no_created_state_message,
+        project_id,
+    )
+    .await
+}
+
+/// Node's `ProjectService.takeNextNumber` for arbitrary project counter/start/prefix columns.
+async fn take_next_number_for_columns(
+    postgres: Option<&PgPool>,
+    counter: &str,
+    starts_at: &str,
+    prefix: &str,
     project_id: &str,
 ) -> Result<(i64, Option<String>), DbError> {
     let pool = postgres.ok_or_else(|| DbError::Database(NO_POSTGRES_MESSAGE.to_string()))?;
-    let (counter, starts_at, prefix) = (
-        names.counter_column,
-        names.starts_at_column,
-        names.prefix_column,
-    );
     let sql = format!(
         r#"UPDATE "Project" SET "{counter}" = GREATEST("{counter}" + 1, COALESCE("{starts_at}", 0)) WHERE "_id" = $1::uuid RETURNING "{counter}" AS "counter", "{prefix}" AS "prefix""#
     );
@@ -548,6 +590,24 @@ async fn take_next_number(
         i64::from(number),
         prefix.filter(|prefix| !prefix.is_empty()),
     ))
+}
+
+/// Node's `ProjectService.takeNextNumber`: the project's next number of `names`' kind, and its
+/// prefix, taken in one statement - safe across servers - from the project's counter, never
+/// below where its numbers start.
+async fn take_next_number(
+    postgres: Option<&PgPool>,
+    names: &Names,
+    project_id: &str,
+) -> Result<(i64, Option<String>), DbError> {
+    take_next_number_for_columns(
+        postgres,
+        names.counter_column,
+        names.starts_at_column,
+        names.prefix_column,
+        project_id,
+    )
+    .await
 }
 
 /// What a create is told when its project's next number could not be taken: the project went
@@ -638,9 +698,21 @@ impl ModelHooks for RecordHooks {
         Ok(OnCreate::new(create_by))
     }
 
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if self.record == Record::Incident {
+            self.before_incident_update(ctx, &mut update_by).await?;
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
     /// Node's `onCreateSuccess`, in its chain's order, each step logged and gone on from as
     /// Node's are: the record's first state, what a monitor handed over with it, the owners
-    /// its create named, and then its owners' "Created" notification, let go.
+    /// its create named, its owners' "Created" notification let go, its on-call rules and
+    /// policies' real pages, and episode grouping.
     async fn on_create_success(
         &self,
         ctx: HookContext<'_>,
@@ -709,6 +781,22 @@ impl ModelHooks for RecordHooks {
             Uuid::parse_str(&project_id),
             Uuid::parse_str(&record_id),
         ) {
+            let triggered_kind = match self.record {
+                Record::Incident => TriggeredRecordKind::Incident,
+                Record::Alert => TriggeredRecordKind::Alert,
+            };
+            let scheduled =
+                schedule_on_call_policies_for_record(pool, triggered_kind, proj_uuid, rec_uuid)
+                    .await;
+            or_logged(
+                scheduled.map(|_| ()),
+                (),
+                &format!(
+                    "On-call policy scheduling failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
+
             let kind = match self.record {
                 Record::Incident => EpisodeKind::Incident,
                 Record::Alert => EpisodeKind::Alert,
@@ -730,6 +818,22 @@ impl ModelHooks for RecordHooks {
 }
 
 impl RecordHooks {
+    /// `IncidentService.onBeforeUpdate` (`stripServiceOwnedScopeColumns` +
+    /// `applyStatusPageScopeToUpdate`, `#14443` Finding 8).
+    async fn before_incident_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: &mut UpdateBy,
+    ) -> Result<(), DbError> {
+        update_by.data.remove("isScopedToStatusPages");
+        if !update_by.props.is_root {
+            update_by.data.remove("statusPagesNotifiedOnCreation");
+        }
+        if update_by.data.contains_key("statusPages") {
+            apply_status_page_scope_to_update(ctx, update_by).await?;
+        }
+        Ok(())
+    }
     /// `IncidentService.onBeforeCreate`.
     async fn before_incident(
         &self,
@@ -1079,10 +1183,15 @@ async fn apply_carried_incident_alerts(
             if let Some(ref uid) = caller_props.user_id {
                 link_row.insert("createdByUserId".to_string(), json!(uid));
             }
-            let _ = ctx
+            let linked = ctx
                 .service
                 .create_with(link_table, CreateBy::new(link_row, root.clone()))
                 .await;
+            or_logged(
+                linked.map(|_| ()),
+                (),
+                "Creating IncidentAlert link failed in IncidentService.onCreateSuccess",
+            );
         }
     }
 
@@ -1102,8 +1211,7 @@ async fn apply_carried_incident_alerts(
                 None,
                 500,
             )
-            .await
-            .unwrap_or_default();
+            .await?;
             for row in alert_users {
                 let uid = id_of(&row, "userId");
                 if !uid.is_empty() {
@@ -1121,8 +1229,7 @@ async fn apply_carried_incident_alerts(
                 None,
                 500,
             )
-            .await
-            .unwrap_or_default();
+            .await?;
             for row in alert_teams {
                 let tid = id_of(&row, "teamId");
                 if !tid.is_empty() {
@@ -1145,9 +1252,9 @@ async fn apply_carried_incident_alerts(
                     &root,
                     false,
                 )
-                .await
-                .map(|c| c.count > 0)
-                .unwrap_or(false);
+                .await?
+                .count
+                > 0;
             if !exists {
                 let row = object([
                     ("projectId", json!(project_id)),
@@ -1155,10 +1262,15 @@ async fn apply_carried_incident_alerts(
                     ("userId", json!(uid)),
                     ("isOwnerNotified", json!(true)),
                 ]);
-                let _ = ctx
+                let added = ctx
                     .service
                     .create_with(owner_user_table, CreateBy::new(row, root.clone()))
                     .await;
+                or_logged(
+                    added.map(|_| ()),
+                    (),
+                    "Carrying over alert user owner failed in IncidentService.onCreateSuccess",
+                );
             }
         }
         let owner_team_table = table("IncidentOwnerTeam")?;
@@ -1176,9 +1288,9 @@ async fn apply_carried_incident_alerts(
                     &root,
                     false,
                 )
-                .await
-                .map(|c| c.count > 0)
-                .unwrap_or(false);
+                .await?
+                .count
+                > 0;
             if !exists {
                 let row = object([
                     ("projectId", json!(project_id)),
@@ -1186,10 +1298,15 @@ async fn apply_carried_incident_alerts(
                     ("teamId", json!(tid)),
                     ("isOwnerNotified", json!(true)),
                 ]);
-                let _ = ctx
+                let added = ctx
                     .service
                     .create_with(owner_team_table, CreateBy::new(row, root.clone()))
                     .await;
+                or_logged(
+                    added.map(|_| ()),
+                    (),
+                    "Carrying over alert team owner failed in IncidentService.onCreateSuccess",
+                );
             }
         }
     }
@@ -1229,8 +1346,7 @@ async fn apply_carried_incident_alerts(
                     None,
                     1,
                 )
-                .await
-                .unwrap_or_default();
+                .await?;
                 let current_state = latest
                     .first()
                     .map(|r| id_of(r, "currentAlertStateId"))
@@ -1251,10 +1367,15 @@ async fn apply_carried_incident_alerts(
                 if let Some(ref uid) = caller_props.user_id {
                     tl_row.insert("createdByUserId".to_string(), json!(uid));
                 }
-                let _ = ctx
+                let acked = ctx
                     .service
                     .create_with(tl_table, CreateBy::new(tl_row, root.clone()))
                     .await;
+                or_logged(
+                    acked.map(|_| ()),
+                    (),
+                    "Acknowledging linked alert failed in IncidentService.onCreateSuccess",
+                );
             }
         }
     }
@@ -1449,6 +1570,135 @@ fn scope_to_status_pages(data: &mut PgRow, is_root: bool, scoped_to_nothing: boo
         "isScopedToStatusPages".to_string(),
         json!(!ids.is_empty() || scoped_to_nothing),
     );
+}
+
+/// `IncidentService.applyStatusPageScopeToUpdate` (`#14443` Finding 8): when an update writes
+/// `Incident.statusPages`, preserves pages the caller cannot read, refuses pages the caller
+/// adds without read access, normalizes stubs, and recomputes `isScopedToStatusPages` from the
+/// resulting list.
+async fn apply_status_page_scope_to_update(
+    ctx: HookContext<'_>,
+    update_by: &mut UpdateBy,
+) -> Result<(), DbError> {
+    let requested = status_page_ids(update_by.data.get("statusPages"));
+    let final_ids = if update_by.props.is_root {
+        requested
+    } else {
+        let select = object([("_id", json!(true)), ("statusPages", json!({"_id": true}))]);
+        let incidents = ctx
+            .service
+            .find_rows_and_hold_update_to_them(ctx.table, update_by, &select)
+            .await?;
+
+        let held_by_incident: Vec<Vec<String>> = incidents
+            .iter()
+            .map(|incident| status_page_ids(incident.get("statusPages")))
+            .collect();
+
+        let hidden =
+            hidden_status_pages_for_update(ctx, &held_by_incident, &update_by.props).await?;
+
+        let mut merged = requested;
+        for id in hidden {
+            if !merged.contains(&id) {
+                merged.push(id);
+            }
+        }
+
+        let added = added_status_page_ids(&held_by_incident, &merged);
+        if !added.is_empty() {
+            let readable: HashSet<String> = readable_status_pages(ctx, &added, &update_by.props)
+                .await?
+                .into_iter()
+                .map(|id| id.to_lowercase())
+                .collect();
+            if added.iter().any(|page| !readable.contains(page)) {
+                return Err(DbError::NotAuthorized(unreadable_status_pages_message(
+                    "incident",
+                )));
+            }
+        }
+
+        merged
+    };
+
+    let stubs: Vec<Value> = final_ids.iter().map(|id| json!({"_id": id})).collect();
+    update_by
+        .data
+        .insert("statusPages".to_string(), Value::Array(stubs));
+    update_by.data.insert(
+        "isScopedToStatusPages".to_string(),
+        json!(!final_ids.is_empty()),
+    );
+    Ok(())
+}
+
+/// `IncidentService.getScopedStatusPageIdsHiddenFromCaller`: status pages already on the matched
+/// incidents that the caller cannot read. Refuses multi-incident updates when matched incidents
+/// hide different sets of status pages.
+async fn hidden_status_pages_for_update(
+    ctx: HookContext<'_>,
+    held_by_incident: &[Vec<String>],
+    props: &InteractionProps,
+) -> Result<Vec<String>, DbError> {
+    let mut all_held: Vec<String> = Vec::new();
+    for held in held_by_incident {
+        for id in held {
+            if !all_held.contains(id) {
+                all_held.push(id.clone());
+            }
+        }
+    }
+    if all_held.is_empty() {
+        return Ok(Vec::new());
+    }
+    let readable: HashSet<String> = readable_status_pages(ctx, &all_held, props)
+        .await?
+        .into_iter()
+        .map(|id| id.to_lowercase())
+        .collect();
+    resolve_hidden_status_pages(held_by_incident, &readable)
+}
+
+/// Pure helper computing the shared hidden status page list across matched incidents, refusing
+/// when matched incidents hide different sets of unreadable pages.
+fn resolve_hidden_status_pages(
+    held_by_incident: &[Vec<String>],
+    readable: &HashSet<String>,
+) -> Result<Vec<String>, DbError> {
+    let hidden_by_incident: Vec<Vec<String>> = held_by_incident
+        .iter()
+        .map(|held| {
+            let mut hidden: Vec<String> = held
+                .iter()
+                .filter(|id| !readable.contains(id.as_str()))
+                .cloned()
+                .collect();
+            hidden.sort();
+            hidden
+        })
+        .collect();
+    let Some(first) = hidden_by_incident.first() else {
+        return Ok(Vec::new());
+    };
+    if hidden_by_incident.iter().any(|hidden| hidden != first) {
+        return refuse(DIFFERENT_HIDDEN_STATUS_PAGES_MESSAGE);
+    }
+    Ok(first.clone())
+}
+
+/// `IncidentService.getStatusPageIdsAddedToAny`: status page IDs in `after` that are not already
+/// present on at least one of the matched incidents.
+fn added_status_page_ids(held_by_incident: &[Vec<String>], after: &[String]) -> Vec<String> {
+    let mut added: Vec<String> = Vec::new();
+    for held in held_by_incident {
+        for id in after {
+            if !held.contains(id) && !added.contains(id) {
+                added.push(id.clone());
+            }
+        }
+    }
+    added
 }
 
 /// Node's `IncidentDeclaredByHandStart.countOnCallPolicies`: the on-call policies a write
@@ -2103,17 +2353,845 @@ impl ModelHooks for TimelineHooks {
         drop(held);
         Ok(created)
     }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        let names = self.record.names();
+        timeline_on_before_delete(
+            ctx,
+            delete_by,
+            TimelineDeleteSpec {
+                timeline_table: names.timeline_table,
+                record_column: names.record_column,
+                state_column: names.timeline_state_keys[0],
+                parent_table: names.table,
+                parent_state_column: names.state_keys[0],
+                state_table: Some(names.state_table),
+                kind: names.kind,
+                updates_resolved_at: false,
+            },
+        )
+        .await
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        let names = self.record.names();
+        timeline_on_delete_success(
+            ctx,
+            on_delete,
+            deleted_ids,
+            TimelineDeleteSpec {
+                timeline_table: names.timeline_table,
+                record_column: names.record_column,
+                state_column: names.timeline_state_keys[0],
+                parent_table: names.table,
+                parent_state_column: names.state_keys[0],
+                state_table: Some(names.state_table),
+                kind: names.kind,
+                updates_resolved_at: false,
+            },
+        )
+        .await
+    }
 }
 
-/// What a scheduled maintenance timeline row's delete carries from `on_before_delete` to
-/// `on_delete_success`: the event it belonged to and any preceding row whose `endsAt` must
-/// be re-stitched once the row is deleted.
+/// The two episode record kinds (`IncidentEpisode`, `AlertEpisode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EpisodeRecord {
+    Incident,
+    Alert,
+}
+
+impl EpisodeRecord {
+    const fn names(self) -> &'static EpisodeNames {
+        match self {
+            Self::Incident => &INCIDENT_EPISODE,
+            Self::Alert => &ALERT_EPISODE,
+        }
+    }
+}
+
 #[derive(Debug)]
-struct ScheduledMaintenanceTimelineDelete {
-    scheduled_maintenance_id: String,
+struct EpisodeNames {
+    table: &'static str,
+    noun: &'static str,
+    service: &'static str,
+    state_keys: [&'static str; 2],
+    state_title: &'static str,
+    state_table: &'static str,
+    invalid_state_message: &'static str,
+    no_created_state_message: &'static str,
+    timeline_table: &'static str,
+    record_column: &'static str,
+    timeline_state_keys: [&'static str; 2],
+    kind: StateTimelineRecordKind,
+    triggered_kind: TriggeredRecordKind,
+    owner_user_table: &'static str,
+    owner_team_table: &'static str,
+    counter_column: &'static str,
+    starts_at_column: &'static str,
+    prefix_column: &'static str,
+}
+
+impl EpisodeNames {
+    const fn owner_picks(&self) -> OwnerPicks<'static> {
+        OwnerPicks {
+            owner_user_table: self.owner_user_table,
+            owner_team_table: self.owner_team_table,
+            record_column: self.record_column,
+        }
+    }
+
+    const fn delete_spec(&self) -> TimelineDeleteSpec {
+        TimelineDeleteSpec {
+            timeline_table: self.timeline_table,
+            record_column: self.record_column,
+            state_column: self.timeline_state_keys[0],
+            parent_table: self.table,
+            parent_state_column: self.state_keys[0],
+            state_table: Some(self.state_table),
+            kind: self.kind,
+            updates_resolved_at: true,
+        }
+    }
+}
+
+const INCIDENT_EPISODE: EpisodeNames = EpisodeNames {
+    table: "IncidentEpisode",
+    noun: "incident episode",
+    service: "IncidentEpisodeService",
+    state_keys: ["currentIncidentStateId", "currentIncidentState"],
+    state_title: "Incident State",
+    state_table: "IncidentState",
+    invalid_state_message: INVALID_INCIDENT_STATE_MESSAGE,
+    no_created_state_message: "Created incident state not found for this project. Please add created incident state from settings.",
+    timeline_table: "IncidentEpisodeStateTimeline",
+    record_column: "incidentEpisodeId",
+    timeline_state_keys: ["incidentStateId", "incidentState"],
+    kind: StateTimelineRecordKind::IncidentEpisode,
+    triggered_kind: TriggeredRecordKind::IncidentEpisode,
+    owner_user_table: "IncidentEpisodeOwnerUser",
+    owner_team_table: "IncidentEpisodeOwnerTeam",
+    counter_column: "incidentEpisodeCounter",
+    starts_at_column: "incidentEpisodeNumbersStartAt",
+    prefix_column: "incidentEpisodeNumberPrefix",
+};
+
+const ALERT_EPISODE: EpisodeNames = EpisodeNames {
+    table: "AlertEpisode",
+    noun: "alert episode",
+    service: "AlertEpisodeService",
+    state_keys: ["currentAlertStateId", "currentAlertState"],
+    state_title: "Alert State",
+    state_table: "AlertState",
+    invalid_state_message: "Invalid alert state provided. The state does not exist or does not belong to this project.",
+    no_created_state_message: "Created alert state not found for this project. Please add created alert state from settings.",
+    timeline_table: "AlertEpisodeStateTimeline",
+    record_column: "alertEpisodeId",
+    timeline_state_keys: ["alertStateId", "alertState"],
+    kind: StateTimelineRecordKind::AlertEpisode,
+    triggered_kind: TriggeredRecordKind::AlertEpisode,
+    owner_user_table: "AlertEpisodeOwnerUser",
+    owner_team_table: "AlertEpisodeOwnerTeam",
+    counter_column: "alertEpisodeCounter",
+    starts_at_column: "alertEpisodeNumbersStartAt",
+    prefix_column: "alertEpisodeNumberPrefix",
+};
+
+/// An incident episode's or alert episode's own record (`IncidentEpisodeService`,
+/// `AlertEpisodeService`): defaults starting state & episode number, records initial state
+/// timeline, adds picked owners, and schedules real on-call policy executions (`#14413`).
+#[derive(Debug)]
+struct EpisodeHooks {
+    episode: EpisodeRecord,
+    postgres: Option<PgPool>,
+}
+
+#[async_trait]
+impl ModelHooks for EpisodeHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let names = self.episode.names();
+        let props = &create_by.props;
+        let project = props
+            .tenant_id
+            .clone()
+            .or_else(|| create_by.data.get("projectId").and_then(read_id));
+        let project_id = match project {
+            Some(project) if props.is_root || props.tenant_id.is_some() => project,
+            _ => return refuse(format!("ProjectId required to create {}.", names.noun)),
+        };
+
+        let data = &mut create_by.data;
+        if self.episode == EpisodeRecord::Incident {
+            let is_private = data.get("isPrivate").filter(|value| !value.is_null());
+            if is_private.is_some_and(|value| to_stored_boolean(Some(value)) != Some(false)) {
+                data.insert("isVisibleOnStatusPage".to_string(), json!(false));
+                data.insert(
+                    NOTIFIES_SUBSCRIBERS_ON_EPISODE_CREATE.to_string(),
+                    json!(false),
+                );
+            }
+            if !is_set(data, "declaredAt") {
+                data.insert("declaredAt".to_string(), json!(now_text()));
+            }
+            decide_subscribers(
+                data,
+                NOTIFIES_SUBSCRIBERS_ON_EPISODE_CREATE,
+                "subscriberNotificationStatusOnEpisodeCreated",
+                SUBSCRIBERS_SKIPPED_ON_EPISODE_CREATE_MESSAGE,
+            );
+        }
+
+        let picked = read_consistent(data, &names.state_keys, names.state_title)?;
+        let state_id = match picked {
+            Some(picked) => {
+                let states = project_states_for_table(ctx, names.state_table, &project_id).await?;
+                if starting_stage(&states, &picked).is_none() {
+                    return refuse(names.invalid_state_message);
+                }
+                picked
+            }
+            None => {
+                created_state_id_for_table(
+                    ctx,
+                    names.state_table,
+                    names.no_created_state_message,
+                    &project_id,
+                )
+                .await?
+            }
+        };
+
+        check_owners_picked_on_create(
+            ctx,
+            names.owner_picks(),
+            &create_by.data,
+            &create_by.misc_data_props,
+            &create_by.props,
+        )
+        .await?;
+
+        stamp(&mut create_by.data, &names.state_keys, Some(&state_id));
+
+        if !is_set(&create_by.data, "episodeNumber") && self.postgres.is_some() {
+            let (number, prefix) = take_next_number_for_columns(
+                self.postgres.as_ref(),
+                names.counter_column,
+                names.starts_at_column,
+                names.prefix_column,
+                &project_id,
+            )
+            .await?;
+            create_by
+                .data
+                .insert("episodeNumber".to_string(), json!(number));
+            create_by.data.insert(
+                "episodeNumberWithPrefix".to_string(),
+                json!(NumberPrefixUtil::format_number(prefix.as_deref(), number)),
+            );
+        }
+
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let names = self.episode.names();
+        let create_by = &on_create.create_by;
+        let record_id = id_of(&created, "_id");
+        let project_id = id_of(&created, "projectId");
+
+        let first_tl = episode_first_state(ctx, self.episode, &created, &create_by.props).await;
+        or_logged(
+            first_tl,
+            (),
+            &format!(
+                "Handle {} state change failed in {}.onCreateSuccess",
+                names.noun, names.service
+            ),
+        );
+
+        let misc = &create_by.misc_data_props;
+        let notifies = create_by.props.is_root && misc.get("notifyOwners") == Some(&json!(true));
+        let owners = add_owners(
+            ctx,
+            names.owner_picks(),
+            &record_id,
+            &project_id,
+            misc,
+            &create_by.props,
+            Some(!notifies),
+        )
+        .await;
+        or_logged(
+            owners,
+            (),
+            &format!("Add owners failed in {}.onCreateSuccess", names.service),
+        );
+
+        if let (Some(pool), Ok(proj_uuid), Ok(rec_uuid)) = (
+            self.postgres.as_ref(),
+            Uuid::parse_str(&project_id),
+            Uuid::parse_str(&record_id),
+        ) {
+            let scheduled = schedule_on_call_policies_for_record(
+                pool,
+                names.triggered_kind,
+                proj_uuid,
+                rec_uuid,
+            )
+            .await;
+            or_logged(
+                scheduled.map(|_| ()),
+                (),
+                &format!(
+                    "On-call policy scheduling failed in {}.onCreateSuccess",
+                    names.service
+                ),
+            );
+        }
+
+        Ok(created)
+    }
+}
+
+/// Inserts an episode's initial state timeline row unless its timeline already holds that state.
+async fn episode_first_state(
+    ctx: HookContext<'_>,
+    episode: EpisodeRecord,
+    created: &PgRow,
+    by: &InteractionProps,
+) -> Result<(), DbError> {
+    let names = episode.names();
+    let [state_column, _] = names.timeline_state_keys;
+    let record_id = id_of(created, "_id");
+    let project_id = id_of(created, "projectId");
+    let state_id = id_of(created, names.state_keys[0]);
+    if record_id.is_empty() || project_id.is_empty() || state_id.is_empty() {
+        return Ok(());
+    }
+    let last = find_rows(
+        ctx,
+        names.timeline_table,
+        object([
+            (names.record_column, json!(record_id)),
+            ("projectId", json!(project_id)),
+        ]),
+        columns(&["_id", state_column]),
+        Some(("createdAt", "DESC")),
+        1,
+    )
+    .await?;
+    let in_state_already = last
+        .first()
+        .is_some_and(|row| id_of(row, state_column) == state_id);
+    if !in_state_already {
+        let mut row = object([
+            (names.record_column, json!(record_id)),
+            (state_column, json!(state_id)),
+            ("projectId", json!(project_id)),
+            ("isOwnerNotified", json!(true)),
+        ]);
+        if episode == EpisodeRecord::Incident {
+            if let Some(declared_at) = last
+                .is_empty()
+                .then(|| created.get("declaredAt"))
+                .flatten()
+                .filter(|at| !js::is_falsy(Some(at)))
+            {
+                row.insert("startsAt".to_string(), declared_at.clone());
+            }
+            row.insert(
+                "shouldStatusPageSubscribersBeNotified".to_string(),
+                json!(false),
+            );
+            row.insert("subscriberNotificationStatus".to_string(), json!("Skipped"));
+            row.insert(
+                "subscriberNotificationStatusMessage".to_string(),
+                json!(
+                    "The episode's first state is part of its created notification, so it is not sent to subscribers on its own."
+                ),
+            );
+        }
+        if let Some(root_cause) = created
+            .get("rootCause")
+            .filter(|value| !js::is_falsy(Some(value)))
+        {
+            row.insert("rootCause".to_string(), root_cause.clone());
+        }
+        let mut props = InteractionProps::root();
+        if episode == EpisodeRecord::Incident {
+            written_by_api_key(&mut props, by);
+        }
+        ctx.service
+            .create(table(names.timeline_table)?, row, &props, Vec::new())
+            .await?;
+    }
+    Ok(())
+}
+
+/// A row of an incident episode's or alert episode's state timeline
+/// (`IncidentEpisodeStateTimelineService`, `AlertEpisodeStateTimelineService`).
+#[derive(Debug)]
+struct EpisodeTimelineHooks {
+    episode: EpisodeRecord,
+}
+
+#[async_trait]
+impl ModelHooks for EpisodeTimelineHooks {
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        mut create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        let names = self.episode.names();
+        let [state_column, state_relation] = names.timeline_state_keys;
+        let is_grouping_reopen =
+            create_by.misc_data_props.get("isGroupingRuleReopen") == Some(&json!(true));
+        let data = &mut create_by.data;
+        let Some(record_id) = data.get(names.record_column).and_then(read_id) else {
+            return refuse(format!("{} is null", names.record_column));
+        };
+        let Some(state_id) =
+            read_into_id_column(data, &names.timeline_state_keys, names.state_title)?
+        else {
+            return refuse(format!("{state_column} is null"));
+        };
+
+        let held = STATE_CHANGES
+            .lock(format!(
+                "{}.create {}",
+                names.timeline_table,
+                record_id.to_lowercase()
+            ))
+            .await;
+
+        let starts_at = timeline_starts_at(data.get("startsAt"));
+        data.insert("startsAt".to_string(), starts_at.clone());
+
+        let neighbour = |operator: &str| {
+            object([
+                (names.record_column, json!(record_id)),
+                ("startsAt", json!({"_type": operator, "value": starts_at})),
+            ])
+        };
+        let mut select_before = columns(&["_id", state_column, "startsAt", "endsAt"]);
+        select_before.insert(
+            state_relation.to_string(),
+            json!({"_id": true, "order": true, "name": true}),
+        );
+        let before = find_rows(
+            ctx,
+            names.timeline_table,
+            neighbour("LessThanOrEqual"),
+            select_before,
+            Some(("startsAt", "DESC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next();
+        let after = find_rows(
+            ctx,
+            names.timeline_table,
+            neighbour("GreaterThan"),
+            columns(&["_id", state_column, "startsAt", "endsAt"]),
+            Some(("startsAt", "ASC")),
+            1,
+        )
+        .await?
+        .into_iter()
+        .next();
+
+        if before.is_none() {
+            data.insert("isOwnerNotified".to_string(), json!(true));
+        }
+
+        let from = before.as_ref().map(|row| {
+            let state = row.get(state_relation).and_then(Value::as_object);
+            move_state(&id_of(row, state_column), state)
+        });
+        let to = moved_to_state(ctx, names.state_table, from.as_ref(), &state_id).await?;
+        let next = after.as_ref().map(|row| id_of(row, state_column));
+        let refusal = StateMoveUtil::get_move_refusal(
+            names.kind,
+            from.as_ref(),
+            &to,
+            next.as_deref(),
+            is_grouping_reopen,
+        );
+        if let Some(refusal) = refusal {
+            return refuse(refusal);
+        }
+
+        let ends_at = after
+            .as_ref()
+            .and_then(|row| row.get("startsAt"))
+            .filter(|at| !js::is_falsy(Some(at)));
+        if let Some(ends_at) = ends_at {
+            data.insert("endsAt".to_string(), ends_at.clone());
+        }
+
+        if self.episode == EpisodeRecord::Incident {
+            decide_subscribers(
+                data,
+                "shouldStatusPageSubscribersBeNotified",
+                "subscriberNotificationStatus",
+                SUBSCRIBERS_SKIPPED_ON_INCIDENT_EPISODE_STATE_CHANGE_MESSAGE,
+            );
+        }
+
+        let carried = TimelineCreate {
+            before,
+            after,
+            _held: held,
+        };
+        Ok(OnCreate::with_carry_forward(
+            create_by,
+            CarryForward::new(carried),
+        ))
+    }
+
+    async fn on_create_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let names = self.episode.names();
+        let held = on_create.carry_forward.take::<TimelineCreate>();
+        let timelines = table(names.timeline_table)?;
+        let root = InteractionProps::root();
+        let value_of = |column: &str| created.get(column).cloned().unwrap_or(Value::Null);
+        let by_id = |row: &PgRow| object([("_id", json!(id_of(row, "_id")))]);
+
+        if let Some(TimelineCreate {
+            before: Some(before),
+            after,
+            ..
+        }) = &held
+        {
+            let ends = object([("endsAt", value_of("startsAt"))]);
+            ctx.service
+                .update_one_by(timelines, by_id(before), ends, &root)
+                .await?;
+            if let Some(after) = after {
+                let starts = object([("startsAt", value_of("endsAt"))]);
+                ctx.service
+                    .update_one_by(timelines, by_id(after), starts, &root)
+                    .await?;
+            }
+        }
+
+        if !is_set(&created, "endsAt") {
+            let [state_column, _] = names.timeline_state_keys;
+            let episode_id = id_of(&created, names.record_column);
+            let project_id = id_of(&created, "projectId");
+            let state_id = id_of(&created, state_column);
+            let mut update = object([(names.state_keys[0], json!(&state_id))]);
+            if !project_id.is_empty() && !state_id.is_empty() {
+                let states = project_states_for_table(ctx, names.state_table, &project_id).await?;
+                if is_resolved_among(&states, &state_id) {
+                    let starts = created
+                        .get("startsAt")
+                        .filter(|v| !v.is_null())
+                        .cloned()
+                        .unwrap_or_else(|| json!(now_text()));
+                    update.insert("resolvedAt".to_string(), starts);
+                } else {
+                    update.insert("resolvedAt".to_string(), Value::Null);
+                }
+            }
+            let props = follow_on_props(&on_create.create_by.props);
+            ctx.service
+                .update_one_by(
+                    table(names.table)?,
+                    object([("_id", json!(episode_id))]),
+                    update,
+                    &props,
+                )
+                .await?;
+        }
+
+        drop(held);
+        Ok(created)
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        timeline_on_before_delete(ctx, delete_by, self.episode.names().delete_spec()).await
+    }
+
+    async fn on_delete_success(
+        &self,
+        ctx: HookContext<'_>,
+        on_delete: &mut OnDelete,
+        deleted_ids: &[Uuid],
+    ) -> Result<(), DbError> {
+        timeline_on_delete_success(
+            ctx,
+            on_delete,
+            deleted_ids,
+            self.episode.names().delete_spec(),
+        )
+        .await
+    }
+}
+
+/// Static column/table metadata for shared state timeline delete handling across all 5 tables
+/// (`IncidentStateTimeline`, `AlertStateTimeline`, `IncidentEpisodeStateTimeline`,
+/// `AlertEpisodeStateTimeline`, `ScheduledMaintenanceStateTimeline`).
+#[derive(Debug, Clone, Copy)]
+struct TimelineDeleteSpec {
+    timeline_table: &'static str,
+    record_column: &'static str,
+    state_column: &'static str,
+    parent_table: &'static str,
+    parent_state_column: &'static str,
+    state_table: Option<&'static str>,
+    kind: StateTimelineRecordKind,
+    updates_resolved_at: bool,
+}
+
+/// What a state timeline row's delete carries from `on_before_delete` to `on_delete_success`:
+/// the parent record it belonged to and any preceding row whose `endsAt` must be re-stitched.
+#[derive(Debug)]
+struct TimelineDeleteCarry {
+    record_id: String,
     before_id: Option<Uuid>,
     before_ends_at: Option<Value>,
 }
+
+async fn timeline_on_before_delete(
+    ctx: HookContext<'_>,
+    mut delete_by: DeleteBy,
+    spec: TimelineDeleteSpec,
+) -> Result<OnDelete, DbError> {
+    // OneUptime's own deletes by query (retention purges, cleanups) move no
+    // neighbour unless they name one entry by its id (`Service.getOneRowIdNamedBy`).
+    if delete_by.props.is_root && delete_by.query.get("_id").and_then(read_id).is_none() {
+        return Ok(OnDelete::new(delete_by));
+    }
+
+    let select = columns(&[spec.record_column, "startsAt", "endsAt"]);
+    let to_be_deleted = ctx
+        .service
+        .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
+        .await?;
+
+    if to_be_deleted.writes_more {
+        return Ok(OnDelete::new(delete_by));
+    }
+
+    let Some(row) = to_be_deleted.row else {
+        return Ok(OnDelete::new(delete_by));
+    };
+
+    let record_id = id_of(&row, spec.record_column);
+    if record_id.is_empty() {
+        return Ok(OnDelete::new(delete_by));
+    }
+
+    let count = ctx
+        .service
+        .count_by(
+            ctx.table,
+            object([(spec.record_column, json!(&record_id))]),
+            None,
+            &InteractionProps::root(),
+            false,
+        )
+        .await?
+        .count;
+
+    if count == 1 {
+        return refuse(only_state_delete_message(spec.kind));
+    }
+
+    let row_id = id_of(&row, "_id");
+    let (before_id, before_ends_at) =
+        if let Some(starts_at) = row.get("startsAt").filter(|v| !v.is_null()) {
+            let before_query = object([
+                ("_id", json!({"_type": "NotEqual", "value": &row_id})),
+                (spec.record_column, json!(&record_id)),
+                (
+                    "startsAt",
+                    json!({"_type": "LessThanOrEqual", "value": starts_at}),
+                ),
+            ]);
+            let before = find_rows(
+                ctx,
+                spec.timeline_table,
+                before_query,
+                columns(&["_id", spec.state_column, "startsAt", "endsAt"]),
+                Some(("startsAt", "DESC")),
+                1,
+            )
+            .await?
+            .into_iter()
+            .next();
+
+            let after_query = object([
+                ("_id", json!({"_type": "NotEqual", "value": &row_id})),
+                (spec.record_column, json!(&record_id)),
+                (
+                    "startsAt",
+                    json!({"_type": "GreaterThan", "value": starts_at}),
+                ),
+            ]);
+            let after = find_rows(
+                ctx,
+                spec.timeline_table,
+                after_query,
+                columns(&["_id", spec.state_column, "startsAt", "endsAt"]),
+                Some(("startsAt", "ASC")),
+                1,
+            )
+            .await?
+            .into_iter()
+            .next();
+
+            if let Some(before_row) = before {
+                let bid = Uuid::parse_str(&id_of(&before_row, "_id")).ok();
+                let new_ends_at = match &after {
+                    None => row.get("endsAt").cloned().unwrap_or(Value::Null),
+                    Some(after_row) => after_row.get("startsAt").cloned().unwrap_or(Value::Null),
+                };
+                (bid, Some(new_ends_at))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+    Ok(OnDelete::with_carry_forward(
+        delete_by,
+        CarryForward::new(TimelineDeleteCarry {
+            record_id,
+            before_id,
+            before_ends_at,
+        }),
+    ))
+}
+
+async fn timeline_on_delete_success(
+    ctx: HookContext<'_>,
+    on_delete: &mut OnDelete,
+    deleted_ids: &[Uuid],
+    spec: TimelineDeleteSpec,
+) -> Result<(), DbError> {
+    if deleted_ids.is_empty() {
+        return Ok(());
+    }
+    let Some(carry) = on_delete.carry_forward.take::<TimelineDeleteCarry>() else {
+        return Ok(());
+    };
+
+    if let (Some(before_id), Some(new_ends_at)) = (carry.before_id, carry.before_ends_at) {
+        let mut root_no_hooks = InteractionProps::root();
+        root_no_hooks.ignore_hooks = true;
+        ctx.service
+            .update_one_by_id(
+                ctx.table,
+                before_id,
+                object([("endsAt", new_ends_at)]),
+                None,
+                &root_no_hooks,
+            )
+            .await?;
+    }
+
+    let latest = find_rows(
+        ctx,
+        spec.timeline_table,
+        object([(spec.record_column, json!(&carry.record_id))]),
+        columns(&["_id", "projectId", spec.state_column, "startsAt"]),
+        Some(("startsAt", "DESC")),
+        1,
+    )
+    .await?
+    .into_iter()
+    .next();
+
+    if let Some(latest_row) = latest {
+        let latest_state_id = id_of(&latest_row, spec.state_column);
+        if !latest_state_id.is_empty() {
+            let mut update = object([(spec.parent_state_column, json!(&latest_state_id))]);
+            if spec.updates_resolved_at {
+                let project_id = id_of(&latest_row, "projectId");
+                if let (Some(state_table), false) = (spec.state_table, project_id.is_empty()) {
+                    let states = project_states_for_table(ctx, state_table, &project_id).await?;
+                    if !is_resolved_among(&states, &latest_state_id) {
+                        update.insert("resolvedAt".to_string(), Value::Null);
+                    } else {
+                        let parent = find_rows(
+                            ctx,
+                            spec.parent_table,
+                            object([("_id", json!(&carry.record_id))]),
+                            columns(&["_id", "resolvedAt"]),
+                            None,
+                            1,
+                        )
+                        .await?
+                        .into_iter()
+                        .next();
+                        let has_resolved_at =
+                            parent.as_ref().is_some_and(|row| is_set(row, "resolvedAt"));
+                        if !has_resolved_at {
+                            let resolved_at = latest_row
+                                .get("startsAt")
+                                .filter(|v| !v.is_null())
+                                .cloned()
+                                .unwrap_or_else(|| json!(now_text()));
+                            update.insert("resolvedAt".to_string(), resolved_at);
+                        }
+                    }
+                }
+            }
+            ctx.service
+                .update_one_by(
+                    table(spec.parent_table)?,
+                    object([("_id", json!(&carry.record_id))]),
+                    update,
+                    &InteractionProps::root(),
+                )
+                .await?;
+        }
+    }
+
+    Ok(())
+}
+
+const SCHEDULED_MAINTENANCE_DELETE_SPEC: TimelineDeleteSpec = TimelineDeleteSpec {
+    timeline_table: "ScheduledMaintenanceStateTimeline",
+    record_column: "scheduledMaintenanceId",
+    state_column: "scheduledMaintenanceStateId",
+    parent_table: "ScheduledMaintenance",
+    parent_state_column: "currentScheduledMaintenanceStateId",
+    state_table: None,
+    kind: StateTimelineRecordKind::ScheduledMaintenance,
+    updates_resolved_at: false,
+};
 
 /// A row of a scheduled maintenance event's state timeline
 /// (`ScheduledMaintenanceStateTimelineService`): enforces forward-only state transitions,
@@ -2288,117 +3366,9 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
     async fn on_before_delete(
         &self,
         ctx: HookContext<'_>,
-        mut delete_by: DeleteBy,
+        delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
-        // OneUptime's own deletes by query (retention purges, cleanups) move no
-        // neighbour unless they name one entry by its id (`Service.getOneRowIdNamedBy`).
-        if delete_by.props.is_root && delete_by.query.get("_id").and_then(read_id).is_none() {
-            return Ok(OnDelete::new(delete_by));
-        }
-
-        let select = columns(&["scheduledMaintenanceId", "startsAt", "endsAt"]);
-        let to_be_deleted = ctx
-            .service
-            .find_one_row_and_hold_delete_to_it(ctx.table, &mut delete_by, &select)
-            .await?;
-
-        if to_be_deleted.writes_more {
-            return Ok(OnDelete::new(delete_by));
-        }
-
-        let Some(row) = to_be_deleted.row else {
-            return Ok(OnDelete::new(delete_by));
-        };
-
-        let scheduled_maintenance_id = id_of(&row, "scheduledMaintenanceId");
-        if scheduled_maintenance_id.is_empty() {
-            return Ok(OnDelete::new(delete_by));
-        }
-
-        let count = ctx
-            .service
-            .count_by(
-                ctx.table,
-                object([("scheduledMaintenanceId", json!(&scheduled_maintenance_id))]),
-                None,
-                &InteractionProps::root(),
-                false,
-            )
-            .await?
-            .count;
-
-        if count == 1 {
-            return refuse(only_state_delete_message(
-                StateTimelineRecordKind::ScheduledMaintenance,
-            ));
-        }
-
-        let row_id = id_of(&row, "_id");
-        let (before_id, before_ends_at) = if let Some(starts_at) =
-            row.get("startsAt").filter(|v| !v.is_null())
-        {
-            let before_query = object([
-                ("_id", json!({"_type": "NotEqual", "value": &row_id})),
-                ("scheduledMaintenanceId", json!(&scheduled_maintenance_id)),
-                (
-                    "startsAt",
-                    json!({"_type": "LessThanOrEqual", "value": starts_at}),
-                ),
-            ]);
-            let before = find_rows(
-                ctx,
-                "ScheduledMaintenanceStateTimeline",
-                before_query,
-                columns(&["_id", "scheduledMaintenanceStateId", "startsAt", "endsAt"]),
-                Some(("startsAt", "DESC")),
-                1,
-            )
-            .await?
-            .into_iter()
-            .next();
-
-            let after_query = object([
-                ("_id", json!({"_type": "NotEqual", "value": &row_id})),
-                ("scheduledMaintenanceId", json!(&scheduled_maintenance_id)),
-                (
-                    "startsAt",
-                    json!({"_type": "GreaterThan", "value": starts_at}),
-                ),
-            ]);
-            let after = find_rows(
-                ctx,
-                "ScheduledMaintenanceStateTimeline",
-                after_query,
-                columns(&["_id", "scheduledMaintenanceStateId", "startsAt", "endsAt"]),
-                Some(("startsAt", "ASC")),
-                1,
-            )
-            .await?
-            .into_iter()
-            .next();
-
-            if let Some(before_row) = before {
-                let bid = Uuid::parse_str(&id_of(&before_row, "_id")).ok();
-                let new_ends_at = match &after {
-                    None => row.get("endsAt").cloned().unwrap_or(Value::Null),
-                    Some(after_row) => after_row.get("startsAt").cloned().unwrap_or(Value::Null),
-                };
-                (bid, Some(new_ends_at))
-            } else {
-                (None, None)
-            }
-        } else {
-            (None, None)
-        };
-
-        Ok(OnDelete::with_carry_forward(
-            delete_by,
-            CarryForward::new(ScheduledMaintenanceTimelineDelete {
-                scheduled_maintenance_id,
-                before_id,
-                before_ends_at,
-            }),
-        ))
+        timeline_on_before_delete(ctx, delete_by, SCHEDULED_MAINTENANCE_DELETE_SPEC).await
     }
 
     async fn on_delete_success(
@@ -2407,60 +3377,13 @@ impl ModelHooks for ScheduledMaintenanceStateTimelineHooks {
         on_delete: &mut OnDelete,
         deleted_ids: &[Uuid],
     ) -> Result<(), DbError> {
-        if deleted_ids.is_empty() {
-            return Ok(());
-        }
-        let Some(carry) = on_delete
-            .carry_forward
-            .take::<ScheduledMaintenanceTimelineDelete>()
-        else {
-            return Ok(());
-        };
-
-        if let (Some(before_id), Some(new_ends_at)) = (carry.before_id, carry.before_ends_at) {
-            let mut root_no_hooks = InteractionProps::root();
-            root_no_hooks.ignore_hooks = true;
-            ctx.service
-                .update_one_by_id(
-                    ctx.table,
-                    before_id,
-                    object([("endsAt", new_ends_at)]),
-                    None,
-                    &root_no_hooks,
-                )
-                .await?;
-        }
-
-        let latest = find_rows(
+        timeline_on_delete_success(
             ctx,
-            "ScheduledMaintenanceStateTimeline",
-            object([(
-                "scheduledMaintenanceId",
-                json!(&carry.scheduled_maintenance_id),
-            )]),
-            columns(&["_id", "scheduledMaintenanceStateId"]),
-            Some(("startsAt", "DESC")),
-            1,
+            on_delete,
+            deleted_ids,
+            SCHEDULED_MAINTENANCE_DELETE_SPEC,
         )
-        .await?
-        .into_iter()
-        .next();
-
-        if let Some(latest_row) = latest {
-            let latest_state_id = id_of(&latest_row, "scheduledMaintenanceStateId");
-            if !latest_state_id.is_empty() {
-                ctx.service
-                    .update_one_by(
-                        table("ScheduledMaintenance")?,
-                        object([("_id", json!(&carry.scheduled_maintenance_id))]),
-                        object([("currentScheduledMaintenanceStateId", json!(latest_state_id))]),
-                        &InteractionProps::root(),
-                    )
-                    .await?;
-            }
-        }
-
-        Ok(())
+        .await
     }
 }
 
@@ -3093,5 +4016,41 @@ mod tests {
     fn a_step_that_fails_is_logged_and_gone_on_from() {
         assert_eq!(or_logged(Err::<i32, _>("it broke"), 7, "A step failed"), 7);
         assert_eq!(or_logged(Ok::<_, String>(3), 7, "A step failed"), 3);
+    }
+
+    #[test]
+    fn incident_status_page_scope_update_helpers_preserve_hidden_and_detect_added() -> TestResult {
+        let readable: HashSet<String> = ["sp1".to_string()].into_iter().collect();
+        let same_hidden = vec![
+            vec!["sp1".to_string(), "sp2".to_string()],
+            vec!["sp2".to_string()],
+        ];
+        assert_eq!(
+            resolve_hidden_status_pages(&same_hidden, &readable)?,
+            vec!["sp2".to_string()]
+        );
+
+        let diff_hidden = vec![
+            vec!["sp1".to_string(), "sp2".to_string()],
+            vec!["sp1".to_string(), "sp3".to_string()],
+        ];
+        assert_eq!(
+            resolve_hidden_status_pages(&diff_hidden, &readable).err(),
+            refused(DIFFERENT_HIDDEN_STATUS_PAGES_MESSAGE)
+        );
+
+        assert_eq!(
+            added_status_page_ids(
+                &[vec!["sp1".to_string(), "sp2".to_string()]],
+                &["sp2".to_string(), "sp3".to_string()]
+            ),
+            vec!["sp3".to_string()]
+        );
+        assert!(added_status_page_ids(
+            &[vec!["sp1".to_string(), "sp2".to_string()]],
+            &["sp2".to_string()]
+        )
+        .is_empty());
+        Ok(())
     }
 }

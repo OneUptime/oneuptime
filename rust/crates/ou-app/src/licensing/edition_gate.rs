@@ -97,6 +97,10 @@ pub fn feature_for_enterprise_table(table_name: &str) -> &'static str {
 pub fn feature_for_enterprise_column(table_name: &str, column_name: &str) -> Option<&'static str> {
     match (table_name, column_name) {
         ("Project", "telemetryRetentionConfig") => Some("telemetry-retention"),
+        (
+            "Project",
+            "enableAuditLogs" | "storeSystemEventsInAuditLogs" | "auditLogsRetentionInDays",
+        ) => Some("audit-logs"),
         (table, "retainTelemetryDataForDays" | "telemetryRetentionConfig")
             if TELEMETRY_RETENTION_RESOURCE_TABLES.contains(&table) =>
         {
@@ -305,6 +309,21 @@ mod tests {
                 COMMUNITY_EDITION_MESSAGE.to_string()
             ))
         );
+        let enable_audit: Map<String, Value> = json!({"enableAuditLogs": true})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            gate.check_column_writes("Project", &enable_audit).err(),
+            Some(DbError::PaymentRequired(
+                COMMUNITY_EDITION_MESSAGE.to_string()
+            ))
+        );
+        let disable_audit: Map<String, Value> = json!({"enableAuditLogs": false})
+            .as_object()
+            .cloned()
+            .unwrap_or_default();
+        assert!(gate.check_column_writes("Project", &disable_audit).is_ok());
     }
 
     #[test]

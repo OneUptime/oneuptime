@@ -7,6 +7,7 @@ How to change OneUptime's databases. PostgreSQL holds the product's operational 
 The committed database baseline is **frozen** at the final Node/TypeORM release:
 
 - [`rust/crates/ou-db-pg/baseline`](../../rust/crates/ou-db-pg/baseline): PostgreSQL schema (`schema.sql`), historical TypeORM migration list (`typeorm_migrations.tsv`), historical data migration markers (`data_migrations.txt`), and default `GlobalConfig` seed (`global_config.json`).
+- [`rust/crates/ou-db-pg/migrations`](../../rust/crates/ou-db-pg/migrations): idempotent SQL migrations, starting with the two post-18.7.0 bridge migrations that let OneUptime `18.7.0` installations upgrade directly to the Rust server, followed by any Rust-owned schema migrations (`<13-digit-timestamp>-<Name>.sql`) so rollback checks (`Scripts/Install/RollbackCheck.js`) can read them from git.
 - [`rust/crates/ou-db-ch/baseline`](../../rust/crates/ou-db-ch/baseline): ClickHouse tables and materialized views (`schema.sql`), templated with `__OU_DATABASE__` and `__OU_CLUSTER__`.
 
 Do **not** edit the frozen PostgreSQL baseline files for new schema changes. Instead, every new PostgreSQL schema change is authored as a Rust [`SqlMigration`](../../rust/crates/ou-db-pg/src/schema_migrations.rs), applied after the baseline and recorded in `ou_schema_migrations`.
@@ -21,11 +22,11 @@ Do **not** edit the frozen PostgreSQL baseline files for new schema changes. Ins
    cargo run --bin oneuptime -- generate all
    ```
 
-2. **Add a `SqlMigration` entry.** Append a new [`SqlMigration`](../../rust/crates/ou-db-pg/src/schema_migrations.rs) to `rust_schema_migrations()` in [`rust/bins/oneuptime/src/migrate.rs`](../../rust/bins/oneuptime/src/migrate.rs):
+2. **Add a `SqlMigration` entry.** Place the SQL file in `rust/crates/ou-db-pg/migrations/<13-digit-timestamp>-<Name>.sql` (included with `include_str!`) and append a new [`SqlMigration`](../../rust/crates/ou-db-pg/src/schema_migrations.rs) to `rust_schema_migrations()` in [`rust/bins/oneuptime/src/migrate.rs`](../../rust/bins/oneuptime/src/migrate.rs):
    - Give it a millisecond `timestamp` strictly greater than the previous migration's timestamp.
    - Give it a unique, descriptive `name` (recorded in `ou_schema_migrations`).
    - Set `non_transactional: true` for statements that must run outside a transaction (`CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `VALIDATE CONSTRAINT`), and make each non-transactional statement idempotent (`IF NOT EXISTS` / `IF EXISTS`) so an interrupted run can safely retry it.
-   - Keep every statement compliant with [`ou_db_pg::validate_online_ddl`](../../rust/crates/ou-db-pg/src/online_ddl.rs); `run_schema_migrations` refuses any migration that violates it, and the unit test `rust_schema_migrations_are_ordered_unique_and_online_ddl_safe` checks every registered migration in CI.
+   - Keep every statement compliant with [`ou_db_pg::validate_online_ddl`](../../rust/crates/ou-db-pg/src/lib.rs); `run_schema_migrations` refuses any migration that violates it, and the unit test `rust_schema_migrations_are_ordered_unique_and_online_ddl_safe` checks every registered migration in CI.
 
 3. **Test against a real PostgreSQL.** Run `oneuptime migrate` (and `oneuptime migrate --dry-run`) against a local PostgreSQL instance and verify both a fresh database (frozen baseline + Rust migrations) and an existing database upgrade path.
 
@@ -36,11 +37,12 @@ Do **not** edit the frozen PostgreSQL baseline files for new schema changes. Ins
 1. **Major-version guard.** Refuses an upgrade that skips a major version (`--allow-major-skip` or `ONEUPTIME_ALLOW_MAJOR_SKIP=true` overrides).
 2. **PostgreSQL schema (`ou-db-pg`).** Under the PostgreSQL schema migration advisory lock:
    - On an empty database, applies the frozen baseline in resumable chunks (`ou_baseline_progress`) and seeds `GlobalConfig`.
-   - On an existing database, verifies the frozen baseline's migrations are present (ignoring newer migrations).
+   - On an existing `18.7.0` database, applies the two post-18.7.0 bridge migrations (`rust/crates/ou-db-pg/migrations/`) idempotently and records them in `public.migrations` (taking an Enterprise pre-upgrade backup first when configured). Databases older than `18.7.0` must upgrade to `18.7.0` first.
+   - On an existing database at or ahead of the frozen baseline, verifies the baseline's migrations are present (ignoring newer migrations and deferred background worker markers containing `:`).
    - If Enterprise pre-upgrade backups are enabled and Rust `SqlMigration`s are pending, requests and waits for a pre-upgrade backup (`ou_setup::pre_upgrade_backup`) before applying them.
    - Applies pending Rust `SqlMigration`s in timestamp order and records each in `ou_schema_migrations`.
    - Ensures Rust-owned `ou_*` job and lease tables (`ou_jobs`, `ou_job_dead_letters`, `ou_cron_leases`, `ou_schema_migrations`) exist.
-3. **Encryption key check (`ou_setup::key_check`).** Verifies `ENCRYPTION_SECRET` (and `ENCRYPTION_SECRET_PREVIOUS`) against `InstanceEncryptionKeyCheck`.
+3. **Encryption key check (`ou_setup::key_check`).** Verifies `ENCRYPTION_SECRET` (and `ENCRYPTION_SECRET_PREVIOUS`) against `InstanceEncryptionKeyCheck`. Runtime pods with `RUN_DATABASE_MIGRATIONS_ON_BOOT=false` wait up to `DATABASE_MIGRATION_WAIT_TIMEOUT_MS` for PostgreSQL to reach this release's schema and run the same `ENCRYPTION_SECRET` check at boot before answering ready.
 4. **ClickHouse schema sync (`ou-db-ch`).** Applies missing ClickHouse tables and materialized views (`ON CLUSTER` when `CLICKHOUSE_CLUSTER_NAME` is configured) and records `ClickhouseSchemaSync`.
 5. **Data and startup migrations (`ou_setup`).** Runs built-in data migrations (including `UpdateGlobalConfigFromEnv`) and startup migrations (global LLM provider, bundled global Runner, help/support, first admin), recording the run in `MigrationRun`, `InstanceChangeEvent`, and `MigrationFailure` for OneUptime Health.
 
@@ -71,7 +73,7 @@ Always use online DDL on existing tables in a `non_transactional: true` `SqlMigr
 - Add foreign keys with `ALTER TABLE ... ADD CONSTRAINT ... FOREIGN KEY (...) REFERENCES ... NOT VALID;`, followed by `ALTER TABLE ... VALIDATE CONSTRAINT ...;` (which takes `SHARE UPDATE EXCLUSIVE` and does not block reads or writes).
 - Tables newly created in the same migration are empty and may create their initial indexes and constraints directly.
 
-[`ou_db_pg::validate_online_ddl`](../../rust/crates/ou-db-pg/src/online_ddl.rs) enforces these rules automatically before any migration runs.
+[`ou_db_pg::validate_online_ddl`](../../rust/crates/ou-db-pg/src/lib.rs) enforces these rules automatically before any migration runs.
 
 ### Rewrites and scans of existing tables
 

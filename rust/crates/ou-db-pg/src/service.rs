@@ -18,10 +18,10 @@ use crate::query::{
     compile_capped_count, compile_count_by_group, compile_delete, compile_insert,
     compile_m2m_batch_read, compile_paged_find_with_sort_keys, compile_update, decode_bytea_value,
     decode_pg_bytea_hex, encode_bytea_wire, extract_uuid, glob_to_like_pattern, quote_ident,
-    sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar, validate_uuid,
-    CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate, ScopedQueryBranch,
-    SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam, COUNT_BY_GROUP_MAX_GROUPS,
-    EXAMPLE_UUID,
+    quote_table_ident, sanitize_retired_query, single_pk_lookup_id, unwrap_typed_wire_scalar,
+    validate_uuid, CompiledSql, FindStrategy, PagedFindPlan, ParamBinder, ScopePredicate,
+    ScopedQueryBranch, SelectPlan, SelectedRelation, SortDirection, SortItem, SqlParam,
+    COUNT_BY_GROUP_MAX_GROUPS, EXAMPLE_UUID,
 };
 use crate::rbac::{ColumnWithholdingPlan, RbacEngine};
 use crate::record_privacy::{
@@ -32,7 +32,7 @@ use crate::record_privacy::{
 };
 use crate::relation_id;
 use async_trait::async_trait;
-use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, Utc};
 use ou_cache::PubSubBackend;
 use ou_crypto::{
     decrypt_with_rotation, encrypt, generate_password_salt, hash_password, legacy_hash_bare,
@@ -1962,7 +1962,7 @@ impl PgExecutor for SqlxPgExecutor {
                 selected.push(quoted);
             }
         }
-        let q_table = quote_ident(table.table_name)?;
+        let q_table = quote_table_ident(table.table_name)?;
         let deleted_clause = if find_column(table, "deletedAt").is_some() {
             " AND \"deletedAt\" IS NULL"
         } else {
@@ -3655,6 +3655,22 @@ fn page_size(count: usize) -> u32 {
 
 /// Holds a write's `query` to `rows`, by their ids (none: the write reaches no row), and
 /// returns the size of the window that covers just them.
+fn is_truthy_switch_value(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0 && !v.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
+struct SwitchAttributionStamp {
+    switch_column: &'static str,
+    is_on: bool,
+    stamped_columns: Vec<&'static str>,
+}
+
 fn hold_query_to_rows(query: &mut Map<String, Value>, rows: &[PgRow]) -> u32 {
     let ids: Vec<Uuid> = rows
         .iter()
@@ -3966,6 +3982,7 @@ impl PgService {
         // UserAttribution, stamped once the record's checks have passed
         let props = on_create.create_by.props.clone();
         self.stamp_attribution(table, &mut on_create.create_by.data, &props, true);
+        let _ = self.stamp_switch_attribution(table, &mut on_create.create_by.data, &props);
 
         // Extract M2M relation arrays before scalar INSERT, and encrypt & hash sensitive
         // columns prior to storage
@@ -5050,6 +5067,7 @@ impl PgService {
         // so `getChangedColumns` compares against decrypted pre-update stored values (#14146).
         let written_scalars = patch.clone();
         self.stamp_attribution(table, &mut patch, props, false);
+        let switch_stamps = self.stamp_switch_attribution(table, &mut patch, props);
         let mut stored_patch = patch.clone();
         self.protect_write_columns(table, &mut stored_patch)?;
         normalize_bytea_for_wire(table, &mut stored_patch);
@@ -5073,6 +5091,10 @@ impl PgService {
         type RowChangeReport = (Uuid, Option<(PgRow, Option<String>, WorkflowUpdateMeta)>);
         let mut updated_ids = Vec::with_capacity(rows.len());
         let mut row_change_reports: Vec<RowChangeReport> = Vec::with_capacity(rows.len());
+        let switch_snapshot_cols: Vec<String> = switch_stamps
+            .iter()
+            .map(|s| s.switch_column.to_string())
+            .collect();
         for (id, branches) in rows {
             let before_snapshot = if track_changes {
                 Some(
@@ -5089,7 +5111,35 @@ impl PgService {
             } else {
                 None
             };
-            let compiled = compile_update(table, &branches, &stored_patch, props)?;
+            // Node's `keepSwitchAttributionOfUnturnedRow`: if a row's switch is already in the
+            // target state (e.g. Terraform re-sending full resource state), drop the stamped
+            // attribution columns for this row so existing `archivedAt` / `archivedByUserId`
+            // timestamps are preserved.
+            let row_stored_patch = if switch_stamps.is_empty() {
+                stored_patch.clone()
+            } else {
+                let mut per_row = stored_patch.clone();
+                let current_switches = self
+                    .executor
+                    .snapshot_row_for_diff(table, id, &switch_snapshot_cols)
+                    .await
+                    .ok()
+                    .flatten();
+                if let Some(current) = current_switches {
+                    for stamp in &switch_stamps {
+                        let was_on = current
+                            .get(stamp.switch_column)
+                            .is_some_and(is_truthy_switch_value);
+                        if was_on == stamp.is_on {
+                            for col in &stamp.stamped_columns {
+                                per_row.remove(*col);
+                            }
+                        }
+                    }
+                }
+                per_row
+            };
+            let compiled = compile_update(table, &branches, &row_stored_patch, props)?;
             *statement = FailedStatement::write(true);
             let affected = self
                 .executor
@@ -5097,7 +5147,7 @@ impl PgService {
                     table,
                     compiled,
                     branches,
-                    patch: stored_patch.clone(),
+                    patch: row_stored_patch,
                     m2m_replacements: m2m_replacements.clone(),
                     list_changes: update_by.list_changes.clone(),
                     props: props.clone(),
@@ -5769,7 +5819,7 @@ impl PgService {
                     .on_before_move_in_list(ctx, id, &changed, props)
                     .await?;
             }
-            let q_table = quote_ident(table.table_name)?;
+            let q_table = quote_table_ident(table.table_name)?;
             let q_col = quote_ident(spec.column)?;
             let mut compiled_updates = Vec::with_capacity(changed.len());
             let mut pairs = Vec::with_capacity(changed.len());
@@ -5839,6 +5889,73 @@ impl PgService {
                 data.insert(column.to_string(), Value::String(value));
             }
         }
+    }
+
+    /// Node's `DatabaseService.stampSwitchAttribution` (`ATTRIBUTED_SWITCHES` in
+    /// `UserAttribution.ts`): when a write sets `isArchived` or `isResolved`, stamps
+    /// the corresponding `*At` and `*ByUserId` columns (or clears them to `null` when
+    /// turned off). Root writes that explicitly specify an attribution column keep their
+    /// caller-supplied value.
+    fn stamp_switch_attribution(
+        &self,
+        table: &PgTableDescriptor,
+        data: &mut PgRow,
+        props: &InteractionProps,
+    ) -> Vec<SwitchAttributionStamp> {
+        const ATTRIBUTED_SWITCHES: [(&str, &str, &str); 3] = [
+            ("isArchived", "archivedAt", "archivedByUserId"),
+            (
+                "isResolved",
+                "markedAsResolvedAt",
+                "markedAsResolvedByUserId",
+            ),
+            (
+                "isArchived",
+                "markedAsArchivedAt",
+                "markedAsArchivedByUserId",
+            ),
+        ];
+
+        let now_str = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
+        let mut stamps = Vec::new();
+        for (switch_col, at_col, by_user_col) in ATTRIBUTED_SWITCHES {
+            let Some(raw_val) = data.get(switch_col) else {
+                continue;
+            };
+            let is_on = is_truthy_switch_value(raw_val);
+            let mut stamped_columns = Vec::new();
+
+            if find_column(table, at_col).is_some() && !(props.is_root && data.contains_key(at_col))
+            {
+                let value = if is_on {
+                    Value::String(now_str.clone())
+                } else {
+                    Value::Null
+                };
+                data.insert(at_col.to_string(), value);
+                stamped_columns.push(at_col);
+            }
+
+            if find_column(table, by_user_col).is_some()
+                && !(props.is_root && data.contains_key(by_user_col))
+            {
+                let value = match (is_on, props.user_id.as_ref()) {
+                    (true, Some(uid)) if !uid.trim().is_empty() => Value::String(uid.clone()),
+                    _ => Value::Null,
+                };
+                data.insert(by_user_col.to_string(), value);
+                stamped_columns.push(by_user_col);
+            }
+
+            if !stamped_columns.is_empty() {
+                stamps.push(SwitchAttributionStamp {
+                    switch_column: switch_col,
+                    is_on,
+                    stamped_columns,
+                });
+            }
+        }
+        stamps
     }
 
     fn protect_write_columns(

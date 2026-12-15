@@ -570,6 +570,25 @@ pub fn clickhouse_client(settings: &ClickHouseSettings) -> Result<ClickHouseClie
         .map_err(|error| AppError::Datastore(format!("ClickHouse: {error}")))
 }
 
+/// Extracts a credential-free `host[:port]` label from a Valkey/Redis URL for
+/// operator logs and `/status/ready` messages without ever exposing passwords.
+pub fn valkey_endpoint_label(url: &str) -> String {
+    let without_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+        .trim();
+    if host_port.is_empty() {
+        "Valkey".to_string()
+    } else {
+        host_port.to_string()
+    }
+}
+
 /// Connects to the Valkey at `url`, trying again each second until `wait`
 /// has passed, as Node's boot waits for Redis.
 pub async fn connect_valkey(
@@ -577,6 +596,7 @@ pub async fn connect_valkey(
     tls: &ValkeyTls,
     wait: Duration,
 ) -> Result<ValkeyCacheBackend, AppError> {
+    let endpoint = valkey_endpoint_label(url);
     let deadline = Instant::now() + wait;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -592,10 +612,41 @@ pub async fn connect_valkey(
         };
         if Instant::now() >= deadline {
             return Err(AppError::Datastore(format!(
-                "Valkey could not be reached: {error}"
+                "Valkey at {endpoint} could not be reached: {error}"
             )));
         }
-        tracing::warn!(%error, "Valkey could not be reached yet; trying again");
+        tracing::warn!(
+            endpoint = %endpoint,
+            %error,
+            "Valkey could not be reached yet; trying again"
+        );
         tokio::time::sleep(Duration::from_secs(1).min(left)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valkey_endpoint_label_strips_credentials_and_paths() {
+        assert_eq!(
+            valkey_endpoint_label("redis://127.0.0.1:6379/0"),
+            "127.0.0.1:6379"
+        );
+        assert_eq!(
+            valkey_endpoint_label("rediss://:super-secret@valkey.internal:6380/2?tls=true"),
+            "valkey.internal:6380"
+        );
+        assert_eq!(
+            valkey_endpoint_label("redis://admin:p@ssword@cache.local:6379/1"),
+            "cache.local:6379"
+        );
+        assert_eq!(
+            valkey_endpoint_label("rediss://:pw@[::1]:6379/0"),
+            "[::1]:6379"
+        );
+        assert_eq!(valkey_endpoint_label(""), "Valkey");
+        assert_eq!(valkey_endpoint_label("redis://:only-secret@/0"), "Valkey");
     }
 }

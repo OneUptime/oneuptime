@@ -67,7 +67,8 @@ WITH next_job AS (
     SELECT "_id"
     FROM "RunnerJob"
     WHERE "status" = 'Pending'
-      AND "runnerId" = $1
+      AND "deletedAt" IS NULL
+      AND "targetAgentId" = $1
       AND "origin" = ANY($2)
       AND "stepType" = ANY($3)
     ORDER BY "createdAt" ASC
@@ -76,6 +77,7 @@ WITH next_job AS (
 )
 UPDATE "RunnerJob" j
 SET "status" = 'Claimed',
+    "assignedAgentId" = $1,
     "claimedAt" = NOW(),
     "leaseExpiresAt" = NOW() + make_interval(secs => $4),
     "updatedAt" = NOW()
@@ -102,7 +104,8 @@ pub enum RunnerJobStatus {
     Claimed,
     /// Actively executing on a Runner or AI agent.
     Running,
-    /// Finished successfully.
+    /// Finished successfully (Node wire value: `"Succeeded"`).
+    #[serde(rename = "Succeeded", alias = "Completed")]
     Completed,
     /// Finished with an error or refusal.
     Failed,
@@ -113,6 +116,34 @@ pub enum RunnerJobStatus {
 }
 
 impl RunnerJobStatus {
+    /// Canonical PostgreSQL / Dashboard wire string matching Node's `RunnerJobStatus.ts`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Claimed => "Claimed",
+            Self::Running => "Running",
+            Self::Completed => "Succeeded",
+            Self::Failed => "Failed",
+            Self::Cancelled => "Cancelled",
+            Self::TimedOut => "TimedOut",
+        }
+    }
+
+    /// Parses a PostgreSQL / wire status string, accepting both Node's `"Succeeded"`
+    /// and legacy Rust `"Completed"`.
+    pub fn from_wire_str(raw: &str) -> Option<Self> {
+        match raw {
+            "Pending" => Some(Self::Pending),
+            "Claimed" => Some(Self::Claimed),
+            "Running" => Some(Self::Running),
+            "Succeeded" | "Completed" => Some(Self::Completed),
+            "Failed" => Some(Self::Failed),
+            "Cancelled" => Some(Self::Cancelled),
+            "TimedOut" => Some(Self::TimedOut),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if no further state transitions are permitted.
     pub fn is_terminal(self) -> bool {
         matches!(

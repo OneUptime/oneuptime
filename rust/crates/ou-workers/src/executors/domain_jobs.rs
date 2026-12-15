@@ -623,7 +623,7 @@ pub async fn cleanup_stale_message_queues(
                SELECT "_id" FROM "MessageQueue"
                WHERE "deletedAt" IS NULL
                  AND COALESCE("isArchived", FALSE) = FALSE
-                 AND "discoverySource" = 'Discovered'
+                 AND "discoverySource" IN ('traces', 'broker-metrics')
                  AND "lastSeenAt" IS NOT NULL
                  AND "lastSeenAt" < $2
                ORDER BY "_id" ASC
@@ -1314,6 +1314,179 @@ pub async fn run_data_security_job(
 // 4. SIEM, Detection Rules, Blocklist, Automatic Response, Cases & Threat Intel
 // ============================================================================
 
+/// Finds an open `SecurityCase` matching `(project_id, grouping_key)` or opens
+/// a new one using the project's default `SecurityCaseStatus` and
+/// `SecurityCasePriority` (`SecurityCaseIngest.openCase` parity, `#14407`).
+async fn find_or_open_security_case(
+    pool: &PgPool,
+    project_id: Uuid,
+    title: &str,
+    source: &str,
+    severity: &str,
+    grouping_key: &str,
+    now: DateTime<Utc>,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT c."_id"
+           FROM "SecurityCase" AS c
+           LEFT JOIN "SecurityCaseStatus" AS st
+             ON st."_id" = c."securityCaseStatusId" AND st."deletedAt" IS NULL
+           WHERE c."projectId" = $1
+             AND c."groupingKey" = $2
+             AND c."deletedAt" IS NULL
+             AND COALESCE(st."isClosedStatus", FALSE) = FALSE
+           ORDER BY c."createdAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(grouping_key)
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some(case_id) = existing {
+        return Ok(Some(case_id));
+    }
+
+    let status_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "SecurityCaseStatus"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND COALESCE("isArchived", FALSE) = FALSE
+           ORDER BY "isNewStatus" DESC, "order" ASC, "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+
+    let priority_id: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT "_id"
+           FROM "SecurityCasePriority"
+           WHERE "projectId" = $1
+             AND "deletedAt" IS NULL
+             AND COALESCE("isArchived", FALSE) = FALSE
+           ORDER BY
+               CASE
+                   WHEN $2 = 'Critical' THEN "isCriticalPriority"
+                   WHEN $2 = 'High' THEN "isHighPriority"
+                   WHEN $2 = 'Medium' THEN "isMediumPriority"
+                   WHEN $2 = 'Low' THEN "isLowPriority"
+                   ELSE FALSE
+               END DESC,
+               "order" ASC,
+               "createdAt" ASC
+           LIMIT 1"#,
+    )
+    .bind(project_id)
+    .bind(severity)
+    .fetch_optional(pool)
+    .await?;
+
+    let (Some(status_id), Some(priority_id)) = (status_id, priority_id) else {
+        tracing::warn!(
+            project_id = %project_id,
+            grouping_key = grouping_key,
+            "Cannot open SecurityCase for SecurityDetection: project lacks SecurityCaseStatus or SecurityCasePriority"
+        );
+        return Ok(None);
+    };
+
+    let case_id = Uuid::new_v4();
+    let clipped_title: String = title.chars().take(500).collect();
+    let clipped_key: String = grouping_key.chars().take(500).collect();
+    sqlx::query(
+        r#"INSERT INTO "SecurityCase"
+           ("_id", "createdAt", "updatedAt", "version", "projectId",
+            "title", "description", "source", "groupingKey",
+            "securityCaseStatusId", "securityCasePriorityId",
+            "detectionCount", "firstDetectedAt", "lastDetectedAt")
+           VALUES ($1, $7, $7, 1, $2, $3, '', $4, $5, $6, $8, 0, $7, $7)"#,
+    )
+    .bind(case_id)
+    .bind(project_id)
+    .bind(&clipped_title)
+    .bind(source)
+    .bind(&clipped_key)
+    .bind(status_id)
+    .bind(now)
+    .bind(priority_id)
+    .execute(pool)
+    .await?;
+
+    Ok(Some(case_id))
+}
+
+/// Inserts a `SecurityDetection` row attached to a `SecurityCase` and increments
+/// the parent case's `detectionCount` and `lastDetectedAt`.
+#[allow(clippy::too_many_arguments)]
+async fn insert_security_detection_with_case(
+    pool: &PgPool,
+    project_id: Uuid,
+    detection_rule_id: Option<Uuid>,
+    threat_intel_feed_id: Option<Uuid>,
+    rule_name: &str,
+    severity: &str,
+    source: &str,
+    fingerprint: &str,
+    event_count: i32,
+    sample_message: &str,
+    now: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
+    let Some(case_id) = find_or_open_security_case(
+        pool,
+        project_id,
+        rule_name,
+        source,
+        severity,
+        fingerprint,
+        now,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+
+    let clipped_name: String = rule_name.chars().take(500).collect();
+    let clipped_fp: String = fingerprint.chars().take(500).collect();
+    sqlx::query(
+        r#"INSERT INTO "SecurityDetection"
+           ("_id", "createdAt", "updatedAt", "version", "projectId", "securityCaseId",
+            "detectionRuleId", "threatIntelFeedId", "ruleName", "title", "severity",
+            "source", "fingerprint", "eventCount", "fireCount", "sampleMessage",
+            "firstSeenAt", "lastSeenAt")
+           VALUES ($1, $11, $11, 1, $2, $3, $4, $5, $6, $6, $7, $8, $9, $10, 1, $12, $11, $11)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(case_id)
+    .bind(detection_rule_id)
+    .bind(threat_intel_feed_id)
+    .bind(&clipped_name)
+    .bind(severity)
+    .bind(source)
+    .bind(&clipped_fp)
+    .bind(event_count)
+    .bind(now)
+    .bind(sample_message)
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        r#"UPDATE "SecurityCase"
+           SET "detectionCount" = COALESCE("detectionCount", 0) + 1,
+               "lastDetectedAt" = $2,
+               "updatedAt" = $2
+           WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+    )
+    .bind(case_id)
+    .bind(now)
+    .execute(pool)
+    .await?;
+
+    Ok(true)
+}
+
 /// `DetectionRules:EvaluateDetectionRules` & `DetectionRules:EvaluateRealTime`:
 /// evaluates enabled `DetectionRule` rows against ClickHouse `SecurityEventItemV1`
 /// from `lastEvaluatedAt`, writes `"SecurityDetection"` rows on matches, and
@@ -1378,33 +1551,48 @@ pub async fn evaluate_detection_rules(
                  WHERE projectId = '{project_id}' AND ruleId = '{rule_id}' \
                    AND time >= '{s_str}' AND time <= '{e_str}'"
             );
-            if let Ok(res) = ch.query_readonly_json_rows::<MatchRow>(&sql, 15).await {
-                if let Some(first) = res.first() {
-                    if first.cnt >= u64::try_from(threshold).unwrap_or(1) {
-                        matched_count = first.cnt;
-                        if write_finding {
-                            let fp = format!("rule:{rule_id}:{}", now.format("%Y%m%d%H"));
-                            let _ = sqlx::query(
-                                r#"INSERT INTO "SecurityDetection"
-                                   ("_id", "createdAt", "updatedAt", "version", "projectId",
-                                    "detectionRuleId", "ruleName", "title", "severity", "source",
-                                    "fingerprint", "eventCount", "fireCount", "sampleMessage",
-                                    "firstSeenAt", "lastSeenAt")
-                                   VALUES ($1, $6, $6, 1, $2, $3, $4, $4, 'Medium', 'DetectionRule',
-                                           $5, $7, 1, $8, $6, $6)"#,
-                            )
-                            .bind(Uuid::new_v4())
-                            .bind(project_id)
-                            .bind(rule_id)
-                            .bind(&rule_name)
-                            .bind(&fp)
-                            .bind(now)
-                            .bind(i32::try_from(first.cnt).unwrap_or(i32::MAX))
-                            .bind(&first.sample_msg)
-                            .execute(&deps.pool)
-                            .await;
+            match ch.query_readonly_json_rows::<MatchRow>(&sql, 15).await {
+                Ok(res) => {
+                    if let Some(first) = res.first() {
+                        if first.cnt >= u64::try_from(threshold).unwrap_or(1) {
+                            matched_count = first.cnt;
+                            if write_finding {
+                                let fp = format!("rule:{rule_id}:{}", now.format("%Y%m%d%H"));
+                                if let Err(err) = insert_security_detection_with_case(
+                                    &deps.pool,
+                                    project_id,
+                                    Some(rule_id),
+                                    None,
+                                    &rule_name,
+                                    "Medium",
+                                    "DetectionRule",
+                                    &fp,
+                                    i32::try_from(first.cnt).unwrap_or(i32::MAX),
+                                    &first.sample_msg,
+                                    now,
+                                )
+                                .await
+                                {
+                                    tracing::error!(
+                                        rule_id = %rule_id,
+                                        project_id = %project_id,
+                                        error = %err,
+                                        "DetectionRule: failed to store SecurityDetection; leaving lastEvaluatedAt unchanged for retry"
+                                    );
+                                    continue;
+                                }
+                            }
                         }
                     }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        rule_id = %rule_id,
+                        project_id = %project_id,
+                        error = %err,
+                        "DetectionRule: ClickHouse query failed; leaving lastEvaluatedAt unchanged for retry"
+                    );
+                    continue;
                 }
             }
         }
@@ -1874,7 +2062,7 @@ pub async fn run_security_cases_job(
                    WHERE "_id" IN (
                        SELECT "_id" FROM "SecurityCasePullRequest"
                        WHERE "deletedAt" IS NULL
-                         AND COALESCE("pullRequestState", 'Open') = 'Open'
+                         AND COALESCE("pullRequestState", 'open') = 'open'
                          AND ("followedAt" IS NULL OR "followedAt" < $2)
                        ORDER BY "_id" ASC
                        LIMIT $3
@@ -2021,31 +2209,47 @@ pub async fn run_threat_intel_job(
                   AND e.principalIp = i.indicatorValue \
                  WHERE e.projectId = '{project_id}' AND e.time >= '{since}'"
             );
-            if let Ok(rows) = ch.query_readonly_json_rows::<TiMatchRow>(&sql, 15).await {
-                if let Some(first) = rows.first() {
-                    if first.cnt > 0 {
-                        matched = first.cnt;
-                        let fp = format!("ti:{feed_id}:{}", now.format("%Y%m%d%H"));
-                        let _ = sqlx::query(
-                            r#"INSERT INTO "SecurityDetection"
-                               ("_id", "createdAt", "updatedAt", "version", "projectId",
-                                "threatIntelFeedId", "ruleName", "title", "severity", "source",
-                                "fingerprint", "eventCount", "fireCount", "sampleMessage",
-                                "firstSeenAt", "lastSeenAt")
-                               VALUES ($1, $6, $6, 1, $2, $3, $4, $4, 'High', 'ThreatIntel',
-                                       $5, $7, 1, $8, $6, $6)"#,
-                        )
-                        .bind(Uuid::new_v4())
-                        .bind(project_id)
-                        .bind(feed_id)
-                        .bind(&feed_name)
-                        .bind(&fp)
-                        .bind(now)
-                        .bind(i32::try_from(first.cnt).unwrap_or(i32::MAX))
-                        .bind(format!("Matched indicator {}", first.sample_val))
-                        .execute(&deps.pool)
-                        .await;
+            match ch.query_readonly_json_rows::<TiMatchRow>(&sql, 15).await {
+                Ok(rows) => {
+                    if let Some(first) = rows.first() {
+                        if first.cnt > 0 {
+                            matched = first.cnt;
+                            let fp = format!("ti:{feed_id}:{}", now.format("%Y%m%d%H"));
+                            let sample_msg = format!("Matched indicator {}", first.sample_val);
+                            if let Err(err) = insert_security_detection_with_case(
+                                &deps.pool,
+                                project_id,
+                                None,
+                                Some(feed_id),
+                                &feed_name,
+                                "High",
+                                "ThreatIntel",
+                                &fp,
+                                i32::try_from(first.cnt).unwrap_or(i32::MAX),
+                                &sample_msg,
+                                now,
+                            )
+                            .await
+                            {
+                                tracing::error!(
+                                    feed_id = %feed_id,
+                                    project_id = %project_id,
+                                    error = %err,
+                                    "ThreatIntel: failed to store SecurityDetection; leaving lastEvaluatedAt unchanged for retry"
+                                );
+                                continue;
+                            }
+                        }
                     }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        feed_id = %feed_id,
+                        project_id = %project_id,
+                        error = %err,
+                        "ThreatIntel: ClickHouse match query failed; leaving lastEvaluatedAt unchanged for retry"
+                    );
+                    continue;
                 }
             }
         }
@@ -2104,7 +2308,7 @@ mod tests {
             r#"INSERT INTO "MessageQueue"
                ("_id", "version", "projectId", "name", "slug", "queueIdentifier",
                 "destinationName", "messagingSystem", "discoverySource", "lastSeenAt")
-               VALUES ($1, 1, $2, 'orders', $3, 'orders-q', 'orders', 'Kafka', 'Discovered', $4)"#,
+               VALUES ($1, 1, $2, 'orders', $3, 'orders-q', 'orders', 'Kafka', 'traces', $4)"#,
         )
         .bind(mq_id)
         .bind(project_id)

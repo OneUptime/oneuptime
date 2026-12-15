@@ -276,11 +276,25 @@ fn a_runner_starts_and_refuses_to_on_nodes_settings_in_its_words() -> TestResult
             .is_kubernetes_agent_mode
     );
 
-    // Node's Runner starts as the Kubernetes agent's, and registers with the
-    // ingestion key; this one does not, and says so.
+    // Deprecated kubernetes-agent chart (14.0.2–14.0.8) settings are accepted
+    // with a deprecation warning and resolve to `RunnerRegistrationMode::KubernetesAgent`.
+    assert_eq!(refusal(&[ONEUPTIME_URL, cluster, ingestion_key])?, None);
+    let legacy_k8s_cfg = config(&[ONEUPTIME_URL, cluster, ingestion_key])?;
+    assert!(legacy_k8s_cfg.is_kubernetes_agent_mode);
+    assert!(
+        legacy_k8s_cfg
+            .warnings
+            .iter()
+            .any(|w| w == ou_runbook::KUBERNETES_AGENT_REGISTRATION_DEPRECATED_WARNING),
+        "expected deprecation warning in {:?}",
+        legacy_k8s_cfg.warnings
+    );
     assert_eq!(
-        refusal(&[ONEUPTIME_URL, cluster, ingestion_key])?.as_deref(),
-        Some(ou_runbook::KUBERNETES_AGENT_REGISTRATION_NOT_RUN_MESSAGE)
+        legacy_k8s_cfg.validate_registration()?,
+        ou_runbook::RunnerRegistrationMode::KubernetesAgent {
+            cluster_name: "prod-eks".to_string(),
+            ingestion_key: "ingestion-key-for-a-test".to_string(),
+        }
     );
 
     // An id Node would send as it is, which the server cannot know.

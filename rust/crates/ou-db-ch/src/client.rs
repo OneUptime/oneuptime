@@ -3,16 +3,18 @@
 //! gzip-compressed `JSONEachRow` batch inserts, WAL flushing, lightweight/mutation
 //! row deletion, schema verification, and idempotent data migrations.
 
-use crate::settings::QuerySettings;
+use crate::settings::{
+    ClickHouseInsertSettings, QuerySettings, DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK,
+};
 use crate::statement::Statement;
-use crate::wal::LocalDiskWal;
+use crate::wal::{LocalDiskWal, WalRecord};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -91,6 +93,9 @@ pub struct ClickHouseConfig {
     /// CA only, as the Node release presents them (`CLICKHOUSE_TLS_CERT`,
     /// `CLICKHOUSE_TLS_KEY`).
     pub tls_client_pem: Option<(String, String)>,
+    /// Per-insert ClickHouse HTTP settings (`max_partitions_per_insert_block`,
+    /// `async_insert`, `wait_for_async_insert`, etc.).
+    pub insert_settings: ClickHouseInsertSettings,
 }
 
 impl std::fmt::Debug for ClickHouseConfig {
@@ -103,6 +108,7 @@ impl std::fmt::Debug for ClickHouseConfig {
             .field("request_timeout", &self.request_timeout)
             .field("tls_ca_pem", &self.tls_ca_pem.is_some())
             .field("tls_client_pem", &self.tls_client_pem.is_some())
+            .field("insert_settings", &self.insert_settings)
             .finish()
     }
 }
@@ -142,6 +148,7 @@ impl ClickHouseConfig {
             request_timeout: Duration::from_secs(58),
             tls_ca_pem: None,
             tls_client_pem: None,
+            insert_settings: ClickHouseInsertSettings::default(),
         }
     }
 }
@@ -301,6 +308,169 @@ fn clickhouse_error_code_and_type(body: &str) -> Option<(&str, &str)> {
         .match_indices("Exception: ")
         .any(|(at, word)| at + word.len() < between.len())
         .then_some((&body[digits_at..code_end], kind))
+}
+
+/// Summary of a single WAL-to-ClickHouse flush pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WalFlushReport {
+    /// Number of WAL records successfully inserted into ClickHouse.
+    pub flushed_records: usize,
+    /// Number of permanently rejected poison records/chunks moved to the dead-letter log.
+    pub dead_lettered_records: usize,
+    /// Number of sealed WAL segments compacted (deleted) after completion.
+    pub compacted_segments: usize,
+}
+
+/// ClickHouse error codes representing transient overload, timeouts, or ambiguous
+/// server/storage state (matching Node's `RETRYABLE_CLICKHOUSE_CODES`).
+const RETRYABLE_CLICKHOUSE_INSERT_CODES: &[&str] = &[
+    "159", "160", "164", "202", "209", "210", "241", "242", "252", "319", "999",
+];
+
+/// ClickHouse error codes representing permanent client, schema, or row-data errors
+/// that will never succeed on verbatim retry (matching Node's `ROW_DATA_CLICKHOUSE_CODES`
+/// plus missing table/database/syntax errors).
+const PERMANENT_CLICKHOUSE_INSERT_CODES: &[&str] = &[
+    "6", "16", "25", "26", "27", "32", "33", "36", "38", "41", "47", "53", "60", "62", "69", "70",
+    "72", "81", "117", "128", "130", "131", "190", "321", "349", "376", "407", "441", "467", "469",
+    "563", "632", "675", "676", "691",
+];
+
+/// ClickHouse error codes indicating a table/schema/syntax refusal where splitting rows
+/// inside the same batch cannot help.
+const TABLE_LEVEL_CLICKHOUSE_INSERT_CODES: &[&str] = &["16", "47", "60", "62", "81"];
+
+/// Detects whether a ClickHouse insert error is a `TOO_MANY_PARTITIONS` block refusal
+/// (Code 252 `Too many partitions for single insert block` or `TOO_MANY_PARTITIONS_PER_INSERT_BLOCK`).
+pub fn is_too_many_partitions_error(err: &ClickHouseError) -> bool {
+    match err {
+        ClickHouseError::Http(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("too many partitions for single insert block")
+                || lower.contains("too_many_partitions_per_insert_block")
+        }
+        _ => false,
+    }
+}
+
+fn extract_http_status_code(msg: &str) -> Option<u16> {
+    let (_, after) = msg.split_once("HTTP ")?;
+    let digits: String = after
+        .bytes()
+        .take(3)
+        .take_while(u8::is_ascii_digit)
+        .map(char::from)
+        .collect();
+    if digits.len() == 3 {
+        digits.parse::<u16>().ok()
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when `err` represents a permanent ClickHouse client, schema, or
+/// row-data error (4xx except 401/403/408/429, or permanent ClickHouse exception codes)
+/// that must be dead-lettered/skipped rather than blocking the WAL forever.
+///
+/// Transient errors (5xx server overload, 408 timeout, 429 rate-limit, network errors,
+/// and 401/403 auth/permission outages) return `false` so the WAL stops and retries
+/// without discarding data.
+pub fn is_permanent_clickhouse_insert_error(err: &ClickHouseError) -> bool {
+    match err {
+        ClickHouseError::BadQuery(_) | ClickHouseError::Protocol(_) => true,
+        ClickHouseError::Timeout(_)
+        | ClickHouseError::Backpressure { .. }
+        | ClickHouseError::Io(_)
+        | ClickHouseError::Schema(_) => false,
+        ClickHouseError::Http(msg) => {
+            if is_too_many_partitions_error(err) {
+                return true;
+            }
+            if let Some((code, _)) = clickhouse_error_code_and_type(msg) {
+                if RETRYABLE_CLICKHOUSE_INSERT_CODES.contains(&code) {
+                    return false;
+                }
+                if PERMANENT_CLICKHOUSE_INSERT_CODES.contains(&code) {
+                    return true;
+                }
+            }
+            if let Some(status) = extract_http_status_code(msg) {
+                if matches!(status, 401 | 403 | 408 | 429) {
+                    return false;
+                }
+                if (400..500).contains(&status) {
+                    return true;
+                }
+            }
+            let upper = msg.to_ascii_uppercase();
+            let permanent_needles = [
+                "CANNOT_PARSE",
+                "NO_SUCH_COLUMN",
+                "TYPE_MISMATCH",
+                "UNKNOWN_TABLE",
+                "UNKNOWN_DATABASE",
+                "INCORRECT_DATA",
+                "SYNTAX_ERROR",
+                "VALUE_IS_OUT_OF_RANGE",
+                "CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN",
+            ];
+            permanent_needles
+                .iter()
+                .any(|needle| upper.contains(needle))
+        }
+    }
+}
+
+fn is_table_level_clickhouse_error(err: &ClickHouseError) -> bool {
+    let ClickHouseError::Http(msg) = err else {
+        return false;
+    };
+    if clickhouse_error_code_and_type(msg)
+        .is_some_and(|(code, _)| TABLE_LEVEL_CLICKHOUSE_INSERT_CODES.contains(&code))
+    {
+        return true;
+    }
+    if extract_http_status_code(msg) == Some(404) {
+        return true;
+    }
+    let upper = msg.to_ascii_uppercase();
+    [
+        "UNKNOWN_TABLE",
+        "UNKNOWN_DATABASE",
+        "NO_SUCH_COLUMN",
+        "SYNTAX_ERROR",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+}
+
+fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let lines: Vec<&[u8]> = payload
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() <= 1 {
+        return None;
+    }
+    let mid = lines.len() / 2;
+    let join_lines = |slice: &[&[u8]]| -> Vec<u8> {
+        let cap: usize = slice.iter().map(|l| l.len() + 1).sum();
+        let mut out = Vec::with_capacity(cap);
+        for line in slice {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+        out
+    };
+    Some((join_lines(&lines[..mid]), join_lines(&lines[mid..])))
+}
+
+enum RecordDelivery {
+    Flushed,
+    DeadLettered {
+        flushed_chunks: usize,
+        dead_lettered: usize,
+    },
 }
 
 /// Detects whether a ClickHouse error indicates lightweight DELETE refusal.
@@ -590,23 +760,43 @@ impl ClickHouseClient {
         Ok(rows)
     }
 
-    /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table`.
+    /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table` using this
+    /// client's configured [`ClickHouseInsertSettings`].
     pub async fn insert_json_each_row_bytes(
         &self,
         table: &str,
         ndjson_bytes: &[u8],
+    ) -> Result<(), ClickHouseError> {
+        self.insert_json_each_row_bytes_with_settings(
+            table,
+            ndjson_bytes,
+            &self.config.insert_settings,
+        )
+        .await
+    }
+
+    /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table` with explicit
+    /// ClickHouse HTTP insert settings (`max_partitions_per_insert_block`, `async_insert`, etc.).
+    pub async fn insert_json_each_row_bytes_with_settings(
+        &self,
+        table: &str,
+        ndjson_bytes: &[u8],
+        insert_settings: &ClickHouseInsertSettings,
     ) -> Result<(), ClickHouseError> {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
         encoder.write_all(ndjson_bytes)?;
         let compressed = encoder.finish()?;
 
         let query = format!("INSERT INTO {table} FORMAT JSONEachRow");
+        let extra_settings = insert_settings.to_http_query_pairs();
+        let mut query_pairs: Vec<(String, String)> = Vec::with_capacity(2 + extra_settings.len());
+        query_pairs.push(("database".to_string(), self.config.database.clone()));
+        query_pairs.push(("query".to_string(), query));
+        query_pairs.extend(extra_settings);
+
         let resp = self
             .apply_auth(self.http.post(format!("{}/", self.config.url)))
-            .query(&[
-                ("database", self.config.database.as_str()),
-                ("query", query.as_str()),
-            ])
+            .query(&query_pairs)
             .header("Content-Encoding", "gzip")
             .body(compressed)
             .send()
@@ -628,21 +818,179 @@ impl ClickHouseClient {
         }
     }
 
+    async fn insert_wal_chunk(&self, table: &str, chunk: &[u8]) -> Result<(), ClickHouseError> {
+        match self.insert_json_each_row_bytes(table, chunk).await {
+            Ok(()) => Ok(()),
+            Err(err)
+                if self.config.insert_settings.async_insert
+                    && is_too_many_partitions_error(&err) =>
+            {
+                let mut sync_settings = self.config.insert_settings.synchronous();
+                sync_settings.max_partitions_per_insert_block = sync_settings
+                    .max_partitions_per_insert_block
+                    .max(DEFAULT_MAX_PARTITIONS_PER_INSERT_BLOCK);
+                self.insert_json_each_row_bytes_with_settings(table, chunk, &sync_settings)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn deliver_wal_record(
+        &self,
+        wal: &LocalDiskWal,
+        record: WalRecord,
+    ) -> Result<RecordDelivery, (WalRecord, ClickHouseError)> {
+        const MAX_SPLITS_PER_RECORD: usize = 64;
+
+        let table = record.table;
+        let mut pending_chunks = VecDeque::new();
+        pending_chunks.push_back(record.payload);
+
+        let mut flushed_chunks = 0usize;
+        let mut dead_lettered = 0usize;
+        let mut splits_performed = 0usize;
+
+        while let Some(chunk) = pending_chunks.pop_front() {
+            match self.insert_wal_chunk(&table, &chunk).await {
+                Ok(()) => {
+                    flushed_chunks += 1;
+                }
+                Err(err) if is_permanent_clickhouse_insert_error(&err) => {
+                    let can_split = !is_table_level_clickhouse_error(&err)
+                        && splits_performed < MAX_SPLITS_PER_RECORD;
+                    if let Some((left, right)) =
+                        can_split.then(|| split_ndjson_bytes(&chunk)).flatten()
+                    {
+                        splits_performed += 1;
+                        pending_chunks.push_front(right);
+                        pending_chunks.push_front(left);
+                        continue;
+                    }
+
+                    let reason = err.to_string();
+                    let poison = WalRecord {
+                        table: table.clone(),
+                        payload: chunk,
+                    };
+                    match wal.dead_letter_record(&poison, &reason) {
+                        Ok(dlq_path) => {
+                            tracing::error!(
+                                table = %poison.table,
+                                payload_bytes = poison.payload.len(),
+                                dead_letter_path = %dlq_path.display(),
+                                error = %reason,
+                                "ClickHouse permanently rejected telemetry WAL record; moved to dead-letter log and continuing WAL drain"
+                            );
+                        }
+                        Err(dlq_err) => {
+                            tracing::error!(
+                                table = %poison.table,
+                                payload_bytes = poison.payload.len(),
+                                error = %reason,
+                                dead_letter_error = %dlq_err,
+                                "ClickHouse permanently rejected telemetry WAL record and dead-letter write failed; skipping poison record"
+                            );
+                        }
+                    }
+                    dead_lettered += 1;
+                }
+                Err(err) => {
+                    let mut unsent_payload = chunk;
+                    while let Some(rest) = pending_chunks.pop_front() {
+                        unsent_payload.extend_from_slice(&rest);
+                    }
+                    return Err((
+                        WalRecord {
+                            table,
+                            payload: unsent_payload,
+                        },
+                        err,
+                    ));
+                }
+            }
+        }
+
+        if dead_lettered == 0 {
+            Ok(RecordDelivery::Flushed)
+        } else {
+            Ok(RecordDelivery::DeadLettered {
+                flushed_chunks,
+                dead_lettered,
+            })
+        }
+    }
+
+    /// Flushes all sealed WAL segments to ClickHouse safely, compacting each segment
+    /// as soon as it finishes and dead-lettering permanent 4xx poison records without
+    /// blocking subsequent segments.
+    ///
+    /// Rotates any non-empty active segment under the WAL lock before releasing the
+    /// lock for network I/O, so records concurrently appended while a flush is in
+    /// flight land in a newer segment and are never deleted.
+    pub async fn flush_wal_detailed(
+        &self,
+        wal: &LocalDiskWal,
+    ) -> Result<WalFlushReport, ClickHouseError> {
+        let _flush_guard = wal.lock_flush().await;
+        let segments = wal.read_sealed_segments_sync()?;
+        if segments.is_empty() {
+            return Ok(WalFlushReport::default());
+        }
+
+        let mut report = WalFlushReport::default();
+        for (seg_id, records) in segments {
+            if records.is_empty() {
+                if wal.compact_sealed_segment(seg_id)? {
+                    report.compacted_segments += 1;
+                }
+                continue;
+            }
+
+            let mut remaining = Vec::new();
+            let mut transient_err: Option<ClickHouseError> = None;
+            let mut iter = records.into_iter();
+            for rec in iter.by_ref() {
+                match self.deliver_wal_record(wal, rec).await {
+                    Ok(RecordDelivery::Flushed) => {
+                        report.flushed_records += 1;
+                    }
+                    Ok(RecordDelivery::DeadLettered {
+                        flushed_chunks,
+                        dead_lettered,
+                    }) => {
+                        if flushed_chunks > 0 {
+                            report.flushed_records += 1;
+                        }
+                        report.dead_lettered_records += dead_lettered;
+                    }
+                    Err((unsent_rec, err)) => {
+                        remaining.push(unsent_rec);
+                        transient_err = Some(err);
+                        break;
+                    }
+                }
+            }
+
+            if let Some(err) = transient_err {
+                remaining.extend(iter);
+                // Keep only unsent records in this sealed segment so already-delivered
+                // or dead-lettered records are not re-sent on the next retry.
+                wal.rewrite_sealed_segment(seg_id, &remaining)?;
+                return Err(err);
+            }
+
+            if wal.compact_sealed_segment(seg_id)? {
+                report.compacted_segments += 1;
+            }
+        }
+
+        Ok(report)
+    }
+
     /// Flushes all pending WAL segments to ClickHouse and compacts acknowledged segments.
     pub async fn flush_wal(&self, wal: &LocalDiskWal) -> Result<usize, ClickHouseError> {
-        let entries = wal.read_all_sync()?;
-        if entries.is_empty() {
-            return Ok(0);
-        }
-        let mut max_seg = 0u64;
-        let count = entries.len();
-        for (seg_id, rec) in entries {
-            self.insert_json_each_row_bytes(&rec.table, &rec.payload)
-                .await?;
-            max_seg = max_seg.max(seg_id);
-        }
-        wal.compact_through(max_seg)?;
-        Ok(count)
+        Ok(self.flush_wal_detailed(wal).await?.flushed_records)
     }
 
     /// Verifies that every column in `expected_columns` exists in ClickHouse `system.columns`.
@@ -760,5 +1108,68 @@ mod tests {
         assert_eq!(plain.url, "http://127.0.0.1:8123");
         assert_eq!(plain.username, "default");
         assert_eq!(plain.password, "");
+    }
+
+    #[test]
+    fn classifies_permanent_vs_transient_insert_errors_and_splits_ndjson() {
+        // Permanent 4xx / ClickHouse row & schema errors.
+        assert!(is_permanent_clickhouse_insert_error(&ClickHouseError::Http(
+            "insert HTTP 400 Bad Request: Code: 27. DB::Exception: Cannot parse input (CANNOT_PARSE_INPUT_ASSERTION_FAILED)".into()
+        )));
+        assert!(is_permanent_clickhouse_insert_error(&ClickHouseError::Http(
+            "insert HTTP 404 Not Found: Code: 60. DB::Exception: Table does not exist (UNKNOWN_TABLE)".into()
+        )));
+        assert!(is_permanent_clickhouse_insert_error(
+            &ClickHouseError::Http("insert HTTP 422 Unprocessable Entity: invalid row".into())
+        ));
+        assert!(is_permanent_clickhouse_insert_error(&ClickHouseError::Http(
+            "insert HTTP 500 Internal Server Error: Code: 252. DB::Exception: Too many partitions for single insert block (more than 100) (TOO_MANY_PARTS)".into()
+        )));
+        assert!(is_too_many_partitions_error(&ClickHouseError::Http(
+            "insert HTTP 500 Internal Server Error: Code: 252. DB::Exception: Too many partitions for single insert block (TOO_MANY_PARTS)".into()
+        )));
+        assert!(is_permanent_clickhouse_insert_error(
+            &ClickHouseError::BadQuery("bad".into())
+        ));
+        assert!(is_table_level_clickhouse_error(&ClickHouseError::Http(
+            "insert HTTP 404 Not Found: Code: 60. DB::Exception: Unknown table (UNKNOWN_TABLE)"
+                .into()
+        )));
+        assert!(!is_table_level_clickhouse_error(&ClickHouseError::Http(
+            "insert HTTP 400 Bad Request: Code: 27. DB::Exception: Cannot parse (CANNOT_PARSE_INPUT_ASSERTION_FAILED)".into()
+        )));
+
+        // Transient 5xx, overload, timeout, 429, 401/403, and transport errors.
+        assert!(!is_permanent_clickhouse_insert_error(
+            &ClickHouseError::Http(
+                "insert HTTP 500 Internal Server Error: Code: 252. DB::Exception: Too many parts (3001) (TOO_MANY_PARTS)".into()
+            )
+        ));
+        assert!(!is_permanent_clickhouse_insert_error(
+            &ClickHouseError::Http("insert HTTP 503 Service Unavailable: overloaded".into())
+        ));
+        assert!(!is_permanent_clickhouse_insert_error(
+            &ClickHouseError::Http("insert HTTP 429 Too Many Requests: slow down".into())
+        ));
+        assert!(!is_permanent_clickhouse_insert_error(
+            &ClickHouseError::Http("insert HTTP 401 Unauthorized: bad credentials".into())
+        ));
+        assert!(!is_permanent_clickhouse_insert_error(
+            &ClickHouseError::Http("insert HTTP 403 Forbidden: access denied".into())
+        ));
+        assert!(!is_permanent_clickhouse_insert_error(
+            &ClickHouseError::Http("error sending request: connection refused".into())
+        ));
+        assert!(!is_permanent_clickhouse_insert_error(
+            &ClickHouseError::Timeout("insert HTTP 408 Request Timeout".into())
+        ));
+
+        // NDJSON splitting preserves lines and returns None for <= 1 line.
+        assert_eq!(split_ndjson_bytes(b""), None);
+        assert_eq!(split_ndjson_bytes(b"{\"a\":1}\n"), None);
+        assert_eq!(
+            split_ndjson_bytes(b"{\"a\":1}\n{\"b\":2}\n{\"c\":3}\n"),
+            Some((b"{\"a\":1}\n".to_vec(), b"{\"b\":2}\n{\"c\":3}\n".to_vec()))
+        );
     }
 }

@@ -243,6 +243,8 @@ pub fn build_production_otlp_router(
     if let Some(bp) = &backpressure {
         wal_writer = wal_writer.with_backpressure(Arc::clone(bp));
     }
+    let wal_writer = Arc::new(wal_writer);
+    shedder.attach_wal_writer(Arc::clone(&wal_writer));
 
     let service = Arc::new(OtlpIngestService {
         switch: Arc::new(TelemetryIngestionSwitch::new(config.ingestion_disabled)),
@@ -252,7 +254,7 @@ pub fn build_production_otlp_router(
         budget_gate: Arc::clone(&budget_gate) as Arc<dyn IngestionBudgetGate>,
         scrub_store,
         pipeline_config,
-        wal_writer: Arc::new(wal_writer),
+        wal_writer,
         encryption_secret: config.encryption_secret,
         max_wire_bytes: config.max_wire_bytes,
         max_decompressed_bytes: config.max_decompressed_bytes,

@@ -14,7 +14,7 @@ use crate::governance::{
 };
 use crate::js_json::js_text_or_empty;
 use crate::kubectl_policy::js_trim;
-use crate::pg_store::PgRunbookStore;
+use crate::pg_store::{PgRunbookStore, PgRunbookStoreError};
 use crate::variables::{
     get_runbook_job_variable_references, job_uses_runbook_variables, prepare_job_variables,
     PreparedJobVariables, RunbookVariableAccess, RunbookVariableScope,
@@ -22,13 +22,14 @@ use crate::variables::{
 };
 use axum::{
     body::Bytes,
-    extract::{ConnectInfo, FromRequestParts, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, State},
     http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::post,
     Json, Router,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use flate2::read::MultiGzDecoder;
 use ou_base_api::{resolve_user_middleware, AuthRequestInput, AuthResolver};
 use ou_crypto::timing_safe_equal;
 use ou_db_pg::props::{InteractionProps, UserType};
@@ -38,7 +39,9 @@ use ou_security::{
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,6 +63,9 @@ pub const DEFAULT_WRONG_KEY_MAX_ATTEMPTS: usize = 5;
 pub const DEFAULT_WRONG_KEY_LOCKOUT_SECS: i64 = 300;
 /// Maximum bounded diagnostic log lines uploaded by a global Runner heartbeat.
 pub const MAX_GLOBAL_RUNNER_LOG_LINES: usize = 500;
+/// Maximum decompressed JSON body size accepted on Runner and AI agent ingest routes (50 MiB,
+/// matching Node's `RequestBodyLimit.ts` and `GzipRequestBodyMiddleware`).
+pub const MAX_INGEST_DECOMPRESSED_BODY_BYTES: usize = 50 * 1024 * 1024;
 /// How long an online AI agent may send nothing before another registration
 /// takes its place, as a refused registration tells it (Node's
 /// `KUBERNETES_AI_AGENT_TAKEOVER_AFTER_SILENT_SECONDS` and
@@ -521,6 +527,7 @@ impl RunbookServerState {
 
     /// Attaches a PostgreSQL [`PgRunbookStore`] for durable read-through / write-through persistence.
     pub fn with_pg_store(mut self, store: Arc<PgRunbookStore>) -> Self {
+        self.engine.set_pg_store(store.clone());
         self.pg_store = Some(store);
         self
     }
@@ -670,30 +677,65 @@ impl RunbookServerState {
     }
 
     /// Reads a runbook from PostgreSQL (if configured) and hydrates the engine, falling back to memory.
-    async fn load_runbook(&self, id: Uuid) -> Option<Runbook> {
+    async fn load_runbook(&self, id: Uuid) -> Result<Option<Runbook>, PgRunbookStoreError> {
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(rb)) = store.get_runbook(id).await {
-                self.engine.upsert_runbook(rb.clone());
-                return Some(rb);
+            match store.get_runbook(id).await {
+                Ok(Some(rb)) => {
+                    self.engine.upsert_runbook(rb.clone());
+                    return Ok(Some(rb));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::error!(
+                        runbook_id = %id,
+                        error = %err,
+                        "failed to load Runbook from PostgreSQL"
+                    );
+                    return Err(err);
+                }
             }
         }
-        self.engine.get_runbook(id)
+        Ok(self.engine.get_runbook(id))
     }
 
     /// Reads an execution (and its runner jobs) from PostgreSQL (if configured) and hydrates the engine.
-    async fn load_execution(&self, id: Uuid) -> Option<RunbookExecution> {
+    async fn load_execution(
+        &self,
+        id: Uuid,
+    ) -> Result<Option<RunbookExecution>, PgRunbookStoreError> {
         if let Some(ref store) = self.pg_store {
-            if let Ok(Some(exec)) = store.get_execution(id).await {
-                self.engine.upsert_execution(exec.clone());
-                if let Ok(jobs) = store.list_jobs_for_execution(id).await {
-                    for (job, claimer) in jobs {
-                        self.engine.upsert_job(job, claimer);
+            match store.get_execution(id).await {
+                Ok(Some(exec)) => {
+                    self.engine.upsert_execution(exec.clone());
+                    match store.list_jobs_for_execution(id).await {
+                        Ok(jobs) => {
+                            for (job, claimer) in jobs {
+                                self.engine.upsert_job(job, claimer);
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                execution_id = %id,
+                                error = %err,
+                                "failed to load RunnerJobs for RunbookExecution from PostgreSQL"
+                            );
+                            return Err(err);
+                        }
                     }
+                    return Ok(Some(exec));
                 }
-                return Some(exec);
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::error!(
+                        execution_id = %id,
+                        error = %err,
+                        "failed to load RunbookExecution from PostgreSQL"
+                    );
+                    return Err(err);
+                }
             }
         }
-        self.engine.get_execution(id)
+        Ok(self.engine.get_execution(id))
     }
 
     /// Reads a Runner from PostgreSQL (if configured), falling back to memory.
@@ -855,8 +897,10 @@ pub fn build_router(state: Arc<RunbookServerState>) -> Router {
             post(handle_reset_webhook_secret),
         );
 
-    let runner_ingest = build_runner_ingest_router(false);
-    let legacy_runner_ingest = build_runner_ingest_router(true);
+    let runner_ingest = build_runner_ingest_router(false)
+        .layer(DefaultBodyLimit::max(MAX_INGEST_DECOMPRESSED_BODY_BYTES));
+    let legacy_runner_ingest = build_runner_ingest_router(true)
+        .layer(DefaultBodyLimit::max(MAX_INGEST_DECOMPRESSED_BODY_BYTES));
 
     let k8s_ai_ingest = Router::new()
         .route("/register", post(handle_k8s_ai_register))
@@ -864,7 +908,8 @@ pub fn build_router(state: Arc<RunbookServerState>) -> Router {
         .route("/claim-next-job", post(handle_k8s_ai_claim_next_job))
         .route("/job/{jobId}/heartbeat", post(handle_k8s_ai_job_heartbeat))
         .route("/job/{jobId}/result", post(handle_k8s_ai_job_result))
-        .route("/disconnect", post(handle_k8s_ai_disconnect));
+        .route("/disconnect", post(handle_k8s_ai_disconnect))
+        .layer(DefaultBodyLimit::max(MAX_INGEST_DECOMPRESSED_BODY_BYTES));
 
     let resource_ai_ingest = Router::new()
         .route("/register", post(handle_resource_ai_register))
@@ -877,7 +922,8 @@ pub fn build_router(state: Arc<RunbookServerState>) -> Router {
         .route("/job/{jobId}/result", post(handle_resource_ai_job_result))
         .route("/disconnect", post(handle_resource_ai_disconnect))
         .route("/data-observability/work", post(handle_db_agent_work))
-        .route("/data-observability/result", post(handle_db_agent_result));
+        .route("/data-observability/result", post(handle_db_agent_result))
+        .layer(DefaultBodyLimit::max(MAX_INGEST_DECOMPRESSED_BODY_BYTES));
 
     Router::new()
         .nest("/runbook", runbook_routes)
@@ -1241,6 +1287,77 @@ fn json_error_with_retry_after(status: StatusCode, body: Value, retry_after_secs
     resp
 }
 
+/// Parses a Runner or AI agent ingest JSON request body, inflating bounded
+/// `Content-Encoding: gzip` payloads (`InflatedJsonBody.ts`, `#14412`).
+pub fn inflate_ingest_json_body(
+    headers: &HeaderMap,
+    raw: &[u8],
+    max_decompressed_bytes: usize,
+) -> Result<Value, Response> {
+    let mut codings: Vec<String> = Vec::new();
+    for val in headers.get_all(header::CONTENT_ENCODING) {
+        let Ok(text) = val.to_str() else {
+            return Err(json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Unsupported Content-Encoding header. Only gzip is supported on this endpoint.",
+            ));
+        };
+        for part in text.split(',') {
+            let token = part.trim().to_ascii_lowercase();
+            if !token.is_empty() {
+                codings.push(token);
+            }
+        }
+    }
+    let is_gzip = match codings.as_slice() {
+        [] => false,
+        [only] if only == "identity" => false,
+        [only] if only == "gzip" || only == "x-gzip" => true,
+        _ => {
+            return Err(json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Unsupported Content-Encoding header. Only gzip is supported on this endpoint.",
+            ));
+        }
+    };
+
+    let json_bytes: Cow<'_, [u8]> = if is_gzip {
+        if raw.is_empty() {
+            return Err(json_error(StatusCode::BAD_REQUEST, "Invalid gzip payload."));
+        }
+        let limit = u64::try_from(max_decompressed_bytes)
+            .unwrap_or(u64::MAX - 1)
+            .saturating_add(1);
+        let mut decoder = MultiGzDecoder::new(raw).take(limit);
+        let mut out = Vec::new();
+        if decoder.read_to_end(&mut out).is_err() {
+            return Err(json_error(StatusCode::BAD_REQUEST, "Invalid gzip payload."));
+        }
+        if out.len() > max_decompressed_bytes {
+            return Err(json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Decompressed request body exceeds maximum allowed size.",
+            ));
+        }
+        Cow::Owned(out)
+    } else {
+        if raw.is_empty() {
+            return Ok(Value::Object(Map::new()));
+        }
+        Cow::Borrowed(raw)
+    };
+
+    let parsed: Value = serde_json::from_slice(&json_bytes)
+        .map_err(|_| json_error(StatusCode::BAD_REQUEST, "Invalid JSON payload."))?;
+    if is_gzip && !parsed.is_object() {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Request body must be a JSON object.",
+        ));
+    }
+    Ok(parsed)
+}
+
 fn map_inputs_refusal(refusal: RunbookInputsRefusal) -> Response {
     match refusal {
         RunbookInputsRefusal::TooLarge => json_error(
@@ -1274,6 +1391,7 @@ fn map_engine_error(err: EngineError) -> Response {
         // A step action the run's state refuses (Node's BadDataException).
         EngineError::Conflict(msg) => json_error(StatusCode::BAD_REQUEST, &msg),
         EngineError::QueueDispatchFailed(msg) => json_error(StatusCode::SERVICE_UNAVAILABLE, &msg),
+        EngineError::Storage(msg) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &msg),
         // A run or step gone between its lookup and the engine's (a race),
         // and a governance refusal, which no engine call these routes make
         // returns, answer alike in the engine's words.
@@ -1348,7 +1466,9 @@ async fn handle_operator_run_runbook(
         .and_then(Value::as_str)
         .and_then(|s| Uuid::parse_str(s).ok());
 
-    let _ = state.load_runbook(runbook_id).await;
+    if let Err(err) = state.load_runbook(runbook_id).await {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
+    }
     if let Some(ref store) = state.pg_store {
         if incident_id.is_some() || alert_id.is_some() || scheduled_maintenance_id.is_some() {
             match store
@@ -1380,6 +1500,8 @@ async fn handle_operator_run_runbook(
         }
     }
 
+    // `start_execution` writes the `RunbookExecution` row to PostgreSQL BEFORE
+    // enqueueing the 1-attempt `Runbook:Execute` job (#14460 Finding 7).
     match state
         .engine
         .start_execution(
@@ -1399,21 +1521,14 @@ async fn handle_operator_run_runbook(
         )
         .await
     {
-        Ok(exec) => {
-            if let Some(ref store) = state.pg_store {
-                if let Err(err) = store.upsert_execution(&exec).await {
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
-                }
-            }
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "runbookExecutionId": exec.id,
-                    "status": exec.status,
-                })),
-            )
-                .into_response()
-        }
+        Ok(exec) => (
+            StatusCode::OK,
+            Json(json!({
+                "runbookExecutionId": exec.id,
+                "status": exec.status,
+            })),
+        )
+            .into_response(),
         Err(err) => map_engine_error(err),
     }
 }
@@ -1490,13 +1605,14 @@ async fn handle_manual_step_action(
     // Node looks the run and its step up before deciding anything: a run or
     // a step of it that is not there is one 404, whatever state the run is
     // in (another project's run is refused by the engine).
-    let is_known = state
-        .load_execution(execution_id)
-        .await
-        .is_some_and(|exec| {
-            exec.project_id != principal.project_id
-                || exec.step_executions.iter().any(|s| s.step.id == step_id)
-        });
+    let loaded_exec = match state.load_execution(execution_id).await {
+        Ok(exec) => exec,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
+    let is_known = loaded_exec.is_some_and(|exec| {
+        exec.project_id != principal.project_id
+            || exec.step_executions.iter().any(|s| s.step.id == step_id)
+    });
     if !is_known {
         return json_error(StatusCode::NOT_FOUND, "Step or execution not found");
     }
@@ -1515,14 +1631,7 @@ async fn handle_manual_step_action(
         )
         .await
     {
-        Ok(updated) => {
-            if let Some(ref store) = state.pg_store {
-                if let Err(err) = store.upsert_execution(&updated).await {
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
-                }
-            }
-            (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
-        }
+        Ok(_updated) => (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response(),
         Err(err) => map_engine_error(err),
     }
 }
@@ -1545,7 +1654,10 @@ async fn handle_cancel_execution(
     let Ok(execution_id) = Uuid::parse_str(&execution_id_str) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid executionId UUID.");
     };
-    let _ = state.load_execution(execution_id).await;
+    let prior_exec = match state.load_execution(execution_id).await {
+        Ok(exec) => exec,
+        Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    };
     let now = Utc::now();
 
     // Node's cancelExecution answers the status the run is left in: a run
@@ -1558,8 +1670,45 @@ async fn handle_cancel_execution(
     ) {
         Ok(exec) => {
             if let Some(ref store) = state.pg_store {
-                let _ = store.upsert_execution(&exec).await;
-                let _ = store.cancel_jobs_for_execution(execution_id, now).await;
+                let applied = match store.upsert_execution_if_active(&exec).await {
+                    Ok(applied) => applied,
+                    Err(err) => {
+                        if let Some(prev) = prior_exec {
+                            state.engine.upsert_execution(prev);
+                        }
+                        tracing::error!(
+                            execution_id = %execution_id,
+                            error = %err,
+                            "failed to persist cancelled RunbookExecution to PostgreSQL"
+                        );
+                        return json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to persist runbook execution cancellation.",
+                        );
+                    }
+                };
+                if let Err(err) = store.cancel_jobs_for_execution(execution_id, now).await {
+                    tracing::error!(
+                        execution_id = %execution_id,
+                        error = %err,
+                        "failed to cancel RunnerJobs for cancelled RunbookExecution in PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to cancel runner jobs for runbook execution.",
+                    );
+                }
+                if !applied {
+                    let status = match store.get_execution(execution_id).await {
+                        Ok(Some(pg_exec)) => {
+                            let st = pg_exec.status;
+                            state.engine.upsert_execution(pg_exec);
+                            st
+                        }
+                        _ => exec.status,
+                    };
+                    return (StatusCode::OK, Json(json!({ "status": status }))).into_response();
+                }
             }
             (StatusCode::OK, Json(json!({ "status": exec.status }))).into_response()
         }
@@ -1625,7 +1774,10 @@ async fn handle_webhook_post(
     // Step 2 & 3: Constant-time SHA-256 secret compare + 404 anti-oracle.
     let runbook_id = Uuid::parse_str(&runbook_id_str).ok();
     let runbook = match runbook_id {
-        Some(id) => state.load_runbook(id).await,
+        Some(id) => match state.load_runbook(id).await {
+            Ok(rb) => rb,
+            Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        },
         None => None,
     };
     let stored_secret = runbook
@@ -1703,7 +1855,7 @@ async fn handle_webhook_post(
         );
     }
 
-    // Step 8: Start execution through `RunbookExecutionEngine`.
+    // Step 8: Start execution through `RunbookExecutionEngine` (writes row before enqueue).
     match state
         .engine
         .start_execution(
@@ -1723,21 +1875,14 @@ async fn handle_webhook_post(
         )
         .await
     {
-        Ok(exec) => {
-            if let Some(ref store) = state.pg_store {
-                if let Err(err) = store.upsert_execution(&exec).await {
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string());
-                }
-            }
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "runbookExecutionId": exec.id,
-                    "status": exec.status,
-                })),
-            )
-                .into_response()
-        }
+        Ok(exec) => (
+            StatusCode::OK,
+            Json(json!({
+                "runbookExecutionId": exec.id,
+                "status": exec.status,
+            })),
+        )
+            .into_response(),
         Err(err) => map_engine_error(err),
     }
 }
@@ -1752,12 +1897,16 @@ async fn authorize_webhook_key_route(
     runbook_id_str: &str,
 ) -> Result<(OperatorPrincipal, crate::engine::Runbook), Response> {
     let principal = resolve_operator_principal(state, headers).await?;
-    let runbook = match Uuid::parse_str(runbook_id_str).ok() {
-        Some(id) => state.load_runbook(id).await,
+    let loaded = match Uuid::parse_str(runbook_id_str).ok() {
+        Some(id) => state
+            .load_runbook(id)
+            .await
+            .map_err(|err| json_error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()))?,
         None => None,
-    }
-    .filter(|rb| rb.project_id == principal.project_id)
-    .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Runbook not found."))?;
+    };
+    let runbook = loaded
+        .filter(|rb| rb.project_id == principal.project_id)
+        .ok_or_else(|| json_error(StatusCode::NOT_FOUND, "Runbook not found."))?;
     if !principal.can_manage_webhook {
         return Err(json_error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1794,13 +1943,30 @@ async fn handle_read_webhook_secret(
         .filter(|key| is_webhook_secret_key_shape(key));
     if secret_key.is_none() && rb.is_webhook_enabled {
         let key = generate_webhook_secret_key();
+        if let Some(ref store) = state.pg_store {
+            match store
+                .update_webhook_secret(rb.id, rb.project_id, &key)
+                .await
+            {
+                Ok(true) => {}
+                Ok(false) => {
+                    return json_error(StatusCode::NOT_FOUND, "Runbook not found.");
+                }
+                Err(err) => {
+                    tracing::error!(
+                        runbook_id = %rb.id,
+                        error = %err,
+                        "failed to persist generated runbook webhook secret"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to save runbook webhook secret.",
+                    );
+                }
+            }
+        }
         rb.webhook_secret_key = Some(key.clone());
         state.engine.upsert_runbook(rb.clone());
-        if let Some(ref store) = state.pg_store {
-            let _ = store
-                .update_webhook_secret(rb.id, rb.project_id, &key)
-                .await;
-        }
         secret_key = Some(key);
     }
     no_store_json(json!({
@@ -1820,6 +1986,28 @@ async fn handle_reset_webhook_secret(
         Err(r) => return r,
     };
     let new_key = generate_webhook_secret_key();
+    if let Some(ref store) = state.pg_store {
+        match store
+            .update_webhook_secret(rb.id, principal.project_id, &new_key)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return json_error(StatusCode::NOT_FOUND, "Runbook not found.");
+            }
+            Err(err) => {
+                tracing::error!(
+                    runbook_id = %rb.id,
+                    error = %err,
+                    "failed to persist rotated runbook webhook secret"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to save rotated runbook webhook secret.",
+                );
+            }
+        }
+    }
     match state.engine.set_webhook_secret(
         rb.id,
         principal.project_id,
@@ -1827,14 +2015,7 @@ async fn handle_reset_webhook_secret(
         Some(principal.user_id),
         Utc::now(),
     ) {
-        Ok(key) => {
-            if let Some(ref store) = state.pg_store {
-                let _ = store
-                    .update_webhook_secret(rb.id, principal.project_id, &key)
-                    .await;
-            }
-            no_store_json(json!({ "secretKey": key }))
-        }
+        Ok(key) => no_store_json(json!({ "secretKey": key })),
         Err(err) => map_engine_error(err),
     }
 }
@@ -1991,33 +2172,59 @@ async fn job_heartbeat_response(
     };
     let now = Utc::now();
     if let Some(ref store) = state.pg_store {
-        if let Ok(Some((job, assigned))) = store.get_job(job_id).await {
-            if state.engine.get_job(job_id).is_none() {
-                state.engine.upsert_job(job.clone(), assigned);
-            }
-            match store.heartbeat_job(job_id, owner_id, now).await {
-                Ok(true) => {
-                    let _ = state.engine.heartbeat_job(job_id, owner_id, now);
-                    if state
-                        .engine
-                        .kill_switch
-                        .check_allowed(job.project_id, job.origin)
-                        .is_err()
-                    {
-                        return (
-                            StatusCode::OK,
-                            Json(json!({
-                                "status": "ok",
-                                "stop": true,
-                                "reason": "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.",
-                            })),
-                        )
-                            .into_response();
-                    }
-                    return (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response();
+        match store.get_job(job_id).await {
+            Ok(Some((job, assigned))) => {
+                if state.engine.get_job(job_id).is_none() {
+                    state.engine.upsert_job(job.clone(), assigned);
                 }
-                Ok(false) => return json_error(StatusCode::NOT_FOUND, lost_message),
-                Err(_) => {}
+                match store.heartbeat_job(job_id, owner_id, now).await {
+                    Ok(true) => {
+                        let _ = state.engine.heartbeat_job(job_id, owner_id, now);
+                        if state
+                            .engine
+                            .kill_switch
+                            .check_allowed(job.project_id, job.origin)
+                            .is_err()
+                        {
+                            return (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "status": "ok",
+                                    "stop": true,
+                                    "reason": "OneUptime AI was turned off for this project (Enable AI) while its agent held this command.",
+                                })),
+                            )
+                                .into_response();
+                        }
+                        return (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response();
+                    }
+                    Ok(false) => return json_error(StatusCode::NOT_FOUND, lost_message),
+                    Err(err) => {
+                        tracing::error!(
+                            job_id = %job_id,
+                            owner_id = %owner_id,
+                            error = %err,
+                            "failed to persist runner job heartbeat in PostgreSQL"
+                        );
+                        return json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to renew job lease.",
+                        );
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(
+                    job_id = %job_id,
+                    owner_id = %owner_id,
+                    error = %err,
+                    "failed to load runner job for heartbeat from PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to load job for heartbeat.",
+                );
             }
         }
     }
@@ -2049,46 +2256,85 @@ async fn job_result_response(
     let now = Utc::now();
 
     if let Some(ref store) = state.pg_store {
-        if let Ok(Some((job, assigned))) = store.get_job(job_id).await {
-            if state.engine.get_job(job_id).is_none() {
-                state.engine.upsert_job(job, assigned);
-            }
-            let mut hidden: Vec<String> = state
-                .engine
-                .get_job(job_id)
-                .map(|j| j.resolved_secret_values)
-                .unwrap_or_default();
-            hidden.push(owner_key.to_string());
-            result.output = redact_secret_values(&result.output.replace('\0', "\u{FFFD}"), &hidden);
-            result.error_message = result
-                .error_message
-                .as_deref()
-                .map(|m| redact_secret_values(&m.replace('\0', "\u{FFFD}"), &hidden));
+        match store.get_job(job_id).await {
+            Ok(Some((job, assigned))) => {
+                if state.engine.get_job(job_id).is_none() {
+                    state.engine.upsert_job(job, assigned);
+                }
+                let mut hidden: Vec<String> = state
+                    .engine
+                    .get_job(job_id)
+                    .map(|j| j.resolved_secret_values)
+                    .unwrap_or_default();
+                hidden.push(owner_key.to_string());
+                result.output =
+                    redact_secret_values(&result.output.replace('\0', "\u{FFFD}"), &hidden);
+                result.error_message = result
+                    .error_message
+                    .as_deref()
+                    .map(|m| redact_secret_values(&m.replace('\0', "\u{FFFD}"), &hidden));
 
-            if let Ok(pg_accepted) = store
-                .submit_job_result(job_id, owner_id, &result, now)
-                .await
-            {
-                if let Some(parent_exec_id) = pg_accepted {
-                    let _ = state
-                        .engine
-                        .submit_job_result(job_id, owner_id, Some(owner_key), result, now)
-                        .await;
-                    if let Some(exec_id) = parent_exec_id {
+                match store
+                    .submit_job_result(job_id, owner_id, &result, now)
+                    .await
+                {
+                    Ok(Some(parent_exec_id)) => {
                         let _ = state
                             .engine
-                            .queue
-                            .enqueue(QueuedRunbookJob {
-                                runbook_execution_id: exec_id,
-                                delay: Duration::ZERO,
-                                idempotency_key: Some(format!("runbook-wake-{job_id}")),
-                                enqueued_at: now,
-                            })
+                            .submit_job_result(job_id, owner_id, Some(owner_key), result, now)
                             .await;
+                        if let Some(exec_id) = parent_exec_id {
+                            if let Err(err) = state
+                                .engine
+                                .queue
+                                .enqueue(QueuedRunbookJob {
+                                    runbook_execution_id: exec_id,
+                                    delay: Duration::ZERO,
+                                    idempotency_key: Some(format!("runbook-wake-{job_id}")),
+                                    enqueued_at: now,
+                                })
+                                .await
+                            {
+                                tracing::error!(
+                                    job_id = %job_id,
+                                    execution_id = %exec_id,
+                                    error = %err,
+                                    "failed to enqueue runbook wake job after job result"
+                                );
+                            }
+                        }
+                        return (StatusCode::OK, Json(json!({ "accepted": true }))).into_response();
                     }
-                    return (StatusCode::OK, Json(json!({ "accepted": true }))).into_response();
+                    Ok(None) => {
+                        return (StatusCode::OK, Json(json!({ "accepted": false })))
+                            .into_response();
+                    }
+                    Err(err) => {
+                        tracing::error!(
+                            job_id = %job_id,
+                            owner_id = %owner_id,
+                            error = %err,
+                            "failed to persist runner job result in PostgreSQL"
+                        );
+                        return json_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Failed to save job result.",
+                        );
+                    }
                 }
-                return (StatusCode::OK, Json(json!({ "accepted": false }))).into_response();
+            }
+            Ok(None) => {}
+            Err(err) => {
+                tracing::error!(
+                    job_id = %job_id,
+                    owner_id = %owner_id,
+                    error = %err,
+                    "failed to load runner job for result submission from PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to load job for result submission.",
+                );
             }
         }
     }
@@ -2105,9 +2351,14 @@ async fn handle_runner_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
     client: ClientAddress,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
     is_legacy: bool,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -2157,7 +2408,7 @@ async fn handle_runner_heartbeat(
     });
 
     if let Some(ref store) = state.pg_store {
-        let _ = store
+        if let Err(err) = store
             .record_runner_heartbeat(
                 runner.id,
                 now,
@@ -2165,7 +2416,14 @@ async fn handle_runner_heartbeat(
                 host_info.as_ref(),
                 takes_code_fixes,
             )
-            .await;
+            .await
+        {
+            tracing::warn!(
+                runner_id = %runner.id,
+                error = %err,
+                "failed to persist runner heartbeat in PostgreSQL"
+            );
+        }
     }
 
     state
@@ -2366,20 +2624,39 @@ async fn fail_claimed_job(
         error_message: Some(message),
     };
     if let Some(ref store) = state.pg_store {
-        if let Ok(Some(Some(exec_id))) = store
+        match store
             .submit_job_result(job.job_id, owner_id, &result, now)
             .await
         {
-            let _ = state
-                .engine
-                .queue
-                .enqueue(QueuedRunbookJob {
-                    runbook_execution_id: exec_id,
-                    delay: Duration::ZERO,
-                    idempotency_key: Some(format!("runbook-wake-{}", job.job_id)),
-                    enqueued_at: now,
-                })
-                .await;
+            Ok(Some(Some(exec_id))) => {
+                if let Err(err) = state
+                    .engine
+                    .queue
+                    .enqueue(QueuedRunbookJob {
+                        runbook_execution_id: exec_id,
+                        delay: Duration::ZERO,
+                        idempotency_key: Some(format!("runbook-wake-{}", job.job_id)),
+                        enqueued_at: now,
+                    })
+                    .await
+                {
+                    tracing::error!(
+                        job_id = %job.job_id,
+                        execution_id = %exec_id,
+                        error = %err,
+                        "failed to enqueue runbook wake job after failing claimed job"
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::error!(
+                    job_id = %job.job_id,
+                    owner_id = %owner_id,
+                    error = %err,
+                    "failed to persist failure result for claimed runner job"
+                );
+            }
         }
     }
     let _ = state
@@ -2417,9 +2694,14 @@ async fn handle_runner_claim_next_job(
     State(state): State<Arc<RunbookServerState>>,
     client: ClientAddress,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
     is_legacy: bool,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -2494,7 +2776,17 @@ async fn handle_runner_claim_next_job(
                     break;
                 }
                 Ok(None) => break,
-                Err(_) => break,
+                Err(err) => {
+                    tracing::error!(
+                        runner_id = %runner.id,
+                        error = %err,
+                        "failed to claim next runner job from PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to claim next runner job.",
+                    );
+                }
             }
         }
         selected
@@ -2730,9 +3022,14 @@ async fn handle_runner_job_heartbeat(
     client: ClientAddress,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
     is_legacy: bool,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -2745,9 +3042,14 @@ async fn handle_runner_job_result(
     client: ClientAddress,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
     is_legacy: bool,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -2759,9 +3061,14 @@ async fn handle_runner_disconnect(
     State(state): State<Arc<RunbookServerState>>,
     client: ClientAddress,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
     is_legacy: bool,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let runner = match authenticate_runner(&state, &client, &headers, &body, is_legacy).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -2771,7 +3078,13 @@ async fn handle_runner_disconnect(
         rec.connection_status = RunnerConnectionStatus::Disconnected;
     });
     if let Some(ref store) = state.pg_store {
-        let _ = store.mark_runner_disconnected(runner.id, now).await;
+        if let Err(err) = store.mark_runner_disconnected(runner.id, now).await {
+            tracing::warn!(
+                runner_id = %runner.id,
+                error = %err,
+                "failed to persist runner disconnect in PostgreSQL"
+            );
+        }
     }
     state
         .engine
@@ -2782,8 +3095,13 @@ async fn handle_runner_disconnect(
 async fn handle_register_kubernetes_agent(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let project_id = match state.resolve_telemetry_ingest_project(&headers).await {
         Ok(project_id) => project_id,
         Err(refusal) => return refusal,
@@ -2814,11 +3132,26 @@ async fn handle_register_kubernetes_agent(
     });
     if !superseded {
         if let Some(ref store) = state.pg_store {
-            if let Ok(Some(pg_agent)) = store
+            match store
                 .find_kubernetes_ai_agent_by_cluster(project_id, cluster_name)
                 .await
             {
-                superseded = pg_agent.connection_status == RunnerConnectionStatus::Connected;
+                Ok(Some(pg_agent)) => {
+                    superseded = pg_agent.connection_status == RunnerConnectionStatus::Connected;
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        cluster = %cluster_name,
+                        error = %err,
+                        "failed to check Kubernetes AI agent supersession in PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to verify cluster agent registration state.",
+                    );
+                }
             }
         }
     }
@@ -2848,11 +3181,24 @@ async fn handle_register_kubernetes_agent(
         .cloned();
     if existing.is_none() {
         if let Some(ref store) = state.pg_store {
-            existing = store
+            existing = match store
                 .find_kubernetes_agent_runner(project_id, cluster_name)
                 .await
-                .ok()
-                .flatten();
+            {
+                Ok(found) => found,
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        cluster = %cluster_name,
+                        error = %err,
+                        "failed to query existing kubernetes-agent Runner in PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to load kubernetes-agent Runner registration.",
+                    );
+                }
+            };
         }
     }
 
@@ -2876,10 +3222,22 @@ async fn handle_register_kubernetes_agent(
         }
         ex.connection_status = RunnerConnectionStatus::Connected;
         ex.last_alive = Some(now);
-        state.upsert_runner(ex.clone());
         if let Some(ref store) = state.pg_store {
-            let _ = store.upsert_runner(&ex).await;
+            if let Err(err) = store.upsert_runner(&ex).await {
+                tracing::error!(
+                    runner_id = %ex.id,
+                    project_id = %project_id,
+                    cluster = %cluster_name,
+                    error = %err,
+                    "failed to persist rotated kubernetes-agent Runner key in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to save kubernetes-agent Runner registration.",
+                );
+            }
         }
+        state.upsert_runner(ex.clone());
         return kubernetes_agent_runner_identity(ex.id, &new_key, cluster_name, "already_bound");
     }
 
@@ -2906,10 +3264,22 @@ async fn handle_register_kubernetes_agent(
         last_alive: Some(now),
         diagnostic_log_lines: Vec::new(),
     };
-    state.upsert_runner(created.clone());
     if let Some(ref store) = state.pg_store {
-        let _ = store.upsert_runner(&created).await;
+        if let Err(err) = store.upsert_runner(&created).await {
+            tracing::error!(
+                runner_id = %runner_id,
+                project_id = %project_id,
+                cluster = %cluster_name,
+                error = %err,
+                "failed to persist new kubernetes-agent Runner in PostgreSQL"
+            );
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to save kubernetes-agent Runner registration.",
+            );
+        }
     }
+    state.upsert_runner(created);
     state
         .engine
         .record_runner_heartbeat(runner_id, now, RunnerConnectionStatus::Connected);
@@ -3003,8 +3373,13 @@ fn valid_k8s_ai_agent_cluster_name(body: &Value) -> Result<&str, Response> {
 async fn handle_k8s_ai_register(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let project_id = match state.resolve_telemetry_ingest_project(&headers).await {
         Ok(project_id) => project_id,
         Err(refusal) => return refusal,
@@ -3032,11 +3407,24 @@ async fn handle_k8s_ai_register(
         .cloned();
     if existing.is_none() {
         if let Some(ref store) = state.pg_store {
-            existing = store
+            existing = match store
                 .find_kubernetes_ai_agent_by_cluster(project_id, cluster_name)
                 .await
-                .ok()
-                .flatten();
+            {
+                Ok(found) => found,
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        cluster = %cluster_name,
+                        error = %err,
+                        "failed to query existing Kubernetes AI agent in PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to load Kubernetes AI agent registration.",
+                    );
+                }
+            };
         }
     }
 
@@ -3065,10 +3453,22 @@ async fn handle_k8s_ai_register(
         if version.is_some() {
             ex.version = version;
         }
-        state.upsert_kubernetes_ai_agent(ex.clone());
         if let Some(ref store) = state.pg_store {
-            let _ = store.upsert_kubernetes_ai_agent(&ex, &agent_key).await;
+            if let Err(err) = store.upsert_kubernetes_ai_agent(&ex, &agent_key).await {
+                tracing::error!(
+                    agent_id = %ex.id,
+                    project_id = %project_id,
+                    cluster = %cluster_name,
+                    error = %err,
+                    "failed to persist rotated Kubernetes AI agent key in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to save Kubernetes AI agent registration.",
+                );
+            }
         }
+        state.upsert_kubernetes_ai_agent(ex.clone());
         return k8s_ai_agent_identity(ex.id, &agent_key, cluster_name);
     }
 
@@ -3083,10 +3483,22 @@ async fn handle_k8s_ai_register(
         last_alive: Some(now),
         version,
     };
-    state.upsert_kubernetes_ai_agent(created.clone());
     if let Some(ref store) = state.pg_store {
-        let _ = store.upsert_kubernetes_ai_agent(&created, &agent_key).await;
+        if let Err(err) = store.upsert_kubernetes_ai_agent(&created, &agent_key).await {
+            tracing::error!(
+                agent_id = %agent_id,
+                project_id = %project_id,
+                cluster = %cluster_name,
+                error = %err,
+                "failed to persist new Kubernetes AI agent in PostgreSQL"
+            );
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to save Kubernetes AI agent registration.",
+            );
+        }
     }
+    state.upsert_kubernetes_ai_agent(created);
     k8s_ai_agent_identity(agent_id, &agent_key, cluster_name)
 }
 
@@ -3105,8 +3517,13 @@ fn k8s_ai_agent_identity(agent_id: Uuid, agent_key: &str, cluster_name: &str) ->
 async fn handle_k8s_ai_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, _) = match authenticate_k8s_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3121,7 +3538,13 @@ async fn handle_k8s_ai_heartbeat(
             slot.connection_status = RunnerConnectionStatus::Connected;
         });
     if let Some(ref store) = state.pg_store {
-        let _ = store.heartbeat_kubernetes_ai_agent(agent.id, now).await;
+        if let Err(err) = store.heartbeat_kubernetes_ai_agent(agent.id, now).await {
+            tracing::warn!(
+                agent_id = %agent.id,
+                error = %err,
+                "failed to persist Kubernetes AI agent heartbeat in PostgreSQL"
+            );
+        }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
@@ -3129,8 +3552,13 @@ async fn handle_k8s_ai_heartbeat(
 async fn handle_k8s_ai_claim_next_job(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, agent_key) = match authenticate_k8s_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3165,7 +3593,18 @@ async fn handle_k8s_ai_claim_next_job(
                     selected = Some(job);
                     break;
                 }
-                Ok(None) | Err(_) => break,
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::error!(
+                        agent_id = %agent.id,
+                        error = %err,
+                        "failed to claim next Kubernetes AI agent job from PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to claim next Kubernetes AI agent job.",
+                    );
+                }
             }
         }
         selected
@@ -3202,8 +3641,13 @@ async fn handle_k8s_ai_job_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, _) = match authenticate_k8s_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3215,8 +3659,13 @@ async fn handle_k8s_ai_job_result(
     State(state): State<Arc<RunbookServerState>>,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, agent_key) = match authenticate_k8s_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3227,8 +3676,13 @@ async fn handle_k8s_ai_job_result(
 async fn handle_k8s_ai_disconnect(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, _) = match authenticate_k8s_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3241,7 +3695,13 @@ async fn handle_k8s_ai_disconnect(
             slot.connection_status = RunnerConnectionStatus::Disconnected;
         });
     if let Some(ref store) = state.pg_store {
-        let _ = store.disconnect_kubernetes_ai_agent(agent.id).await;
+        if let Err(err) = store.disconnect_kubernetes_ai_agent(agent.id).await {
+            tracing::warn!(
+                agent_id = %agent.id,
+                error = %err,
+                "failed to persist Kubernetes AI agent disconnect in PostgreSQL"
+            );
+        }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
@@ -3273,8 +3733,13 @@ async fn authenticate_resource_ai_agent(
 async fn handle_resource_ai_register(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let project_id = match state.resolve_telemetry_ingest_project(&headers).await {
         Ok(project_id) => project_id,
         Err(refusal) => return refusal,
@@ -3327,11 +3792,25 @@ async fn handle_resource_ai_register(
         .cloned();
     if existing.is_none() {
         if let Some(ref store) = state.pg_store {
-            existing = store
+            existing = match store
                 .find_resource_ai_agent(project_id, resource_type, resource_identifier)
                 .await
-                .ok()
-                .flatten();
+            {
+                Ok(found) => found,
+                Err(err) => {
+                    tracing::error!(
+                        project_id = %project_id,
+                        resource_type = %resource_type,
+                        resource_identifier = %resource_identifier,
+                        error = %err,
+                        "failed to query existing Resource AI agent in PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to load Resource AI agent registration.",
+                    );
+                }
+            };
         }
     }
     if let Some(mut ex) = existing {
@@ -3357,10 +3836,23 @@ async fn handle_resource_ai_register(
         if version.is_some() {
             ex.version = version;
         }
-        state.upsert_resource_ai_agent(ex.clone());
         if let Some(ref store) = state.pg_store {
-            let _ = store.upsert_resource_ai_agent(&ex, &agent_key).await;
+            if let Err(err) = store.upsert_resource_ai_agent(&ex, &agent_key).await {
+                tracing::error!(
+                    agent_id = %ex.id,
+                    project_id = %project_id,
+                    resource_type = %resource_type,
+                    resource_identifier = %resource_identifier,
+                    error = %err,
+                    "failed to persist rotated Resource AI agent key in PostgreSQL"
+                );
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to save Resource AI agent registration.",
+                );
+            }
         }
+        state.upsert_resource_ai_agent(ex.clone());
         return resource_ai_agent_identity(ex.id, &agent_key, resource_identifier, &resource_name);
     }
 
@@ -3377,10 +3869,23 @@ async fn handle_resource_ai_register(
         last_alive: Some(now),
         version,
     };
-    state.upsert_resource_ai_agent(created.clone());
     if let Some(ref store) = state.pg_store {
-        let _ = store.upsert_resource_ai_agent(&created, &agent_key).await;
+        if let Err(err) = store.upsert_resource_ai_agent(&created, &agent_key).await {
+            tracing::error!(
+                agent_id = %agent_id,
+                project_id = %project_id,
+                resource_type = %resource_type,
+                resource_identifier = %resource_identifier,
+                error = %err,
+                "failed to persist new Resource AI agent in PostgreSQL"
+            );
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to save Resource AI agent registration.",
+            );
+        }
     }
+    state.upsert_resource_ai_agent(created);
     resource_ai_agent_identity(agent_id, &agent_key, resource_identifier, &resource_name)
 }
 
@@ -3405,8 +3910,13 @@ fn resource_ai_agent_identity(
 async fn handle_resource_ai_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, _) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3421,7 +3931,13 @@ async fn handle_resource_ai_heartbeat(
             slot.connection_status = RunnerConnectionStatus::Connected;
         });
     if let Some(ref store) = state.pg_store {
-        let _ = store.heartbeat_resource_ai_agent(agent.id, now).await;
+        if let Err(err) = store.heartbeat_resource_ai_agent(agent.id, now).await {
+            tracing::warn!(
+                agent_id = %agent.id,
+                error = %err,
+                "failed to persist Resource AI agent heartbeat in PostgreSQL"
+            );
+        }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
@@ -3429,8 +3945,13 @@ async fn handle_resource_ai_heartbeat(
 async fn handle_resource_ai_claim_next_job(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, agent_key) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3465,7 +3986,18 @@ async fn handle_resource_ai_claim_next_job(
                     selected = Some(job);
                     break;
                 }
-                Ok(None) | Err(_) => break,
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::error!(
+                        agent_id = %agent.id,
+                        error = %err,
+                        "failed to claim next Resource AI agent job from PostgreSQL"
+                    );
+                    return json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to claim next Resource AI agent job.",
+                    );
+                }
             }
         }
         selected
@@ -3516,8 +4048,13 @@ async fn handle_resource_ai_job_heartbeat(
     State(state): State<Arc<RunbookServerState>>,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, _) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3529,8 +4066,13 @@ async fn handle_resource_ai_job_result(
     State(state): State<Arc<RunbookServerState>>,
     Path(job_id_str): Path<String>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, agent_key) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3541,8 +4083,13 @@ async fn handle_resource_ai_job_result(
 async fn handle_resource_ai_disconnect(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, _) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3555,7 +4102,13 @@ async fn handle_resource_ai_disconnect(
             slot.connection_status = RunnerConnectionStatus::Disconnected;
         });
     if let Some(ref store) = state.pg_store {
-        let _ = store.disconnect_resource_ai_agent(agent.id).await;
+        if let Err(err) = store.disconnect_resource_ai_agent(agent.id).await {
+            tracing::warn!(
+                agent_id = %agent.id,
+                error = %err,
+                "failed to persist Resource AI agent disconnect in PostgreSQL"
+            );
+        }
     }
     (StatusCode::OK, Json(json!({ "status": "ok" }))).into_response()
 }
@@ -3563,8 +4116,13 @@ async fn handle_resource_ai_disconnect(
 async fn handle_db_agent_work(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, _) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,
@@ -3581,8 +4139,13 @@ async fn handle_db_agent_work(
 async fn handle_db_agent_result(
     State(state): State<Arc<RunbookServerState>>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    raw_body: Bytes,
 ) -> Response {
+    let body =
+        match inflate_ingest_json_body(&headers, &raw_body, MAX_INGEST_DECOMPRESSED_BODY_BYTES) {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        };
     let (agent, _) = match authenticate_resource_ai_agent(&state, &headers, &body).await {
         Ok(a) => a,
         Err(r) => return r,

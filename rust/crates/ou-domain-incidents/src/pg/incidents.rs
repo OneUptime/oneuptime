@@ -3706,7 +3706,7 @@ impl IncidentsStore for PgIncidentsStore {
                            "alertId", "status", "executionMode", "verificationStatus",
                            "rationaleMarkdown", "ruleNameSnapshot", "version", "createdByActorType",
                            "createdAt", "updatedAt")
-                       VALUES ($1, $2, $3, $4, $5, 'ManualApproval', NULLIF($6, ''), NULLIF($7, ''),
+                       VALUES ($1, $2, $3, $4, $5, 'Suggest', NULLIF($6, ''), NULLIF($7, ''),
                            NULLIF($8, ''), 1, '{SYSTEM_ACTOR}', $9, $9)
                        ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
                            "verificationStatus" = EXCLUDED."verificationStatus",
@@ -3730,7 +3730,7 @@ impl IncidentsStore for PgIncidentsStore {
             }
             "command" => {
                 let status = if outcome.is_empty() {
-                    "Completed".to_string()
+                    "Succeeded".to_string()
                 } else {
                     outcome.clone()
                 };
@@ -3751,7 +3751,7 @@ impl IncidentsStore for PgIncidentsStore {
                     r#"INSERT INTO "RunnerJob" ("_id", "projectId", "stepId", "status", "script",
                            "timeoutInMs", "claimDeadlineAt", "stepType", "payload", "origin",
                            "version", "createdByActorType", "createdAt", "updatedAt")
-                       VALUES ($1, $2, 'ai-command', $3, $4, 60000, $5, 'CustomScript', $6,
+                       VALUES ($1, $2, 'ai-command', $3, $4, 60000, $5, 'Bash', $6,
                            'AiInvestigation', 1, '{SYSTEM_ACTOR}', $5, $5)
                        ON CONFLICT ("_id") DO UPDATE SET "status" = EXCLUDED."status",
                            "script" = EXCLUDED."script", "payload" = EXCLUDED."payload",

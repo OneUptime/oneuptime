@@ -19,6 +19,7 @@ pub mod pg;
 pub mod policy_runs;
 pub mod postmortem;
 pub mod record_locks;
+pub mod record_on_call;
 pub mod schedule_layers_save;
 pub mod schedule_math;
 pub mod sla;

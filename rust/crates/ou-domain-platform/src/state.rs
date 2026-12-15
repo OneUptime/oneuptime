@@ -2503,6 +2503,18 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         Ok(false)
     }
 
+    /// Returns whether `(session_id, private_user_id)` is an active, non-revoked,
+    /// non-expired private user session on `status_page_id` matching Node's
+    /// `StatusPageService.findSignedInSession`.
+    async fn has_active_status_page_private_session(
+        &self,
+        _status_page_id: &str,
+        _session_id: &str,
+        _private_user_id: &str,
+    ) -> StoreResult<bool> {
+        Ok(false)
+    }
+
     /// Returns whether every ID in `resource_ids` is a live resource of `status_page_id`.
     async fn validate_status_page_resource_ids(
         &self,
@@ -2883,6 +2895,7 @@ pub struct InMemoryPlatformStore {
     subscribers_full: RwLock<HashMap<String, StatusPageSubscriberFull>>,
     subscriber_policies: RwLock<HashMap<String, StatusPageSubscriberPolicy>>,
     status_page_private_users: RwLock<HashMap<String, HashSet<String>>>,
+    status_page_private_sessions: RwLock<HashSet<(String, String, String)>>,
     status_page_owner_emails: RwLock<HashMap<String, Vec<String>>>,
     maintenances: RwLock<HashMap<(String, String), ScheduledMaintenanceRecord>>,
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
@@ -3017,6 +3030,21 @@ impl InMemoryPlatformStore {
             .entry(status_page_id.to_string())
             .or_default()
             .insert(email.trim().to_ascii_lowercase());
+    }
+
+    /// Seeds an active private user session `(status_page_id, session_id, private_user_id)`
+    /// on a status page in memory.
+    pub fn seed_status_page_private_session(
+        &self,
+        status_page_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+    ) {
+        self.status_page_private_sessions.write().insert((
+            status_page_id.to_string(),
+            session_id.to_string(),
+            private_user_id.to_string(),
+        ));
     }
 
     /// Seeds status page owner emails (for `notifyTeamOfUnsubscribe` tests).
@@ -3498,6 +3526,19 @@ impl PlatformStore for InMemoryPlatformStore {
             .read()
             .get(status_page_id)
             .is_some_and(|set| set.contains(&lower)))
+    }
+
+    async fn has_active_status_page_private_session(
+        &self,
+        status_page_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+    ) -> StoreResult<bool> {
+        Ok(self.status_page_private_sessions.read().contains(&(
+            status_page_id.to_string(),
+            session_id.to_string(),
+            private_user_id.to_string(),
+        )))
     }
 
     async fn find_status_page_owner_emails(

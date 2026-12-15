@@ -1280,7 +1280,7 @@ pub struct AiActivityLogEntry {
     /// Auto-remediation suggestion type (`Runbook`, `CommandPlan`, etc.).
     #[serde(default)]
     pub suggestion_type: Option<String>,
-    /// Auto-remediation execution mode (`ManualApproval`, `FullAuto`, etc.).
+    /// Auto-remediation execution mode (`Suggest`, `FullAuto`).
     #[serde(default)]
     pub execution_mode: Option<String>,
     /// Auto-remediation verification status (`Pending`, `Verified`, `Failed`, `Skipped`).

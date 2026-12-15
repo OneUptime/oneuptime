@@ -2885,6 +2885,121 @@ async fn the_scheduled_maintenance_reach_routes_answer_a_member() -> TestResult 
     Ok(())
 }
 
+/// A signed-in private status page user presenting `user-token-{pageId}` can
+/// read private status page routes (including when a master password is also
+/// configured), while unseeded/revoked, expired, or wrong-purpose session
+/// cookies are rejected with 401 (#14443).
+#[tokio::test]
+async fn a_private_status_page_accepts_signed_in_private_user_session_cookie() -> TestResult {
+    let (state, store) = common::platform();
+    let project_id = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4().to_string();
+    let session_id = Uuid::new_v4().to_string();
+    let user_id = Uuid::new_v4().to_string();
+
+    store.seed_status_page(StatusPageRecord {
+        id: page_id.clone(),
+        project_id: project_id.clone(),
+        name: "Private Portal".to_string(),
+        is_public: false,
+        master_password: Some(common::hashed("correct-horse")),
+        ..StatusPageRecord::default()
+    });
+
+    let router = common::router(Arc::clone(&state));
+    let uri = format!("/api/status-page/summary/{page_id}");
+
+    // Without any cookie: 401.
+    let unauth = send(&router, Method::GET, &uri, &[], None).await?;
+    assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
+
+    let now = state.config.now().timestamp();
+    let valid_token = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "userId": user_id,
+            "email": "reader@acme.test",
+            "statusPageId": page_id,
+            "sessionId": session_id,
+            "purpose": "status-page-session",
+            "iat": now,
+            "exp": now + 900,
+        }),
+        &state.config.token_signing_key,
+    )?;
+    let valid_cookie = format!("user-token-{page_id}={valid_token}");
+
+    // Signed token whose session is NOT active in the store (revoked/unknown): 401.
+    let revoked = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("cookie", &valid_cookie)],
+        None,
+    )
+    .await?;
+    assert_eq!(revoked.status, StatusCode::UNAUTHORIZED);
+
+    // Seed active session -> 200 OK even without master password cookie!
+    store.seed_status_page_private_session(&page_id, &session_id, &user_id);
+    let ok = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("cookie", &valid_cookie)],
+        None,
+    )
+    .await?;
+    assert_eq!(ok.status, StatusCode::OK);
+
+    // Expired token -> 401.
+    let expired_token = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "userId": user_id,
+            "statusPageId": page_id,
+            "sessionId": session_id,
+            "purpose": "status-page-session",
+            "iat": now - 1000,
+            "exp": now - 10,
+        }),
+        &state.config.token_signing_key,
+    )?;
+    let expired_cookie = format!("user-token-{page_id}={expired_token}");
+    let exp_resp = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("cookie", &expired_cookie)],
+        None,
+    )
+    .await?;
+    assert_eq!(exp_resp.status, StatusCode::UNAUTHORIZED);
+
+    // Wrong purpose (`status-page-session-sign-out`) -> 401.
+    let wrong_purpose = ou_crypto::sign_hs256_jwt(
+        &json!({
+            "userId": user_id,
+            "statusPageId": page_id,
+            "sessionId": session_id,
+            "purpose": "status-page-session-sign-out",
+            "iat": now,
+            "exp": now + 900,
+        }),
+        &state.config.token_signing_key,
+    )?;
+    let wrong_cookie = format!("user-token-{page_id}={wrong_purpose}");
+    let wrong_resp = send(
+        &router,
+        Method::GET,
+        &uri,
+        &[("cookie", &wrong_cookie)],
+        None,
+    )
+    .await?;
+    assert_eq!(wrong_resp.status, StatusCode::UNAUTHORIZED);
+
+    Ok(())
+}
+
 ou_domain_platform::twin_tests!(
     attachments_are_served_as_node_serves_them,
     a_private_status_page_is_read_only_with_its_master_password,

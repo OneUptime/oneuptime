@@ -589,6 +589,15 @@ pub struct EscalationEngine {
     clock: Arc<dyn DomainClock>,
 }
 
+/// How working-hours holds are decided when starting or scheduling an execution.
+#[derive(Debug, Clone, Copy)]
+enum RuleHoldMode {
+    /// Inspect all enabled project on-call rules targeting the policy (default).
+    InspectPolicyRules,
+    /// Use an explicit hold already computed from the specific rules that matched the record.
+    Explicit(Option<DateTime<Utc>>),
+}
+
 impl EscalationEngine {
     /// Creates a new escalation engine wired to `oncall_store`, `dispatcher`, and `clock`.
     pub fn new(
@@ -812,6 +821,138 @@ impl EscalationEngine {
         Ok(earliest_hold)
     }
 
+    /// Builds and persists the initial `ExecutionLogRecord` (`Waiting` when held until working
+    /// hours, otherwise `Scheduled`). Shared by [`Self::start_execution_with_options`] and
+    /// [`Self::schedule_execution_with_options`].
+    async fn prepare_execution_log(
+        &self,
+        req: StartExecutionRequest,
+        walks_escalation: bool,
+        is_observer_page: bool,
+        hold_mode: RuleHoldMode,
+        scheduled_wait_until: Option<DateTime<Utc>>,
+    ) -> Result<(ExecutionLogRecord, Option<DateTime<Utc>>), DomainError> {
+        let now = self.clock.now();
+        let policy = self
+            .oncall_store
+            .get_policy(&req.on_call_duty_policy_id)
+            .await?
+            .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
+
+        // Check on-call rule working hours restriction (never holds test pages).
+        let hold_until = if req.is_test_page {
+            None
+        } else {
+            match hold_mode {
+                RuleHoldMode::InspectPolicyRules => {
+                    self.compute_policy_rule_paging_hold(
+                        &req.project_id,
+                        req.record_kind,
+                        &policy.id,
+                        now,
+                    )
+                    .await?
+                }
+                RuleHoldMode::Explicit(until) => until.filter(|at| *at > now),
+            }
+        };
+
+        let (status, status_message, wait_until) = match hold_until {
+            Some(until) => (
+                OnCallDutyPolicyStatus::Waiting,
+                "Held until working hours start.".to_string(),
+                Some(until),
+            ),
+            None => (
+                OnCallDutyPolicyStatus::Scheduled,
+                "Scheduled for execution.".to_string(),
+                scheduled_wait_until,
+            ),
+        };
+
+        let log = ExecutionLogRecord {
+            id: Uuid::new_v4().to_string(),
+            project_id: req.project_id.to_lowercase(),
+            on_call_duty_policy_id: policy.id,
+            record_kind: req.record_kind,
+            record_id: req.record_id.to_lowercase(),
+            trigger_title: req.trigger_title,
+            status,
+            status_message,
+            last_executed_escalation_rule_order: 0,
+            last_executed_escalation_rule_id: None,
+            last_escalation_rule_executed_at: None,
+            execute_next_escalation_rule_in_minutes: 0,
+            executed_policy_repeats: 0,
+            user_notification_event_count: 0,
+            wait_until,
+            acknowledged_by_user_id: None,
+            acknowledged_at: None,
+            created_at: now,
+            passed_on_user_ids: Vec::new(),
+            is_test_page: req.is_test_page,
+            started_by_user_id: None,
+            walks_escalation: req.is_test_page && walks_escalation && hold_until.is_none(),
+            is_observer_page,
+        };
+        self.oncall_store.upsert_execution_log(log.clone()).await?;
+        Ok((log, hold_until))
+    }
+
+    /// Schedules a policy execution for `OnCallDutyPolicyExecutionLog:ExecutePendingExecutions`
+    /// without dispatching notifications inline: writes `Waiting` (with `wait_until = hold_until`)
+    /// when held until working hours, or `Scheduled` (with `wait_until = Some(now)` so the worker
+    /// promotes it to `Executing` and pages Level 1 immediately with the live notification
+    /// dispatcher).
+    pub async fn schedule_execution(
+        &self,
+        req: StartExecutionRequest,
+    ) -> Result<ExecutionLogRecord, DomainError> {
+        self.schedule_execution_with_options(req, false).await
+    }
+
+    /// Schedules a policy execution with an explicit `is_observer_page` flag, evaluating project
+    /// on-call rule working-hours holds for the policy.
+    pub async fn schedule_execution_with_options(
+        &self,
+        req: StartExecutionRequest,
+        is_observer_page: bool,
+    ) -> Result<ExecutionLogRecord, DomainError> {
+        let now = self.clock.now();
+        let (log, _) = self
+            .prepare_execution_log(
+                req,
+                false,
+                is_observer_page,
+                RuleHoldMode::InspectPolicyRules,
+                Some(now),
+            )
+            .await?;
+        Ok(log)
+    }
+
+    /// Schedules a policy execution with an explicit `hold_until` already computed from the
+    /// specific on-call rules that matched the record (`None` pages immediately, `Some(until)`
+    /// holds in `Waiting` until `until`).
+    pub async fn schedule_execution_with_hold(
+        &self,
+        req: StartExecutionRequest,
+        is_observer_page: bool,
+        hold_until: Option<DateTime<Utc>>,
+    ) -> Result<ExecutionLogRecord, DomainError> {
+        let now = self.clock.now();
+        let (log, _) = self
+            .prepare_execution_log(
+                req,
+                false,
+                is_observer_page,
+                RuleHoldMode::Explicit(hold_until),
+                Some(now),
+            )
+            .await?;
+        Ok(log)
+    }
+
     /// Starts a new policy execution run:
     /// - Evaluates working-hours holds from the record kind's on-call rules
     ///   (`IncidentOnCallRule`, `AlertOnCallRule`, `IncidentEpisodeOnCallRule`,
@@ -836,87 +977,31 @@ impl EscalationEngine {
         walks_escalation: bool,
         is_observer_page: bool,
     ) -> Result<(ExecutionLogRecord, AdvanceOutcome), DomainError> {
-        let now = self.clock.now();
-        let policy = self
-            .oncall_store
-            .get_policy(&req.on_call_duty_policy_id)
-            .await?
-            .ok_or_else(|| DomainError::NotFound("On-call duty policy not found.".to_string()))?;
+        let (mut log, hold_until) = self
+            .prepare_execution_log(
+                req,
+                walks_escalation,
+                is_observer_page,
+                RuleHoldMode::InspectPolicyRules,
+                None,
+            )
+            .await?;
 
-        // Check on-call rule working hours restriction (never holds test pages).
-        if !req.is_test_page {
-            if let Some(hold_until) = self
-                .compute_policy_rule_paging_hold(&req.project_id, req.record_kind, &policy.id, now)
-                .await?
-            {
-                let log = ExecutionLogRecord {
-                    id: Uuid::new_v4().to_string(),
-                    project_id: req.project_id.to_lowercase(),
-                    on_call_duty_policy_id: policy.id.clone(),
-                    record_kind: req.record_kind,
-                    record_id: req.record_id.to_lowercase(),
-                    trigger_title: req.trigger_title,
-                    status: OnCallDutyPolicyStatus::Waiting,
-                    status_message: "Held until working hours start.".to_string(),
-                    last_executed_escalation_rule_order: 0,
-                    last_executed_escalation_rule_id: None,
-                    last_escalation_rule_executed_at: None,
-                    execute_next_escalation_rule_in_minutes: 0,
-                    executed_policy_repeats: 0,
-                    user_notification_event_count: 0,
-                    wait_until: Some(hold_until),
-                    acknowledged_by_user_id: None,
-                    acknowledged_at: None,
-                    created_at: now,
-                    passed_on_user_ids: Vec::new(),
-                    is_test_page: req.is_test_page,
-                    started_by_user_id: None,
-                    walks_escalation: false,
-                    is_observer_page,
-                };
-                self.oncall_store.upsert_execution_log(log.clone()).await?;
-                let outcome = AdvanceOutcome {
-                    execution_log_id: log.id.clone(),
-                    claimed: true,
-                    status: log.status,
-                    executed_rule_id: None,
-                    paged_user_ids: Vec::new(),
-                    merged_user_ids: Vec::new(),
-                    skipped_rule_ids: Vec::new(),
-                    wait_until: Some(hold_until),
-                };
-                return Ok((log, outcome));
-            }
+        if let Some(until) = hold_until {
+            let outcome = AdvanceOutcome {
+                execution_log_id: log.id.clone(),
+                claimed: true,
+                status: log.status,
+                executed_rule_id: None,
+                paged_user_ids: Vec::new(),
+                merged_user_ids: Vec::new(),
+                skipped_rule_ids: Vec::new(),
+                wait_until: Some(until),
+            };
+            return Ok((log, outcome));
         }
 
         // Scheduled -> Started -> Executing.
-        let mut log = ExecutionLogRecord {
-            id: Uuid::new_v4().to_string(),
-            project_id: req.project_id.to_lowercase(),
-            on_call_duty_policy_id: policy.id.clone(),
-            record_kind: req.record_kind,
-            record_id: req.record_id.to_lowercase(),
-            trigger_title: req.trigger_title,
-            status: OnCallDutyPolicyStatus::Scheduled,
-            status_message: "Scheduled for execution.".to_string(),
-            last_executed_escalation_rule_order: 0,
-            last_executed_escalation_rule_id: None,
-            last_escalation_rule_executed_at: None,
-            execute_next_escalation_rule_in_minutes: 0,
-            executed_policy_repeats: 0,
-            user_notification_event_count: 0,
-            wait_until: None,
-            acknowledged_by_user_id: None,
-            acknowledged_at: None,
-            created_at: now,
-            passed_on_user_ids: Vec::new(),
-            is_test_page: req.is_test_page,
-            started_by_user_id: None,
-            walks_escalation: req.is_test_page && walks_escalation,
-            is_observer_page,
-        };
-        self.oncall_store.upsert_execution_log(log.clone()).await?;
-
         log.status = OnCallDutyPolicyStatus::Started;
         log.status_message = "Execution started.".to_string();
         self.oncall_store.upsert_execution_log(log.clone()).await?;

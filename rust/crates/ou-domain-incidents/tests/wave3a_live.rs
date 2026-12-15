@@ -552,6 +552,22 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
     assert_eq!(all[1].id, new_fix_id);
     assert_eq!(all[1].kind, "Fix");
 
+    // Verify #14407 Finding 3: valid product enum literals stored on AutoRemediationSuggestion & RunnerJob.
+    let fix_mode: String = sqlx::query_scalar(
+        r#"SELECT "executionMode" FROM "AutoRemediationSuggestion" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&new_fix_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(fix_mode, "Suggest");
+    let (cmd_step_type, cmd_status): (String, String) =
+        sqlx::query_as(r#"SELECT "stepType", "status" FROM "RunnerJob" WHERE "_id" = $1::uuid"#)
+            .bind(&new_cmd_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(cmd_step_type, "Bash");
+    assert_eq!(cmd_status, "Succeeded");
+
     // End-to-end HTTP verification of Dashboard contracts for Logs, Insights, Outcomes, and Records (#14083).
     let policy_id = Uuid::new_v4();
     let held_run_id = Uuid::new_v4();
@@ -1093,6 +1109,32 @@ async fn live_notification_dispatcher_pages_reminders_and_ics_refresh() -> TestR
         assert_eq!(sent[1].to, "ada@example.com");
         assert_eq!(sent[1].subject, SETUP_REMINDER_SUBJECT);
         assert!(sent[1].html.contains("Acme Corp"));
+    }
+
+    // 4b. Zero-rule fallback (#14407): with no UserNotificationRule rows, select_zero_rule_fallback
+    // reads GlobalConfig."disablePushNotifications" (not the non-existent pushNotificationsTurnedOff)
+    // and dispatches via the verified email fallback channel.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"DELETE FROM "UserNotificationRule" WHERE "_id" = '{rule_id}';
+           INSERT INTO "GlobalConfig" ("_id", "version", "disablePushNotifications", "createdAt", "updatedAt")
+           VALUES ('00000000-0000-0000-0000-000000000000', 1, true, now(), now())
+           ON CONFLICT ("_id") DO UPDATE SET "disablePushNotifications" = EXCLUDED."disablePushNotifications";
+           UPDATE "UserOnCallLog"
+              SET "status" = 'Scheduled',
+                  "executedNotificationRules" = '{{}}'::jsonb
+            WHERE "_id" = '{uocl_id}';"#
+    )))
+    .execute(&pool)
+    .await?;
+    let fallback_delivered = strict_dispatcher
+        .dispatch_page(PROJ, &exec_id.to_string(), ADA, "Fallback INC-1")
+        .await?;
+    assert!(fallback_delivered);
+    {
+        let sent = transports.sent.lock();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2].to, "ada-oncall@example.com");
+        assert!(sent[2].subject.contains("Fallback INC-1"));
     }
 
     // 5. refresh_holiday_calendar: local HTTP server serving RFC 5545 ICS.

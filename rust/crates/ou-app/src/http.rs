@@ -5,21 +5,30 @@
 //! `/api` (`NoStoreByDefault`), and the request body limit; and behind every
 //! route, the answer to a request none of them takes (`addDefaultRoutes`).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, EXPIRES, PRAGMA, RETRY_AFTER, STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
+    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, EXPIRES, PRAGMA, RETRY_AFTER,
+    STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
 };
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::uri::PathAndQuery;
+use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_config::{AppConfig, EnvSource};
 use ou_frontend_host::ingress::{resolve_request_id, HEADER_X_REQUEST_ID};
-use ou_security::http_guards::{CorsConfig, RequestBodyLimit};
+use ou_security::http_guards::{
+    is_ingest_request_path, request_body_limit_for_path, request_body_too_large_response,
+    CorsConfig, GzipRequestBody, RequestBodyLimit,
+};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use serde_json::{json, Value};
+use tower::ServiceExt as _;
+
+use self::PathSeg::{Lit, Param};
 
 /// What `/api` answers carry when their route says nothing of caching
 /// (Node's `NO_STORE_BY_DEFAULT_HEADERS`).
@@ -36,8 +45,10 @@ pub const DEFAULT_HSTS_MAX_AGE_SECONDS: u64 = 365 * 24 * 60 * 60;
 /// The middleware's settings, read once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpSettings {
-    /// The largest request body a route reads (`REQUEST_BODY_MAX_BYTES`).
+    /// The largest request body an ordinary route reads (`REQUEST_BODY_MAX_BYTES`).
     pub body_limit: usize,
+    /// The largest JSON value count an ordinary route reads (`REQUEST_BODY_MAX_JSON_VALUES`).
+    pub body_limit_json_values: usize,
     /// The installation's own host name, when it is served over HTTPS and
     /// is a name a browser may be pinned to; and the `max-age` it is pinned for.
     pub hsts: Option<(String, u64)>,
@@ -51,9 +62,19 @@ impl HttpSettings {
             .flatten()
             .filter(|host| !is_never_pinned(host))
             .map(|host| (host, hsts_max_age(env.get("HSTS_MAX_AGE_SECONDS"))));
+        let ordinary = RequestBodyLimit::ordinary_from_env(env);
         Self {
-            body_limit: RequestBodyLimit::ordinary_from_env(env).bytes,
+            body_limit: ordinary.bytes,
+            body_limit_json_values: ordinary.values,
             hsts,
+        }
+    }
+
+    fn ordinary_body_limit(&self) -> RequestBodyLimit {
+        RequestBodyLimit {
+            bytes: self.body_limit,
+            values: self.body_limit_json_values,
+            objects_arrays_and_strings: self.body_limit_json_values,
         }
     }
 }
@@ -101,17 +122,765 @@ pub fn is_never_pinned(hostname: &str) -> bool {
     address.parse::<std::net::IpAddr>().is_ok()
 }
 
-/// `router` behind Node's middleware.
+/// `router` behind Node's middleware (pre-routing Express path normalization,
+/// request id, CORS, security headers, `/api` `no-store`, and per-route request
+/// body limits with bounded gzip inflation and Node's JSON `413` responses).
 pub fn wrap(router: Router, settings: &HttpSettings) -> Router {
-    router
-        .layer(middleware::from_fn(no_store_by_default))
+    let settings = Arc::new(settings.clone());
+    let inner = router
         .layer(middleware::from_fn_with_state(
-            Arc::new(settings.clone()),
-            default_headers,
+            Arc::clone(&settings),
+            request_body_limit,
         ))
+        .layer(middleware::from_fn(no_store_by_default))
+        .layer(middleware::from_fn_with_state(settings, default_headers))
         .layer(middleware::from_fn(cors))
-        .layer(middleware::from_fn(request_id))
-        .layer(DefaultBodyLimit::max(settings.body_limit))
+        .layer(middleware::from_fn(request_id));
+
+    Router::new().fallback_service(inner.map_request(|mut request: Request| {
+        rewrite_request_uri(&mut request);
+        request
+    }))
+}
+
+#[derive(Clone, Copy)]
+enum PathSeg {
+    Lit(&'static str),
+    Param,
+}
+
+struct CaseRule {
+    prefix: bool,
+    segs: &'static [PathSeg],
+}
+
+const fn exact_rule(segs: &'static [PathSeg]) -> CaseRule {
+    CaseRule {
+        prefix: false,
+        segs,
+    }
+}
+
+const fn prefix_rule(segs: &'static [PathSeg]) -> CaseRule {
+    CaseRule { prefix: true, segs }
+}
+
+const CASE_RULES: &[CaseRule] = &[
+    // Health & runtime probes
+    exact_rule(&[Lit("status")]),
+    exact_rule(&[Lit("status"), Lit("live")]),
+    exact_rule(&[Lit("status"), Lit("ready")]),
+    exact_rule(&[Lit("status"), Lit("database")]),
+    exact_rule(&[Lit("status"), Lit("cache")]),
+    exact_rule(&[Lit("status"), Lit("analytics")]),
+    // Sentry ingest (preserving {sentryProjectId})
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("sentry"),
+        Lit("api"),
+        Param,
+        Lit("envelope"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("sentry"),
+        Lit("api"),
+        Param,
+        Lit("store"),
+    ]),
+    exact_rule(&[Lit("sentry"), Lit("api"), Param, Lit("envelope")]),
+    exact_rule(&[Lit("sentry"), Lit("api"), Param, Lit("store")]),
+    // Pyroscope gRPC-over-HTTP push (canonical mixed case)
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("pyroscope"),
+        Lit("push.v1.PusherService"),
+        Lit("Push"),
+    ]),
+    exact_rule(&[Lit("pyroscope"), Lit("push.v1.PusherService"), Lit("Push")]),
+    // Compatible observability endpoints (Prometheus, Loki, Splunk, Datadog)
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("prometheus"),
+        Lit("api"),
+        Lit("v1"),
+        Lit("write"),
+    ]),
+    exact_rule(&[Lit("prometheus"), Lit("api"), Lit("v1"), Lit("write")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("loki"),
+        Lit("api"),
+        Lit("v1"),
+        Lit("push"),
+    ]),
+    exact_rule(&[Lit("loki"), Lit("api"), Lit("v1"), Lit("push")]),
+    exact_rule(&[Lit("telemetry"), Lit("services"), Lit("collector")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("services"),
+        Lit("collector"),
+        Lit("event"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("services"),
+        Lit("collector"),
+        Lit("event"),
+        Lit("1.0"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("services"),
+        Lit("collector"),
+        Lit("raw"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("services"),
+        Lit("collector"),
+        Lit("health"),
+    ]),
+    exact_rule(&[Lit("services"), Lit("collector")]),
+    exact_rule(&[Lit("services"), Lit("collector"), Lit("event")]),
+    exact_rule(&[Lit("services"), Lit("collector"), Lit("event"), Lit("1.0")]),
+    exact_rule(&[Lit("services"), Lit("collector"), Lit("raw")]),
+    exact_rule(&[Lit("services"), Lit("collector"), Lit("health")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("v2"),
+        Lit("logs"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("v2"), Lit("logs")]),
+    exact_rule(&[Lit("telemetry"), Lit("api"), Lit("v2"), Lit("logs")]),
+    exact_rule(&[Lit("api"), Lit("v2"), Lit("logs")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("v1"),
+        Lit("series"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("v1"), Lit("series")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("v2"),
+        Lit("series"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("v2"), Lit("series")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("beta"),
+        Lit("sketches"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("beta"), Lit("sketches")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("v1"),
+        Lit("check_run"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("v1"), Lit("check_run")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("v1"),
+        Lit("validate"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("v1"), Lit("validate")]),
+    exact_rule(&[Lit("telemetry"), Lit("datadog"), Lit("intake")]),
+    exact_rule(&[Lit("datadog"), Lit("intake")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("v1"),
+        Lit("metadata"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("v1"), Lit("metadata")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("v0.2"),
+        Lit("traces"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("v0.2"), Lit("traces")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("datadog"),
+        Lit("api"),
+        Lit("v0.2"),
+        Lit("stats"),
+    ]),
+    exact_rule(&[Lit("datadog"), Lit("api"), Lit("v0.2"), Lit("stats")]),
+    exact_rule(&[Lit("telemetry"), Lit("datadog"), Lit("v0.3"), Lit("traces")]),
+    exact_rule(&[Lit("datadog"), Lit("v0.3"), Lit("traces")]),
+    exact_rule(&[Lit("telemetry"), Lit("datadog"), Lit("v0.4"), Lit("traces")]),
+    exact_rule(&[Lit("datadog"), Lit("v0.4"), Lit("traces")]),
+    exact_rule(&[Lit("telemetry"), Lit("datadog"), Lit("v0.5"), Lit("traces")]),
+    exact_rule(&[Lit("datadog"), Lit("v0.5"), Lit("traces")]),
+    // OTLP, Session Replay, Cloud Streams, Vercel, Secondary Telemetry
+    exact_rule(&[Lit("telemetry"), Lit("otlp"), Lit("v1"), Lit("traces")]),
+    exact_rule(&[Lit("telemetry"), Lit("otlp"), Lit("v1"), Lit("metrics")]),
+    exact_rule(&[Lit("telemetry"), Lit("otlp"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("telemetry"), Lit("otlp"), Lit("v1"), Lit("profiles")]),
+    exact_rule(&[Lit("telemetry"), Lit("otlp"), Lit("v1"), Lit("validate")]),
+    exact_rule(&[Lit("otlp"), Lit("v1"), Lit("traces")]),
+    exact_rule(&[Lit("otlp"), Lit("v1"), Lit("metrics")]),
+    exact_rule(&[Lit("otlp"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("otlp"), Lit("v1"), Lit("profiles")]),
+    exact_rule(&[Lit("otlp"), Lit("v1"), Lit("validate")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("session-replay"),
+        Lit("v1"),
+        Lit("chunk"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("session-replay"),
+        Lit("v1"),
+        Lit("config"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("session-replay"),
+        Lit("v1"),
+        Lit("validate"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("session-replay"),
+        Lit("v1"),
+        Lit("events"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("session-replay"),
+        Lit("v1"),
+        Lit("recorder.js"),
+    ]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("session-replay"),
+        Lit("latest"),
+        Param,
+    ]),
+    exact_rule(&[Lit("session-replay"), Lit("v1"), Lit("chunk")]),
+    exact_rule(&[Lit("session-replay"), Lit("v1"), Lit("config")]),
+    exact_rule(&[Lit("session-replay"), Lit("v1"), Lit("validate")]),
+    exact_rule(&[Lit("session-replay"), Lit("v1"), Lit("events")]),
+    exact_rule(&[Lit("session-replay"), Lit("v1"), Lit("recorder.js")]),
+    exact_rule(&[Lit("session-replay"), Lit("latest"), Param]),
+    exact_rule(&[Lit("telemetry"), Lit("fluentd"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("fluentd"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("telemetry"), Lit("syslog"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("syslog"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("aws-firehose"),
+        Lit("v1"),
+        Lit("metrics"),
+    ]),
+    exact_rule(&[Lit("aws-firehose"), Lit("v1"), Lit("metrics")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("aws-firehose"),
+        Lit("v1"),
+        Lit("logs"),
+    ]),
+    exact_rule(&[Lit("aws-firehose"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("telemetry"), Lit("gcp-pubsub"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("gcp-pubsub"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("telemetry"), Lit("vercel"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("vercel"), Lit("v1"), Lit("logs")]),
+    exact_rule(&[Lit("telemetry"), Lit("pyroscope"), Lit("ingest")]),
+    exact_rule(&[Lit("pyroscope"), Lit("ingest")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("source-maps"),
+        Lit("v1"),
+        Lit("upload"),
+    ]),
+    exact_rule(&[Lit("source-maps"), Lit("v1"), Lit("upload")]),
+    exact_rule(&[Lit("telemetry"), Lit("dsyms"), Lit("v1"), Lit("upload")]),
+    exact_rule(&[Lit("dsyms"), Lit("v1"), Lit("upload")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("change-events"),
+        Lit("v1"),
+        Lit("ingest"),
+    ]),
+    exact_rule(&[Lit("change-events"), Lit("v1"), Lit("ingest")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("security-events"),
+        Lit("v1"),
+        Lit("ingest"),
+    ]),
+    exact_rule(&[Lit("security-events"), Lit("v1"), Lit("ingest")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("openlineage"),
+        Lit("api"),
+        Lit("v1"),
+        Lit("lineage"),
+    ]),
+    exact_rule(&[Lit("openlineage"), Lit("api"), Lit("v1"), Lit("lineage")]),
+    exact_rule(&[Lit("telemetry"), Lit("dbt"), Lit("v1"), Lit("artifacts")]),
+    exact_rule(&[Lit("dbt"), Lit("v1"), Lit("artifacts")]),
+    exact_rule(&[Lit("telemetry"), Lit("kubernetes-cost"), Lit("ingest")]),
+    exact_rule(&[Lit("kubernetes-cost"), Lit("ingest")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("android-agent"),
+        Lit("v1"),
+        Lit("log-sessions"),
+    ]),
+    exact_rule(&[Lit("android-agent"), Lit("v1"), Lit("log-sessions")]),
+    exact_rule(&[Lit("telemetry"), Lit("opamp"), Lit("v1")]),
+    exact_rule(&[Lit("opamp"), Lit("v1")]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("fivetran"),
+        Lit("v1"),
+        Lit("webhook"),
+        Param,
+    ]),
+    exact_rule(&[Lit("fivetran"), Lit("v1"), Lit("webhook"), Param]),
+    exact_rule(&[
+        Lit("telemetry"),
+        Lit("airbyte"),
+        Lit("v1"),
+        Lit("webhook"),
+        Param,
+    ]),
+    exact_rule(&[Lit("airbyte"), Lit("v1"), Lit("webhook"), Param]),
+    exact_rule(&[Lit("telemetry-writer"), Lit("insert")]),
+    // Incoming request / heartbeat / server monitor / incoming email / probe ingest
+    // (preserving secret keys and test IDs verbatim)
+    exact_rule(&[
+        Lit("incoming-request-ingest"),
+        Lit("incoming-request"),
+        Param,
+    ]),
+    exact_rule(&[Lit("incoming-request"), Param]),
+    exact_rule(&[Lit("heartbeat"), Param]),
+    exact_rule(&[
+        Lit("server-monitor-ingest"),
+        Lit("server-monitor"),
+        Lit("secret-key"),
+        Lit("verify"),
+        Param,
+    ]),
+    exact_rule(&[
+        Lit("server-monitor-ingest"),
+        Lit("server-monitor"),
+        Lit("response"),
+        Lit("ingest"),
+        Param,
+    ]),
+    exact_rule(&[
+        Lit("server-monitor"),
+        Lit("secret-key"),
+        Lit("verify"),
+        Param,
+    ]),
+    exact_rule(&[Lit("server-monitor"), Lit("response"), Lit("ingest"), Param]),
+    exact_rule(&[
+        Lit("probe-ingest"),
+        Lit("incoming-email"),
+        Lit("sendgrid"),
+        Param,
+    ]),
+    exact_rule(&[Lit("incoming-email"), Lit("sendgrid"), Param]),
+    exact_rule(&[
+        Lit("probe-ingest"),
+        Lit("probe"),
+        Lit("response"),
+        Lit("monitor-test-ingest"),
+        Param,
+    ]),
+    exact_rule(&[
+        Lit("ingestor"),
+        Lit("probe"),
+        Lit("response"),
+        Lit("monitor-test-ingest"),
+        Param,
+    ]),
+    exact_rule(&[
+        Lit("probe"),
+        Lit("response"),
+        Lit("monitor-test-ingest"),
+        Param,
+    ]),
+    exact_rule(&[
+        Lit("probe-ingest"),
+        Lit("probe"),
+        Lit("vmware"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[
+        Lit("ingestor"),
+        Lit("probe"),
+        Lit("vmware"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[Lit("probe"), Lit("vmware"), Lit("collection")]),
+    exact_rule(&[
+        Lit("probe-ingest"),
+        Lit("probe"),
+        Lit("openstack"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[
+        Lit("ingestor"),
+        Lit("probe"),
+        Lit("openstack"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[Lit("probe"), Lit("openstack"), Lit("collection")]),
+    exact_rule(&[
+        Lit("probe-ingest"),
+        Lit("probe"),
+        Lit("xcp-ng"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[
+        Lit("ingestor"),
+        Lit("probe"),
+        Lit("xcp-ng"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[Lit("probe"), Lit("xcp-ng"), Lit("collection")]),
+    exact_rule(&[
+        Lit("probe-ingest"),
+        Lit("probe"),
+        Lit("storage-array"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[
+        Lit("ingestor"),
+        Lit("probe"),
+        Lit("storage-array"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[Lit("probe"), Lit("storage-array"), Lit("collection")]),
+    exact_rule(&[
+        Lit("probe-ingest"),
+        Lit("probe"),
+        Lit("host"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[
+        Lit("ingestor"),
+        Lit("probe"),
+        Lit("host"),
+        Lit("collection"),
+    ]),
+    exact_rule(&[Lit("probe"), Lit("host"), Lit("collection")]),
+    exact_rule(&[
+        Lit("probe-ingest"),
+        Lit("probe"),
+        Lit("response"),
+        Lit("ingest"),
+    ]),
+    exact_rule(&[
+        Lit("ingestor"),
+        Lit("probe"),
+        Lit("response"),
+        Lit("ingest"),
+    ]),
+    exact_rule(&[Lit("probe"), Lit("response"), Lit("ingest")]),
+    prefix_rule(&[Lit("probe-ingest"), Lit("probe")]),
+    prefix_rule(&[Lit("ingestor"), Lit("probe")]),
+    prefix_rule(&[Lit("probe-ingest")]),
+    prefix_rule(&[Lit("ingestor")]),
+    prefix_rule(&[Lit("probe")]),
+    // Webhooks, workflows, forms, imports, transcripts, custom-domain readiness
+    exact_rule(&[Lit("workflow"), Lit("webhook"), Param]),
+    exact_rule(&[Lit("workflow"), Lit("manual"), Lit("run"), Param]),
+    prefix_rule(&[Lit("workflow")]),
+    exact_rule(&[Lit("api"), Lit("huntress"), Lit("webhook"), Param]),
+    exact_rule(&[Lit("api"), Lit("github"), Lit("webhook")]),
+    exact_rule(&[Lit("api"), Lit("billing"), Lit("webhook")]),
+    exact_rule(&[Lit("api"), Lit("gitlab"), Lit("webhook")]),
+    exact_rule(&[Lit("api"), Lit("gitlab"), Lit("webhook"), Param]),
+    exact_rule(&[Lit("api"), Lit("forgejo"), Lit("webhook")]),
+    exact_rule(&[Lit("api"), Lit("forgejo"), Lit("webhook"), Param]),
+    exact_rule(&[Lit("api"), Lit("gitea"), Lit("webhook")]),
+    exact_rule(&[Lit("api"), Lit("gitea"), Lit("webhook"), Param]),
+    exact_rule(&[Lit("api"), Lit("form"), Lit("public"), Param, Lit("submit")]),
+    exact_rule(&[Lit("api"), Lit("form"), Lit("custom-domain"), Lit("submit")]),
+    exact_rule(&[Lit("api"), Lit("tool-import"), Lit("upload")]),
+    exact_rule(&[Lit("api"), Lit("security-watchlist"), Lit("import")]),
+    exact_rule(&[
+        Lit("api"),
+        Lit("incident-video-call"),
+        Param,
+        Lit("transcript"),
+    ]),
+    exact_rule(&[
+        Lit("api"),
+        Lit("status-page"),
+        Lit("custom-domain-readiness"),
+        Param,
+    ]),
+    // Runner / runbook / AI agent ingest (preserving job IDs)
+    exact_rule(&[Lit("runner-ingest"), Lit("job"), Param, Lit("heartbeat")]),
+    exact_rule(&[Lit("runner-ingest"), Lit("job"), Param, Lit("result")]),
+    exact_rule(&[
+        Lit("runbook-agent-ingest"),
+        Lit("job"),
+        Param,
+        Lit("heartbeat"),
+    ]),
+    exact_rule(&[
+        Lit("runbook-agent-ingest"),
+        Lit("job"),
+        Param,
+        Lit("result"),
+    ]),
+    exact_rule(&[
+        Lit("kubernetes-ai-agent-ingest"),
+        Lit("job"),
+        Param,
+        Lit("heartbeat"),
+    ]),
+    exact_rule(&[
+        Lit("kubernetes-ai-agent-ingest"),
+        Lit("job"),
+        Param,
+        Lit("result"),
+    ]),
+    exact_rule(&[
+        Lit("resource-ai-agent-ingest"),
+        Lit("job"),
+        Param,
+        Lit("heartbeat"),
+    ]),
+    exact_rule(&[
+        Lit("resource-ai-agent-ingest"),
+        Lit("job"),
+        Param,
+        Lit("result"),
+    ]),
+    prefix_rule(&[Lit("runbook")]),
+    prefix_rule(&[Lit("runner-ingest")]),
+    prefix_rule(&[Lit("runbook-agent-ingest")]),
+    prefix_rule(&[Lit("kubernetes-ai-agent-ingest")]),
+    prefix_rule(&[Lit("resource-ai-agent-ingest")]),
+    // SCIM, MCP, docs reports
+    prefix_rule(&[Lit("api"), Lit("identity"), Lit("scim")]),
+    prefix_rule(&[Lit("api"), Lit("identity"), Lit("status-page-scim")]),
+    prefix_rule(&[Lit("scim")]),
+    prefix_rule(&[Lit("status-page-scim")]),
+    exact_rule(&[Lit("mcp")]),
+    prefix_rule(&[Lit("mcp"), Lit("oauth")]),
+    exact_rule(&[Lit("docs"), Lit("feedback")]),
+    exact_rule(&[Lit("docs"), Lit("search"), Lit("found-nothing")]),
+];
+
+fn apply_case_rule(rule: &CaseRule, segments: &[&str]) -> Option<String> {
+    let len_ok = if rule.prefix {
+        segments.len() >= rule.segs.len()
+    } else {
+        segments.len() == rule.segs.len()
+    };
+    if !len_ok {
+        return None;
+    }
+    for (spec, actual) in rule.segs.iter().zip(segments.iter()) {
+        match spec {
+            PathSeg::Lit(canonical) if !actual.eq_ignore_ascii_case(canonical) => return None,
+            PathSeg::Param if actual.is_empty() => return None,
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    for (spec, actual) in rule.segs.iter().zip(segments.iter()) {
+        out.push('/');
+        match spec {
+            PathSeg::Lit(canonical) => out.push_str(canonical),
+            PathSeg::Param => out.push_str(actual),
+        }
+    }
+    if rule.prefix {
+        for tail in &segments[rule.segs.len()..] {
+            out.push('/');
+            out.push_str(tail);
+        }
+    }
+    Some(out)
+}
+
+fn is_kebab_route_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn normalize_static_case(path: &str) -> Option<String> {
+    let rest = path.strip_prefix('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return None;
+    }
+
+    for rule in CASE_RULES {
+        if let Some(rewritten) = apply_case_rule(rule, &segments) {
+            return Some(rewritten);
+        }
+    }
+
+    // Generic `/api/<model>[/<action> | /<id>/<action>]`: lowercase only the static
+    // `/api`, kebab-case model/feature segment, and known CRUD action keywords,
+    // preserving IDs and any deeper tokens verbatim.
+    if segments[0].eq_ignore_ascii_case("api") {
+        let mut out = String::with_capacity(path.len());
+        out.push_str("/api");
+        for (idx, &seg) in segments.iter().enumerate().skip(1) {
+            out.push('/');
+            let lowercase_seg = (idx == 1 && is_kebab_route_segment(seg))
+                || (idx == 2
+                    && segments.len() == 3
+                    && matches!(
+                        seg.to_ascii_lowercase().as_str(),
+                        "get-list" | "count" | "count-by-group" | "record-ownership"
+                    ))
+                || (idx == 3
+                    && segments.len() == 4
+                    && matches!(
+                        seg.to_ascii_lowercase().as_str(),
+                        "get-item" | "update-item" | "delete-item" | "markdown-files" | "move"
+                    ));
+            if lowercase_seg {
+                out.push_str(&seg.to_ascii_lowercase());
+            } else {
+                out.push_str(seg);
+            }
+        }
+        return Some(out);
+    }
+
+    None
+}
+
+/// Normalizes a request path before Axum routing (Express default parity:
+/// neither `strict` nor `caseSensitive`):
+/// - Strips trailing slashes from non-root paths while preserving `"/"`.
+/// - Canonicalizes known static route segments case-insensitively while
+///   preserving path parameters (secret keys, UUIDs, base64 tokens, slugs,
+///   and asset filenames) in their exact original case.
+pub fn normalize_path(path: &str) -> Cow<'_, str> {
+    let trimmed = if path.len() > 1 {
+        let stripped = path.trim_end_matches('/');
+        if stripped.is_empty() {
+            "/"
+        } else {
+            stripped
+        }
+    } else {
+        path
+    };
+
+    if trimmed.bytes().any(|b| b.is_ascii_uppercase()) || trimmed.contains("pusherservice") {
+        return normalize_static_case(trimmed).map_or(Cow::Borrowed(trimmed), Cow::Owned);
+    }
+
+    Cow::Borrowed(trimmed)
+}
+
+fn rewrite_request_uri(request: &mut Request) {
+    let uri = request.uri().clone();
+    let normalized = normalize_path(uri.path());
+    if normalized.as_ref() == uri.path() {
+        return;
+    }
+    let path_and_query = match uri.query() {
+        Some(query) => format!("{normalized}?{query}"),
+        None => normalized.into_owned(),
+    };
+    if let Ok(pq) = PathAndQuery::try_from(path_and_query) {
+        let mut parts = uri.into_parts();
+        parts.path_and_query = Some(pq);
+        if let Ok(rebuilt) = Uri::from_parts(parts) {
+            *request.uri_mut() = rebuilt;
+        }
+    }
+}
+
+fn is_json_response(response: &Response) -> bool {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|ct| {
+            let media = ct.split(';').next().unwrap_or("").trim();
+            media.eq_ignore_ascii_case("application/json")
+                || (media.len() > 5
+                    && media
+                        .get(media.len() - 5..)
+                        .is_some_and(|suffix| suffix.eq_ignore_ascii_case("+json")))
+        })
+}
+
+/// Applies Node's per-route request body limits (`RequestBodyLimit.ts`): 1 MiB
+/// by default (`REQUEST_BODY_MAX_BYTES`), 50 MiB for large routes, tighter caps
+/// for small routes, bounded gzip inflation for non-ingest routes (including
+/// Runner and AI agent ingest), and Node's JSON `413` refusal instead of Axum's
+/// plain-text rejection.
+async fn request_body_limit(
+    State(settings): State<Arc<HttpSettings>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let (limit, is_ingest) = {
+        let path = request.uri().path();
+        (
+            request_body_limit_for_path(path, settings.ordinary_body_limit()),
+            is_ingest_request_path(path),
+        )
+    };
+
+    // Apply this route's byte cap to Axum extractors (`Bytes`, `Json`, `Form`, `String`).
+    // Routers that set their own cap or stream `Body` directly (OTLP, Session Replay's
+    // tighter 2 MiB cap, compatible ingest) keep their own limits.
+    DefaultBodyLimit::max(limit.bytes).apply(&mut request);
+
+    if is_ingest {
+        return next.run(request).await;
+    }
+
+    let declared_len = request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|raw| raw.trim().parse::<usize>().ok());
+    if declared_len.is_some_and(|len| len > limit.bytes) {
+        return request_body_too_large_response(limit.bytes);
+    }
+
+    let response = GzipRequestBody::new(limit).handle(request, next).await;
+
+    if response.status() == StatusCode::PAYLOAD_TOO_LARGE && !is_json_response(&response) {
+        return request_body_too_large_response(limit.bytes);
+    }
+
+    response
 }
 
 /// Keeps a well-formed `X-Request-Id`, or makes one, and answers with it.
@@ -229,4 +998,440 @@ pub fn not_ready() -> Response {
         .headers_mut()
         .insert(RETRY_AFTER, HeaderValue::from_static("5"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{Body, Bytes};
+    use axum::extract::{Path, Query};
+    use axum::http::header::{CONNECTION, CONTENT_ENCODING};
+    use axum::http::Request as HttpRequest;
+    use axum::routing::{get, post, put};
+    use http_body_util::BodyExt as _;
+    use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
+    use ou_ingest::compatible;
+    use ou_security::http_guards::{
+        DEFAULT_REQUEST_BODY_BYTES, DEFAULT_REQUEST_BODY_JSON_VALUES, LARGE_REQUEST_BODY_BYTES,
+    };
+    use std::collections::HashMap;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    // `gzip.compress(b'{"ok":true}')`
+    const GZIP_OK_JSON: &[u8] = &[
+        31, 139, 8, 0, 18, 187, 33, 107, 2, 255, 171, 86, 202, 207, 86, 178, 42, 41, 42, 77, 173,
+        5, 0, 144, 95, 212, 167, 11, 0, 0, 0,
+    ];
+
+    fn default_settings() -> HttpSettings {
+        HttpSettings {
+            body_limit: DEFAULT_REQUEST_BODY_BYTES,
+            body_limit_json_values: DEFAULT_REQUEST_BODY_JSON_VALUES,
+            hsts: None,
+        }
+    }
+
+    async fn read_body(response: Response) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        Ok(response.into_body().collect().await?.to_bytes().to_vec())
+    }
+
+    #[test]
+    fn normalize_path_strips_trailing_slashes_and_preserves_params_and_assets() {
+        // Root stays root.
+        assert_eq!(normalize_path("/"), "/");
+        // Trailing slashes stripped on non-root paths.
+        assert_eq!(
+            normalize_path("/sentry/api/123/envelope/"),
+            "/sentry/api/123/envelope"
+        );
+        assert_eq!(normalize_path("/api/monitor/"), "/api/monitor");
+        assert_eq!(normalize_path("/status/live/"), "/status/live");
+        assert_eq!(
+            normalize_path("/incoming-request/AbCdEf-123_XyZ/"),
+            "/incoming-request/AbCdEf-123_XyZ"
+        );
+
+        // Case-insensitive static segments preserve case-sensitive secret keys & IDs.
+        assert_eq!(
+            normalize_path("/Sentry/API/Proj_42/Envelope/"),
+            "/sentry/api/Proj_42/envelope"
+        );
+        assert_eq!(
+            normalize_path("/TELEMETRY/SENTRY/API/1/STORE/"),
+            "/telemetry/sentry/api/1/store"
+        );
+        assert_eq!(
+            normalize_path("/Heartbeat/Base64_Key-AbC/"),
+            "/heartbeat/Base64_Key-AbC"
+        );
+        assert_eq!(
+            normalize_path("/Incoming-Request/Base64_Key-AbC/"),
+            "/incoming-request/Base64_Key-AbC"
+        );
+        assert_eq!(
+            normalize_path("/Workflow/Webhook/SecRet_Token_99/"),
+            "/workflow/webhook/SecRet_Token_99"
+        );
+        assert_eq!(
+            normalize_path("/API/Form/Public/ShareKey_XyZ/Submit/"),
+            "/api/form/public/ShareKey_XyZ/submit"
+        );
+        assert_eq!(
+            normalize_path("/API/Monitor/550e8400-e29b-41d4-a716-446655440000/Update-Item/"),
+            "/api/monitor/550e8400-e29b-41d4-a716-446655440000/update-item"
+        );
+        assert_eq!(
+            normalize_path("/Telemetry/Pyroscope/push.v1.pusherservice/push/"),
+            "/telemetry/pyroscope/push.v1.PusherService/Push"
+        );
+        assert_eq!(
+            normalize_path("/pyroscope/push.v1.PusherService/Push"),
+            "/pyroscope/push.v1.PusherService/Push"
+        );
+
+        // Static frontend asset filenames and status-page slugs keep their exact case.
+        assert_eq!(
+            normalize_path("/dashboard/dist/Index-ABCD1234.js"),
+            "/dashboard/dist/Index-ABCD1234.js"
+        );
+        assert_eq!(
+            normalize_path("/status-page/MyPage/incidents"),
+            "/status-page/MyPage/incidents"
+        );
+    }
+
+    #[tokio::test]
+    async fn trailing_slashes_and_case_insensitive_routes_preserve_query_and_keys() -> TestResult {
+        let (state, store, buffer, _, _) = TelemetryState::in_memory();
+        let mut sentry_key = TelemetryKeyPolicy::browser("k-br", "proj-1", "sentry-pub-key");
+        sentry_key.allowed_origins = vec!["https://shop.example".to_string()];
+        store.upsert_key(sentry_key);
+
+        let routes = Router::new()
+            .route("/", get(|| async { "root" }))
+            .route(
+                "/status/live",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    Json(json!({ "ok": true, "v": q.get("v") }))
+                }),
+            )
+            .route("/api/monitor", post(|| async { StatusCode::OK }))
+            .route(
+                "/incoming-request/{key}",
+                post(|Path(key): Path<String>| async move { Json(json!({ "key": key })) }),
+            )
+            .merge(compatible::router(state));
+
+        let app = wrap(routes, &default_settings());
+
+        // Root preserved.
+        let root_resp = app
+            .clone()
+            .oneshot(HttpRequest::builder().uri("/").body(Body::empty())?)
+            .await?;
+        assert_eq!(root_resp.status(), StatusCode::OK);
+        assert_eq!(read_body(root_resp).await?, b"root");
+
+        // Trailing slash + query string preserved on `/status/live/?v=1`.
+        let live_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .uri("/Status/Live/?v=check")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(live_resp.status(), StatusCode::OK);
+        let live_json: Value = serde_json::from_slice(&read_body(live_resp).await?)?;
+        assert_eq!(live_json, json!({ "ok": true, "v": "check" }));
+
+        // Trailing slash on `/api/monitor/`.
+        let mon_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/API/Monitor/")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(mon_resp.status(), StatusCode::OK);
+
+        // Trailing slash + mixed case prefix preserves case-sensitive secret key verbatim.
+        let key_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/Incoming-Request/AbCdEf_123-XyZ/")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(key_resp.status(), StatusCode::OK);
+        let key_json: Value = serde_json::from_slice(&read_body(key_resp).await?)?;
+        assert_eq!(key_json, json!({ "key": "AbCdEf_123-XyZ" }));
+
+        // Sentry SDK envelope with trailing slash (both root & /telemetry, plus mixed case).
+        let envelope = "{\"event_id\":\"9EC79C33-EC99-42AB-8353-589FCB2E04DC\"}\n{\"type\":\"event\"}\n{\"message\":\"boom\",\"level\":\"error\"}\n";
+        for uri in [
+            "/sentry/api/1/envelope/",
+            "/telemetry/sentry/api/1/envelope/",
+            "/Sentry/API/1/Envelope/?sentry_key=sentry-pub-key",
+        ] {
+            let mut builder = HttpRequest::builder()
+                .method(Method::POST)
+                .uri(uri)
+                .header("origin", "https://shop.example");
+            if !uri.contains("sentry_key=") {
+                builder = builder.header(
+                    "x-sentry-auth",
+                    "Sentry sentry_version=7, sentry_key=sentry-pub-key",
+                );
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(Body::from(envelope))?)
+                .await?;
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+        }
+        assert_eq!(buffer.rows_for_table("LogItemV3").len(), 3);
+
+        // Missing Sentry key on trailing-slash URL reaches auth (401), never 404.
+        let unauth = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/sentry/api/1/envelope/")
+                    .body(Body::from(envelope))?,
+            )
+            .await?;
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn per_route_body_limits_json_413_and_gzip_inflation_match_node() -> TestResult {
+        let routes = Router::new()
+            .route(
+                "/api/file",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/api/monitor",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/api/status-page",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/api/dashboard/{id}",
+                put(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/api/form/public/{key}/submit",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/api/notification/email/send",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/api/github/webhook",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/api/billing/webhook",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/runner-ingest/job/{id}/result",
+                post(|Json(val): Json<Value>| async move { Json(val) }),
+            )
+            .route(
+                "/docs/feedback",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            )
+            .route(
+                "/telemetry/session-replay/v1/chunk",
+                post(|body: Body| async move {
+                    // Emulates Session Replay's own 2 MiB body cap independent of http::wrap.
+                    let collected = body
+                        .collect()
+                        .await
+                        .map(|c| c.to_bytes().len())
+                        .unwrap_or(0);
+                    if collected > 2 * 1024 * 1024 {
+                        (
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            Json(json!({ "error": "replay cap" })),
+                        )
+                            .into_response()
+                    } else {
+                        (StatusCode::OK, Json(json!({ "bytes": collected }))).into_response()
+                    }
+                }),
+            );
+
+        let app = wrap(routes, &default_settings());
+        let over_one_mib = vec![b'a'; DEFAULT_REQUEST_BODY_BYTES + 256 * 1024];
+
+        // 1. 50 MiB routes accept > 1 MiB bodies (including `/api/file` and large CRUD/webhooks).
+        for (method, uri) in [
+            (Method::POST, "/api/file"),
+            (Method::POST, "/api/status-page"),
+            (Method::PUT, "/api/dashboard/dash-1"),
+            (Method::POST, "/api/form/public/share-1/submit"),
+            (Method::POST, "/api/notification/email/send"),
+            (Method::POST, "/api/github/webhook"),
+            (Method::POST, "/api/billing/webhook"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    HttpRequest::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header(CONTENT_LENGTH, over_one_mib.len().to_string())
+                        .body(Body::from(over_one_mib.clone()))?,
+                )
+                .await?;
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+            let body: Value = serde_json::from_slice(&read_body(resp).await?)?;
+            assert_eq!(body["bytes"], json!(over_one_mib.len()), "uri={uri}");
+        }
+
+        // 2. Ordinary route `/api/monitor` refuses > 1 MiB with JSON 413 (both with Content-Length
+        //    AND chunked without Content-Length).
+        let expected_1m = json!({
+            "error": "What was sent is larger than the 1\u{a0}MB OneUptime takes in one request to this address, so this did not finish. Try again with less at once."
+        });
+        for with_content_length in [true, false] {
+            let mut builder = HttpRequest::builder()
+                .method(Method::POST)
+                .uri("/api/monitor");
+            if with_content_length {
+                builder = builder.header(CONTENT_LENGTH, over_one_mib.len().to_string());
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(Body::from(over_one_mib.clone()))?)
+                .await?;
+            assert_eq!(
+                resp.status(),
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "with_content_length={with_content_length}"
+            );
+            assert_eq!(
+                resp.headers().get(CONNECTION).and_then(|v| v.to_str().ok()),
+                Some("close")
+            );
+            assert!(
+                resp.headers()
+                    .get(CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|ct| ct.contains("application/json")),
+                "413 must be JSON"
+            );
+            assert!(resp.headers().contains_key(CACHE_CONTROL));
+            assert!(resp.headers().contains_key(&HEADER_X_REQUEST_ID));
+            let body: Value = serde_json::from_slice(&read_body(resp).await?)?;
+            assert_eq!(body, expected_1m);
+        }
+
+        // 3. Large route `/api/file` refuses > 50 MiB with JSON 413 naming 50 MB.
+        let over_50m = LARGE_REQUEST_BODY_BYTES + 1;
+        let resp_50m = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/api/file")
+                    .header(CONTENT_LENGTH, over_50m.to_string())
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(resp_50m.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let body_50m: Value = serde_json::from_slice(&read_body(resp_50m).await?)?;
+        assert_eq!(
+            body_50m,
+            json!({
+                "error": "What was sent is larger than the 50 MB OneUptime takes in one request, so this did not finish. Try again with less at once, such as a smaller file."
+            })
+        );
+
+        // 4. Small route `/docs/feedback` keeps its 2 KiB cap even when ordinary limit is raised.
+        let raised_app = wrap(
+            Router::new().route(
+                "/docs/feedback",
+                post(|body: Bytes| async move { Json(json!({ "bytes": body.len() })) }),
+            ),
+            &HttpSettings {
+                body_limit: 10 * 1024 * 1024,
+                body_limit_json_values: 500_000,
+                hsts: None,
+            },
+        );
+        let resp_small = raised_app
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/docs/feedback")
+                    .body(Body::from(vec![b'x'; 3 * 1024]))?,
+            )
+            .await?;
+        assert_eq!(resp_small.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let body_small: Value = serde_json::from_slice(&read_body(resp_small).await?)?;
+        assert_eq!(
+            body_small,
+            json!({
+                "error": "What was sent is larger than the 2\u{a0}KB OneUptime takes in one request to this address, so this did not finish. Try again with less at once."
+            })
+        );
+
+        // 5. Gzipped JSON body on Runner ingest is transparently inflated for `Json<Value>`.
+        let gzip_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/runner-ingest/job/job-1/result")
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(CONTENT_ENCODING, "gzip")
+                    .body(Body::from(GZIP_OK_JSON))?,
+            )
+            .await?;
+        assert_eq!(gzip_resp.status(), StatusCode::OK);
+        let gzip_json: Value = serde_json::from_slice(&read_body(gzip_resp).await?)?;
+        assert_eq!(gzip_json, json!({ "ok": true }));
+
+        // 6. Session Replay keeps its own tighter 2 MiB cap (1.5 MiB passes, 2.5 MiB gets replay's own 413).
+        let replay_ok = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/telemetry/session-replay/v1/chunk")
+                    .header(CONTENT_LENGTH, (1536 * 1024).to_string())
+                    .body(Body::from(vec![b'r'; 1536 * 1024]))?,
+            )
+            .await?;
+        assert_eq!(replay_ok.status(), StatusCode::OK);
+
+        let replay_over = app
+            .oneshot(
+                HttpRequest::builder()
+                    .method(Method::POST)
+                    .uri("/telemetry/session-replay/v1/chunk")
+                    .header(CONTENT_LENGTH, (2560 * 1024).to_string())
+                    .body(Body::from(vec![b'r'; 2560 * 1024]))?,
+            )
+            .await?;
+        assert_eq!(replay_over.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let replay_body: Value = serde_json::from_slice(&read_body(replay_over).await?)?;
+        assert_eq!(replay_body, json!({ "error": "replay cap" }));
+        Ok(())
+    }
 }
