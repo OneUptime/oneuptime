@@ -403,6 +403,7 @@ impl World {
             owner_team_ids: Vec::new(),
             covers_only_active_hours: false,
             roster_off_hours_until: None,
+            ..OnCallScheduleRecord::default()
         };
         self.store.upsert_schedule(schedule.clone()).await?;
         Ok(schedule)

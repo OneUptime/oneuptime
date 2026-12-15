@@ -330,9 +330,18 @@ impl PgOnCallStore {
             r#"SELECT jsonb_build_object('id', s."_id", 'projectId', s."projectId", 'name', s."name",
                    'timezone', s."timezone", 'coversOnlyActiveHours', s."coversOnlyActiveHours",
                    'rosterOffHoursUntil', s."rosterOffHoursUntil",
+                   'currentUserIdOnRoster', s."currentUserIdOnRoster",
+                   'nextUserIdOnRoster', s."nextUserIdOnRoster",
+                   'shiftConfigVersion', COALESCE(s."shiftConfigVersion", 0),
                    'ownerTeamIds', COALESCE((SELECT jsonb_agg(o."teamId" ORDER BY o."createdAt", o."_id")
                        FROM "OnCallDutyPolicyScheduleOwnerTeam" o
                        WHERE o."onCallDutyPolicyScheduleId" = s."_id" AND o."deletedAt" IS NULL), '[]'::jsonb),
+                   'ownerUserIds', COALESCE((SELECT jsonb_agg(u."userId" ORDER BY u."createdAt", u."_id")
+                       FROM "OnCallDutyPolicyScheduleOwnerUser" u
+                       WHERE u."onCallDutyPolicyScheduleId" = s."_id" AND u."deletedAt" IS NULL), '[]'::jsonb),
+                   'labelIds', COALESCE((SELECT jsonb_agg(l."labelId" ORDER BY l."labelId")
+                       FROM "OnCallDutyPolicyScheduleLabel" l
+                       WHERE l."onCallDutyPolicyScheduleId" = s."_id"), '[]'::jsonb),
                    'layers', COALESCE((SELECT jsonb_agg(jsonb_build_object('id', l."_id",
                        'name', l."name", 'order', l."order", 'startsAt', l."startsAt",
                        'handOffTime', l."handOffTime", 'rotation', l."rotation",
@@ -873,7 +882,17 @@ struct ScheduleRow {
     timezone: Option<String>,
     covers_only_active_hours: bool,
     roster_off_hours_until: Option<DateTime<Utc>>,
+    #[serde(default)]
+    current_user_id_on_roster: Option<String>,
+    #[serde(default)]
+    next_user_id_on_roster: Option<String>,
+    #[serde(default)]
+    shift_config_version: i64,
     owner_team_ids: Vec<String>,
+    #[serde(default)]
+    owner_user_ids: Vec<String>,
+    #[serde(default)]
+    label_ids: Vec<String>,
     layers: Vec<LayerRow>,
 }
 
@@ -913,8 +932,13 @@ impl ScheduleRow {
             timezone: self.timezone,
             layers,
             owner_team_ids: self.owner_team_ids,
+            owner_user_ids: self.owner_user_ids,
+            label_ids: self.label_ids,
             covers_only_active_hours: self.covers_only_active_hours,
             roster_off_hours_until: self.roster_off_hours_until,
+            current_user_id_on_roster: self.current_user_id_on_roster,
+            next_user_id_on_roster: self.next_user_id_on_roster,
+            shift_config_version: self.shift_config_version,
         })
     }
 }
@@ -1491,6 +1515,59 @@ impl OnCallStore for PgOnCallStore {
             &teams,
         )
         .await?;
+        let owner_users = ids_to_write(&schedule.owner_user_ids)?;
+        sqlx::query(
+            r#"DELETE FROM "OnCallDutyPolicyScheduleOwnerUser"
+               WHERE "onCallDutyPolicyScheduleId" = $1 AND NOT ("userId" = ANY($2))"#,
+        )
+        .bind(id)
+        .bind(&owner_users)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if !owner_users.is_empty() {
+            sqlx::query(&format!(
+                r#"INSERT INTO "OnCallDutyPolicyScheduleOwnerUser" (
+                       "_id", "projectId", "onCallDutyPolicyScheduleId", "userId",
+                       "isOwnerNotified", "version", "createdByActorType", "createdAt", "updatedAt"
+                   )
+                   SELECT gen_random_uuid(), $1, $2, x.id, false, 1, '{SYSTEM_ACTOR}', {IN_ORDER}, {IN_ORDER}
+                   FROM unnest($3::uuid[]) WITH ORDINALITY AS x(id, n)
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM "OnCallDutyPolicyScheduleOwnerUser" o
+                       WHERE o."onCallDutyPolicyScheduleId" = $2 AND o."userId" = x.id AND o."deletedAt" IS NULL
+                   )"#
+            ))
+            .bind(project_id)
+            .bind(id)
+            .bind(&owner_users)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
+        let label_uuids = ids_to_write(&schedule.label_ids)?;
+        sqlx::query(
+            r#"DELETE FROM "OnCallDutyPolicyScheduleLabel"
+               WHERE "onCallDutyPolicyScheduleId" = $1 AND NOT ("labelId" = ANY($2))"#,
+        )
+        .bind(id)
+        .bind(&label_uuids)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if !label_uuids.is_empty() {
+            sqlx::query(
+                r#"INSERT INTO "OnCallDutyPolicyScheduleLabel" ("onCallDutyPolicyScheduleId", "labelId")
+                   SELECT $1, x.id
+                   FROM unnest($2::uuid[]) AS x(id)
+                   ON CONFLICT DO NOTHING"#,
+            )
+            .bind(id)
+            .bind(&label_uuids)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        }
         Self::write_layers(
             &mut tx,
             project_id,
@@ -1541,6 +1618,70 @@ impl OnCallStore for PgOnCallStore {
             .await?
             .ok_or_else(not_found)?;
         Ok(schedule_layers_state_of(&saved))
+    }
+
+    async fn refresh_schedule_roster_and_bump_version(
+        &self,
+        schedule_id: &str,
+        current_user_id: Option<String>,
+        next_user_id: Option<String>,
+        roster_start_at: Option<DateTime<Utc>>,
+        roster_handoff_at: Option<DateTime<Utc>>,
+        roster_off_hours_until: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError> {
+        let Some(id) = uuid_of(schedule_id) else {
+            return Ok(());
+        };
+        sqlx::query(
+            r#"UPDATE "OnCallDutyPolicySchedule"
+               SET "currentUserIdOnRoster" = $2,
+                   "nextUserIdOnRoster" = $3,
+                   "rosterStartAt" = $4,
+                   "rosterHandoffAt" = $5,
+                   "rosterOffHoursUntil" = $6,
+                   "shiftConfigVersion" = COALESCE("shiftConfigVersion", 0) + 1,
+                   "version" = "version" + 1,
+                   "updatedAt" = now()
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(id)
+        .bind(optional_id(current_user_id.as_deref())?)
+        .bind(optional_id(next_user_id.as_deref())?)
+        .bind(roster_start_at)
+        .bind(roster_handoff_at)
+        .bind(roster_off_hours_until)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn resolve_label_names(
+        &self,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let Some(pid) = uuid_of(project_id) else {
+            return Ok(HashMap::new());
+        };
+        let uuids: Vec<Uuid> = label_ids.iter().filter_map(|s| uuid_of(s)).collect();
+        if uuids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            r#"SELECT "_id", "name"
+               FROM "Label"
+               WHERE "projectId" = $1 AND "_id" = ANY($2) AND "deletedAt" IS NULL"#,
+        )
+        .bind(pid)
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name)| (id.to_string().to_lowercase(), name))
+            .collect())
     }
 
     /// `ProjectScopedReferenceValidator.findProjectMemberIds`: a `TeamMember` row in any of

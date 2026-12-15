@@ -426,6 +426,7 @@ fn schedule_record() -> Result<OnCallScheduleRecord, Box<dyn std::error::Error>>
         owner_team_ids: Vec::new(),
         covers_only_active_hours: false,
         roster_off_hours_until: None,
+        ..OnCallScheduleRecord::default()
     })
 }
 

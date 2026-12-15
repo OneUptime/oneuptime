@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use ou_base_api::{authenticate_request, AuthRequestInput, AuthResolver};
 use ou_cache::{AtomicCacheBackend, CacheBackend};
 use ou_db_pg::server_products::{ProductKey, ServerProducts};
+use ou_db_pg::service::{AuditEmitter, AuditEvent};
 use ou_db_pg::{validate_uuid, DbError, InteractionProps, UserType};
 use ou_wire::error::{build_error_response, ErrorField, ExceptionCode};
 use parking_lot::RwLock;
@@ -1517,8 +1518,8 @@ pub struct EscalationRuleRecord {
     pub next_in_rotation_schedule_ids: Vec<String>,
 }
 
-/// On-call schedule record with layers and owner teams.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// On-call schedule record with layers, owners, labels, and cached roster fields.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnCallScheduleRecord {
     /// Schedule UUID.
@@ -1531,12 +1532,27 @@ pub struct OnCallScheduleRecord {
     pub timezone: Option<String>,
     /// Layers (in priority order; `order` ascending, lower wins).
     pub layers: Vec<StoredScheduleLayer>,
-    /// Owner team UUIDs.
+    /// Owner team UUIDs (`OnCallDutyPolicyScheduleOwnerTeam`).
     pub owner_team_ids: Vec<String>,
+    /// Owner user UUIDs (`OnCallDutyPolicyScheduleOwnerUser`).
+    #[serde(default)]
+    pub owner_user_ids: Vec<String>,
+    /// Attached label UUIDs (`OnCallDutyPolicyScheduleLabel`).
+    #[serde(default)]
+    pub label_ids: Vec<String>,
     /// Whether schedule covers only its layers' active hours (off-hours wait).
     pub covers_only_active_hours: bool,
     /// Cached off-hours end timestamp if currently in off hours.
     pub roster_off_hours_until: Option<DateTime<Utc>>,
+    /// Cached user currently on call (`OnCallDutyPolicySchedule.currentUserIdOnRoster`).
+    #[serde(default)]
+    pub current_user_id_on_roster: Option<String>,
+    /// Cached next user on call (`OnCallDutyPolicySchedule.nextUserIdOnRoster`).
+    #[serde(default)]
+    pub next_user_id_on_roster: Option<String>,
+    /// Monotonically incremented on shift config changes (`shiftConfigVersion`).
+    #[serde(default)]
+    pub shift_config_version: i64,
 }
 
 /// One stored schedule layer plus its `layerUser` rows.
@@ -3208,6 +3224,36 @@ pub trait OnCallStore: Send + Sync + fmt::Debug {
         expected_version: &str,
         new_layers: Vec<StoredScheduleLayer>,
     ) -> Result<ScheduleLayersState, DomainError>;
+    /// Updates cached roster fields (`currentUserIdOnRoster`, `nextUserIdOnRoster`, handoff times)
+    /// and bumps `shiftConfigVersion` after a schedule layer save (`#13928`).
+    async fn refresh_schedule_roster_and_bump_version(
+        &self,
+        schedule_id: &str,
+        current_user_id: Option<String>,
+        next_user_id: Option<String>,
+        roster_start_at: Option<DateTime<Utc>>,
+        roster_handoff_at: Option<DateTime<Utc>>,
+        roster_off_hours_until: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError> {
+        let _ = (
+            schedule_id,
+            current_user_id,
+            next_user_id,
+            roster_start_at,
+            roster_handoff_at,
+            roster_off_hours_until,
+        );
+        Ok(())
+    }
+    /// Resolves human-readable label names for `label_ids` in `project_id` (used for create-scope
+    /// label refusal wording, `#13928`).
+    async fn resolve_label_names(
+        &self,
+        _project_id: &str,
+        _label_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        Ok(HashMap::new())
+    }
 
     /// The users among `user_ids` who are members of `project_id`, lower-cased
     /// (`ProjectScopedReferenceValidator.findProjectMemberIds`): a membership in any of its
@@ -3432,6 +3478,7 @@ pub struct InMemoryOnCallStore {
     holiday_calendars: RwLock<HashMap<String, HolidayCalendarRecord>>,
     on_call_rules: RwLock<HashMap<(OnCallRuleKind, String), OnCallRuleRecord>>,
     fire_drills: RwLock<Vec<FireDrillRecord>>,
+    label_names: RwLock<HashMap<(String, String), String>>,
     execution_logs: RwLock<HashMap<String, crate::escalation::ExecutionLogRecord>>,
     execution_timelines: RwLock<Vec<crate::escalation::ExecutionLogTimelineRecord>>,
     user_on_call_logs: RwLock<HashMap<String, crate::escalation::UserOnCallLogRecord>>,
@@ -3444,6 +3491,14 @@ impl InMemoryOnCallStore {
     /// Creates an empty in-memory on-call store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Registers a label's display name for `resolve_label_names` in tests.
+    pub fn set_label_name(&self, project_id: &str, label_id: &str, name: impl Into<String>) {
+        self.label_names.write().insert(
+            (project_id.to_lowercase(), label_id.to_lowercase()),
+            name.into(),
+        );
     }
 
     /// Makes `user_id` a member of `project_id`, as a membership of one of its teams does.
@@ -3611,6 +3666,41 @@ impl OnCallStore for InMemoryOnCallStore {
         }
         sched.layers = new_layers;
         Ok(schedule_layers_state_of(sched))
+    }
+
+    async fn refresh_schedule_roster_and_bump_version(
+        &self,
+        schedule_id: &str,
+        current_user_id: Option<String>,
+        next_user_id: Option<String>,
+        _roster_start_at: Option<DateTime<Utc>>,
+        _roster_handoff_at: Option<DateTime<Utc>>,
+        roster_off_hours_until: Option<DateTime<Utc>>,
+    ) -> Result<(), DomainError> {
+        if let Some(sched) = self.schedules.write().get_mut(&schedule_id.to_lowercase()) {
+            sched.current_user_id_on_roster = current_user_id.map(|s| s.to_lowercase());
+            sched.next_user_id_on_roster = next_user_id.map(|s| s.to_lowercase());
+            sched.roster_off_hours_until = roster_off_hours_until;
+            sched.shift_config_version += 1;
+        }
+        Ok(())
+    }
+
+    async fn resolve_label_names(
+        &self,
+        project_id: &str,
+        label_ids: &[String],
+    ) -> Result<HashMap<String, String>, DomainError> {
+        let pid = project_id.to_lowercase();
+        let names = self.label_names.read();
+        let mut out = HashMap::new();
+        for lid in label_ids {
+            let key = lid.to_lowercase();
+            if let Some(name) = names.get(&(pid.clone(), key.clone())) {
+                out.insert(key, name.clone());
+            }
+        }
+        Ok(out)
     }
 
     async fn find_project_member_ids(
@@ -4182,6 +4272,12 @@ pub struct IncidentsDomainState {
     pub readiness_cache: RwLock<HashMap<String, (DateTime<Utc>, Value)>>,
     /// In-process setup-reminder throttle fallback keyed by `"{project_id}:{user_id}"`.
     pub setup_reminder_throttle: RwLock<HashMap<String, (DateTime<Utc>, String)>>,
+    /// Optional external audit log emitter (`AuditLogService` / ClickHouse).
+    audit_emitter: RwLock<Option<Arc<dyn AuditEmitter>>>,
+    /// Recorded audit events (for tests & inspection alongside `audit_emitter`).
+    pub audit_events: RwLock<Vec<AuditEvent>>,
+    /// Whether SaaS billing enforcement (`CallerPlan`) is enabled for plan-unknown checks.
+    is_billing_enabled: RwLock<bool>,
     /// Per-user test page rate tracking for basic abuse protection.
     pub extra_metadata: RwLock<BTreeMap<String, String>>,
 }
@@ -4267,6 +4363,9 @@ impl IncidentsDomainState {
             atomic_cache_backend: RwLock::new(None),
             readiness_cache: RwLock::new(HashMap::new()),
             setup_reminder_throttle: RwLock::new(HashMap::new()),
+            audit_emitter: RwLock::new(None),
+            audit_events: RwLock::new(Vec::new()),
+            is_billing_enabled: RwLock::new(false),
             extra_metadata: RwLock::new(BTreeMap::new()),
         })
     }
@@ -4346,6 +4445,30 @@ impl IncidentsDomainState {
         } else {
             cache.clear();
         }
+    }
+
+    /// Attaches an external audit log emitter (`AuditEmitter`).
+    pub fn set_audit_emitter(&self, emitter: Arc<dyn AuditEmitter>) {
+        *self.audit_emitter.write() = Some(emitter);
+    }
+
+    /// Records an audit event in `self.audit_events` and forwards it to any attached `AuditEmitter`.
+    pub async fn record_audit_event(&self, event: AuditEvent) {
+        self.audit_events.write().push(event.clone());
+        let emitter = self.audit_emitter.read().clone();
+        if let Some(emitter) = emitter {
+            emitter.emit_audit(event).await;
+        }
+    }
+
+    /// Configures whether SaaS billing enforcement (`CallerPlan` unknown-plan fail-closed) is on.
+    pub fn set_billing_enabled(&self, enabled: bool) {
+        *self.is_billing_enabled.write() = enabled;
+    }
+
+    /// Returns whether SaaS billing enforcement is enabled.
+    pub fn is_billing_enabled(&self) -> bool {
+        *self.is_billing_enabled.read()
     }
 
     /// The key this server signs and checks its own tokens with (Node `TokenSigningKey.get`):

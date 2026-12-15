@@ -795,6 +795,7 @@ async fn wave4_http_routes_and_mobile_contract_end_to_end() -> TestResult {
         owner_team_ids: vec![TEAM_1.to_string()],
         covers_only_active_hours: false,
         roster_off_hours_until: None,
+        ..OnCallScheduleRecord::default()
     };
     oncall_store.upsert_schedule(sched.clone()).await?;
     oncall_store
