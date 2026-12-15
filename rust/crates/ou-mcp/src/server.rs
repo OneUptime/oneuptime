@@ -556,41 +556,24 @@ impl McpCredential {
     /// Builds `ToolExecutionContext` (forwarding ONLY the 60s `McpDelegationToken`, NEVER raw `oumcp_at_`).
     pub fn to_execution_context(&self) -> ToolExecutionContext {
         match self {
-            Self::None => ToolExecutionContext {
-                project_id: None,
-                user_id: None,
-                delegation_token: None,
-                mcp_client_id: None,
-                mcp_client_name: None,
-                permissions: BTreeSet::new(),
-                can_write: false,
-                is_master_admin: false,
-            },
+            Self::None => ToolExecutionContext::default(),
             Self::ApiKey { identity, .. } => match identity {
                 Some(id) => ToolExecutionContext {
                     project_id: id.project_id.clone(),
-                    user_id: None,
-                    delegation_token: None,
-                    mcp_client_id: None,
                     mcp_client_name: Some(id.key_name.clone()),
                     permissions: id.permissions.clone(),
                     can_write: id.can_write,
                     is_master_admin: id.is_master_admin,
+                    ..ToolExecutionContext::default()
                 },
-                None => ToolExecutionContext {
-                    project_id: None,
-                    user_id: None,
-                    delegation_token: None,
-                    mcp_client_id: None,
-                    mcp_client_name: None,
-                    permissions: BTreeSet::new(),
-                    can_write: false,
-                    is_master_admin: false,
-                },
+                None => ToolExecutionContext::default(),
             },
             Self::OAuth(p) => ToolExecutionContext {
                 project_id: Some(p.project_id.clone()),
                 user_id: Some(p.user_id.clone()),
+                user_email: Some(p.user_email.clone()),
+                user_name: Some(p.user_name.clone()),
+                is_oauth: true,
                 delegation_token: Some(p.delegation_token.clone()),
                 mcp_client_id: Some(p.client_id.clone()),
                 mcp_client_name: Some(p.client_name.clone()),

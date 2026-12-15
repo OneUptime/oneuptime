@@ -673,13 +673,9 @@ async fn schema_ir_catalog_toolsets_core_budget_policies_and_column_retry(
 fn context(project: Option<&str>, permissions: &[&str], can_write: bool) -> ToolExecutionContext {
     ToolExecutionContext {
         project_id: project.map(str::to_string),
-        user_id: None,
-        delegation_token: None,
-        mcp_client_id: None,
-        mcp_client_name: None,
         permissions: permissions.iter().map(|p| (*p).to_string()).collect(),
         can_write,
-        is_master_admin: false,
+        ..ToolExecutionContext::default()
     }
 }
 

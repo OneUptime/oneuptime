@@ -131,9 +131,18 @@ impl PgWorkflowQueue {
     }
 
     /// Builds the `ou_jobs::EnqueueJob` descriptor for a `QueuedWorkflowJob`.
+    /// Wraps `job.request` in the `WorkerRuntime` job envelope (`jobName: "Workflow:Run"`)
+    /// matching `PgRunQueue::workflow_run_job` so `WorkerRuntime` dispatches it to
+    /// `WorkflowJobExecutor`.
     pub fn build_enqueue_job(job: &QueuedWorkflowJob) -> ou_jobs::EnqueueJob {
         // Text, flags and JSON values only, so the request always serializes.
-        let payload = serde_json::to_value(&job.request).unwrap_or_default();
+        let data = serde_json::to_value(&job.request).unwrap_or_default();
+        let payload = serde_json::json!({
+            "jobName": crate::WORKFLOW_RUN_JOB_NAME,
+            "isScheduledRun": false,
+            "dueAt": Utc::now().to_rfc3339(),
+            "data": data,
+        });
         let mut enq = ou_jobs::EnqueueJob::new(WORKFLOW_QUEUE_NAME, payload);
         enq.max_attempts = 1;
         enq.delay = Duration::from_millis(job.delay_ms);

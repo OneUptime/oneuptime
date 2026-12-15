@@ -150,12 +150,12 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
     let rw_ctx = ToolExecutionContext {
         project_id: Some(project_a.to_string()),
         user_id: Some(user_a.to_string()),
-        delegation_token: None,
+        is_oauth: true,
         mcp_client_id: Some("client-1".to_owned()),
         mcp_client_name: Some("Test Client".to_owned()),
         permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
         can_write: true,
-        is_master_admin: false,
+        ..ToolExecutionContext::default()
     };
 
     // 1. Read-only credential cannot create
@@ -198,6 +198,53 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
         .execute_tool(&catalog, list_labels, &Map::new(), &rw_ctx)
         .await?;
     assert_eq!(listed["count"], 1);
+    assert_eq!(listed["returnedCount"], 1);
+
+    // 3b. OAuth whoami shape + flat-argument create_label
+    let whoami_tool = catalog
+        .find_tool("oneuptime_whoami")
+        .ok_or("oneuptime_whoami missing")?;
+    let who = backend
+        .execute_tool(&catalog, whoami_tool, &Map::new(), &rw_ctx)
+        .await?;
+    assert_eq!(who["authentication"], "oauth");
+    assert_eq!(who["client"], "Test Client");
+    assert_eq!(who["access"], "read-and-write");
+    assert_eq!(who["projects"][0]["projectId"], project_a.to_string());
+
+    let flat_args: Map<String, Value> = json!({
+        "name": "FlatLabel",
+        "color": "#2563eb"
+    })
+    .as_object()
+    .cloned()
+    .ok_or("expected object")?;
+    let flat_created = backend
+        .execute_tool(&catalog, create_label, &flat_args, &rw_ctx)
+        .await?;
+    assert_eq!(flat_created["name"], "FlatLabel");
+    let listed_flat = backend
+        .execute_tool(
+            &catalog,
+            list_labels,
+            json!({"query": {"name": "FlatLabel"}})
+                .as_object()
+                .ok_or("obj")?,
+            &rw_ctx,
+        )
+        .await?;
+    assert_eq!(listed_flat["returnedCount"], 1);
+
+    // Clean up extra label so subsequent count assertions see only the original 1 label.
+    if let Some(flat_id) = flat_created["_id"].as_str() {
+        let del_args: Map<String, Value> = json!({ "id": flat_id })
+            .as_object()
+            .cloned()
+            .ok_or("obj")?;
+        backend
+            .execute_tool(&catalog, delete_label, &del_args, &rw_ctx)
+            .await?;
+    }
 
     let counted = backend
         .execute_tool(&catalog, count_labels, &Map::new(), &rw_ctx)
@@ -207,13 +254,10 @@ async fn pg_mcp_backend_executes_crud_with_tenant_isolation_and_read_only_guards
     // 4. Tenant isolation: Project B cannot see Project A's label!
     let ctx_b = ToolExecutionContext {
         project_id: Some(project_b.to_string()),
-        user_id: None,
-        delegation_token: None,
-        mcp_client_id: None,
         mcp_client_name: Some("Project B Key".to_owned()),
         permissions: BTreeSet::from(["ProjectOwner".to_owned()]),
         can_write: true,
-        is_master_admin: false,
+        ..ToolExecutionContext::default()
     };
     let count_b = backend
         .execute_tool(&catalog, count_labels, &Map::new(), &ctx_b)
