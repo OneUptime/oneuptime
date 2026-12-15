@@ -3119,6 +3119,7 @@ version = "18.7.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "chrono-tz",
  "flate2",

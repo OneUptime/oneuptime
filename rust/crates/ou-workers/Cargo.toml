@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+base64.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 flate2.workspace = true
@@ -46,7 +47,6 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-base64.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 ou-db-pg = { workspace = true, features = ["testing"] }

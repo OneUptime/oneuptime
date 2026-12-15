@@ -5,9 +5,12 @@
 //! infrastructure sweeps.
 
 use crate::fixtures::{deps, run_job, TestResult};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_config::EnvSource;
 use ou_workers::catalog::DomainExecutorRegistry;
+use ou_workers::consumers::probe_ingest_queues::{ProbeIngestQueueConsumer, ProbeIngestQueueKind};
 use ou_workers::execution::{JobDeadline, NoopBootMigrationHooks};
 use ou_workers::owner_dispatch::{
     OwnerNotificationDispatcher, OwnerNotificationKind, PgOwnerProbeRunner,
@@ -1756,5 +1759,241 @@ async fn llm_log_retention_honors_cloud_30d_and_self_hosted_run_log_retention() 
         .fetch_all(&pool)
         .await?;
     assert_eq!(cloud_remaining, vec![fresh]);
+    Ok(())
+}
+
+/// `#13881` (workers side): `HardDelete:HardDeleteOlderItemsInDatabase` purges
+/// `TelemetryDsym` rows older than 400 days unconditionally on both self-hosted
+/// and Cloud installations, while keeping fresher dSYM rows intact.
+#[tokio::test]
+async fn telemetry_dsym_400_day_retention_deletes_old_rows_on_all_installs() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = create_project(&pool, "DsymRetention").await?;
+    let self_hosted_deps = deps(&pool, vec![]).0.with_billing_enabled(false);
+    let cloud_deps = deps(&pool, vec![]).0.with_billing_enabled(true);
+
+    let old_self_hosted = Uuid::new_v4();
+    let old_cloud = Uuid::new_v4();
+    let fresh = Uuid::new_v4();
+    let insert_dsym = |id: Uuid, age_days: i64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                r#"INSERT INTO "TelemetryDsym" (
+                       "_id", "projectId", "debugId", "binaryName", "architecture",
+                       "symbols", "version", "createdAt", "updatedAt"
+                   ) VALUES ($1, $2, $3, 'MyApp', 'arm64', '{}', 1, NOW() - make_interval(days => $4), NOW())"#,
+            )
+            .bind(id)
+            .bind(project_id)
+            .bind(format!("dbg-{}", id.simple()))
+            .bind(i32::try_from(age_days).unwrap_or(0))
+            .execute(&pool)
+            .await
+        }
+    };
+    insert_dsym(old_self_hosted, 405).await?;
+    insert_dsym(fresh, 30).await?;
+
+    run_job(
+        &self_hosted_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let after_self_hosted: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "TelemetryDsym" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(after_self_hosted, vec![fresh]);
+
+    insert_dsym(old_cloud, 401).await?;
+    run_job(
+        &cloud_deps,
+        "HardDelete:HardDeleteOlderItemsInDatabase",
+        JobDeadline::none(),
+    )
+    .await?;
+    let after_cloud: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "TelemetryDsym" WHERE "projectId" = $1"#)
+            .bind(project_id)
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(after_cloud, vec![fresh]);
+    Ok(())
+}
+
+/// `#14020`: Probe raw ingest queue consumers persist diagnostics, discovery scans,
+/// packet-capture capabilities + PCAP files, host collections, connection test results
+/// (wiping write-only secrets), and data security / observability scans on live Postgres.
+#[tokio::test]
+async fn probe_ingest_raw_queue_consumers_persist_results_and_wipe_test_secrets() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project_id = create_project(&pool, "ProbeIngestQueues").await?;
+    let (worker_deps, _cache) = deps(&pool, vec![]);
+
+    let probe_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Probe" ("_id", "projectId", "name", "slug", "key", "probeVersion", "isGlobalProbe", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Edge Probe', $3, 'k', '1.0.0', FALSE, 1, NOW(), NOW())"#,
+    )
+    .bind(probe_id)
+    .bind(project_id)
+    .bind(format!("edge-probe-{}", probe_id.simple()))
+    .execute(&pool)
+    .await?;
+
+    // 1. Packet capture capability on non-global project probe
+    let cap_consumer = ProbeIngestQueueConsumer::new(
+        worker_deps.clone(),
+        ProbeIngestQueueKind::PacketCaptureCapability,
+    );
+    cap_consumer
+        .process_payload(&json!({
+            "probeId": probe_id.to_string(),
+            "payload": {
+                "packetCaptureCapability": {
+                    "isEnabled": true,
+                    "isToolAvailable": true,
+                    "interfaces": ["eth0"]
+                }
+            }
+        }))
+        .await?;
+    let stored_cap: Option<serde_json::Value> =
+        sqlx::query_scalar(r#"SELECT "packetCaptureCapability" FROM "Probe" WHERE "_id" = $1"#)
+            .bind(probe_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        stored_cap.as_ref().and_then(|v| v.get("isToolAvailable")),
+        Some(&json!(true))
+    );
+
+    // 2. Packet capture completion writes private File + packetCount
+    let capture_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "PacketCapture" ("_id", "projectId", "probeId", "name", "interfaceName", "status", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, 'Core Switch', 'eth0', 'Running', 1, NOW(), NOW())"#,
+    )
+    .bind(capture_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    let mut pcap = Vec::new();
+    pcap.extend_from_slice(&0xa1b2_c3d4_u32.to_le_bytes());
+    pcap.extend_from_slice(&[0u8; 20]);
+    pcap.extend_from_slice(&[0u8; 8]);
+    pcap.extend_from_slice(&2u32.to_le_bytes());
+    pcap.extend_from_slice(&2u32.to_le_bytes());
+    pcap.extend_from_slice(&[0xaa, 0xbb]);
+    let cap_done =
+        ProbeIngestQueueConsumer::new(worker_deps.clone(), ProbeIngestQueueKind::PacketCapture);
+    cap_done
+        .process_payload(&json!({
+            "probeId": probe_id.to_string(),
+            "payload": {
+                "packetCaptureId": capture_id.to_string(),
+                "status": "Completed",
+                "endReason": "MaxPacketsReached",
+                "pcapBase64": BASE64_STANDARD.encode(&pcap)
+            }
+        }))
+        .await?;
+    let cap_row: (String, Option<i32>, Option<Uuid>) = sqlx::query_as(
+        r#"SELECT "status", "packetCount", "fileId" FROM "PacketCapture" WHERE "_id" = $1"#,
+    )
+    .bind(capture_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(cap_row.0, "Completed");
+    assert_eq!(cap_row.1, Some(1));
+    assert!(
+        cap_row.2.is_some(),
+        "completed packet capture must store File"
+    );
+
+    // 3. Host connection test completes and wipes write-only credentials
+    let host_test_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "HostConnectionTest" (
+               "_id", "projectId", "probeId", "address", "protocol", "status",
+               "password", "sshPrivateKey", "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, '10.0.0.5', 'SSH', 'Running', 'secret-pw', 'secret-key', 1, NOW(), NOW())"#,
+    )
+    .bind(host_test_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .execute(&pool)
+    .await?;
+    let host_test_consumer =
+        ProbeIngestQueueConsumer::new(worker_deps.clone(), ProbeIngestQueueKind::HostTest);
+    host_test_consumer
+        .process_payload(&json!({
+            "probeId": probe_id.to_string(),
+            "result": {
+                "hostConnectionTestId": host_test_id.to_string(),
+                "succeeded": true,
+                "summary": "SSH reachable"
+            }
+        }))
+        .await?;
+    let host_test_row: (String, Option<String>, Option<String>) = sqlx::query_as(
+        r#"SELECT "status", "password", "sshPrivateKey" FROM "HostConnectionTest" WHERE "_id" = $1"#,
+    )
+    .bind(host_test_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(host_test_row.0, "Succeeded");
+    assert_eq!(
+        host_test_row.1, None,
+        "password must be wiped on completion"
+    );
+    assert_eq!(
+        host_test_row.2, None,
+        "sshPrivateKey must be wiped on completion"
+    );
+
+    // 4. Data security scan creates DataSecurityScan + DataStoreFinding + updates DataStore
+    let ds_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "DataStore" (
+               "_id", "projectId", "scanProbeId", "name", "storeKey", "kind",
+               "version", "createdAt", "updatedAt"
+           ) VALUES ($1, $2, $3, 'Orders DB', $4, 'PostgreSQL', 1, NOW(), NOW())"#,
+    )
+    .bind(ds_id)
+    .bind(project_id)
+    .bind(probe_id)
+    .bind(format!("orders-{}", ds_id.simple()))
+    .execute(&pool)
+    .await?;
+    let sec_consumer =
+        ProbeIngestQueueConsumer::new(worker_deps, ProbeIngestQueueKind::DataSecurity);
+    sec_consumer
+        .process_payload(&json!({
+            "probeId": probe_id.to_string(),
+            "result": {
+                "dataStoreId": ds_id.to_string(),
+                "succeeded": true,
+                "findings": [{
+                    "schemaName": "public",
+                    "tableName": "users",
+                    "columnName": "email",
+                    "category": "Email"
+                }]
+            }
+        }))
+        .await?;
+    let ds_row: (Option<String>, Option<i32>) = sqlx::query_as(
+        r#"SELECT "contentScanStatus", "findingCount" FROM "DataStore" WHERE "_id" = $1"#,
+    )
+    .bind(ds_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(ds_row.0.as_deref(), Some("Completed"));
+    assert_eq!(ds_row.1, Some(1));
     Ok(())
 }

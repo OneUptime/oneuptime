@@ -31,6 +31,8 @@ const CLOUD_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 3;
 const CLOUD_RUN_LOG_RETENTION_DAYS: i64 = 30;
 const CLOUD_DATA_PIPELINE_RUN_RETENTION_DAYS: i64 = 90;
 const CLOUD_LLM_LOG_RETENTION_DAYS: i64 = 30;
+/// Retention window for `TelemetryDsym` rows on every installation (`DSYM_RETENTION_DAYS`, #13881).
+pub const DSYM_RETENTION_DAYS: i64 = 400;
 const CLOUD_AI_HISTORY_RETENTION_DAYS: i64 = 90;
 const MIN_NOTIFICATION_LOG_RETENTION_DAYS: i64 = 7;
 const MIN_RUN_LOG_RETENTION_DAYS: i64 = 90;
@@ -1090,6 +1092,21 @@ async fn hard_delete_older_items_by_age(
             .await?;
             deleted = deleted.saturating_add(n);
         }
+    }
+
+    // TelemetryDsym 400-day retention applies on EVERY installation (Cloud + self-hosted,
+    // matching Node's `TelemetryDsymService.hardDeleteItemsOlderThanInDays("createdAt", 400)`, #13881).
+    if !deadline.has_passed() {
+        let cutoff = now - ChronoDuration::days(DSYM_RETENTION_DAYS);
+        let n = purge_table_batches(
+            &deps.pool,
+            deadline,
+            "TelemetryDsym",
+            r#""createdAt" < $1"#,
+            cutoff,
+        )
+        .await?;
+        deleted = deleted.saturating_add(n);
     }
 
     Ok(deleted)

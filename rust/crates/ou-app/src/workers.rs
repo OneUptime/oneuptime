@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ou_base_api::{AuthResolver, PgAuthResolver};
 use ou_cache::{CacheBackend, DistributedLock};
 use ou_db_ch::ClickHouseClient;
@@ -41,18 +41,19 @@ use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::incoming_jobs::{CheckHeartbeat, IncomingRequestJob};
 use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{IngestJob, ProbeCheckJob};
-use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
+use ou_monitor::monitor_keys::{KeySecrets, MonitorKeyColumn, MonitorKeys, PresentedKey};
 use ou_monitor::records::MonitorRecords;
 use ou_monitor::telemetry_monitor::{
+    register_probe_status_monitor_executor, register_server_monitor_executor,
     register_telemetry_monitor_evaluation, register_telemetry_monitor_executor,
-    IncomingEmailIngestJob, ServerMonitorIngestJob, TelemetryMonitorEvaluator,
-    TelemetryMonitorSweepExecutor,
+    CheckServerOnlineStatusExecutor, IncomingEmailIngestJob, ProbeStatusMonitorEvaluator,
+    ServerMonitorIngestJob, TelemetryMonitorEvaluator, TelemetryMonitorSweepExecutor,
 };
 use ou_runbook::{PgRunbookServerState, RunbookJobExecutor};
 use ou_runtime::{GateState, StartupGate};
 use ou_security::{CacheRateLimitStore, RateLimitStore};
 use ou_workers::catalog::{DomainExecutorRegistry, DomainJobExecutor, JobExecutionResult, JobSpec};
-use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext};
+use ou_workers::cron::{HandlerError, JobDictionary, WorkerJobContext, WorkerJobHandler};
 use ou_workers::execution::{
     InMemoryRunRecorder, JobDeadline, NoopBootMigrationHooks, PgCronLeaseStore,
     ScheduledJobRunRecorder,
@@ -67,9 +68,10 @@ use ou_workers::{
     ValkeyRunRecorder, WorkerConfig, WorkerError, WorkerRunReport, WorkerRuntime,
 };
 use ou_workflow::WorkflowJobExecutor;
-use serde_json::json;
-use sqlx::PgPool;
+use serde_json::{json, Value};
+use sqlx::{PgPool, Row};
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 use crate::enterprise::EnterpriseBranding;
 use crate::features::Composition;
@@ -215,17 +217,38 @@ pub async fn start_with_auth(
         Arc::clone(&auth_resolver),
         Arc::clone(&app_cache),
     );
-    let evaluator = PgMonitorEvaluator::new(
+    let mut evaluator = PgMonitorEvaluator::new(
         pool.clone(),
         Arc::new(CoreStatusWriter::new(core_state)),
         MonitorRecords::new(pool.clone(), composition.database.service(), env),
         Arc::clone(&lock),
-    );
+    )
+    .with_clickhouse(composition.datastores.clickhouse.clone())
+    .with_cache(Arc::clone(&cache));
+    if let Some(valkey) = &composition.datastores.cache {
+        evaluator = evaluator.with_valkey(valkey.client().clone());
+    }
     let telemetry_evaluator = Arc::new(TelemetryMonitorEvaluator::new(
         pool.clone(),
         composition.datastores.clickhouse.clone(),
         evaluator.clone(),
     ));
+    let probe_status_evaluator = Arc::new(ProbeStatusMonitorEvaluator::new(
+        pool.clone(),
+        evaluator.clone(),
+    ));
+    let server_monitor_executor = Arc::new(CheckServerOnlineStatusExecutor::new(
+        pool.clone(),
+        evaluator.clone(),
+    ));
+    let incoming_email_online_executor = Arc::new(IncomingEmailOnlineStatusExecutor {
+        pool: pool.clone(),
+        evaluator: evaluator.clone(),
+    });
+    let network_device_stale_executor = Arc::new(NetworkDeviceStalePollsExecutor {
+        pool: pool.clone(),
+        evaluator: evaluator.clone(),
+    });
     let db_config = composition.database.config();
     let key_secrets = KeySecrets::new(
         db_config.encryption_secret,
@@ -242,19 +265,25 @@ pub async fn start_with_auth(
         )
         .with_known_keys(known_keys.clone()),
     );
-    let server_monitor_job: Arc<dyn IngestJob> = Arc::new(ServerMonitorIngestJob::new(
+    let server_monitor_job_concrete = Arc::new(ServerMonitorIngestJob::new(
+        evaluator.clone(),
+        monitor_keys.clone(),
+    ));
+    let server_monitor_job: Arc<dyn IngestJob> =
+        Arc::clone(&server_monitor_job_concrete) as Arc<dyn IngestJob>;
+    let incoming_email_job_concrete = Arc::new(IncomingEmailIngestJob::new(
         evaluator.clone(),
         monitor_keys.clone(),
     ));
     let incoming_email_job: Arc<dyn IngestJob> =
-        Arc::new(IncomingEmailIngestJob::new(evaluator.clone(), monitor_keys));
+        Arc::clone(&incoming_email_job_concrete) as Arc<dyn IngestJob>;
     let check_heartbeat = CheckHeartbeat::new(
         pool.clone(),
-        evaluator,
+        evaluator.clone(),
         Arc::clone(&cache),
         Arc::clone(&lock),
     )
-    .with_known_keys(known_keys, key_secrets);
+    .with_known_keys(known_keys, key_secrets.clone());
 
     let workflow_engine = crate::workflow::engine(&composition.datastores, &composition.database);
     let workflow_executor = Arc::new(WorkflowJobExecutor::new(workflow_engine));
@@ -274,6 +303,16 @@ pub async fn start_with_auth(
     ou_domain_core::register_executors(&mut executors, &deps);
     ou_telemetry_jobs::register_executors(&mut executors, &deps);
     ou_monitor::incoming_jobs::register_executors(&mut executors, check_heartbeat);
+    register_server_monitor_executor(&mut executors, server_monitor_executor);
+    register_probe_status_monitor_executor(&mut executors, probe_status_evaluator);
+    executors.register_job(
+        "IncomingEmailMonitor:CheckOnlineStatus",
+        incoming_email_online_executor,
+    );
+    executors.register_job(
+        "NetworkDeviceMonitor:CheckStalePolls",
+        network_device_stale_executor,
+    );
     register_telemetry_monitor_executor(&mut executors, Arc::clone(&telemetry_evaluator));
     executors.register_job(
         "TelemetryMonitor:MonitorTelemetryMonitor",
@@ -303,6 +342,15 @@ pub async fn start_with_auth(
             server_monitor_job,
             incoming_email_job,
         ],
+    );
+    register_monitor_raw_ingest_consumers(
+        &runtime,
+        pool.clone(),
+        evaluator,
+        monitor_keys,
+        key_secrets,
+        server_monitor_job_concrete,
+        incoming_email_job_concrete,
     );
     register_telemetry_monitor_evaluation(&runtime, telemetry_evaluator);
     workflow_executor.register_on(&runtime);
@@ -573,4 +621,1015 @@ fn register_data_observability_executors(
     ] {
         executors.register_job(job, Arc::clone(&executor));
     }
+}
+
+// ============================================================================
+// #14141 & #14020: Real ou-monitor sweep executors & raw monitor-ingest consumers
+// ============================================================================
+
+const MONITOR_SWEEP_BATCH: i64 = 500;
+const INCOMING_EMAIL_STALE_CHECK_STAMP_SECS: i64 = 300;
+const NETWORK_DEVICE_STALE_MULTIPLIER: i64 = 3;
+
+/// Real `IncomingEmailMonitor:CheckOnlineStatus` sweep backed by [`PgMonitorEvaluator`]
+/// (replacing the timestamp-only stub in `ou-workers`, `#14020`).
+#[derive(Clone)]
+struct IncomingEmailOnlineStatusExecutor {
+    pool: PgPool,
+    evaluator: PgMonitorEvaluator,
+}
+
+impl std::fmt::Debug for IncomingEmailOnlineStatusExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IncomingEmailOnlineStatusExecutor")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for IncomingEmailOnlineStatusExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{}: deadline passed", spec.name),
+            });
+        }
+        let now = Utc::now();
+        let rows = sqlx::query(
+            r#"SELECT m."_id", m."projectId", m."monitorSteps",
+                      m."incomingEmailMonitorRequest",
+                      m."incomingEmailMonitorLastEmailReceivedAt",
+                      m."incomingEmailMonitorHeartbeatCheckedAt",
+                      m."createdAt"
+               FROM "Monitor" m
+               JOIN "Project" p ON p."_id" = m."projectId" AND p."deletedAt" IS NULL
+               WHERE m."deletedAt" IS NULL
+                 AND m."monitorType" = 'Incoming Email'
+                 AND COALESCE(m."disableActiveMonitoring", FALSE) = FALSE
+                 AND COALESCE(m."disableActiveMonitoringBecauseOfManualIncident", FALSE) = FALSE
+                 AND COALESCE(m."disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", FALSE) = FALSE
+                 AND COALESCE(p."isBlocked", FALSE) = FALSE
+               ORDER BY m."incomingEmailMonitorHeartbeatCheckedAt" ASC NULLS FIRST
+               LIMIT $1"#,
+        )
+        .bind(MONITOR_SWEEP_BATCH)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+        let mut evaluated = 0u64;
+        for row in rows {
+            if ctx.deadline.has_passed() {
+                break;
+            }
+            let monitor_id: Uuid = row
+                .try_get("_id")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let project_id: Uuid = row
+                .try_get("projectId")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let steps: Option<Value> = row.try_get("monitorSteps").ok().flatten();
+            let last_checked: Option<DateTime<Utc>> = row
+                .try_get("incomingEmailMonitorHeartbeatCheckedAt")
+                .ok()
+                .flatten();
+
+            let should_stamp = last_checked
+                .is_none_or(|ts| (now - ts).num_seconds() >= INCOMING_EMAIL_STALE_CHECK_STAMP_SECS);
+            if should_stamp {
+                let _ = sqlx::query(
+                    r#"UPDATE "Monitor"
+                       SET "incomingEmailMonitorHeartbeatCheckedAt" = $2, "updatedAt" = NOW()
+                       WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(monitor_id)
+                .bind(now)
+                .execute(&self.pool)
+                .await;
+            }
+
+            if !steps_check_on(steps.as_ref(), "Email Received At") {
+                continue;
+            }
+
+            let stored_req: Option<Value> =
+                row.try_get("incomingEmailMonitorRequest").ok().flatten();
+            let last_email_at: Option<DateTime<Utc>> = row
+                .try_get("incomingEmailMonitorLastEmailReceivedAt")
+                .ok()
+                .flatten();
+            let created_at: DateTime<Utc> = row.try_get("createdAt").unwrap_or(now);
+
+            let received_at = stored_req
+                .as_ref()
+                .and_then(|v| v.get("emailReceivedAt").and_then(Value::as_str))
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Utc))
+                .or(last_email_at)
+                .unwrap_or(created_at)
+                .min(now);
+
+            let mut request = stored_req
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            if let Some(obj) = request.as_object_mut() {
+                obj.insert("monitorId".to_string(), json!(monitor_id.to_string()));
+                obj.insert("projectId".to_string(), json!(project_id.to_string()));
+                obj.insert(
+                    "emailReceivedAt".to_string(),
+                    json!(received_at.to_rfc3339()),
+                );
+                obj.insert("checkedAt".to_string(), json!(now.to_rfc3339()));
+                obj.insert(
+                    "onlyCheckForIncomingEmailReceivedAt".to_string(),
+                    json!(true),
+                );
+            }
+            if let Err(err) = self
+                .evaluator
+                .evaluate_incoming_email(&request, None, now)
+                .await
+            {
+                tracing::warn!(%monitor_id, error = %err, "IncomingEmailMonitor:CheckOnlineStatus evaluation failed");
+                continue;
+            }
+            evaluated = evaluated.saturating_add(1);
+        }
+
+        Ok(JobExecutionResult {
+            records_processed: evaluated,
+            summary: format!(
+                "{}: evaluated {evaluated} incoming email monitor(s)",
+                spec.name
+            ),
+        })
+    }
+}
+
+/// Real `NetworkDeviceMonitor:CheckStalePolls` sweep backed by [`PgMonitorEvaluator`]
+/// (marks overdue devices unreachable and evaluates attached `Network Device` monitors, `#14020`).
+#[derive(Clone)]
+struct NetworkDeviceStalePollsExecutor {
+    pool: PgPool,
+    evaluator: PgMonitorEvaluator,
+}
+
+impl std::fmt::Debug for NetworkDeviceStalePollsExecutor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetworkDeviceStalePollsExecutor")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl DomainJobExecutor for NetworkDeviceStalePollsExecutor {
+    async fn execute(
+        &self,
+        spec: &'static JobSpec,
+        ctx: &WorkerJobContext,
+    ) -> Result<JobExecutionResult, HandlerError> {
+        if ctx.deadline.has_passed() {
+            return Ok(JobExecutionResult {
+                records_processed: 0,
+                summary: format!("{}: deadline passed", spec.name),
+            });
+        }
+        let now = Utc::now();
+        let stale_devices = sqlx::query(
+            r#"SELECT "_id", "projectId", "probeId", "name"
+               FROM "NetworkDevice"
+               WHERE "deletedAt" IS NULL
+                 AND COALESCE("isArchived", FALSE) = FALSE
+                 AND COALESCE("isPollingEnabled", TRUE) = TRUE
+                 AND COALESCE("isReachable", TRUE) = TRUE
+                 AND "lastPollReceivedAt" IS NOT NULL
+                 AND "lastPollReceivedAt" < NOW() - make_interval(mins => GREATEST(COALESCE("pollingIntervalInMinutes", 5), 1) * $1)
+               LIMIT $2"#,
+        )
+        .bind(NETWORK_DEVICE_STALE_MULTIPLIER)
+        .bind(MONITOR_SWEEP_BATCH)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+        let mut processed = 0u64;
+        for dev in stale_devices {
+            if ctx.deadline.has_passed() {
+                break;
+            }
+            let device_id: Uuid = dev
+                .try_get("_id")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let project_id: Uuid = dev
+                .try_get("projectId")
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+            let probe_id: Option<Uuid> = dev.try_get("probeId").ok().flatten();
+
+            let _ = sqlx::query(
+                r#"UPDATE "NetworkDevice"
+                   SET "isReachable" = FALSE,
+                       "isSnmpReachable" = FALSE,
+                       "updatedAt" = NOW(),
+                       "version" = "version" + 1
+                   WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+            )
+            .bind(device_id)
+            .execute(&self.pool)
+            .await;
+
+            let mut ping_payload = json!({
+                "isReachable": false,
+                "isOnline": false,
+                "packetLossPercent": 100.0,
+                "failureCause": "No poll received within the stale threshold."
+            });
+            if let Some(obj) = ping_payload.as_object_mut() {
+                obj.insert("monitoredAt".to_string(), json!(now.to_rfc3339()));
+            }
+            evaluate_network_device_monitors(
+                &self.pool,
+                &self.evaluator,
+                project_id,
+                device_id,
+                probe_id,
+                Some(&ping_payload),
+                None,
+                None,
+                "No poll received within the stale threshold.",
+                now,
+            )
+            .await;
+            processed = processed.saturating_add(1);
+        }
+
+        Ok(JobExecutionResult {
+            records_processed: processed,
+            summary: format!(
+                "{}: evaluated {processed} stale network device(s)",
+                spec.name
+            ),
+        })
+    }
+}
+
+/// Registers all 6 `ou-monitor`-backed raw ingest queue consumers under `QueueName::MonitorIngest`:
+/// `server-monitor-ingest`, `incoming-email`, `probe-monitor-test`, `probe-snmp-trap`,
+/// `probe-network-device-poll`, and `probe-network-device-poll-batch` (`#14020`).
+fn register_monitor_raw_ingest_consumers(
+    runtime: &WorkerRuntime,
+    pool: PgPool,
+    evaluator: PgMonitorEvaluator,
+    monitor_keys: MonitorKeys,
+    key_secrets: KeySecrets,
+    server_monitor_job: Arc<ServerMonitorIngestJob>,
+    incoming_email_job: Arc<IncomingEmailIngestJob>,
+) {
+    let dict = runtime.dictionary();
+    let timeout_ms =
+        u64::try_from(QueueName::MonitorIngest.policy().lock_duration.as_millis()).ok();
+
+    let raw_server_handler: Arc<dyn WorkerJobHandler> = Arc::new(RawServerMonitorIngestConsumer {
+        inner: server_monitor_job,
+    });
+    dict.register_handler("raw:server-monitor-ingest", timeout_ms, raw_server_handler);
+    runtime.also_work_raw_queue(
+        "server-monitor-ingest",
+        QueueName::MonitorIngest,
+        "raw:server-monitor-ingest",
+    );
+
+    let raw_email_handler: Arc<dyn WorkerJobHandler> = Arc::new(RawIncomingEmailConsumer {
+        pool: pool.clone(),
+        evaluator: evaluator.clone(),
+        monitor_keys,
+        key_secrets,
+        fallback_job: incoming_email_job,
+    });
+    dict.register_handler("incoming-email", timeout_ms, raw_email_handler);
+    runtime.also_work_raw_queue("incoming-email", QueueName::MonitorIngest, "incoming-email");
+
+    let monitor_test_handler: Arc<dyn WorkerJobHandler> =
+        Arc::new(ProbeMonitorTestConsumer { pool: pool.clone() });
+    dict.register_handler("probe-monitor-test", timeout_ms, monitor_test_handler);
+    runtime.also_work_raw_queue(
+        "probe-monitor-test",
+        QueueName::MonitorIngest,
+        "probe-monitor-test",
+    );
+
+    let snmp_trap_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeSnmpTrapConsumer {
+        pool: pool.clone(),
+        evaluator: evaluator.clone(),
+    });
+    dict.register_handler("probe-snmp-trap", timeout_ms, snmp_trap_handler);
+    runtime.also_work_raw_queue(
+        "probe-snmp-trap",
+        QueueName::MonitorIngest,
+        "probe-snmp-trap",
+    );
+
+    let device_poll_handler: Arc<dyn WorkerJobHandler> = Arc::new(ProbeNetworkDevicePollConsumer {
+        pool: pool.clone(),
+        evaluator: evaluator.clone(),
+        is_batch: false,
+    });
+    dict.register_handler("probe-network-device-poll", timeout_ms, device_poll_handler);
+    runtime.also_work_raw_queue(
+        "probe-network-device-poll",
+        QueueName::MonitorIngest,
+        "probe-network-device-poll",
+    );
+
+    let device_poll_batch_handler: Arc<dyn WorkerJobHandler> =
+        Arc::new(ProbeNetworkDevicePollConsumer {
+            pool,
+            evaluator,
+            is_batch: true,
+        });
+    dict.register_handler(
+        "probe-network-device-poll-batch",
+        timeout_ms,
+        device_poll_batch_handler,
+    );
+    runtime.also_work_raw_queue(
+        "probe-network-device-poll-batch",
+        QueueName::MonitorIngest,
+        "probe-network-device-poll-batch",
+    );
+}
+
+#[derive(Debug)]
+struct RawServerMonitorIngestConsumer {
+    inner: Arc<ServerMonitorIngestJob>,
+}
+
+#[async_trait]
+impl WorkerJobHandler for RawServerMonitorIngestConsumer {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        match self.inner.apply(data).await {
+            Ok(_) | Err(ou_monitor::ingest_jobs::IngestError::Dropped(_)) => Ok(()),
+            Err(ou_monitor::ingest_jobs::IngestError::Retry(err)) => Err(HandlerError::Failed(err)),
+        }
+    }
+}
+
+struct RawIncomingEmailConsumer {
+    pool: PgPool,
+    evaluator: PgMonitorEvaluator,
+    monitor_keys: MonitorKeys,
+    key_secrets: KeySecrets,
+    fallback_job: Arc<IncomingEmailIngestJob>,
+}
+
+impl std::fmt::Debug for RawIncomingEmailConsumer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RawIncomingEmailConsumer")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl WorkerJobHandler for RawIncomingEmailConsumer {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let data = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        // If `secretKey` is already present, delegate directly to IncomingEmailIngestJob.
+        if data
+            .get("secretKey")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return match self.fallback_job.apply(data).await {
+                Ok(_) | Err(ou_monitor::ingest_jobs::IngestError::Dropped(_)) => Ok(()),
+                Err(ou_monitor::ingest_jobs::IngestError::Retry(err)) => {
+                    Err(HandlerError::Failed(err))
+                }
+            };
+        }
+
+        let Some(local_part) = data
+            .get("localPart")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(());
+        };
+        let now = Utc::now();
+
+        // 1. Custom local-part incoming email monitor (`LOWER("incomingEmailCustomLocalPart")`).
+        let custom_monitor: Option<(Uuid, Uuid)> = sqlx::query_as(
+            r#"SELECT "_id", "projectId"
+               FROM "Monitor"
+               WHERE LOWER("incomingEmailCustomLocalPart") = $1
+                 AND "monitorType" = 'Incoming Email'
+                 AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(&local_part)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+        let resolved: Option<(Uuid, Uuid, Option<String>)> = if let Some((mid, pid)) =
+            custom_monitor
+        {
+            Some((mid, pid, None))
+        } else if let Some(secret_key) = local_part.strip_prefix("monitor-") {
+            if let Some(found) = self
+                .monitor_keys
+                .find_monitor(
+                    MonitorKeyColumn::IncomingEmail,
+                    secret_key,
+                    "Incoming Email",
+                )
+                .await
+                .map_err(|e| HandlerError::Failed(e.to_string()))?
+            {
+                // Match Node: ignore `monitor-<key>` once the monitor switches to a custom local part.
+                let has_custom: bool = sqlx::query_scalar(
+                    r#"SELECT NULLIF(TRIM(COALESCE("incomingEmailCustomLocalPart", '')), '') IS NOT NULL
+                       FROM "Monitor" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+                )
+                .bind(found.monitor_id)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| HandlerError::Failed(e.to_string()))?
+                .unwrap_or(false);
+                if has_custom {
+                    None
+                } else {
+                    Some((
+                        found.monitor_id,
+                        found.project_id,
+                        Some(secret_key.to_string()),
+                    ))
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let Some((monitor_id, project_id, presented_secret)) = resolved else {
+            return Ok(());
+        };
+
+        let received_at = data
+            .get("receivedAt")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map_or(now, |dt| dt.with_timezone(&Utc));
+
+        let payload = json!({
+            "monitorId": monitor_id.to_string(),
+            "projectId": project_id.to_string(),
+            "emailFrom": data.get("emailFrom").and_then(Value::as_str).unwrap_or_default(),
+            "emailTo": data.get("emailTo").and_then(Value::as_str).unwrap_or_default(),
+            "emailSubject": data.get("emailSubject").and_then(Value::as_str).unwrap_or_default(),
+            "emailBody": data.get("emailBody").and_then(Value::as_str).unwrap_or_default(),
+            "emailReceivedAt": received_at.to_rfc3339(),
+            "checkedAt": now.to_rfc3339(),
+            "onlyCheckForIncomingEmailReceivedAt": false,
+        });
+        let presented = presented_secret.as_deref().map(|key| PresentedKey {
+            column: MonitorKeyColumn::IncomingEmail,
+            key,
+            secrets: &self.key_secrets,
+        });
+        if let Err(err) = self
+            .evaluator
+            .evaluate_incoming_email(&payload, presented, now)
+            .await
+        {
+            tracing::warn!(%monitor_id, error = %err, "raw incoming-email evaluation failed");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct ProbeMonitorTestConsumer {
+    pool: PgPool,
+}
+
+#[async_trait]
+impl WorkerJobHandler for ProbeMonitorTestConsumer {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let body = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let Some(probe_id) = body
+            .get("probeId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return Ok(());
+        };
+        let Some(test_id) = body
+            .get("testId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return Ok(());
+        };
+        let payload = body.get("payload").unwrap_or(body);
+        let mut response = payload
+            .get("probeMonitorResponse")
+            .cloned()
+            .unwrap_or_else(|| payload.clone());
+        if let Some(obj) = response.as_object_mut() {
+            obj.remove("probeKey");
+            obj.entry("monitoredAt".to_string())
+                .or_insert_with(|| json!(Utc::now().to_rfc3339()));
+        }
+        let step_id = response
+            .get("monitorStepId")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_string();
+        let step_patch = json!({ step_id: response });
+
+        sqlx::query(
+            r#"UPDATE "MonitorTest"
+               SET "monitorStepProbeResponse" = COALESCE("monitorStepProbeResponse", '{}'::jsonb) || $2::jsonb,
+                   "isInQueue" = FALSE,
+                   "testedAt" = NOW(),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1
+                 AND "probeId" = $3
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(test_id)
+        .bind(&step_patch)
+        .bind(probe_id)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+        Ok(())
+    }
+}
+
+struct ProbeSnmpTrapConsumer {
+    pool: PgPool,
+    evaluator: PgMonitorEvaluator,
+}
+
+impl std::fmt::Debug for ProbeSnmpTrapConsumer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeSnmpTrapConsumer")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl WorkerJobHandler for ProbeSnmpTrapConsumer {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let body = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let Some(probe_id) = body
+            .get("probeId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return Ok(());
+        };
+        let Some(trap) = body.get("snmpTrap").filter(|v| v.is_object()) else {
+            return Ok(());
+        };
+        let Some(source_ip) = trap
+            .get("sourceIpAddress")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok(());
+        };
+        let context_name = trap
+            .get("contextName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let devices: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            r#"SELECT "_id", "projectId"
+               FROM "NetworkDevice"
+               WHERE "probeId" = $1
+                 AND "hostname" = $2
+                 AND "deletedAt" IS NULL
+                 AND COALESCE("isArchived", FALSE) = FALSE
+                 AND ($3::text IS NULL OR "snmpV3ContextName" IS NULL OR "snmpV3ContextName" = $3)"#,
+        )
+        .bind(probe_id)
+        .bind(source_ip)
+        .bind(context_name)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+        let now = Utc::now();
+        for (device_id, project_id) in devices {
+            evaluate_network_device_monitors(
+                &self.pool,
+                &self.evaluator,
+                project_id,
+                device_id,
+                Some(probe_id),
+                None,
+                None,
+                Some(trap),
+                "",
+                now,
+            )
+            .await;
+        }
+        Ok(())
+    }
+}
+
+struct ProbeNetworkDevicePollConsumer {
+    pool: PgPool,
+    evaluator: PgMonitorEvaluator,
+    is_batch: bool,
+}
+
+impl std::fmt::Debug for ProbeNetworkDevicePollConsumer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeNetworkDevicePollConsumer")
+            .field("is_batch", &self.is_batch)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl WorkerJobHandler for ProbeNetworkDevicePollConsumer {
+    async fn run(&self, ctx: WorkerJobContext) -> Result<(), HandlerError> {
+        let body = ctx.payload.get("data").unwrap_or(&ctx.payload);
+        let Some(probe_id) = body
+            .get("probeId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return Ok(());
+        };
+        if self.is_batch {
+            if let Some(items) = body.get("responses").and_then(Value::as_array) {
+                for item in items {
+                    self.process_one_poll(probe_id, item).await?;
+                }
+            }
+            return Ok(());
+        }
+        let report = body.get("payload").unwrap_or(body);
+        self.process_one_poll(probe_id, report).await
+    }
+}
+
+impl ProbeNetworkDevicePollConsumer {
+    async fn process_one_poll(&self, probe_id: Uuid, report: &Value) -> Result<(), HandlerError> {
+        let Some(device_id) = report
+            .get("networkDeviceId")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok())
+        else {
+            return Ok(());
+        };
+        let now = report
+            .get("monitoredAt")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
+
+        let is_online = report
+            .get("isOnline")
+            .and_then(Value::as_bool)
+            .or_else(|| {
+                report
+                    .get("pingResponse")
+                    .and_then(|p| p.get("isOnline").or_else(|| p.get("isReachable")))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(false);
+
+        let snmp = report.get("snmpResponse").filter(|v| v.is_object());
+        let is_snmp_online = snmp.and_then(|s| s.get("isOnline").and_then(Value::as_bool));
+        let sys_descr = snmp.and_then(|s| s.get("sysDescr").and_then(Value::as_str));
+        let sys_name = snmp.and_then(|s| s.get("sysName").and_then(Value::as_str));
+        let sys_object_id = snmp.and_then(|s| s.get("sysObjectId").and_then(Value::as_str));
+        let sys_location = snmp.and_then(|s| s.get("sysLocation").and_then(Value::as_str));
+        let sys_contact = snmp.and_then(|s| s.get("sysContact").and_then(Value::as_str));
+
+        let interfaces = snmp.and_then(|s| s.get("interfaces").and_then(Value::as_array));
+        let (iface_total, iface_up, iface_down) = match interfaces {
+            Some(list) => {
+                let total = i32::try_from(list.len()).unwrap_or(i32::MAX);
+                let up = i32::try_from(
+                    list.iter()
+                        .filter(|i| {
+                            i.get("isOperationallyUp")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                        })
+                        .count(),
+                )
+                .unwrap_or(i32::MAX);
+                let down = total.saturating_sub(up);
+                (Some(total), Some(up), Some(down))
+            }
+            None => (None, None, None),
+        };
+
+        let project_id: Option<Uuid> = sqlx::query_scalar(
+            r#"UPDATE "NetworkDevice"
+               SET "lastPolledAt" = $3,
+                   "lastPollReceivedAt" = $3,
+                   "isReachable" = $4,
+                   "lastSeenAt" = CASE WHEN $4 THEN $3 ELSE "lastSeenAt" END,
+                   "isSnmpReachable" = COALESCE($5, "isSnmpReachable"),
+                   "lastSnmpSeenAt" = CASE WHEN COALESCE($5, FALSE) THEN $3 ELSE "lastSnmpSeenAt" END,
+                   "sysDescr" = COALESCE($6, "sysDescr"),
+                   "sysName" = COALESCE($7, "sysName"),
+                   "sysObjectId" = COALESCE($8, "sysObjectId"),
+                   "sysLocation" = COALESCE($9, "sysLocation"),
+                   "sysContact" = COALESCE($10, "sysContact"),
+                   "interfacesTotal" = COALESCE($11, "interfacesTotal"),
+                   "interfacesUp" = COALESCE($12, "interfacesUp"),
+                   "interfacesDown" = COALESCE($13, "interfacesDown"),
+                   "lastWalkLog" = COALESCE($14, "lastWalkLog"),
+                   "nextPollAt" = $3 + make_interval(mins => GREATEST(COALESCE("pollingIntervalInMinutes", 5), 1)),
+                   "updatedAt" = NOW(),
+                   "version" = "version" + 1
+               WHERE "_id" = $1
+                 AND "probeId" = $2
+                 AND "deletedAt" IS NULL
+               RETURNING "projectId""#,
+        )
+        .bind(device_id)
+        .bind(probe_id)
+        .bind(now)
+        .bind(is_online)
+        .bind(is_snmp_online)
+        .bind(sys_descr)
+        .bind(sys_name)
+        .bind(sys_object_id)
+        .bind(sys_location)
+        .bind(sys_contact)
+        .bind(iface_total)
+        .bind(iface_up)
+        .bind(iface_down)
+        .bind(snmp)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+        let Some(project_id) = project_id else {
+            return Ok(());
+        };
+
+        if let Some(list) = interfaces {
+            for iface in list {
+                let Some(idx) = iface
+                    .get("interfaceIndex")
+                    .or_else(|| iface.get("index"))
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok())
+                else {
+                    continue;
+                };
+                let name = iface
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                let admin_up = iface
+                    .get("isAdministrativelyUp")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let oper_up = iface
+                    .get("isOperationallyUp")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let existing_id: Option<Uuid> = sqlx::query_scalar(
+                    r#"SELECT "_id" FROM "NetworkInterface"
+                       WHERE "networkDeviceId" = $1 AND "interfaceIndex" = $2 AND "deletedAt" IS NULL
+                       LIMIT 1"#,
+                )
+                .bind(device_id)
+                .bind(idx)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| HandlerError::Failed(e.to_string()))?;
+
+                if let Some(iid) = existing_id {
+                    let _ = sqlx::query(
+                        r#"UPDATE "NetworkInterface"
+                           SET "name" = $2,
+                               "isAdministrativelyUp" = $3,
+                               "isOperationallyUp" = $4,
+                               "lastSeenAt" = $5,
+                               "updatedAt" = NOW(),
+                               "version" = "version" + 1
+                           WHERE "_id" = $1"#,
+                    )
+                    .bind(iid)
+                    .bind(name)
+                    .bind(admin_up)
+                    .bind(oper_up)
+                    .bind(now)
+                    .execute(&self.pool)
+                    .await;
+                } else {
+                    let _ = sqlx::query(
+                        r#"INSERT INTO "NetworkInterface" (
+                               "_id", "projectId", "networkDeviceId", "interfaceIndex", "name",
+                               "isAdministrativelyUp", "isOperationallyUp", "isMonitored", "lastSeenAt",
+                               "version", "createdAt", "updatedAt"
+                           ) VALUES ($1, $2, $3, $4, $5, $6, $7, TRUE, $8, 1, NOW(), NOW())"#,
+                    )
+                    .bind(Uuid::new_v4())
+                    .bind(project_id)
+                    .bind(device_id)
+                    .bind(idx)
+                    .bind(name)
+                    .bind(admin_up)
+                    .bind(oper_up)
+                    .bind(now)
+                    .execute(&self.pool)
+                    .await;
+                }
+            }
+        }
+
+        // Normalize probe's `pingResponse` field names (`isOnline` -> `isReachable`,
+        // `avgRttMs` -> `avgRoundTripTimeInMs`) so `ou-monitor`'s `judge_network_device_filter`
+        // evaluates criteria accurately (#14020).
+        let normalized_ping = report
+            .get("pingResponse")
+            .and_then(Value::as_object)
+            .map(|p| {
+                let mut m = p.clone();
+                if !m.contains_key("isReachable") {
+                    if let Some(v) = m.get("isOnline").cloned() {
+                        m.insert("isReachable".to_string(), v);
+                    }
+                }
+                if !m.contains_key("avgRoundTripTimeInMs") {
+                    if let Some(v) = m.get("avgRttMs").cloned() {
+                        m.insert("avgRoundTripTimeInMs".to_string(), v);
+                    }
+                }
+                Value::Object(m)
+            });
+        let failure_cause = report
+            .get("pingResponse")
+            .and_then(|p| p.get("failureCause").and_then(Value::as_str))
+            .unwrap_or_default();
+
+        evaluate_network_device_monitors(
+            &self.pool,
+            &self.evaluator,
+            project_id,
+            device_id,
+            Some(probe_id),
+            normalized_ping.as_ref(),
+            snmp,
+            None,
+            failure_cause,
+            now,
+        )
+        .await;
+        Ok(())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn evaluate_network_device_monitors(
+    pool: &PgPool,
+    evaluator: &PgMonitorEvaluator,
+    project_id: Uuid,
+    device_id: Uuid,
+    probe_id: Option<Uuid>,
+    ping_response: Option<&Value>,
+    snmp_response: Option<&Value>,
+    snmp_trap_response: Option<&Value>,
+    failure_cause: &str,
+    now: DateTime<Utc>,
+) {
+    let device_id_str = device_id.to_string();
+    let monitors = match sqlx::query(
+        r#"SELECT "_id", "monitorSteps"
+           FROM "Monitor"
+           WHERE "projectId" = $1
+             AND "monitorType" = 'Network Device'
+             AND "deletedAt" IS NULL
+             AND COALESCE("disableActiveMonitoring", FALSE) = FALSE
+             AND COALESCE("disableActiveMonitoringBecauseOfManualIncident", FALSE) = FALSE
+             AND COALESCE("disableActiveMonitoringBecauseOfScheduledMaintenanceEvent", FALSE) = FALSE"#,
+    )
+    .bind(project_id)
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(%project_id, %device_id, error = %err, "failed to load Network Device monitors");
+            return;
+        }
+    };
+
+    for row in monitors {
+        let Ok(monitor_id) = row.try_get::<Uuid, _>("_id") else {
+            continue;
+        };
+        let steps: Option<Value> = row.try_get("monitorSteps").ok().flatten();
+        let matching_steps = network_device_step_ids_for_device(steps.as_ref(), &device_id_str);
+        for step_id in matching_steps {
+            let mut resp = json!({
+                "projectId": project_id.to_string(),
+                "monitorId": monitor_id.to_string(),
+                "monitorStepId": step_id,
+                "failureCause": failure_cause,
+                "monitoredAt": now.to_rfc3339(),
+                "ingestedAt": now.to_rfc3339(),
+            });
+            if let Some(obj) = resp.as_object_mut() {
+                if let Some(pid) = probe_id {
+                    obj.insert("probeId".to_string(), json!(pid.to_string()));
+                }
+                if let Some(ping) = ping_response {
+                    obj.insert("pingResponse".to_string(), ping.clone());
+                }
+                if let Some(snmp) = snmp_response {
+                    obj.insert("snmpResponse".to_string(), snmp.clone());
+                }
+                if let Some(trap) = snmp_trap_response {
+                    obj.insert("snmpTrapResponse".to_string(), trap.clone());
+                }
+            }
+            if let Err(err) = evaluator.evaluate_network_device(&resp, now).await {
+                tracing::warn!(%monitor_id, %device_id, error = %err, "network device monitor evaluation failed");
+            }
+        }
+    }
+}
+
+fn monitor_step_list(steps: Option<&Value>) -> Vec<&Value> {
+    let Some(root) = steps else {
+        return Vec::new();
+    };
+    let arr = root
+        .get("value")
+        .and_then(|v| v.get("monitorStepsInstanceArray"))
+        .or_else(|| root.get("monitorStepsInstanceArray"))
+        .and_then(Value::as_array);
+    arr.map(|a| a.iter().collect()).unwrap_or_default()
+}
+
+fn steps_check_on(steps: Option<&Value>, target_check_on: &str) -> bool {
+    for step in monitor_step_list(steps) {
+        let step_val = step.get("value").unwrap_or(step);
+        let criteria = step_val
+            .get("monitorCriteria")
+            .and_then(|c| c.get("value").or(Some(c)))
+            .and_then(|c| c.get("monitorCriteriaInstanceArray"))
+            .and_then(Value::as_array);
+        let Some(criteria_list) = criteria else {
+            continue;
+        };
+        for inst in criteria_list {
+            let inst_val = inst.get("value").unwrap_or(inst);
+            if let Some(filters) = inst_val.get("filters").and_then(Value::as_array) {
+                for filter in filters {
+                    if filter.get("checkOn").and_then(Value::as_str) == Some(target_check_on) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn network_device_step_ids_for_device(steps: Option<&Value>, device_id: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for step in monitor_step_list(steps) {
+        let step_val = step.get("value").unwrap_or(step);
+        let step_device = step_val
+            .get("networkDeviceMonitor")
+            .and_then(|n| n.get("networkDeviceId"))
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.get("value").and_then(Value::as_str))
+                    .or_else(|| v.get("_id").and_then(Value::as_str))
+            });
+        if step_device.is_some_and(|d| d.eq_ignore_ascii_case(device_id)) {
+            if let Some(sid) = step_val.get("id").and_then(Value::as_str) {
+                ids.push(sid.to_string());
+            }
+        }
+    }
+    ids
 }

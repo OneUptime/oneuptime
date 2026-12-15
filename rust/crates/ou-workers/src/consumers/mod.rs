@@ -9,6 +9,7 @@
 pub mod ai_investigation;
 pub mod audit_log_write;
 pub mod marketing_event;
+pub mod probe_ingest_queues;
 pub mod probe_offline;
 pub mod record_created_follow_up;
 pub mod session_replay;
@@ -19,6 +20,7 @@ use crate::consumers::ai_investigation::{
 };
 use crate::consumers::audit_log_write::{AuditLogWriteConsumer, AUDIT_LOG_WRITE_JOB_NAME};
 use crate::consumers::marketing_event::{MarketingEventConsumer, MARKETING_EVENT_HANDLER_NAME};
+use crate::consumers::probe_ingest_queues::register_probe_ingest_queue_consumers;
 use crate::consumers::probe_offline::{ProbeOfflineReportConsumer, PROBE_OFFLINE_REPORT_QUEUE};
 use crate::consumers::record_created_follow_up::{
     FollowUpHandlerKind, RecordCreatedFollowUpConsumer, EPISODE_MEMBERS_ADDED_POST_JOB,
@@ -151,4 +153,8 @@ pub fn register_queue_consumers(runtime: &WorkerRuntime, deps: &ExecutorDeps) {
         QueueName::MonitorIngest,
         PROBE_OFFLINE_REPORT_QUEUE,
     );
+
+    // 8. All 17 remaining probe diagnostics, discovery, packet-capture, agentless,
+    //    OpenStack-check, data-security, and data-observability raw queues (#14020)
+    register_probe_ingest_queue_consumers(runtime, deps);
 }
