@@ -1226,7 +1226,7 @@ pub struct WhoWasToldEntry {
 }
 
 /// AI activity log entry for `IncidentAlertAiActivityAPI`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiActivityLogEntry {
     /// Log UUID.
@@ -1237,9 +1237,9 @@ pub struct AiActivityLogEntry {
     pub subject_kind: String,
     /// Subject record UUID.
     pub subject_id: String,
-    /// Activity kind (`"investigation"`, `"fix"`, `"pullRequest"`, `"command"`).
+    /// Activity kind (`"Investigation"`, `"Fix"`, `"FixTask"`, `"Command"`).
     pub kind: String,
-    /// Outcome (`"heldPage"`, `"verifiedFix"`, `"confirmedRootCause"`, `"dismissed"`).
+    /// Outcome (`"Confirmed"`, `"Rejected"`, `"Verified"`, `"Failed"`, etc.).
     pub outcome: String,
     /// Model identifier.
     pub model: String,
@@ -1247,6 +1247,154 @@ pub struct AiActivityLogEntry {
     pub summary: String,
     /// Created timestamp.
     pub created_at: DateTime<Utc>,
+    /// Row-native status (`AIRunStatus`, `AutoRemediationSuggestionStatus`, `RunnerJobStatus`).
+    #[serde(default)]
+    pub status: Option<String>,
+    /// When an investigation, fix task, or command completed.
+    #[serde(default)]
+    pub completed_at: Option<DateTime<Utc>>,
+    /// Report summary fallback when `analysisTldr` is empty.
+    #[serde(default)]
+    pub report_summary: Option<String>,
+    /// Human verdict on an investigation (`Confirmed`, `Rejected`).
+    #[serde(default)]
+    pub human_verdict: Option<String>,
+    /// Automatic grade on an investigation (`Match`, `Partial`, `Mismatch`).
+    #[serde(default)]
+    pub auto_grade: Option<String>,
+    /// Auto-remediation suggestion type (`Runbook`, `CommandPlan`, etc.).
+    #[serde(default)]
+    pub suggestion_type: Option<String>,
+    /// Auto-remediation execution mode (`ManualApproval`, `FullAuto`, etc.).
+    #[serde(default)]
+    pub execution_mode: Option<String>,
+    /// Auto-remediation verification status (`Pending`, `Verified`, `Failed`, `Skipped`).
+    #[serde(default)]
+    pub verification_status: Option<String>,
+    /// Where an approved fix was approved (`Dashboard`, `Slack`, `MicrosoftTeams`).
+    #[serde(default)]
+    pub approved_from: Option<String>,
+    /// User who gave the first approval (two-person approval).
+    #[serde(default)]
+    pub first_approved_by_user_id: Option<String>,
+    /// Runbook name snapshot for a remediation fix.
+    #[serde(default)]
+    pub runbook_name: Option<String>,
+    /// Rule name snapshot for a remediation fix.
+    #[serde(default)]
+    pub rule_name: Option<String>,
+    /// Code task number (`AIRun.taskNumber`).
+    #[serde(default)]
+    pub task_number: Option<i64>,
+    /// Code fix recipe (`AIRun.codeFixTaskType`).
+    #[serde(default)]
+    pub code_fix_task_type: Option<String>,
+    /// Linked pull request number (for `FixTask`).
+    #[serde(default)]
+    pub pull_request_number: Option<i64>,
+    /// Linked pull request title (for `FixTask`).
+    #[serde(default)]
+    pub pull_request_title: Option<String>,
+    /// Linked pull request URL (for `FixTask`).
+    #[serde(default)]
+    pub pull_request_url: Option<String>,
+    /// Production check kind (`Exception`, `Performance`, `Recurrence`, `Telemetry`).
+    #[serde(default)]
+    pub production_check: Option<String>,
+    /// Production verification status (`AwaitingDeploy`, `Watching`, `Verified`, `Regressed`, `Unverifiable`).
+    #[serde(default)]
+    pub production_status: Option<String>,
+    /// Production verification summary sentence.
+    #[serde(default)]
+    pub production_summary: Option<String>,
+    /// Production verification status timestamp.
+    #[serde(default)]
+    pub production_status_at: Option<DateTime<Utc>>,
+    /// Runner job origin (`AiInvestigation`, `AiRemediation`).
+    #[serde(default)]
+    pub command_origin: Option<String>,
+    /// Runner job exit code.
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    /// Runner job error message.
+    #[serde(default)]
+    pub error_message: Option<String>,
+}
+
+/// A held on-call execution row counted by `AiOutcomes.pages`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiHeldPageRow {
+    /// Execution log UUID.
+    pub id: String,
+    /// Subject kind (`"incident"` or `"alert"`), if linked.
+    pub subject_kind: Option<String>,
+    /// Subject UUID, if linked.
+    pub subject_id: Option<String>,
+    /// `OnCallDutyPolicyExecutionLog.aiHoldOutcome`.
+    pub outcome: String,
+    /// Creation timestamp.
+    pub created_at: DateTime<Utc>,
+}
+
+/// A merged fix pull request row counted by `AiOutcomes.pullRequestFixes`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPullRequestFixRow {
+    /// `AIAgentTaskPullRequest._id`.
+    pub id: String,
+    /// Subject kind (`"incident"` or `"alert"`), if linked via `AIRun`.
+    pub subject_kind: Option<String>,
+    /// Subject UUID, if linked via `AIRun`.
+    pub subject_id: Option<String>,
+    /// `productionStatus` (`AwaitingDeploy`, `Watching`, `Verified`, `Regressed`, `Unverifiable`).
+    pub production_status: String,
+    /// `productionCheck` (`Exception`, `Performance`, `Recurrence`, `Telemetry`, etc.).
+    pub production_check: Option<String>,
+    /// Pull request number.
+    pub pull_request_number: Option<i64>,
+    /// Pull request title.
+    pub pull_request_title: Option<String>,
+    /// Pull request URL.
+    pub pull_request_url: Option<String>,
+    /// Creation timestamp of the pull request.
+    pub created_at: DateTime<Utc>,
+    /// When the fix task (`AIRun`) started, if known.
+    pub fix_started_at: Option<DateTime<Utc>>,
+}
+
+/// An open preventive `AIInsight` row shown on `IncidentAlertAiInsights`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPreventiveInsightRow {
+    /// `AIInsight._id`.
+    pub id: String,
+    /// Finding title.
+    pub title: String,
+    /// `AIInsightType`.
+    pub insight_type: String,
+    /// `AIInsightSeverity`.
+    pub severity: String,
+    /// `AIInsightStatus`.
+    pub status: String,
+    /// Last seen timestamp.
+    pub last_seen_at: Option<DateTime<Utc>>,
+    /// Occurrence count.
+    pub occurrence_count: Option<i64>,
+}
+
+/// Supplementary AI activity rows read from PostgreSQL for insights and outcomes (#14083).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiActivityStoreExtras {
+    /// Recorded `aiInvestigationDecision.code` per `(subject_kind, subject_id_lower)`.
+    pub not_started_codes: HashMap<(String, String), String>,
+    /// On-call execution runs with non-null `aiHoldOutcome`.
+    pub held_pages: Vec<AiHeldPageRow>,
+    /// Fix pull requests with non-null `productionStatus`.
+    pub pull_request_fixes: Vec<AiPullRequestFixRow>,
+    /// Open preventive `AIInsight` rows.
+    pub preventive_insights: Vec<AiPreventiveInsightRow>,
 }
 
 // ============================================================================
@@ -2315,6 +2463,14 @@ pub trait IncidentsStore: Send + Sync + fmt::Debug {
     ) -> Result<Vec<AiActivityLogEntry>, DomainError>;
     /// Appends an AI activity log entry.
     async fn add_ai_activity_log(&self, entry: AiActivityLogEntry) -> Result<(), DomainError>;
+    /// Supplementary AI insights/outcomes rows (not-started reasons, held pages, PR fixes,
+    /// preventive insights) for a project (#14083).
+    async fn list_ai_activity_extras(
+        &self,
+        _project_id: &str,
+    ) -> Result<AiActivityStoreExtras, DomainError> {
+        Ok(AiActivityStoreExtras::default())
+    }
 }
 
 /// Complete thread-safe in-memory reference implementation of `IncidentsStore`.
@@ -2339,6 +2495,16 @@ pub struct InMemoryIncidentsStore {
     status_pages: RwLock<HashMap<String, StatusPageSummary>>,
     who_was_told: RwLock<Vec<WhoWasToldEntry>>,
     ai_logs: RwLock<Vec<AiActivityLogEntry>>,
+    ai_extras: RwLock<HashMap<String, AiActivityStoreExtras>>,
+}
+
+impl InMemoryIncidentsStore {
+    /// Stores supplementary AI activity rows for a project (used in tests).
+    pub fn set_ai_activity_extras(&self, project_id: &str, extras: AiActivityStoreExtras) {
+        self.ai_extras
+            .write()
+            .insert(project_id.to_lowercase(), extras);
+    }
 }
 
 impl InMemoryIncidentsStore {
@@ -2953,6 +3119,18 @@ impl IncidentsStore for InMemoryIncidentsStore {
         entry.subject_id = entry.subject_id.to_lowercase();
         self.ai_logs.write().push(entry);
         Ok(())
+    }
+
+    async fn list_ai_activity_extras(
+        &self,
+        project_id: &str,
+    ) -> Result<AiActivityStoreExtras, DomainError> {
+        Ok(self
+            .ai_extras
+            .read()
+            .get(&project_id.to_lowercase())
+            .cloned()
+            .unwrap_or_default())
     }
 }
 

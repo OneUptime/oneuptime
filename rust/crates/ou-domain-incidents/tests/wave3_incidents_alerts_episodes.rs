@@ -940,6 +940,7 @@ async fn postmortem_crdt_compaction_approval_and_wave3_http_routes() -> TestResu
             model: "gpt-4o".to_string(),
             summary: "Found pool exhaustion".to_string(),
             created_at: t0,
+            ..AiActivityLogEntry::default()
         })
         .await?;
 

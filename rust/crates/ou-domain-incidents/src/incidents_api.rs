@@ -4,6 +4,10 @@
 //! `IncidentPostmortemActionItemAPI`, `IncidentVideoCallAPI`, `AffectedResourceSearchAPI`,
 //! `WhoIsToldAPI`, `WhoWasToldAPI`, and `IncidentAlertAiActivityAPI`.
 
+use crate::ai_activity::{
+    build_insights_response, build_logs_response, build_outcomes_records_response,
+    build_outcomes_response, AiActivityAccess, ReadableSubject, AI_INSIGHTS_WINDOW_DAYS,
+};
 use crate::escalation::{OnCallDutyPolicyStatus, TriggeredRecordKind};
 use crate::postmortem::{
     find_project_attachment, PUBLIC_NOTE_APPROVAL_SUMMARY_LIMIT, PUBLIC_NOTE_DECIDER_NOT_A_PERSON,
@@ -31,7 +35,7 @@ use ou_schema_ir::{
     table_permissions as ir_table_permissions, TablePermissionsDescriptor,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -4043,6 +4047,66 @@ async fn who_was_told_response(
     })))
 }
 
+const AUTO_REMEDIATION_SUGGESTION_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::AUTO_REMEDIATION_SUGGESTION,
+    DatabaseRequestType::Read,
+);
+const RUNNER_JOB_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::RUNNER_JOB,
+    DatabaseRequestType::Read,
+);
+const AI_AGENT_TASK_PULL_REQUEST_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::AI_AGENT_TASK_PULL_REQUEST,
+    DatabaseRequestType::Read,
+);
+const LLM_LOG_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::LLM_LOG,
+    DatabaseRequestType::Read,
+);
+const AI_INSIGHT_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::AI_INSIGHT,
+    DatabaseRequestType::Read,
+);
+const DATA_SECURITY_AI_PROPOSAL_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::DATA_SECURITY_AI_PROPOSAL,
+    DatabaseRequestType::Read,
+);
+const DATA_SECURITY_AI_DECISION_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::DATA_SECURITY_AI_DECISION,
+    DatabaseRequestType::Read,
+);
+const DATA_SECURITY_ISSUE_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::DATA_SECURITY_ISSUE,
+    DatabaseRequestType::Read,
+);
+const CODE_REPOSITORY_READ: TableAccess = TableAccess::from_ir(
+    ir_table_permissions::CODE_REPOSITORY,
+    DatabaseRequestType::Read,
+);
+
+const SERVICE_READ: TableAccess =
+    TableAccess::from_ir(ir_table_permissions::SERVICE, DatabaseRequestType::Read);
+
+/// Computes the caller's read permissions across all tables consulted by AI Activity readers.
+fn ai_activity_access_for(props: &InteractionProps, project_id: &str) -> AiActivityAccess {
+    AiActivityAccess {
+        can_read_incidents: INCIDENT_READ.is_held(props, project_id),
+        can_read_alerts: ALERT_READ.is_held(props, project_id),
+        can_read_fixes: AUTO_REMEDIATION_SUGGESTION_READ.is_held(props, project_id),
+        can_read_commands: RUNNER_JOB_READ.is_held(props, project_id),
+        can_read_pages: ONCALL_EXECUTION_LOG_READ.is_held(props, project_id),
+        can_read_pull_requests: AI_AGENT_TASK_PULL_REQUEST_READ.is_held(props, project_id),
+        can_read_models: LLM_LOG_READ.is_held(props, project_id),
+        can_read_preventive_insights: AI_INSIGHT_READ.is_held(props, project_id),
+        can_read_monitors: MONITOR_READ.is_held(props, project_id),
+        can_read_services: SERVICE_READ.is_held(props, project_id),
+        can_read_data_security_proposals: DATA_SECURITY_AI_PROPOSAL_READ.is_held(props, project_id),
+        can_read_data_security_decisions: DATA_SECURITY_AI_DECISION_READ.is_held(props, project_id),
+        can_read_data_security_issues: DATA_SECURITY_ISSUE_READ.is_held(props, project_id),
+        can_read_code_repositories: CODE_REPOSITORY_READ.is_held(props, project_id),
+    }
+}
+
 /// The read permissions of an AI log's subject kind (`"incident"` or `"alert"`).
 fn ai_subject_read_access(subject_kind: &str) -> &'static TableAccess {
     if subject_kind == "incident" {
@@ -4052,47 +4116,51 @@ fn ai_subject_read_access(subject_kind: &str) -> &'static TableAccess {
     }
 }
 
-/// The project's AI log entries the caller may read: Node's readers
-/// (`IncidentAlertAiLogsReader`, `IncidentAlertAiInsightsReader`, `AiOutcomesReader`) read
-/// every row with the caller's props, so each entry is about an incident or alert of the
-/// project that the caller may read, a private one included only for its owners.
-async fn readable_ai_logs(
+/// Builds the map of incidents and alerts in `project_id` that the caller may read (respecting
+/// table permissions and private-record ownership).
+async fn readable_ai_subjects(
     state: &IncidentsDomainState,
     props: &InteractionProps,
     project_id: &str,
-) -> Result<Vec<AiActivityLogEntry>, DomainError> {
+    access: AiActivityAccess,
+) -> Result<HashMap<(String, String), ReadableSubject>, DomainError> {
     let teams = caller_teams(state, props, project_id).await;
-    let mut readable = Vec::new();
-    for log in state
+    let mut subjects: HashMap<(String, String), ReadableSubject> = HashMap::new();
+    if access.can_read_incidents {
+        for inc in state.incidents_store.list_incidents(project_id).await? {
+            if can_access_related_record(&inc.privacy, project_id, props, &teams) {
+                let s = ReadableSubject::from_incident(&inc);
+                subjects.insert(("incident".to_string(), s.id.clone()), s);
+            }
+        }
+    }
+    if access.can_read_alerts {
+        for alert in state.incidents_store.list_alerts(project_id).await? {
+            if can_access_related_record(&alert.privacy, project_id, props, &teams) {
+                let s = ReadableSubject::from_alert(&alert);
+                subjects.insert(("alert".to_string(), s.id.clone()), s);
+            }
+        }
+    }
+    Ok(subjects)
+}
+
+/// The project's AI log entries whose incident/alert subject is in `subjects`.
+async fn readable_ai_logs(
+    state: &IncidentsDomainState,
+    project_id: &str,
+    subjects: &HashMap<(String, String), ReadableSubject>,
+) -> Result<Vec<AiActivityLogEntry>, DomainError> {
+    let logs = state
         .incidents_store
         .list_ai_activity_logs(project_id)
         .await?
-    {
-        if !ai_subject_read_access(&log.subject_kind).is_held(props, project_id) {
-            continue;
-        }
-        let privacy = if log.subject_kind == "incident" {
-            state
-                .incidents_store
-                .get_incident(&log.subject_id)
-                .await?
-                .filter(|i| i.project_id.eq_ignore_ascii_case(project_id))
-                .map(|i| i.privacy)
-        } else {
-            state
-                .incidents_store
-                .get_alert(&log.subject_id)
-                .await?
-                .filter(|a| a.project_id.eq_ignore_ascii_case(project_id))
-                .map(|a| a.privacy)
-        };
-        if privacy
-            .is_some_and(|privacy| can_access_related_record(&privacy, project_id, props, &teams))
-        {
-            readable.push(log);
-        }
-    }
-    Ok(readable)
+        .into_iter()
+        .filter(|log| {
+            subjects.contains_key(&(log.subject_kind.to_lowercase(), log.subject_id.to_lowercase()))
+        })
+        .collect();
+    Ok(logs)
 }
 
 async fn ai_activity_incident_logs(
@@ -4130,9 +4198,6 @@ async fn ai_activity_logs(
     // `IncidentAlertAiLogsReader.assertCanReadSubjects`.
     ai_subject_read_access(subject_kind).assert_held(&props, &project_id, "read")?;
 
-    // `parseLogsRequest` reads it with JavaScript's `new Date(text)`; it is read here as
-    // RFC 3339 (what `Date.toISOString` writes), so a form only JavaScript reads - a date
-    // alone, a date in words - is refused.
     let before: Option<DateTime<Utc>> = match body_map.get("before") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if s.is_empty() => None,
@@ -4171,20 +4236,18 @@ async fn ai_activity_logs(
         }
     };
 
-    let logs: Vec<_> = readable_ai_logs(&state, &props, &project_id)
-        .await?
-        .into_iter()
-        .filter(|l| {
-            l.subject_kind == subject_kind
-                && before.is_none_or(|b| l.created_at < b)
-                && kinds.as_ref().is_none_or(|ks| ks.contains(&l.kind))
-        })
-        .collect();
-
-    Ok(json_no_cache(&json!({
-        "subjectKind": subject_kind,
-        "logs": logs,
-    })))
+    let access = ai_activity_access_for(&props, &project_id);
+    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
+    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let body_out = build_logs_response(
+        subject_kind,
+        &logs,
+        &subjects,
+        access,
+        before,
+        kinds.as_deref(),
+    );
+    Ok(json_no_cache(&body_out))
 }
 
 async fn ai_activity_incident_insights(
@@ -4218,24 +4281,61 @@ async fn ai_activity_insights(
     // `IncidentAlertAiInsightsReader` asks `assertCanReadSubjects` too.
     ai_subject_read_access(subject_kind).assert_held(&props, &project_id, "read")?;
 
-    let cutoff = state.clock.now() - Duration::days(30);
-    let logs: Vec<_> = readable_ai_logs(&state, &props, &project_id)
-        .await?
-        .into_iter()
-        .filter(|l| l.subject_kind == subject_kind && l.created_at >= cutoff)
+    let now = state.clock.now();
+    let window_start = now - Duration::days(AI_INSIGHTS_WINDOW_DAYS);
+    let access = ai_activity_access_for(&props, &project_id);
+    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
+    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let extras = state
+        .incidents_store
+        .list_ai_activity_extras(&project_id)
+        .await?;
+
+    let window_subjects: Vec<ReadableSubject> = subjects
+        .values()
+        .filter(|s| s.kind == subject_kind && s.created_at >= window_start)
+        .cloned()
         .collect();
 
-    let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
-    for log in &logs {
-        *by_kind.entry(log.kind.clone()).or_insert(0) += 1;
+    let mut monitor_names: HashMap<String, String> = HashMap::new();
+    let mut service_names: HashMap<String, String> = HashMap::new();
+    if access.can_read_monitors || access.can_read_services {
+        for m in state.incidents_store.list_monitors(&project_id).await? {
+            if access.can_read_monitors {
+                monitor_names.insert(m.id.to_lowercase(), m.name);
+            }
+        }
+        for res in state
+            .incidents_store
+            .list_affected_resources(&project_id)
+            .await?
+        {
+            if res.kind.eq_ignore_ascii_case("monitor") && access.can_read_monitors {
+                monitor_names
+                    .entry(res.id.to_lowercase())
+                    .or_insert(res.name);
+            } else if res.kind.eq_ignore_ascii_case("service") && access.can_read_services {
+                service_names
+                    .entry(res.id.to_lowercase())
+                    .or_insert(res.name);
+            }
+        }
     }
 
-    Ok(json_no_cache(&json!({
-        "subjectKind": subject_kind,
-        "windowDays": 30,
-        "totalCount": logs.len(),
-        "countsByKind": by_kind,
-    })))
+    let caller_uid = props.user_id.as_deref();
+    let body_out = build_insights_response(
+        subject_kind,
+        now,
+        &window_subjects,
+        &logs,
+        &subjects,
+        &monitor_names,
+        &service_names,
+        &extras,
+        access,
+        caller_uid,
+    );
+    Ok(json_no_cache(&body_out))
 }
 
 async fn ai_activity_outcomes(
@@ -4251,20 +4351,17 @@ async fn ai_activity_outcomes(
     )
     .await?;
     let (project_id, _) = assert_authenticated_project_member(&props)?;
-    let logs = readable_ai_logs(&state, &props, &project_id).await?;
+    let now = state.clock.now();
+    let access = ai_activity_access_for(&props, &project_id);
+    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
+    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let extras = state
+        .incidents_store
+        .list_ai_activity_extras(&project_id)
+        .await?;
 
-    let mut by_outcome: BTreeMap<String, usize> = BTreeMap::new();
-    let mut by_model: BTreeMap<String, usize> = BTreeMap::new();
-    for log in &logs {
-        *by_outcome.entry(log.outcome.clone()).or_insert(0) += 1;
-        *by_model.entry(log.model.clone()).or_insert(0) += 1;
-    }
-
-    Ok(json_no_cache(&json!({
-        "totalCount": logs.len(),
-        "byOutcome": by_outcome,
-        "byModel": by_model,
-    })))
+    let body_out = build_outcomes_response(now, &logs, &subjects, &extras, access);
+    Ok(json_no_cache(&body_out))
 }
 
 async fn ai_activity_outcomes_records(
@@ -4309,18 +4406,14 @@ async fn ai_activity_outcomes_records(
             ))
         })?;
 
-    // Read as RFC 3339, where `parseRecordsRequest` reads JavaScript's `new Date(text)` (see
-    // `before` in `ai_activity_logs`).
-    let window_end: Option<DateTime<Utc>> = match body_map.get("windowEnd") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) if s.is_empty() => None,
-        Some(Value::String(s)) => Some(
-            DateTime::parse_from_rfc3339(s)
-                .map(|dt| dt.with_timezone(&Utc))
-                .map_err(|_| {
-                    DomainError::BadData("The windowEnd field must be an ISO date.".to_string())
-                })?,
-        ),
+    let window_end: DateTime<Utc> = match body_map.get("windowEnd") {
+        None | Some(Value::Null) => state.clock.now(),
+        Some(Value::String(s)) if s.is_empty() => state.clock.now(),
+        Some(Value::String(s)) => DateTime::parse_from_rfc3339(s)
+            .map(|dt| dt.with_timezone(&Utc))
+            .map_err(|_| {
+                DomainError::BadData("The windowEnd field must be an ISO date.".to_string())
+            })?,
         Some(_) => {
             return Err(DomainError::BadData(
                 "The windowEnd field must be an ISO date.".to_string(),
@@ -4344,17 +4437,16 @@ async fn ai_activity_outcomes_records(
         }
     };
 
-    let records: Vec<_> = readable_ai_logs(&state, &props, &project_id)
-        .await?
-        .into_iter()
-        .filter(|l| l.outcome == outcome && window_end.is_none_or(|we| l.created_at <= we))
-        .skip(skip)
-        .take(50)
-        .collect();
+    let access = ai_activity_access_for(&props, &project_id);
+    let subjects = readable_ai_subjects(&state, &props, &project_id, access).await?;
+    let logs = readable_ai_logs(&state, &project_id, &subjects).await?;
+    let extras = state
+        .incidents_store
+        .list_ai_activity_extras(&project_id)
+        .await?;
 
-    Ok(json_no_cache(&json!({
-        "part": part,
-        "outcome": outcome,
-        "records": records,
-    })))
+    let body_out = build_outcomes_records_response(
+        part, outcome, window_end, skip, &logs, &subjects, &extras, access,
+    );
+    Ok(json_no_cache(&body_out))
 }

@@ -7,7 +7,8 @@ use super::{
     IN_ORDER, SYSTEM_ACTOR,
 };
 use crate::state::{
-    AffectedResourceEntry, AiActivityLogEntry, CallSummaryStatus, DomainError, EpisodeKind,
+    AffectedResourceEntry, AiActivityLogEntry, AiActivityStoreExtras, AiHeldPageRow,
+    AiPreventiveInsightRow, AiPullRequestFixRow, CallSummaryStatus, DomainError, EpisodeKind,
     EpisodeMemberRecord, EpisodeRecord, FeedItemRecord, FileRecord, IncidentRecord,
     IncidentVideoCallRecord, IncidentsStore, MonitorSummary, NoteKind, NoteRecord, NumberKind,
     PostmortemActionItemRecord, PrivacyScope, ProjectRecord, PublicNoteApprovalPolicy,
@@ -3200,7 +3201,8 @@ impl IncidentsStore for PgIncidentsStore {
     }
 
     /// Lists AI activity logs across `"AIRun"`, `"AutoRemediationSuggestion"`, and
-    /// `"RunnerJob"` (`IncidentAlertAiLogsReader`), enforcing incident-over-alert precedence.
+    /// `"RunnerJob"` (`IncidentAlertAiLogsReader`), enforcing incident-over-alert precedence
+    /// and returning full metadata for Logs, Insights, and Outcomes (#14083).
     async fn list_ai_activity_logs(
         &self,
         project_id: &str,
@@ -3219,7 +3221,31 @@ impl IncidentsStore for PgIncidentsStore {
                        'outcome', q.outcome,
                        'model', q.model,
                        'summary', q.summary,
-                       'createdAt', q."createdAt"
+                       'createdAt', q."createdAt",
+                       'status', q.status,
+                       'completedAt', q.completed_at,
+                       'reportSummary', q.report_summary,
+                       'humanVerdict', q.human_verdict,
+                       'autoGrade', q.auto_grade,
+                       'suggestionType', q.suggestion_type,
+                       'executionMode', q.execution_mode,
+                       'verificationStatus', q.verification_status,
+                       'approvedFrom', q.approved_from,
+                       'firstApprovedByUserId', q.first_approved_by_user_id,
+                       'runbookName', q.runbook_name,
+                       'ruleName', q.rule_name,
+                       'taskNumber', q.task_number,
+                       'codeFixTaskType', q.code_fix_task_type,
+                       'pullRequestNumber', q.pull_request_number,
+                       'pullRequestTitle', q.pull_request_title,
+                       'pullRequestUrl', q.pull_request_url,
+                       'productionCheck', q.production_check,
+                       'productionStatus', q.production_status,
+                       'productionSummary', q.production_summary,
+                       'productionStatusAt', q.production_status_at,
+                       'commandOrigin', q.command_origin,
+                       'exitCode', q.exit_code,
+                       'errorMessage', q.error_message
                    )
                    FROM (
                        -- Investigations (AIRun.runType = 'Investigation')
@@ -3230,7 +3256,31 @@ impl IncidentsStore for PgIncidentsStore {
                               COALESCE(NULLIF(btrim(r."humanVerdict"), ''), NULLIF(btrim(r."autoGrade"), ''), r."status", '') AS outcome,
                               COALESCE(r."modelName", '') AS model,
                               COALESCE(NULLIF(btrim(r."analysisTldr"), ''), NULLIF(btrim(r."title"), ''), '') AS summary,
-                              r."createdAt"
+                              r."createdAt",
+                              r."status"::text AS status,
+                              r."completedAt" AS completed_at,
+                              NULL::text AS report_summary,
+                              NULLIF(btrim(r."humanVerdict"), '') AS human_verdict,
+                              NULLIF(btrim(r."autoGrade"), '') AS auto_grade,
+                              NULL::text AS suggestion_type,
+                              NULL::text AS execution_mode,
+                              NULL::text AS verification_status,
+                              NULL::text AS approved_from,
+                              NULL::text AS first_approved_by_user_id,
+                              NULL::text AS runbook_name,
+                              NULL::text AS rule_name,
+                              NULL::bigint AS task_number,
+                              NULL::text AS code_fix_task_type,
+                              NULL::bigint AS pull_request_number,
+                              NULL::text AS pull_request_title,
+                              NULL::text AS pull_request_url,
+                              NULL::text AS production_check,
+                              NULL::text AS production_status,
+                              NULL::text AS production_summary,
+                              NULL::timestamptz AS production_status_at,
+                              NULL::text AS command_origin,
+                              NULL::int AS exit_code,
+                              NULLIF(btrim(r."errorMessage"), '') AS error_message
                        FROM "AIRun" r
                        WHERE r."projectId" = $1 AND r."deletedAt" IS NULL
                          AND r."runType" = 'Investigation'
@@ -3246,10 +3296,36 @@ impl IncidentsStore for PgIncidentsStore {
                               COALESCE(NULLIF(btrim(pr."productionStatus"), ''), NULLIF(btrim(r."humanVerdict"), ''), r."status", '') AS outcome,
                               COALESCE(r."modelName", '') AS model,
                               COALESCE(NULLIF(btrim(r."analysisTldr"), ''), NULLIF(btrim(pr."productionSummary"), ''), NULLIF(btrim(r."title"), ''), NULLIF(btrim(pr."title"), ''), '') AS summary,
-                              r."createdAt"
+                              r."createdAt",
+                              r."status"::text AS status,
+                              r."completedAt" AS completed_at,
+                              NULL::text AS report_summary,
+                              NULLIF(btrim(r."humanVerdict"), '') AS human_verdict,
+                              NULLIF(btrim(r."autoGrade"), '') AS auto_grade,
+                              NULL::text AS suggestion_type,
+                              NULL::text AS execution_mode,
+                              NULL::text AS verification_status,
+                              NULL::text AS approved_from,
+                              NULL::text AS first_approved_by_user_id,
+                              NULL::text AS runbook_name,
+                              NULL::text AS rule_name,
+                              r."taskNumber"::bigint AS task_number,
+                              NULLIF(btrim(r."codeFixTaskType"), '') AS code_fix_task_type,
+                              pr."pullRequestNumber"::bigint AS pull_request_number,
+                              NULLIF(btrim(pr."title"), '') AS pull_request_title,
+                              NULLIF(btrim(pr."pullRequestUrl"), '') AS pull_request_url,
+                              NULLIF(btrim(pr."productionCheck"), '') AS production_check,
+                              NULLIF(btrim(pr."productionStatus"), '') AS production_status,
+                              NULLIF(btrim(pr."productionSummary"), '') AS production_summary,
+                              pr."productionStatusAt" AS production_status_at,
+                              NULL::text AS command_origin,
+                              NULL::int AS exit_code,
+                              NULLIF(btrim(r."errorMessage"), '') AS error_message
                        FROM "AIRun" r
                        LEFT JOIN LATERAL (
-                           SELECT p."productionStatus", p."productionSummary", p."title"
+                           SELECT p."productionCheck", p."productionStatus", p."productionSummary",
+                                  p."productionStatusAt", p."pullRequestNumber", p."pullRequestUrl",
+                                  p."title"
                            FROM "AIAgentTaskPullRequest" p
                            WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
                              AND (p."aiRunId" = r."_id" OR p."aiRunId" IN (
@@ -3273,7 +3349,31 @@ impl IncidentsStore for PgIncidentsStore {
                               COALESCE(NULLIF(btrim(s."verificationStatus"), ''), s."status", '') AS outcome,
                               COALESCE(NULLIF(btrim(s."ruleNameSnapshot"), ''), NULLIF(btrim(s."runbookNameSnapshot"), ''), '') AS model,
                               COALESCE(NULLIF(btrim(s."rationaleMarkdown"), ''), NULLIF(btrim(s."runbookNameSnapshot"), ''), '') AS summary,
-                              s."createdAt"
+                              s."createdAt",
+                              s."status"::text AS status,
+                              s."verificationCompletedAt" AS completed_at,
+                              NULL::text AS report_summary,
+                              NULL::text AS human_verdict,
+                              NULL::text AS auto_grade,
+                              NULLIF(btrim(s."suggestionType"), '') AS suggestion_type,
+                              NULLIF(btrim(s."executionMode"), '') AS execution_mode,
+                              NULLIF(btrim(s."verificationStatus"), '') AS verification_status,
+                              NULLIF(btrim(s."approvedFrom"), '') AS approved_from,
+                              s."firstApprovedByUserId"::text AS first_approved_by_user_id,
+                              NULLIF(btrim(s."runbookNameSnapshot"), '') AS runbook_name,
+                              NULLIF(btrim(s."ruleNameSnapshot"), '') AS rule_name,
+                              NULL::bigint AS task_number,
+                              NULL::text AS code_fix_task_type,
+                              NULL::bigint AS pull_request_number,
+                              NULL::text AS pull_request_title,
+                              NULL::text AS pull_request_url,
+                              NULL::text AS production_check,
+                              NULL::text AS production_status,
+                              NULL::text AS production_summary,
+                              NULL::timestamptz AS production_status_at,
+                              NULL::text AS command_origin,
+                              NULL::int AS exit_code,
+                              NULL::text AS error_message
                        FROM "AutoRemediationSuggestion" s
                        WHERE s."projectId" = $1 AND s."deletedAt" IS NULL
                          AND (s."incidentId" IS NOT NULL OR s."alertId" IS NOT NULL)
@@ -3288,7 +3388,31 @@ impl IncidentsStore for PgIncidentsStore {
                               cmd.outcome,
                               cmd.model,
                               cmd.summary,
-                              cmd."createdAt"
+                              cmd."createdAt",
+                              cmd.status,
+                              cmd.completed_at,
+                              NULL::text AS report_summary,
+                              NULL::text AS human_verdict,
+                              NULL::text AS auto_grade,
+                              NULL::text AS suggestion_type,
+                              NULL::text AS execution_mode,
+                              NULL::text AS verification_status,
+                              NULL::text AS approved_from,
+                              NULL::text AS first_approved_by_user_id,
+                              NULL::text AS runbook_name,
+                              NULL::text AS rule_name,
+                              NULL::bigint AS task_number,
+                              NULL::text AS code_fix_task_type,
+                              NULL::bigint AS pull_request_number,
+                              NULL::text AS pull_request_title,
+                              NULL::text AS pull_request_url,
+                              NULL::text AS production_check,
+                              NULL::text AS production_status,
+                              NULL::text AS production_summary,
+                              NULL::timestamptz AS production_status_at,
+                              cmd.command_origin,
+                              cmd.exit_code,
+                              cmd.error_message
                        FROM (
                            SELECT j."_id", j."projectId",
                                   COALESCE(
@@ -3313,7 +3437,12 @@ impl IncidentsStore for PgIncidentsStore {
                                       NULLIF(btrim(j."script"), ''),
                                       ''
                                   ) AS summary,
-                                  j."createdAt"
+                                  j."createdAt",
+                                  j."status"::text AS status,
+                                  j."completedAt" AS completed_at,
+                                  NULLIF(btrim(j."origin"), '') AS command_origin,
+                                  j."exitCode" AS exit_code,
+                                  NULLIF(btrim(j."errorMessage"), '') AS error_message
                            FROM "RunnerJob" j
                            LEFT JOIN "AutoRemediationSuggestion" s
                              ON s."_id" = j."autoRemediationSuggestionId" AND s."deletedAt" IS NULL
@@ -3329,6 +3458,116 @@ impl IncidentsStore for PgIncidentsStore {
             )
             .await?;
         decode_all(rows)
+    }
+
+    async fn list_ai_activity_extras(
+        &self,
+        project_id: &str,
+    ) -> Result<AiActivityStoreExtras, DomainError> {
+        let Some(project_id) = uuid_of(project_id) else {
+            return Ok(AiActivityStoreExtras::default());
+        };
+        let mut extras = AiActivityStoreExtras::default();
+
+        // 1. Not-started investigation codes from Incident and Alert.
+        let not_started_rows: Vec<(String, String, String)> = sqlx::query_as(
+            r#"SELECT 'incident'::text, i."_id"::text, btrim(i."aiInvestigationDecision"->>'code')
+               FROM "Incident" i
+               WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
+                 AND i."aiInvestigationDecision" IS NOT NULL
+                 AND NULLIF(btrim(i."aiInvestigationDecision"->>'code'), '') IS NOT NULL
+               UNION ALL
+               SELECT 'alert'::text, a."_id"::text, btrim(a."aiInvestigationDecision"->>'code')
+               FROM "Alert" a
+               WHERE a."projectId" = $1 AND a."deletedAt" IS NULL
+                 AND a."aiInvestigationDecision" IS NOT NULL
+                 AND NULLIF(btrim(a."aiInvestigationDecision"->>'code'), '') IS NOT NULL"#,
+        )
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        for (kind, id, code) in not_started_rows {
+            extras.not_started_codes.insert((kind, id.to_lowercase()), code);
+        }
+
+        // 2. Held on-call execution logs with aiHoldOutcome.
+        let held_rows = self
+            .all(
+                r#"SELECT jsonb_build_object(
+                       'id', e."_id"::text,
+                       'subjectKind', CASE
+                           WHEN e."triggeredByIncidentId" IS NOT NULL THEN 'incident'
+                           WHEN e."triggeredByAlertId" IS NOT NULL THEN 'alert'
+                           ELSE NULL
+                       END,
+                       'subjectId', COALESCE(e."triggeredByIncidentId", e."triggeredByAlertId")::text,
+                       'outcome', btrim(e."aiHoldOutcome"),
+                       'createdAt', e."createdAt"
+                   )
+                   FROM "OnCallDutyPolicyExecutionLog" e
+                   WHERE e."projectId" = $1 AND e."deletedAt" IS NULL
+                     AND NULLIF(btrim(e."aiHoldOutcome"), '') IS NOT NULL
+                   ORDER BY e."createdAt" DESC, e."_id" DESC
+                   LIMIT 5000"#,
+                project_id,
+            )
+            .await?;
+        extras.held_pages = decode_all::<AiHeldPageRow>(held_rows)?;
+
+        // 3. Fix pull requests with productionStatus.
+        let pr_rows = self
+            .all(
+                r#"SELECT jsonb_build_object(
+                       'id', p."_id"::text,
+                       'subjectKind', CASE
+                           WHEN r."triggeredByIncidentId" IS NOT NULL THEN 'incident'
+                           WHEN r."triggeredByAlertId" IS NOT NULL THEN 'alert'
+                           ELSE NULL
+                       END,
+                       'subjectId', COALESCE(r."triggeredByIncidentId", r."triggeredByAlertId")::text,
+                       'productionStatus', btrim(p."productionStatus"),
+                       'productionCheck', NULLIF(btrim(p."productionCheck"), ''),
+                       'pullRequestNumber', p."pullRequestNumber"::bigint,
+                       'pullRequestTitle', NULLIF(btrim(p."title"), ''),
+                       'pullRequestUrl', NULLIF(btrim(p."pullRequestUrl"), ''),
+                       'createdAt', p."createdAt",
+                       'fixStartedAt', r."createdAt"
+                   )
+                   FROM "AIAgentTaskPullRequest" p
+                   LEFT JOIN "AIRun" r ON r."_id" = p."aiRunId" AND r."deletedAt" IS NULL
+                   WHERE p."projectId" = $1 AND p."deletedAt" IS NULL
+                     AND NULLIF(btrim(p."productionStatus"), '') IS NOT NULL
+                   ORDER BY p."createdAt" DESC, p."_id" DESC
+                   LIMIT 5000"#,
+                project_id,
+            )
+            .await?;
+        extras.pull_request_fixes = decode_all::<AiPullRequestFixRow>(pr_rows)?;
+
+        // 4. Open preventive AIInsight rows.
+        let insight_rows = self
+            .all(
+                r#"SELECT jsonb_build_object(
+                       'id', i."_id"::text,
+                       'title', COALESCE(i."title", ''),
+                       'insightType', COALESCE(i."insightType", ''),
+                       'severity', COALESCE(i."severity", ''),
+                       'status', COALESCE(i."status", ''),
+                       'lastSeenAt', i."lastSeenAt",
+                       'occurrenceCount', i."occurrenceCount"::bigint
+                   )
+                   FROM "AIInsight" i
+                   WHERE i."projectId" = $1 AND i."deletedAt" IS NULL
+                     AND COALESCE(i."status", '') NOT IN ('Resolved', 'Dismissed', 'Ignored')
+                   ORDER BY i."lastSeenAt" DESC NULLS LAST, i."createdAt" DESC
+                   LIMIT 20"#,
+                project_id,
+            )
+            .await?;
+        extras.preventive_insights = decode_all::<AiPreventiveInsightRow>(insight_rows)?;
+
+        Ok(extras)
     }
 
     /// Inserts or updates an AI activity log entry in `"AIRun"`, `"AutoRemediationSuggestion"`,

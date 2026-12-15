@@ -527,6 +527,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
             model: "Restart Rule".to_string(),
             summary: "Scaled pods".to_string(),
             created_at: t,
+            ..AiActivityLogEntry::default()
         })
         .await?;
     store
@@ -540,6 +541,7 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
             model: "gpt-4o".to_string(),
             summary: "uptime".to_string(),
             created_at: t + Duration::seconds(10),
+            ..AiActivityLogEntry::default()
         })
         .await?;
 
@@ -549,6 +551,139 @@ async fn pg_ai_activity_logs_across_tables_and_incident_over_alert_precedence() 
     assert_eq!(all[0].kind, "Command");
     assert_eq!(all[1].id, new_fix_id);
     assert_eq!(all[1].kind, "Fix");
+
+    // End-to-end HTTP verification of Dashboard contracts for Logs, Insights, Outcomes, and Records (#14083).
+    let policy_id = Uuid::new_v4();
+    let held_run_id = Uuid::new_v4();
+    let ai_insight_id = Uuid::new_v4();
+    sqlx::raw_sql(&format!(
+        r#"UPDATE "Incident" SET "aiInvestigationDecision" = '{{"code":"monitor_cooldown"}}'::jsonb WHERE "_id" = '{INC_1}';
+           INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{policy_id}', '{PROJ}', 'AI Held Policy', 'ai-held-policy', 1, '2026-06-10T09:00:00Z', '2026-06-10T09:00:00Z');
+           INSERT INTO "OnCallDutyPolicyExecutionLog" ("_id", "projectId", "onCallDutyPolicyId", "triggeredByIncidentId", "status", "statusMessage", "userNotificationEventType", "aiHoldOutcome", "version", "createdAt", "updatedAt")
+           VALUES ('{held_run_id}', '{PROJ}', '{policy_id}', '{INC_1}', 'Executed', 'Resolved while held', 'Incident Created', 'Resolved by AI', 1, '2026-06-10T10:06:00Z', '2026-06-10T10:06:00Z');
+           INSERT INTO "AIInsight" ("_id", "projectId", "fingerprint", "title", "detailMarkdown", "insightType", "severity", "status", "occurrenceCount", "firstSeenAt", "lastSeenAt", "version", "createdAt", "updatedAt")
+           VALUES ('{ai_insight_id}', '{PROJ}', 'fp-checkout-latency', 'Latency drift on checkout', 'p99 rose 3x', 'LatencyRegression', 'High', 'Open', 4, '2026-06-09T10:00:00Z', '2026-06-10T10:00:00Z', 1, '2026-06-10T10:00:00Z', '2026-06-10T10:00:00Z');"#
+    ))
+    .execute(&pool)
+    .await?;
+
+    let auth = Arc::new(InMemoryAuthResolver::new("ai-activity-jwt-secret"));
+    auth.add_project(ProjectAuthState {
+        project_id: PROJ.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    auth.set_user_global_permissions(
+        ADA,
+        UserGlobalAccessPermission {
+            project_ids: vec![PROJ.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    auth.set_user_tenant_permissions(
+        ADA,
+        PROJ,
+        UserTenantAccessPermission {
+            permissions: vec![
+                UserPermission::allow("ProjectOwner"),
+                UserPermission::allow("ProjectAdmin"),
+            ],
+            is_sso_sign_in_awaited: false,
+        },
+        vec![TEAM_1.to_string()],
+    );
+    let session = auth.sign_user_jwt(&UserSessionClaims {
+        user_id: ADA.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: Some((Utc::now() + Duration::hours(1)).timestamp()),
+    })?;
+    let oncall_store = Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None));
+    let clock = Arc::new(ManualClock::new(
+        Utc.with_ymd_and_hms(2026, 6, 11, 12, 0, 0)
+            .single()
+            .ok_or("invalid time")?,
+    ));
+    let state = IncidentsDomainState::new(
+        auth,
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        oncall_store.clone(),
+        Arc::new(ou_domain_incidents::state::ReferenceAiDraftProvider),
+        Arc::new(ReferenceTranscriptProvider::default()),
+        Arc::new(
+            ou_domain_incidents::state::RecordingNotificationDispatcher::paging_through(
+                oncall_store,
+            ),
+        ),
+        "test-secret",
+        clock,
+    );
+    let app = build_router(state);
+
+    let post_json = |app: Router, path: &str, body: Value| {
+        let session = session.clone();
+        let path = path.to_string();
+        async move {
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(&path)
+                .header(HEADER_PROJECT_ID, PROJ)
+                .header("authorization", format!("Bearer {session}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))?;
+            let resp = app.oneshot(req).await?;
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await?.to_bytes();
+            let val: Value = serde_json::from_slice(&bytes)?;
+            Ok::<_, Box<dyn std::error::Error>>((status, val))
+        }
+    };
+
+    let (st, logs_body) = post_json(app.clone(), "/ai-activity/incident/logs", json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{logs_body}");
+    assert_eq!(logs_body["subjectKind"], "incident");
+    assert_eq!(logs_body["hiddenKinds"], json!([]));
+    assert!(logs_body["entries"]
+        .as_array()
+        .is_some_and(|e| e.len() >= 3));
+    assert!(logs_body["entries"].as_array().is_some_and(|arr| {
+        arr.iter()
+            .any(|e| e["kind"] == "FixTask" && e["production"]["status"] == "verified")
+    }));
+
+    let (st, ins_body) = post_json(app.clone(), "/ai-activity/incident/insights", json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{ins_body}");
+    assert_eq!(ins_body["subjectKind"], "incident");
+    assert_eq!(ins_body["fixesHidden"], false);
+    assert_eq!(ins_body["totals"]["investigations"], 1);
+    assert_eq!(ins_body["totals"]["fixTasks"], 1);
+    assert_eq!(ins_body["fixTaskOutcomes"]["pullRequestsOpened"], 1);
+    assert_eq!(ins_body["trend"].as_array().map(Vec::len), Some(30));
+    assert_eq!(
+        ins_body["preventiveInsights"][0]["title"],
+        "Latency drift on checkout"
+    );
+
+    let (st, out_body) = post_json(app.clone(), "/ai-activity/outcomes", json!({})).await?;
+    assert_eq!(st, StatusCode::OK, "{out_body}");
+    assert_eq!(out_body["pages"]["resolvedByAi"], 1);
+    assert_eq!(out_body["pullRequestFixes"]["verified"], 1);
+    assert_eq!(out_body["rootCauses"]["confirmed"], 1);
+    assert_eq!(out_body["weeks"].as_array().map(Vec::len), Some(12));
+
+    let (st, rec_body) = post_json(
+        app,
+        "/ai-activity/outcomes/records",
+        json!({ "part": "pages", "outcome": "resolvedByAi" }),
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{rec_body}");
+    assert_eq!(rec_body["total"], 1);
+    assert_eq!(rec_body["records"][0]["id"], held_run_id.to_string());
+    assert_eq!(rec_body["nextSkip"], Value::Null);
 
     Ok(())
 }

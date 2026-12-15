@@ -94,6 +94,7 @@ async fn a_store_whose_database_is_gone_says_to_try_again_later() -> TestResult 
                     model: "model".to_string(),
                     summary: "Summary".to_string(),
                     created_at: now,
+                    ..AiActivityLogEntry::default()
                 })
                 .await
         ),

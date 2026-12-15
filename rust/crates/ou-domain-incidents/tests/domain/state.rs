@@ -1056,6 +1056,7 @@ async fn affected_resources_and_ai_activity_are_kept_one_of_each_in_a_stable_ord
                 model: "m".to_string(),
                 summary: "s".to_string(),
                 created_at: t0 + Duration::minutes(minutes),
+                ..AiActivityLogEntry::default()
             })
             .await?;
     }

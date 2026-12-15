@@ -275,6 +275,7 @@ fn ai_log(
         model: "gpt-4o".to_string(),
         summary: "Found pool exhaustion".to_string(),
         created_at,
+        ..AiActivityLogEntry::default()
     }
 }
 
@@ -1823,7 +1824,9 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
         )
         .await?;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(ids_of(&body["logs"]), vec![AI_2]);
+    assert_eq!(ids_of(&body["entries"]), vec![AI_2]);
+    assert_eq!(body["hiddenKinds"], json!([]));
+    assert_eq!(body["nextBefore"], Value::Null);
 
     let uri = "/ai-activity/outcomes/records";
     let answer = w
@@ -1865,7 +1868,7 @@ async fn ai_activity_requests_name_kinds_parts_and_outcomes_as_node_does() -> Te
         assert_eq!(status, StatusCode::OK, "{part}");
         assert_eq!(
             body,
-            json!({ "part": part, "outcome": outcome, "records": [] })
+            json!({ "part": part, "outcome": outcome, "total": 0, "records": [], "nextSkip": null })
         );
     }
 
@@ -1962,7 +1965,8 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     let (_, logs) = w
         .post("/ai-activity/incident/logs", &incident_viewer, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec![AI_1]);
+    assert_eq!(ids_of(&logs["entries"]), vec![AI_1]);
+    assert_eq!(logs["hiddenKinds"], json!(["Fix", "Command"]));
     let (_, insights) = w
         .post(
             "/ai-activity/incident/insights",
@@ -1970,11 +1974,14 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
             json!({}),
         )
         .await?;
-    assert_eq!(insights["totalCount"], 1);
+    assert_eq!(insights["totals"]["investigations"], 1);
+    assert_eq!(insights["fixesHidden"], true);
     let (_, outcomes) = w
         .post("/ai-activity/outcomes", &incident_viewer, json!({}))
         .await?;
-    assert_eq!(outcomes["totalCount"], 1);
+    assert_eq!(outcomes["rootCauses"]["confirmed"], 1);
+    assert_eq!(outcomes["models"], Value::Null);
+    assert_eq!(outcomes["remediationFixes"], Value::Null);
     let (_, listed) = w
         .post(
             "/ai-activity/outcomes/records",
@@ -1983,11 +1990,13 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
         )
         .await?;
     assert_eq!(ids_of(&listed["records"]), vec![AI_1]);
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["nextSkip"], Value::Null);
 
     let (_, logs) = w
         .post("/ai-activity/alert/logs", &alert_viewer, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec![AI_3]);
+    assert_eq!(ids_of(&logs["entries"]), vec![AI_3]);
     let (_, listed) = w
         .post(
             "/ai-activity/outcomes/records",
@@ -2001,16 +2010,21 @@ async fn ai_activity_follows_the_callers_read_access() -> TestResult {
     let (_, logs) = w
         .post("/ai-activity/incident/logs", &owner, json!({}))
         .await?;
-    assert_eq!(ids_of(&logs["logs"]), vec![AI_1, AI_2]);
+    assert_eq!(ids_of(&logs["entries"]), vec![AI_1, AI_2]);
+    assert_eq!(logs["hiddenKinds"], json!([]));
     let (_, listed) = w
         .post("/ai-activity/outcomes/records", &owner, records)
         .await?;
     assert_eq!(ids_of(&listed["records"]), vec![AI_1, AI_2, AI_3]);
+    assert_eq!(listed["total"], 3);
     let (_, outcomes) = w.post("/ai-activity/outcomes", &owner, json!({})).await?;
+    assert_eq!(outcomes["rootCauses"]["confirmed"], 3);
+    assert_eq!(outcomes["rootCauses"]["completed"], 3);
     assert_eq!(
-        outcomes,
-        json!({ "totalCount": 3, "byOutcome": { "confirmed": 3 }, "byModel": { "gpt-4o": 3 } })
+        outcomes["models"]["rootCauses"],
+        json!([{ "modelName": "gpt-4o", "value": 3, "total": 3 }])
     );
+    assert_eq!(outcomes["weeks"].as_array().map(Vec::len), Some(12));
     Ok(())
 }
 
@@ -4591,9 +4605,9 @@ async fn ai_activity_reads_its_dates_and_kinds() -> TestResult {
     let (_, body) = w
         .post(logs, &owner, json!({ "before": at_t0, "kinds": null }))
         .await?;
-    assert_eq!(ids_of(&body["logs"]), vec![AI_2]);
+    assert_eq!(ids_of(&body["entries"]), vec![AI_2]);
     let (_, body) = w.post(logs, &owner, json!({ "before": "" })).await?;
-    assert_eq!(ids_of(&body["logs"]).len(), 2);
+    assert_eq!(ids_of(&body["entries"]).len(), 2);
     let an_hour_ago = (t0() - chrono::Duration::minutes(60)).to_rfc3339();
     let (_, body) = w
         .post(records, &owner, ask(("windowEnd", json!(an_hour_ago))))
