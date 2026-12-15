@@ -9,13 +9,15 @@
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::pg_store::{id_of, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
-    AttachmentHolder, AttachmentOwner, CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent,
-    DashboardRecord, DataSourceRecord, FormFollowUpRecord, FormRecord, InMemoryPlatformStore,
-    PlatformConfig, PlatformStore, PlaybookRunStatus, ScheduledMaintenanceRecord,
-    SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord, ShortLinkRecord,
-    SloBurnRateRuleRecord, SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord,
-    StatusPageContent, StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord,
-    StoreResult, StoredFile, ToolImportRunRecord,
+    ActiveFormPrivateUserSession, AttachmentHolder, AttachmentOwner, CalendarFeedKind,
+    CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord, FormFollowUpDetail,
+    FormFollowUpRecord, FormFollowerRecord, FormRecord, FormSecuritySettings,
+    InMemoryPlatformStore, PlatformConfig, PlatformStore, PlaybookRunStatus,
+    ScheduledMaintenanceRecord, SecurityBlocklistFeedRecord, SecurityCaseRecord,
+    SecurityPlaybookRunRecord, ShortLinkRecord, SloBurnRateRuleRecord,
+    SloErrorBudgetPolicyTierRecord, SloRecord, StatusPageBadgeRecord, StatusPageContent,
+    StatusPageDomainRecord, StatusPageRecord, StatusPageSubscriberRecord, StoreResult, StoredFile,
+    ToolImportRunRecord,
 };
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -1001,6 +1003,10 @@ async fn seed_status_page_domain(
 
 #[async_trait]
 impl PlatformStore for TwinStore {
+    fn pg_pool(&self) -> Option<&PgPool> {
+        self.postgres.as_ref().and_then(|store| store.pg_pool())
+    }
+
     async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {
         match &self.postgres {
             Some(store) => store.get_slo(project_id, slo_id).await,
@@ -1199,6 +1205,111 @@ impl PlatformStore for TwinStore {
         match &self.postgres {
             Some(store) => store.upsert_follow_up(record).await,
             None => self.memory.upsert_follow_up(record).await,
+        }
+    }
+
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .set_follow_up_follower_token(follower_id, access_token)
+                    .await
+            }
+            None => {
+                self.memory
+                    .set_follow_up_follower_token(follower_id, access_token)
+                    .await
+            }
+        }
+    }
+
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpDetail>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_form_follow_up_by_id(form_id, submission_or_record_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_form_follow_up_by_id(form_id, submission_or_record_id)
+                    .await
+            }
+        }
+    }
+
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_form_follow_up_by_follower(form_id, follower_id)
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_form_follow_up_by_follower(form_id, follower_id)
+                    .await
+            }
+        }
+    }
+
+    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
+        match &self.postgres {
+            Some(store) => store.list_form_follow_ups(form_id).await,
+            None => self.memory.list_form_follow_ups(form_id).await,
+        }
+    }
+
+    async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings> {
+        match &self.postgres {
+            Some(store) => store.get_form_security_settings(form_id).await,
+            None => self.memory.get_form_security_settings(form_id).await,
+        }
+    }
+
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Option<ActiveFormPrivateUserSession>> {
+        match &self.postgres {
+            Some(store) => {
+                store
+                    .find_active_form_private_user_session(
+                        form_id,
+                        session_id,
+                        private_user_id,
+                        require_sso_for_login,
+                        now,
+                    )
+                    .await
+            }
+            None => {
+                self.memory
+                    .find_active_form_private_user_session(
+                        form_id,
+                        session_id,
+                        private_user_id,
+                        require_sso_for_login,
+                        now,
+                    )
+                    .await
+            }
         }
     }
 

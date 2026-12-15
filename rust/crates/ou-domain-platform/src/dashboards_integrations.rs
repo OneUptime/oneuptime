@@ -12,7 +12,7 @@ use crate::unserved::{
 };
 use crate::{
     assert_authenticated_project_principal, extract_principal, limit_password_attempts,
-    PlatformError, RequestHeaders,
+    limit_public_dashboard, PlatformError, RequestHeaders,
 };
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -20,6 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, MethodFilter};
 use axum::{Json, Router};
 use ou_crypto::timing_safe_equal;
+use ou_db_pg::server_products::ProductKey;
 use ou_security::{PublicDashboardRateLimit, PublicDashboardRateLimitBucket};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -103,8 +104,16 @@ async fn root_llms_txt(
 
 async fn public_dashboard_llms_by_id(
     State(state): State<Arc<PlatformDomainState>>,
+    headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Response, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     Ok(match state.store.find_dashboard(&dashboard_id).await? {
         Some(dash) if dash.is_public && !dash.is_archived => {
             llms_txt_ok_response(render_public_dashboard_llms_txt(&dash), true)
@@ -331,6 +340,13 @@ async fn dashboard_seo(
     headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&id_or_domain)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &id_or_domain, &headers).await?;
     Ok(Json(json!({
         "id": dash.id,
@@ -347,6 +363,13 @@ async fn dashboard_asset_inner(
     key: &str,
     content_type: &'static str,
 ) -> Result<Response, PlatformError> {
+    limit_public_dashboard(
+        state,
+        headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(id_or_domain)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(state, id_or_domain, headers).await?;
     let bytes = dash
         .assets
@@ -397,6 +420,13 @@ async fn dashboard_overview(
     headers: RequestHeaders,
     Path(id_or_domain): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&id_or_domain)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &id_or_domain, &headers).await?;
     Ok(Json(json!({
         "id": dash.id,
@@ -413,9 +443,15 @@ async fn dashboard_domain_lookup(
     headers: RequestHeaders,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
-    let domain = body
-        .get("domain")
-        .and_then(Value::as_str)
+    let raw_domain = body.get("domain").and_then(Value::as_str);
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(raw_domain),
+    )
+    .await?;
+    let domain = raw_domain
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| PlatformError::BadData("domain is required.".to_string()))?;
@@ -428,6 +464,13 @@ async fn dashboard_metadata(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({
         "dashboardId": dash.id,
@@ -441,6 +484,13 @@ async fn dashboard_view_config(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({
         "dashboardId": dash.id,
@@ -453,6 +503,13 @@ async fn dashboard_attribute_values(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({ "dashboardId": dash.id, "values": [] })))
 }
@@ -462,6 +519,13 @@ async fn dashboard_metric_types(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({ "dashboardId": dash.id, "metricTypes": [] })))
 }
@@ -471,6 +535,13 @@ async fn dashboard_metrics_aggregate(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({ "dashboardId": dash.id, "series": [] })))
 }
@@ -480,6 +551,13 @@ async fn dashboard_slo_history_aggregate(
     headers: RequestHeaders,
     Path(dashboard_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     let slos = state.store.list_slos(&dash.project_id).await?;
     Ok(Json(json!({
@@ -497,6 +575,13 @@ async fn dashboard_promql_query(
     Path(dashboard_id): Path<String>,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::PromQl,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     let widget_id = body
         .get("widgetId")
@@ -568,6 +653,13 @@ async fn dashboard_resource_list(
     headers: RequestHeaders,
     Path((dashboard_id, resource_type)): Path<(String, String)>,
 ) -> Result<Json<Value>, PlatformError> {
+    limit_public_dashboard(
+        &state,
+        &headers,
+        PublicDashboardRateLimitBucket::Read,
+        &PublicDashboardRateLimit::resolve_dashboard_key(Some(&dashboard_id)),
+    )
+    .await?;
     let dash = resolve_accessible_dashboard(&state, &dashboard_id, &headers).await?;
     Ok(Json(json!({
         "dashboardId": dash.id,
@@ -680,6 +772,7 @@ const CONVERT_QUERY_REFUSED: &str =
 static CONVERT_QUERY_WITH_AI: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::Dashboards),
         Check::Member,
         Check::CanCreate("Dashboard", CONVERT_QUERY_REFUSED),
     ],
@@ -945,6 +1038,6 @@ static RECEIVING_GAPS: Unserved = Unserved::thrown(
 /// type is one that runs, and the permissions that type takes
 /// (`RuleRunPermission`) - is not asked here.
 static RULE_RUN: Unserved = Unserved::thrown(
-    &[Check::TenantScoped],
+    &[Check::RuleTableProductOn, Check::TenantScoped],
     "Running a rule is not served by this OneUptime server yet.",
 );

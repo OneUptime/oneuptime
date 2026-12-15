@@ -22,6 +22,7 @@ use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Datelike as _, Duration, TimeZone, Utc};
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DatabaseRequestType;
 use ou_security::{OnCallCalendarFeedRateLimit, RateLimitDecision};
 use rand::RngCore;
@@ -1255,6 +1256,7 @@ async fn on_call_user_feed_rotate(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state.assert_product_is_on(ProductKey::OnCall).await?;
     assert_can_write(&principal)?;
     let feed = rotate_or_mint_feed(
         &state,
@@ -1308,6 +1310,7 @@ async fn on_call_schedule_feed_rotate(
     Path(schedule_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state.assert_product_is_on(ProductKey::OnCall).await?;
     assert_can_write(&principal)?;
     let feed = rotate_or_mint_feed(
         &state,
@@ -1359,6 +1362,7 @@ async fn on_call_project_feed_rotate(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state.assert_product_is_on(ProductKey::OnCall).await?;
     assert_can_write(&principal)?;
     if !principal.reads_every_record_of("OnCallDutyPolicySchedule") {
         return Err(PlatformError::BadData(
@@ -1436,6 +1440,9 @@ async fn maintenance_project_feed_rotate(
     headers: RequestHeaders,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::ScheduledMaintenance)
+        .await?;
     assert_can_write(&principal)?;
     if !principal.reads_every_record_of("ScheduledMaintenance") {
         return Err(PlatformError::BadData(

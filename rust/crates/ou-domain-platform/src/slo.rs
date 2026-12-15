@@ -20,6 +20,7 @@ use chrono::{
     NaiveTime, Offset, TimeZone, Utc,
 };
 use chrono_tz::Tz;
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DatabaseRequestType;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -1889,6 +1890,7 @@ async fn add_recommended_rules_handler(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state.assert_product_is_on(ProductKey::Slos).await?;
     assert_can_write(&principal)?;
     let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
     let slo = state
@@ -1962,6 +1964,7 @@ async fn bulk_add_recommended_rules_handler(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state.assert_product_is_on(ProductKey::Slos).await?;
     assert_can_write(&principal)?;
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());
@@ -2034,6 +2037,7 @@ async fn add_recommended_policy_handler(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state.assert_product_is_on(ProductKey::Slos).await?;
     assert_can_write(&principal)?;
     let slo_id = required_body_string(&body, "serviceLevelObjectiveId")?;
     let slo = state
@@ -2102,6 +2106,7 @@ async fn bulk_add_recommended_policy_handler(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state.assert_product_is_on(ProductKey::Slos).await?;
     assert_can_write(&principal)?;
     let slo_ids = read_bulk_slo_ids(&body)?;
     let mut results = Vec::with_capacity(slo_ids.len());

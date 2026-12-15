@@ -29,6 +29,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use md5::{Digest as _, Md5};
 use ou_crypto::timing_safe_equal;
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::DatabaseRequestType;
 use rand::RngCore;
 use serde_json::{json, Map, Value};
@@ -715,6 +716,9 @@ async fn security_case_declare_incident(
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
     let mut case = state
         .store
@@ -756,6 +760,9 @@ async fn security_case_ai_triage_start(
     Path(case_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
     let mut case = state
         .store
@@ -834,6 +841,9 @@ async fn update_ai_response_status(
     new_status: &str,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
     let mut case = state
         .store
@@ -869,6 +879,9 @@ async fn decide_ai_response_action(
     decision: &str,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
     let mut case = state
         .store
@@ -926,6 +939,9 @@ async fn security_case_evidence_add_events(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
     let case_id = body
         .get("securityCaseId")
@@ -991,6 +1007,9 @@ async fn decide_playbook_run(
     body: Value,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
     assert_table_permission(
         &principal,
@@ -1174,6 +1193,9 @@ async fn playbook_run_undo(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
 
     // As SecurityPlaybookRunAPI reads them: a field that is not a string is "".
@@ -1280,6 +1302,9 @@ async fn start_one_step_block(
     is_campaign: bool,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, user_id, project_id) = assert_authenticated_project_member(headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
 
     let addresses: Vec<String> = if is_campaign {
@@ -1560,6 +1585,9 @@ async fn blocklist_feed_rotate_secret(
     Path(feed_id): Path<String>,
 ) -> Result<Response, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
 
     let mut feed = state
@@ -1602,6 +1630,9 @@ async fn blocklist_feed_revoke_secret(
     Path(feed_id): Path<String>,
 ) -> Result<Json<Value>, PlatformError> {
     let (principal, project_id) = assert_authenticated_project_principal(&headers)?;
+    state
+        .assert_product_is_on(ProductKey::SecurityEvents)
+        .await?;
     assert_can_write(&principal)?;
 
     let mut feed = state
@@ -1636,6 +1667,7 @@ async fn data_source_test(
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, PlatformError> {
     let (_principal, _user_id, project_id) = assert_authenticated_project_member(&headers)?;
+    state.assert_product_is_on(ProductKey::Dashboards).await?;
     let data_source_id = body
         .get("dataSourceId")
         .and_then(Value::as_str)
@@ -1906,6 +1938,7 @@ static SECURITY_SETUP_ACTIONS: [(&str, Unserved); 3] = [
         Unserved::thrown(
             &[
                 Check::SignedIn,
+                Check::ProductOn(ProductKey::SecurityEvents),
                 Check::Member,
                 Check::CanCreateUnlessOff(
                     "logs",
@@ -1931,6 +1964,7 @@ static SECURITY_SETUP_ACTIONS: [(&str, Unserved); 3] = [
         Unserved::thrown(
             &[
                 Check::SignedIn,
+                Check::ProductOn(ProductKey::SecurityEvents),
                 Check::Member,
                 Check::Permitted(
                     Permissions::Of(
@@ -1974,6 +2008,7 @@ static SECURITY_WATCHLIST_ACTIONS: [(&str, Unserved); 3] = [
         Unserved::thrown(
             &[
                 Check::SignedIn,
+                Check::ProductOn(ProductKey::SecurityEvents),
                 Check::Member,
                 Check::CanCreate(
                     "SecurityWatchlistItem",
@@ -1986,7 +2021,7 @@ static SECURITY_WATCHLIST_ACTIONS: [(&str, Unserved); 3] = [
     (
         "readers",
         Unserved::thrown(
-            &[Check::Member],
+            &[Check::ProductOn(ProductKey::SecurityEvents), Check::Member],
             "Reading which rules read a watchlist is not served by this OneUptime server yet.",
         ),
     ),
@@ -1995,6 +2030,7 @@ static SECURITY_WATCHLIST_ACTIONS: [(&str, Unserved); 3] = [
         Unserved::thrown(
             &[
                 Check::SignedIn,
+                Check::ProductOn(ProductKey::SecurityEvents),
                 Check::Member,
                 Check::Permitted(
                     Permissions::Of(
@@ -2022,6 +2058,7 @@ static ATTACK_CAMPAIGNS: Unserved =
 const CAMPAIGN_BLOCKER: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Member,
         Check::Permitted(SECURITY_EVENT_READ, READ_EVENTS_REFUSED),
         Check::CanCreate(
@@ -2045,6 +2082,7 @@ static ATTACK_CAMPAIGN_ACTIONS: [(&str, Unserved); 5] = [
 static AUTOMATIC_RESPONSE_OVERVIEW: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Principal,
         Check::CanRead(
             "SecurityAutomaticResponsePolicy",
@@ -2058,6 +2096,7 @@ static AUTOMATIC_RESPONSE_OVERVIEW: Unserved = Unserved::thrown(
 const BLOCKLIST_READ: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Principal,
         Check::CanRead(
             "SecurityBlock",
@@ -2074,6 +2113,7 @@ static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 4] = [
         Unserved::thrown(
             &[
                 Check::SignedIn,
+                Check::ProductOn(ProductKey::SecurityEvents),
                 Check::Principal,
                 Check::CanCreate(
                     "SecurityBlock",
@@ -2093,6 +2133,7 @@ static SECURITY_BLOCK_ACTIONS: [(&str, Unserved); 4] = [
 static CLOUD_WAF: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Principal,
         Check::CanCreate(
             "SecurityBlockCloudWaf",
@@ -2120,6 +2161,7 @@ const CONNECTION_UPDATE: Permissions = Permissions::Of(
 static CONNECTION_DIAGNOSTICS: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Member,
         Check::Permitted(
             CONNECTION_UPDATE,
@@ -2133,6 +2175,7 @@ static CONNECTION_DIAGNOSTICS: Unserved = Unserved::thrown(
 static CROWDSEC_LIFT_BAN: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Member,
         Check::Permitted(
             CONNECTION_UPDATE,
@@ -2147,6 +2190,7 @@ static CROWDSEC_LIFT_BAN: Unserved = Unserved::thrown(
 static CONNECTION_BLOCKING: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Member,
         Check::Permitted(
             CONNECTION_UPDATE,
@@ -2160,6 +2204,7 @@ static CONNECTION_BLOCKING: Unserved = Unserved::thrown(
 static DESTINATION_TEST: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Member,
         Check::Permitted(
             Permissions::Of(
@@ -2176,6 +2221,7 @@ static DESTINATION_TEST: Unserved = Unserved::thrown(
 static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Principal,
         Check::CanRead(
             "SecurityProtectedEntity",
@@ -2187,7 +2233,11 @@ static AUTOMATIC_PROTECTIONS: Unserved = Unserved::thrown(
 
 /// `SecurityTrustedProxiesAPI`'s `/security-trusted-proxies/automatic`.
 static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
-    &[Check::SignedIn, Check::Member],
+    &[
+        Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
+        Check::Member,
+    ],
     "Finding your trusted proxies is not served by this OneUptime server yet.",
 );
 
@@ -2195,6 +2245,7 @@ static AUTOMATIC_TRUSTED_PROXIES: Unserved = Unserved::thrown(
 static LOG_LINE_CHECK: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Member,
         Check::Permitted(
             SECURITY_EVENT_READ,
@@ -2208,6 +2259,7 @@ static LOG_LINE_CHECK: Unserved = Unserved::thrown(
 static ERASURE_PROGRESS: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::SecurityEvents),
         Check::Principal,
         Check::CanRead(
             "SecurityUserErasureRequest",
@@ -2298,6 +2350,7 @@ const DO_READ_BY_KEY: Unserved = Unserved::thrown(
 const DO_OPERATE: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::DataObservability),
         Check::Member,
         Check::Permitted(
             Permissions::Listed(DATA_OBSERVABILITY_OPERATE),
@@ -2311,6 +2364,7 @@ const DO_OPERATE: Unserved = Unserved::thrown(
 const DO_OPERATE_BY_KEY: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::DataObservability),
         Check::Principal,
         Check::Permitted(
             Permissions::Listed(DATA_OBSERVABILITY_OPERATE),
@@ -2324,6 +2378,7 @@ const DO_OPERATE_BY_KEY: Unserved = Unserved::thrown(
 const DO_CONNECT: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::DataObservability),
         Check::Member,
         Check::Permitted(
             Permissions::Listed(DATA_OBSERVABILITY_CONNECT),
@@ -2403,8 +2458,9 @@ pub const DATA_SECURITY_NOT_SERVED: &str =
 /// What Data Security refuses a caller without the role with.
 const DATA_SECURITY_REFUSED: &str = "You do not have permission to do this in Data Security.";
 
-/// A Data Security route: a signed-in member who holds one of `$list`.
-macro_rules! data_security_route {
+/// A Data Security read route: left on while Data Security is off (as Node's
+/// `permissions === READ_PERMISSIONS` does).
+macro_rules! data_security_read_route {
     ($($permission:literal),+ $(,)?) => {
         Unserved::thrown(
             &[
@@ -2420,8 +2476,27 @@ macro_rules! data_security_route {
     };
 }
 
+/// A Data Security route: a signed-in member who holds one of `$list`,
+/// refused while Data Security is switched off on the server.
+macro_rules! data_security_route {
+    ($($permission:literal),+ $(,)?) => {
+        Unserved::thrown(
+            &[
+                Check::SignedIn,
+                Check::ProductOn(ProductKey::DataSecurity),
+                Check::Member,
+                Check::Permitted(
+                    Permissions::Listed(&[$($permission),+]),
+                    DATA_SECURITY_REFUSED,
+                ),
+            ],
+            DATA_SECURITY_NOT_SERVED,
+        )
+    };
+}
+
 /// `DATA_SECURITY_READ_PERMISSIONS`: who reads the stores.
-const DS_READ: Unserved = data_security_route!(
+const DS_READ: Unserved = data_security_read_route!(
     "ProjectOwner",
     "ProjectAdmin",
     "SecurityAdmin",
@@ -2545,13 +2620,34 @@ static DATA_STORE_FINDING_ACTIONS: [(&str, Unserved); 7] = [
     ("apply-to-similar", DS_SIMILAR),
 ];
 
+/// `fix-with-ai` on a Data Security issue: starts a task in Code too.
+const DS_FIX_WITH_AI: Unserved = Unserved::thrown(
+    &[
+        Check::SignedIn,
+        Check::ProductOn(ProductKey::DataSecurity),
+        Check::ProductOn(ProductKey::Code),
+        Check::Member,
+        Check::Permitted(
+            Permissions::Listed(&[
+                "ProjectOwner",
+                "ProjectAdmin",
+                "SecurityAdmin",
+                "SecurityMember",
+                "EditDataSecurityIssue",
+            ]),
+            DATA_SECURITY_REFUSED,
+        ),
+    ],
+    DATA_SECURITY_NOT_SERVED,
+);
+
 /// `/data-security-issue/:id/:action`.
 static DATA_SECURITY_ISSUE_ACTIONS: [(&str, Unserved); 6] = [
     ("explain", DS_READ_ISSUES),
     ("analysis", DS_READ_ISSUES),
     ("containment", DS_READ_ISSUES),
     ("code-fix", DS_READ_ISSUES),
-    ("fix-with-ai", DS_WORK_ISSUES),
+    ("fix-with-ai", DS_FIX_WITH_AI),
     ("fix-plan", DS_WORK_ISSUES),
 ];
 
@@ -2568,6 +2664,7 @@ static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
         Unserved::thrown(
             &[
                 Check::SignedIn,
+                Check::ProductOn(ProductKey::DataSecurity),
                 Check::Member,
                 Check::Permitted(
                     Permissions::Listed(&[
@@ -2593,6 +2690,7 @@ static ISSUE_GROUP_ACTIONS: [(&str, Unserved); 2] = [
         Unserved::thrown(
             &[
                 Check::SignedIn,
+                Check::ProductOn(ProductKey::DataSecurity),
                 Check::Member,
                 Check::Permitted(
                     Permissions::Listed(&[
@@ -2653,13 +2751,16 @@ static EXPOSURE_ASSESSMENT_ACTIONS: [(&str, Unserved); 6] = [
 
 /// `DataSecurityActionAPI`'s run: a person of the project or its API key,
 /// with no sign-in middleware ahead of it.
-static DATA_SECURITY_ACTION_RUN: Unserved =
-    Unserved::thrown(&[Check::Principal], DATA_SECURITY_NOT_SERVED);
+static DATA_SECURITY_ACTION_RUN: Unserved = Unserved::thrown(
+    &[Check::DataSecurityActionProducts, Check::Principal],
+    DATA_SECURITY_NOT_SERVED,
+);
 
 /// `DataSecurityCustomDataTypeAPI`'s draft.
 static DESCRIBE_DATA_TYPE: Unserved = Unserved::thrown(
     &[
         Check::SignedIn,
+        Check::ProductOn(ProductKey::DataSecurity),
         Check::Member,
         Check::CanCreate(
             "DataSecurityCustomDataType",

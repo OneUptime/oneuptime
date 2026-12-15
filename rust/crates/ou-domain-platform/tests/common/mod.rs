@@ -485,6 +485,80 @@ impl PlatformStore for ScriptedStore {
         self.inner.upsert_follow_up(record).await
     }
 
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()> {
+        self.gate("set_follow_up_follower_token")?;
+        self.inner
+            .set_follow_up_follower_token(follower_id, access_token)
+            .await
+    }
+
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<ou_domain_platform::state::FormFollowUpDetail>> {
+        self.gate("find_form_follow_up_by_id")?;
+        self.inner
+            .find_form_follow_up_by_id(form_id, submission_or_record_id)
+            .await
+    }
+
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<
+        Option<(
+            ou_domain_platform::state::FormFollowUpDetail,
+            ou_domain_platform::state::FormFollowerRecord,
+        )>,
+    > {
+        self.gate("find_form_follow_up_by_follower")?;
+        self.inner
+            .find_form_follow_up_by_follower(form_id, follower_id)
+            .await
+    }
+
+    async fn list_form_follow_ups(
+        &self,
+        form_id: &str,
+    ) -> StoreResult<Vec<ou_domain_platform::state::FormFollowUpDetail>> {
+        self.gate("list_form_follow_ups")?;
+        self.inner.list_form_follow_ups(form_id).await
+    }
+
+    async fn get_form_security_settings(
+        &self,
+        form_id: &str,
+    ) -> StoreResult<ou_domain_platform::state::FormSecuritySettings> {
+        self.gate("get_form_security_settings")?;
+        self.inner.get_form_security_settings(form_id).await
+    }
+
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> StoreResult<Option<ou_domain_platform::state::ActiveFormPrivateUserSession>> {
+        self.gate("find_active_form_private_user_session")?;
+        self.inner
+            .find_active_form_private_user_session(
+                form_id,
+                session_id,
+                private_user_id,
+                require_sso_for_login,
+                now,
+            )
+            .await
+    }
+
     async fn get_security_case(
         &self,
         project_id: &str,

@@ -93,6 +93,45 @@ pub async fn limit_password_attempts(
     }
 }
 
+/// `PublicDashboardRateLimit.getMiddleware` for public dashboard read and
+/// PromQL routes (`bucket` is `Read` or `PromQl`): counts against
+/// `resource_key` and the caller's address, refuses with 429 + `Retry-After`
+/// once either limit is reached, and fails open when the counter store is
+/// unavailable (unlike password attempt buckets, which fail closed with 503).
+pub async fn limit_public_dashboard(
+    state: &PlatformDomainState,
+    headers: &RequestHeaders,
+    bucket: PublicDashboardRateLimitBucket,
+    resource_key: &str,
+) -> Result<(), PlatformError> {
+    if bucket.fails_closed() {
+        return limit_password_attempts(state, headers, bucket, resource_key).await;
+    }
+    let client_ip = headers.client_ip().unwrap_or("unknown");
+    match state
+        .public_dashboard_rate_limit
+        .consume(bucket, resource_key, client_ip)
+        .await
+    {
+        RateLimitDecision::Allowed => Ok(()),
+        RateLimitDecision::RateLimited {
+            retry_after_seconds,
+            ..
+        } => Err(PlatformError::TooManyRequests {
+            message: "Too many requests. Please try again later.".to_string(),
+            retry_after_secs: retry_after_seconds,
+        }),
+        RateLimitDecision::CounterUnavailable => {
+            tracing::warn!(
+                bucket = bucket.as_str(),
+                resource_key,
+                "PublicDashboardRateLimit counter unavailable; allowing public dashboard read unthrottled"
+            );
+            Ok(())
+        }
+    }
+}
+
 /// Unified wire-compliant HTTP error type for `ou-domain-platform`.
 #[derive(Debug, Error)]
 pub enum PlatformError {

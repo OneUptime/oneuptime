@@ -3,7 +3,8 @@
 
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::state::{
-    BlocklistFeedEntry, FormFollowUpRecord, PlaybookRunStatus, PlaybookStepResult,
+    ActiveFormPrivateUserSession, BlocklistFeedEntry, FormFollowUpDetail, FormFollowUpRecord,
+    FormFollowerRecord, FormSecuritySettings, PlaybookRunStatus, PlaybookStepResult,
     PlaybookStepTarget, SecurityBlocklistFeedRecord, SecurityCaseRecord, SecurityPlaybookRunRecord,
     StoreResult,
 };
@@ -551,6 +552,379 @@ impl PgPlatformStore {
         .map_err(failed)?;
 
         tx.commit().await.map_err(failed)
+    }
+
+    async fn hydrate_follow_up_detail(&self, row: &PgRow) -> StoreResult<FormFollowUpDetail> {
+        let submission_id: Uuid = row.try_get("_id").map_err(failed)?;
+        let stored_type = row
+            .try_get::<Option<String>, _>("targetType")
+            .map_err(failed)?
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "Incident".to_string());
+        let target_uuid = match canonical_follow_up_type(&stored_type).as_str() {
+            "Incident" => row
+                .try_get::<Option<Uuid>, _>("incidentId")
+                .map_err(failed)?,
+            "ScheduledMaintenance" => row
+                .try_get::<Option<Uuid>, _>("scheduledMaintenanceId")
+                .map_err(failed)?,
+            "Alert" => row.try_get::<Option<Uuid>, _>("alertId").map_err(failed)?,
+            _ => None,
+        };
+        let resolved_record_id = target_uuid.unwrap_or(submission_id).to_string();
+        let created_at: DateTime<Utc> = row.try_get("createdAt").map_err(failed)?;
+
+        let follower_rows = sqlx::query(
+            r#"SELECT "_id", "email", "name", "isSubmitter", "accessToken", "createdAt", "deletedAt"
+               FROM "FormSubmissionFollower"
+               WHERE "formSubmissionId" = $1
+               ORDER BY "createdAt" ASC, "_id" ASC"#,
+        )
+        .bind(submission_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let mut followers_map = BTreeMap::new();
+        let mut stopped_emails = HashSet::new();
+        let mut follower_records = Vec::new();
+        for frow in &follower_rows {
+            let fid = id_text(frow, "_id").map_err(failed)?;
+            let email: String = frow.try_get("email").map_err(failed)?;
+            let deleted_at: Option<DateTime<Utc>> = frow.try_get("deletedAt").map_err(failed)?;
+            if deleted_at.is_some() {
+                stopped_emails.insert(email);
+            } else {
+                let name: Option<String> = frow.try_get("name").map_err(failed)?;
+                let is_submitter: bool = frow.try_get("isSubmitter").map_err(failed)?;
+                let raw_token: Option<String> = frow.try_get("accessToken").map_err(failed)?;
+                let decrypted_token = raw_token.map(|t| self.decrypted(t));
+                let f_created: DateTime<Utc> = frow.try_get("createdAt").map_err(failed)?;
+                followers_map.insert(fid.clone(), email.clone());
+                follower_records.push(FormFollowerRecord {
+                    id: fid,
+                    email,
+                    name,
+                    is_submitter,
+                    access_token: decrypted_token,
+                    created_at: f_created,
+                });
+            }
+        }
+
+        let msg_rows = sqlx::query(
+            r#"SELECT "_id", "author", "createdByUserId", "authorName", "authorEmail",
+                      "message", "files", "createdAt"
+               FROM "FormSubmissionMessage"
+               WHERE "formSubmissionId" = $1 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" ASC, "_id" ASC"#,
+        )
+        .bind(submission_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+
+        let mut replies = Vec::with_capacity(msg_rows.len());
+        for mrow in &msg_rows {
+            let mid = id_text(mrow, "_id").map_err(failed)?;
+            let author: String = mrow.try_get("author").map_err(failed)?;
+            let staff_user_id: Option<Uuid> = mrow.try_get("createdByUserId").map_err(failed)?;
+            let author_name: Option<String> = mrow.try_get("authorName").map_err(failed)?;
+            let author_email: Option<String> = mrow.try_get("authorEmail").map_err(failed)?;
+            let message: Option<String> = mrow.try_get("message").map_err(failed)?;
+            let files: Option<Value> = mrow.try_get("files").map_err(failed)?;
+            let m_created: DateTime<Utc> = mrow.try_get("createdAt").map_err(failed)?;
+
+            let mut obj = Map::new();
+            obj.insert("id".to_string(), Value::String(mid));
+            obj.insert("author".to_string(), Value::String(author));
+            obj.insert(
+                "staffUserId".to_string(),
+                staff_user_id
+                    .map(|u| Value::String(u.to_string()))
+                    .unwrap_or(Value::Null),
+            );
+            if let Some(name) = author_name {
+                obj.insert("authorName".to_string(), Value::String(name));
+            }
+            if let Some(email) = author_email {
+                obj.insert("authorEmail".to_string(), Value::String(email));
+            }
+            obj.insert(
+                "message".to_string(),
+                Value::String(message.unwrap_or_default()),
+            );
+            if let Some(files) = files {
+                obj.insert("files".to_string(), files);
+            }
+            obj.insert(
+                "createdAt".to_string(),
+                Value::String(m_created.to_rfc3339()),
+            );
+            replies.push(Value::Object(obj));
+        }
+
+        let record = FormFollowUpRecord {
+            record_id: resolved_record_id,
+            record_type: stored_type,
+            form_id: id_text(row, "formId").map_err(failed)?,
+            project_id: id_text(row, "projectId").map_err(failed)?,
+            submitter_email: row
+                .try_get::<Option<String>, _>("submitterEmail")
+                .map_err(failed)?
+                .unwrap_or_default(),
+            answers: row
+                .try_get::<Option<Value>, _>("answers")
+                .map_err(failed)?
+                .unwrap_or_else(|| json!({})),
+            replies,
+            followers: followers_map,
+            stopped_emails,
+        };
+
+        Ok(FormFollowUpDetail {
+            submission_id: submission_id.to_string(),
+            record,
+            followers: follower_records,
+            created_at,
+        })
+    }
+
+    pub(crate) async fn pg_set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()> {
+        let Some(fid) = id_of(follower_id) else {
+            return Ok(());
+        };
+        let encrypted = self.encrypted(access_token);
+        sqlx::query(
+            r#"UPDATE "FormSubmissionFollower"
+               SET "accessToken" = $2,
+                   "updatedAt" = now()
+               WHERE "_id" = $1"#,
+        )
+        .bind(fid)
+        .bind(encrypted)
+        .execute(self.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    pub(crate) async fn pg_find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpDetail>> {
+        let (Some(form_uuid), Some(target_uuid)) = (id_of(form_id), id_of(submission_or_record_id))
+        else {
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            r#"SELECT "_id", "projectId", "formId", "submitterEmail", "answers",
+                      "targetType", "incidentId", "scheduledMaintenanceId", "alertId", "createdAt"
+               FROM "FormSubmission"
+               WHERE "deletedAt" IS NULL
+                 AND "formId" = $1
+                 AND (
+                     "_id" = $2
+                     OR "incidentId" = $2
+                     OR "scheduledMaintenanceId" = $2
+                     OR "alertId" = $2
+                 )
+               ORDER BY "createdAt" DESC, "_id" DESC
+               LIMIT 1"#,
+        )
+        .bind(form_uuid)
+        .bind(target_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        match row {
+            Some(row) => Ok(Some(self.hydrate_follow_up_detail(&row).await?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) async fn pg_find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>> {
+        let (Some(form_uuid), Some(fid)) = (id_of(form_id), id_of(follower_id)) else {
+            return Ok(None);
+        };
+        let submission_uuid: Option<Uuid> = sqlx::query_scalar(
+            r#"SELECT "formSubmissionId"
+               FROM "FormSubmissionFollower"
+               WHERE "_id" = $1
+                 AND "formId" = $2
+                 AND "deletedAt" IS NULL"#,
+        )
+        .bind(fid)
+        .bind(form_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(sub_id) = submission_uuid else {
+            return Ok(None);
+        };
+        let Some(detail) = self
+            .pg_find_form_follow_up_by_id(form_id, &sub_id.to_string())
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some(follower) = detail
+            .followers
+            .iter()
+            .find(|f| f.id.eq_ignore_ascii_case(follower_id))
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        Ok(Some((detail, follower)))
+    }
+
+    pub(crate) async fn pg_list_form_follow_ups(
+        &self,
+        form_id: &str,
+    ) -> StoreResult<Vec<FormFollowUpDetail>> {
+        let Some(form_uuid) = id_of(form_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT "_id", "projectId", "formId", "submitterEmail", "answers",
+                      "targetType", "incidentId", "scheduledMaintenanceId", "alertId", "createdAt"
+               FROM "FormSubmission"
+               WHERE "deletedAt" IS NULL AND "formId" = $1
+               ORDER BY "createdAt" DESC, "_id" DESC
+               LIMIT 200"#,
+        )
+        .bind(form_uuid)
+        .fetch_all(self.pool())
+        .await
+        .map_err(failed)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            out.push(self.hydrate_follow_up_detail(row).await?);
+        }
+        Ok(out)
+    }
+
+    pub(crate) async fn pg_get_form_security_settings(
+        &self,
+        form_id: &str,
+    ) -> StoreResult<FormSecuritySettings> {
+        let Some(form_uuid) = id_of(form_id) else {
+            return Ok(FormSecuritySettings::default());
+        };
+        let row = sqlx::query(
+            r#"SELECT "requireSsoForLogin", "enableFollowUps",
+                      "allowSignedInVisitorsToSeeAllRequests"
+               FROM "Form"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(form_uuid)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(FormSecuritySettings::default());
+        };
+        Ok(FormSecuritySettings {
+            require_sso_for_login: row.try_get("requireSsoForLogin").map_err(failed)?,
+            enable_follow_ups: row.try_get("enableFollowUps").map_err(failed)?,
+            allow_signed_in_visitors_to_see_all_requests: row
+                .try_get("allowSignedInVisitorsToSeeAllRequests")
+                .map_err(failed)?,
+        })
+    }
+
+    pub(crate) async fn pg_find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Option<ActiveFormPrivateUserSession>> {
+        let (Some(form_uuid), Some(session_uuid), Some(user_uuid)) =
+            (id_of(form_id), id_of(session_id), id_of(private_user_id))
+        else {
+            return Ok(None);
+        };
+        // Mirrors `PrivateUserSessionServiceBase.findSignedInSession` + `addSignInRule`
+        // + `isLoginCodeSession` against `FormPrivateUserSession`, `FormPrivateUser`,
+        // `FormSSO`, and `FormOIDC`.
+        let row = sqlx::query(
+            r#"SELECT s."_id" AS "sessionId",
+                      u."_id" AS "privateUserId",
+                      u."email" AS "email"
+               FROM "FormPrivateUserSession" s
+               INNER JOIN "FormPrivateUser" u
+                 ON u."_id" = s."formPrivateUserId"
+               LEFT JOIN "FormSSO" sso
+                 ON sso."_id" = s."formSsoId"
+               LEFT JOIN "FormOIDC" oidc
+                 ON oidc."_id" = s."formOidcId"
+               WHERE s."_id" = $1
+                 AND s."formId" = $2
+                 AND s."formPrivateUserId" = $3
+                 AND s."deletedAt" IS NULL
+                 AND u."formId" = $2
+                 AND u."deletedAt" IS NULL
+                 AND s."isRevoked" = false
+                 AND s."refreshTokenExpiresAt" > $4
+                 AND COALESCE(s."additionalInfo"->>'oneuptimePrivateUserSessionPurpose', '') <> 'login-code'
+                 AND (
+                     (NOT $5 AND s."formSsoId" IS NULL AND s."formOidcId" IS NULL)
+                     OR (
+                         s."formSsoId" IS NOT NULL
+                         AND sso."_id" = s."formSsoId"
+                         AND sso."formId" = s."formId"
+                         AND sso."isEnabled" = true
+                         AND sso."deletedAt" IS NULL
+                         AND (sso."signInsEndedAt" IS NULL OR sso."signInsEndedAt" < s."createdAt")
+                     )
+                     OR (
+                         s."formOidcId" IS NOT NULL
+                         AND oidc."_id" = s."formOidcId"
+                         AND oidc."formId" = s."formId"
+                         AND oidc."isEnabled" = true
+                         AND oidc."deletedAt" IS NULL
+                         AND (oidc."signInsEndedAt" IS NULL OR oidc."signInsEndedAt" < s."createdAt")
+                     )
+                 )
+               LIMIT 1"#,
+        )
+        .bind(session_uuid)
+        .bind(form_uuid)
+        .bind(user_uuid)
+        .bind(now)
+        .bind(require_sso_for_login)
+        .fetch_optional(self.pool())
+        .await
+        .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let email = row
+            .try_get::<Option<String>, _>("email")
+            .map_err(failed)?
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        if email.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(ActiveFormPrivateUserSession {
+            session_id: id_text(&row, "sessionId").map_err(failed)?,
+            private_user_id: id_text(&row, "privateUserId").map_err(failed)?,
+            email,
+        }))
     }
 }
 

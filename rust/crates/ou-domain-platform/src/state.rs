@@ -3,15 +3,25 @@
 
 use crate::node_rows::{ContentRead, NodeRow};
 use crate::not_served::NotServed;
+use crate::PlatformError;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ou_config::{ConfigWarning, EnvSource};
-use ou_db_pg::{find_table, operational_wildcard_for, DatabaseRequestType, RbacEngine};
+use ou_db_pg::server_products::{
+    off_product_of_record_table, parse_server_products_starting_value, product_off_message,
+    server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
+    SERVER_PRODUCTS_ENV_VAR,
+};
+use ou_db_pg::{
+    find_table, operational_wildcard_for, DatabaseRequestType, PgService, PgServiceConfig,
+    RbacEngine, SqlxPgExecutor,
+};
 use ou_security::{
     ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
     PublicDashboardRateLimitConfig, RateLimitStore,
 };
+use ou_wire::ExceptionCode;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -777,6 +787,92 @@ pub struct FormFollowUpRecord {
     pub stopped_emails: HashSet<String>,
 }
 
+/// Additional form sign-in & follow-up flags stored on `"Form"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormSecuritySettings {
+    /// Whether only SSO/OIDC sessions count for sign-in (`Form.requireSsoForLogin`).
+    pub require_sso_for_login: bool,
+    /// Whether follow-ups are enabled on the form (`Form.enableFollowUps`).
+    pub enable_follow_ups: bool,
+    /// Whether signed-in visitors can view all requests of this form
+    /// (`Form.allowSignedInVisitorsToSeeAllRequests`).
+    pub allow_signed_in_visitors_to_see_all_requests: bool,
+}
+
+impl Default for FormSecuritySettings {
+    fn default() -> Self {
+        Self {
+            require_sso_for_login: false,
+            enable_follow_ups: true,
+            allow_signed_in_visitors_to_see_all_requests: false,
+        }
+    }
+}
+
+/// Verified live form private-user session (`FormPrivateUserSession` + `FormPrivateUser`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveFormPrivateUserSession {
+    /// `FormPrivateUserSession._id`.
+    pub session_id: String,
+    /// `FormPrivateUser._id`.
+    pub private_user_id: String,
+    /// Verified private user email (lowercase trimmed).
+    pub email: String,
+}
+
+/// In-memory seed record for a form private-user session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormPrivateUserSessionRecord {
+    /// `FormPrivateUserSession._id`.
+    pub session_id: String,
+    /// `Form._id`.
+    pub form_id: String,
+    /// `FormPrivateUser._id`.
+    pub private_user_id: String,
+    /// `FormPrivateUser.email`.
+    pub email: String,
+    /// Whether the session is revoked.
+    pub is_revoked: bool,
+    /// When the session's refresh token expires.
+    pub refresh_token_expires_at: DateTime<Utc>,
+    /// Whether this row is an unexchanged SSO login-code placeholder.
+    pub is_login_code: bool,
+    /// Whether the session was created via an active SSO/OIDC provider.
+    pub is_sso_session: bool,
+}
+
+/// One active follower of a form submission, including its server-side access token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormFollowerRecord {
+    /// `FormSubmissionFollower._id`.
+    pub id: String,
+    /// Follower email address.
+    pub email: String,
+    /// Optional follower display name.
+    pub name: Option<String>,
+    /// Whether this follower is the original submitter.
+    pub is_submitter: bool,
+    /// Decrypted 64-char hex access token (`FormSubmissionFollower.accessToken`).
+    pub access_token: Option<String>,
+    /// When the follower was added.
+    pub created_at: DateTime<Utc>,
+}
+
+/// Detailed form follow-up view for public/custom-domain follow-up routes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormFollowUpDetail {
+    /// `FormSubmission._id`.
+    pub submission_id: String,
+    /// Underlying follow-up record (compatible with `upsert_follow_up`).
+    pub record: FormFollowUpRecord,
+    /// Active followers with decrypted server-side access tokens (never sent raw in views).
+    pub followers: Vec<FormFollowerRecord>,
+    /// When the submission was created.
+    pub created_at: DateTime<Utc>,
+}
+
 // ============================================================================
 // Wave 6 Models: Security, Data Observability/Security/Sources, Dashboards,
 // Integrations, Topology
@@ -1398,6 +1494,11 @@ pub type StoreResult<T> = Result<T, crate::PlatformError>;
 
 #[async_trait]
 pub trait PlatformStore: Send + Sync + fmt::Debug {
+    /// Underlying PostgreSQL pool when backed by PostgreSQL (`PgPlatformStore`).
+    fn pg_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
+
     // -- SLOs ---------------------------------------------------------------
     /// Loads an SLO by project & ID.
     async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>>;
@@ -1489,6 +1590,39 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
     ) -> StoreResult<Option<FormFollowUpRecord>>;
     /// Upserts a follow-up record.
     async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()>;
+    /// Persists a follower's 64-char hex follow-up access token (encrypted at rest in PG).
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()>;
+    /// Looks up a form's follow-up submission by submission ID or target record ID.
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpDetail>>;
+    /// Looks up a form's follow-up submission by active follower ID (for link credentials).
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>>;
+    /// Lists all follow-up submissions for `form_id`.
+    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>>;
+    /// Reads form sign-in & follow-up security flags.
+    async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings>;
+    /// Looks up a live, non-revoked, non-expired, non-login-code form private-user
+    /// session matching `(form_id, session_id, private_user_id)` and enforcing
+    /// `require_sso_for_login`.
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Option<ActiveFormPrivateUserSession>>;
 
     // -- Security Cases, Playbooks & Blocklist Feeds ------------------------
     /// Looks up a security case by project & ID.
@@ -1703,7 +1837,11 @@ pub struct InMemoryPlatformStore {
     attachment_holders: RwLock<HashMap<(AttachmentOwner, String), AttachmentHolder>>,
     files: RwLock<HashMap<String, StoredFile>>,
     forms: RwLock<HashMap<String, FormRecord>>,
+    form_settings: RwLock<HashMap<String, FormSecuritySettings>>,
+    form_sessions: RwLock<HashMap<String, FormPrivateUserSessionRecord>>,
     follow_ups: RwLock<HashMap<(String, String), FormFollowUpRecord>>,
+    follower_tokens: RwLock<HashMap<String, String>>,
+    follow_up_created_at: RwLock<HashMap<(String, String), DateTime<Utc>>>,
     security_cases: RwLock<HashMap<(String, String), SecurityCaseRecord>>,
     playbook_runs: RwLock<HashMap<(String, String), SecurityPlaybookRunRecord>>,
     blocklist_feeds: RwLock<HashMap<String, SecurityBlocklistFeedRecord>>,
@@ -1750,7 +1888,22 @@ impl InMemoryPlatformStore {
             .insert(status_page_id.to_string(), token.map(str::to_string));
     }
 
-    /// Keeps a scheduled maintenance event.
+    /// Seeds additional form sign-in & follow-up security flags (`requireSsoForLogin`,
+    /// `enableFollowUps`, `allowSignedInVisitorsToSeeAllRequests`).
+    pub fn seed_form_security_settings(&self, form_id: &str, settings: FormSecuritySettings) {
+        self.form_settings
+            .write()
+            .insert(form_id.to_string(), settings);
+    }
+
+    /// Seeds a form private-user session for in-memory sign-in tests.
+    pub fn seed_form_private_user_session(&self, session: FormPrivateUserSessionRecord) {
+        self.form_sessions
+            .write()
+            .insert(session.session_id.clone(), session);
+    }
+
+    /// Seeds a scheduled maintenance event.
     pub fn seed_scheduled_maintenance(&self, record: ScheduledMaintenanceRecord) {
         self.maintenances
             .write()
@@ -1805,6 +1958,31 @@ impl InMemoryPlatformStore {
         self.short_links
             .write()
             .insert(record.short_id.clone(), record);
+    }
+}
+
+fn in_memory_follow_up_detail(
+    rec: &FormFollowUpRecord,
+    tokens: &HashMap<String, String>,
+    created_at: DateTime<Utc>,
+) -> FormFollowUpDetail {
+    let followers = rec
+        .followers
+        .iter()
+        .map(|(fid, email)| FormFollowerRecord {
+            id: fid.clone(),
+            email: email.clone(),
+            name: None,
+            is_submitter: email.eq_ignore_ascii_case(&rec.submitter_email),
+            access_token: tokens.get(fid).cloned(),
+            created_at,
+        })
+        .collect();
+    FormFollowUpDetail {
+        submission_id: rec.record_id.clone(),
+        record: rec.clone(),
+        followers,
+        created_at,
     }
 }
 
@@ -2041,11 +2219,133 @@ impl PlatformStore for InMemoryPlatformStore {
     }
 
     async fn upsert_follow_up(&self, record: FormFollowUpRecord) -> StoreResult<()> {
-        self.follow_ups.write().insert(
-            (record.record_type.clone(), record.record_id.clone()),
-            record,
-        );
+        let key = (record.record_type.clone(), record.record_id.clone());
+        self.follow_up_created_at
+            .write()
+            .entry(key.clone())
+            .or_insert_with(Utc::now);
+        self.follow_ups.write().insert(key, record);
         Ok(())
+    }
+
+    async fn set_follow_up_follower_token(
+        &self,
+        follower_id: &str,
+        access_token: &str,
+    ) -> StoreResult<()> {
+        self.follower_tokens
+            .write()
+            .insert(follower_id.to_string(), access_token.to_string());
+        Ok(())
+    }
+
+    async fn find_form_follow_up_by_id(
+        &self,
+        form_id: &str,
+        submission_or_record_id: &str,
+    ) -> StoreResult<Option<FormFollowUpDetail>> {
+        let follow_ups = self.follow_ups.read();
+        let tokens = self.follower_tokens.read();
+        let created_map = self.follow_up_created_at.read();
+        let found = follow_ups.values().find(|rec| {
+            rec.form_id.eq_ignore_ascii_case(form_id)
+                && rec.record_id.eq_ignore_ascii_case(submission_or_record_id)
+        });
+        Ok(found.map(|rec| {
+            let created_at = created_map
+                .get(&(rec.record_type.clone(), rec.record_id.clone()))
+                .copied()
+                .unwrap_or_else(Utc::now);
+            in_memory_follow_up_detail(rec, &tokens, created_at)
+        }))
+    }
+
+    async fn find_form_follow_up_by_follower(
+        &self,
+        form_id: &str,
+        follower_id: &str,
+    ) -> StoreResult<Option<(FormFollowUpDetail, FormFollowerRecord)>> {
+        let follow_ups = self.follow_ups.read();
+        let tokens = self.follower_tokens.read();
+        let created_map = self.follow_up_created_at.read();
+        for rec in follow_ups.values() {
+            if !rec.form_id.eq_ignore_ascii_case(form_id) {
+                continue;
+            }
+            if let Some((fid, _)) = rec
+                .followers
+                .iter()
+                .find(|(fid, _)| fid.eq_ignore_ascii_case(follower_id))
+            {
+                let created_at = created_map
+                    .get(&(rec.record_type.clone(), rec.record_id.clone()))
+                    .copied()
+                    .unwrap_or_else(Utc::now);
+                let detail = in_memory_follow_up_detail(rec, &tokens, created_at);
+                if let Some(follower) = detail
+                    .followers
+                    .iter()
+                    .find(|f| f.id.eq_ignore_ascii_case(fid))
+                    .cloned()
+                {
+                    return Ok(Some((detail, follower)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    async fn list_form_follow_ups(&self, form_id: &str) -> StoreResult<Vec<FormFollowUpDetail>> {
+        let follow_ups = self.follow_ups.read();
+        let tokens = self.follower_tokens.read();
+        let created_map = self.follow_up_created_at.read();
+        let mut out: Vec<FormFollowUpDetail> = follow_ups
+            .values()
+            .filter(|rec| rec.form_id.eq_ignore_ascii_case(form_id))
+            .map(|rec| {
+                let created_at = created_map
+                    .get(&(rec.record_type.clone(), rec.record_id.clone()))
+                    .copied()
+                    .unwrap_or_else(Utc::now);
+                in_memory_follow_up_detail(rec, &tokens, created_at)
+            })
+            .collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+        Ok(out)
+    }
+
+    async fn get_form_security_settings(&self, form_id: &str) -> StoreResult<FormSecuritySettings> {
+        Ok(self
+            .form_settings
+            .read()
+            .get(form_id)
+            .copied()
+            .unwrap_or_default())
+    }
+
+    async fn find_active_form_private_user_session(
+        &self,
+        form_id: &str,
+        session_id: &str,
+        private_user_id: &str,
+        require_sso_for_login: bool,
+        now: DateTime<Utc>,
+    ) -> StoreResult<Option<ActiveFormPrivateUserSession>> {
+        let sessions = self.form_sessions.read();
+        let found = sessions.values().find(|s| {
+            s.session_id.eq_ignore_ascii_case(session_id)
+                && s.form_id.eq_ignore_ascii_case(form_id)
+                && s.private_user_id.eq_ignore_ascii_case(private_user_id)
+                && !s.is_revoked
+                && !s.is_login_code
+                && s.refresh_token_expires_at > now
+                && (!require_sso_for_login || s.is_sso_session)
+        });
+        Ok(found.map(|s| ActiveFormPrivateUserSession {
+            session_id: s.session_id.clone(),
+            private_user_id: s.private_user_id.clone(),
+            email: s.email.trim().to_ascii_lowercase(),
+        }))
     }
 
     async fn get_security_case(
@@ -2594,6 +2894,11 @@ pub struct PlatformDomainState {
     pub calendar_body_cache: RwLock<HashMap<String, CachedCalendarBody>>,
     /// 5s TTL + single-flight coordinator for `StatusAPI`.
     pub health_coordinator: Mutex<HealthCheckCoordinator>,
+    /// Products switched off in memory (unit tests or `for_server` without PG).
+    pub server_disabled_products: RwLock<BTreeMap<ProductKey, ServerProductOffReason>>,
+    /// Live server-wide product switches backed by `GlobalConfig.serverProducts`
+    /// (`ServerProducts`, `Admin Dashboard > Settings > Products`).
+    server_products: RwLock<Option<ServerProducts>>,
 }
 
 impl PlatformDomainState {
@@ -2639,6 +2944,8 @@ impl PlatformDomainState {
             calendar_render_semaphore: Arc::new(Semaphore::new(concurrency)),
             calendar_body_cache: RwLock::new(HashMap::new()),
             health_coordinator: Mutex::new(HealthCheckCoordinator::default()),
+            server_disabled_products: RwLock::new(BTreeMap::new()),
+            server_products: RwLock::new(None),
         }
     }
 
@@ -2646,7 +2953,8 @@ impl PlatformDomainState {
     /// [`crate::build_api_router`] or [`crate::build_router_without_probes`]
     /// (the server answers its own status checks): its records in `store`,
     /// its rate limits counted in `rate_limits` with the windows and limits
-    /// `env` sets, and what it has no port of yet refused ([`NotServed`],
+    /// `env` sets, its server product switches from `GlobalConfig.serverProducts`
+    /// and `env`, and what it has no port of yet refused ([`NotServed`],
     /// set up from `env`).
     pub fn for_server(
         config: PlatformConfig,
@@ -2655,15 +2963,40 @@ impl PlatformDomainState {
         env: &EnvSource,
     ) -> Self {
         let not_served = Arc::new(NotServed::from_env(env));
-        Self::with_components(
+        let state = Self::with_components(
             config,
-            store,
+            store.clone(),
             not_served.clone(),
             not_served.clone(),
             not_served.clone(),
             not_served,
         )
-        .with_rate_limits(rate_limits, env)
+        .with_rate_limits(rate_limits, env);
+        let mut sp_warnings = Vec::new();
+        if let Some(pool) = store.pg_pool() {
+            let service = Arc::new(PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            ));
+            let products = ServerProducts::from_env(service, env, &mut sp_warnings);
+            state.set_server_products(products);
+        } else {
+            let is_telemetry_stopped = env.parse_switch(
+                "DISABLE_TELEMETRY_INGESTION",
+                false,
+                false,
+                &mut sp_warnings,
+            );
+            let starting = parse_server_products_starting_value(
+                env.get(SERVER_PRODUCTS_ENV_VAR).unwrap_or_default(),
+            );
+            let off = server_products_off(None, &starting.off, is_telemetry_stopped);
+            *state.server_disabled_products.write() = off;
+        }
+        for warning in &sp_warnings {
+            tracing::warn!(key = %warning.key, "{}", warning.message);
+        }
+        state
     }
 
     /// Counts the forms', calendar feeds' and public dashboards' rate limits
@@ -2687,6 +3020,100 @@ impl PlatformDomainState {
     pub fn with_form_rate_limit(mut self, rate_limit: FormRateLimit) -> Self {
         self.form_rate_limit = rate_limit;
         self
+    }
+
+    /// Replaces the `PublicDashboardRateLimit` (useful for tests exercising custom tight limits).
+    pub fn with_public_dashboard_rate_limit(
+        mut self,
+        rate_limit: PublicDashboardRateLimit,
+    ) -> Self {
+        self.public_dashboard_rate_limit = rate_limit;
+        self
+    }
+
+    /// Wires the live server-wide [`ServerProducts`] reader (backed by
+    /// `GlobalConfig.serverProducts`).
+    pub fn set_server_products(&self, products: ServerProducts) {
+        *self.server_products.write() = Some(products);
+    }
+
+    /// Builder variant of [`Self::set_server_products`].
+    pub fn with_server_products(self, products: ServerProducts) -> Self {
+        self.set_server_products(products);
+        self
+    }
+
+    /// Marks `product` as switched off in memory (useful for unit tests without PG).
+    pub fn set_product_off(&self, product: ProductKey, reason: ServerProductOffReason) {
+        self.server_disabled_products
+            .write()
+            .insert(product, reason);
+    }
+
+    /// Clears all in-memory disabled products.
+    pub fn clear_disabled_products(&self) {
+        self.server_disabled_products.write().clear();
+    }
+
+    /// Refuses what cannot be done while `product` is switched off on this server,
+    /// matching Node's `ServerProductRoutes.refuseWhileOff` (`ProductSwitchedOffException`,
+    /// HTTP 403 with `getProductOffMessage`).
+    pub async fn assert_product_is_on(&self, product: ProductKey) -> Result<(), PlatformError> {
+        if let Some(reason) = self.server_disabled_products.read().get(&product).copied() {
+            return Err(PlatformError::Thrown {
+                code: ExceptionCode::ForbiddenException,
+                message: product_off_message(OffProduct { product, reason }),
+            });
+        }
+        let server_products = self.server_products.read().clone();
+        if let Some(sp) = server_products {
+            if let Some(reason) = sp.off_reason(product).await {
+                return Err(PlatformError::Thrown {
+                    code: ExceptionCode::ForbiddenException,
+                    message: product_off_message(OffProduct { product, reason }),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses while any product in `products` is switched off.
+    pub async fn assert_products_on(&self, products: &[ProductKey]) -> Result<(), PlatformError> {
+        for &product in products {
+            self.assert_product_is_on(product).await?;
+        }
+        Ok(())
+    }
+
+    /// Refuses while every product `table_name` serves is switched off
+    /// (`ServerProductRoutes.refuseWhileRecordTableIsOff`).
+    pub async fn assert_record_table_is_on(&self, table_name: &str) -> Result<(), PlatformError> {
+        if table_name.is_empty() {
+            return Ok(());
+        }
+        let disabled = self.server_disabled_products.read().clone();
+        if !disabled.is_empty() {
+            if let Some(product) =
+                off_product_of_record_table(table_name, |p| disabled.contains_key(&p))
+            {
+                if let Some(&reason) = disabled.get(&product) {
+                    return Err(PlatformError::Thrown {
+                        code: ExceptionCode::ForbiddenException,
+                        message: product_off_message(OffProduct { product, reason }),
+                    });
+                }
+            }
+        }
+        let server_products = self.server_products.read().clone();
+        if let Some(sp) = server_products {
+            if let Some(off) = sp.off_product_of_table(table_name).await {
+                return Err(PlatformError::Thrown {
+                    code: ExceptionCode::ForbiddenException,
+                    message: product_off_message(off),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Triggers graceful shutdown and immediately invalidates cached `/status/ready` success.

@@ -10,20 +10,24 @@
 //! (`BadDataException`).
 //!
 //! Not asked here, so answered with the route's refusal instead:
-//! - `ServerProductRoutes.refuseWhileOff`, which refuses while the server
-//!   has switched the route's product off: no Rust crate reads the
-//!   server's switched-off products (`ServerProducts`) yet;
 //! - what Node checks of the request's body, path or query, and the checks
 //!   that read a record, the project's plan, or a rule type's permissions.
+//!
+//! Server product switches (`ServerProductRoutes.refuseWhileOff*`) ARE
+//! enforced via [`Check::ProductOn`], [`Check::RuleTableProductOn`], and
+//! [`Check::DataSecurityActionProducts`], returning HTTP 403
+//! (`ProductSwitchedOffException`) in `getProductOffMessage`'s words while
+//! the server has switched a route's product off.
 
 use crate::state::PlatformDomainState;
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
-use axum::extract::{OriginalUri, Path};
+use axum::extract::{OriginalUri, Path, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{on, MethodFilter, MethodRouter};
 use axum::{Json, Router};
+use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::table_permission::{
     block_refusal_clause, missing_permission_refusal, TitledPermission,
 };
@@ -267,6 +271,15 @@ pub enum Check {
     /// The read of a PostgreSQL model's records the route makes with the
     /// caller's props: its refusal of a caller who may not make it.
     Reads(&'static TableRead),
+    /// `ServerProductRoutes.refuseWhileOff(product)`: refused 403
+    /// (`ProductSwitchedOffException`) while `product` is switched off.
+    ProductOn(ProductKey),
+    /// `ServerProductRoutes.refuseWhileRecordTableIsOff(ProductsOfRequest.ruleTable)`:
+    /// refuses while every product served by the path's `ruleType` table is off.
+    RuleTableProductOn,
+    /// `ServerProductRoutes.refuseWhileOffFor(ProductsOfRequest.dataSecurityAction)`:
+    /// refuses while Data Security (or Code, for AI code-fix actions) is off.
+    DataSecurityActionProducts,
 }
 
 /// A read of a PostgreSQL model's records that a route makes with the
@@ -586,7 +599,61 @@ impl Check {
             }
             Self::OneProjectAtATime(message) => one_project_at_a_time(props, message),
             Self::Reads(read) => reads(props, read),
+            // Product switch checks require async state access and run in `ask_with_state`.
+            Self::ProductOn(_) | Self::RuleTableProductOn | Self::DataSecurityActionProducts => {
+                Ok(())
+            }
         }
+    }
+
+    /// Asks the check with live server state (supporting async server product switches).
+    async fn ask_with_state(
+        self,
+        asked: Asked<'_>,
+        state: &PlatformDomainState,
+        params: &HashMap<String, String>,
+    ) -> Result<(), Refusal> {
+        match self {
+            Self::ProductOn(product) => state
+                .assert_product_is_on(product)
+                .await
+                .map_err(Refusal::Middleware),
+            Self::RuleTableProductOn => {
+                let table = params.get("ruleType").map_or("", |s| s.trim());
+                state
+                    .assert_record_table_is_on(table)
+                    .await
+                    .map_err(Refusal::Middleware)
+            }
+            Self::DataSecurityActionProducts => {
+                let action = asked
+                    .body
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .map_or("", str::trim);
+                for product in data_security_action_products(action) {
+                    state
+                        .assert_product_is_on(*product)
+                        .await
+                        .map_err(Refusal::Middleware)?;
+                }
+                Ok(())
+            }
+            other => other.ask(asked),
+        }
+    }
+}
+
+/// Products required by `ProductsOfRequest.dataSecurityAction`: every recognized
+/// outside-chat Data Security action requires `DataSecurity`, and code-fix
+/// actions also require `Code`.
+fn data_security_action_products(action: &str) -> &'static [ProductKey] {
+    match action {
+        "fix_data_security_issue_with_ai"
+        | "create_data_security_code_fix"
+        | "fix_issue_with_ai" => &[ProductKey::DataSecurity, ProductKey::Code],
+        "" => &[],
+        _ => &[ProductKey::DataSecurity],
     }
 }
 
@@ -631,9 +698,29 @@ impl Unserved {
         }
     }
 
-    /// The first of Node's refusals the caller meets. A route that asks
-    /// nothing of its caller does not read the caller at all, as Node's
-    /// routes that have no user middleware do not.
+    /// The route's answer to a request carrying `body`, evaluating server
+    /// product switches against `state` as well as caller checks.
+    pub async fn answer_with_state(
+        &self,
+        state: &PlatformDomainState,
+        headers: &RequestHeaders,
+        params: &HashMap<String, String>,
+        body: &Value,
+    ) -> Response {
+        match self
+            .refuse_caller_with_state(state, headers, params, body)
+            .await
+        {
+            Some(refused) => refused,
+            None => self
+                .envelope
+                .answer(ExceptionCode::BadDataException, self.refusal),
+        }
+    }
+
+    /// The first of Node's refusals the caller meets (without live state). A
+    /// route that asks nothing of its caller does not read the caller at all,
+    /// as Node's routes that have no user middleware do not.
     fn refuse_caller(&self, headers: &RequestHeaders, body: &Value) -> Option<Response> {
         if self.checks.is_empty() {
             return None;
@@ -651,6 +738,33 @@ impl Unserved {
             Refusal::Middleware(refused) => refused.into_response(),
             Refusal::Route(code, message) => self.envelope.answer(code, &message),
         })
+    }
+
+    /// The first of Node's refusals the caller or server product switch meets.
+    async fn refuse_caller_with_state(
+        &self,
+        state: &PlatformDomainState,
+        headers: &RequestHeaders,
+        params: &HashMap<String, String>,
+        body: &Value,
+    ) -> Option<Response> {
+        if self.checks.is_empty() {
+            return None;
+        }
+        let props = match headers.props() {
+            Ok(props) => props,
+            Err(refused) => return Some(refused.into_response()),
+        };
+        let asked = Asked { props, body };
+        for check in self.checks {
+            if let Err(refusal) = check.ask_with_state(asked, state, params).await {
+                return Some(match refusal {
+                    Refusal::Middleware(refused) => refused.into_response(),
+                    Refusal::Route(code, message) => self.envelope.answer(code, &message),
+                });
+            }
+        }
+        None
     }
 }
 
@@ -676,8 +790,13 @@ pub(crate) fn refusing(
 ) -> MethodRouter<Arc<PlatformDomainState>> {
     on(
         method,
-        move |headers: RequestHeaders, body: Bytes| async move {
-            route.answer(&headers, &read_body(&body))
+        move |State(state): State<Arc<PlatformDomainState>>,
+              headers: RequestHeaders,
+              Path(params): Path<HashMap<String, String>>,
+              body: Bytes| async move {
+            route
+                .answer_with_state(&state, &headers, &params, &read_body(&body))
+                .await
         },
     )
 }
@@ -691,13 +810,18 @@ pub(crate) fn refusing_actions(
 ) -> MethodRouter<Arc<PlatformDomainState>> {
     on(
         method,
-        move |headers: RequestHeaders,
+        move |State(state): State<Arc<PlatformDomainState>>,
+              headers: RequestHeaders,
               uri: OriginalUri,
               Path(params): Path<HashMap<String, String>>,
               body: Bytes| async move {
             let action = params.get("action").map_or("", String::as_str);
             match routes.iter().find(|(name, _)| *name == action) {
-                Some((_, route)) => route.answer(&headers, &read_body(&body)),
+                Some((_, route)) => {
+                    route
+                        .answer_with_state(&state, &headers, &params, &read_body(&body))
+                        .await
+                }
                 None => page_not_found(&uri),
             }
         },
