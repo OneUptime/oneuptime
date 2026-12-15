@@ -560,6 +560,7 @@ async fn project_metrics_promql_runs_against_live_clickhouse_via_for_server() ->
         )]),
         view_config: json!({ "components": [] }),
         assets: BTreeMap::new(),
+        ..DashboardRecord::default()
     });
 
     let state = Arc::new(PlatformDomainState::for_server(

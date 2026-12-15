@@ -3,6 +3,7 @@
 
 use crate::live_data_source::decrypt_custom_headers;
 use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
+use crate::public_dashboard::extract_stored_promql_queries;
 use crate::state::{
     CalendarFeedKind, CalendarFeedRecord, CalendarShiftEvent, DashboardRecord, DataSourceRecord,
     HashedSecret, ShortLinkRecord, StoreResult, ToolImportOutcomeCounts, ToolImportProgress,
@@ -13,11 +14,8 @@ use ou_db_pg::PlanType;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use uuid::Uuid;
-
-const PROJECT_METRICS_DATA_SOURCE_ID: &str = "oneuptime-metrics";
-const MAX_UNWRAP_STEPS: usize = 4;
 
 fn truncate_chars(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
@@ -111,196 +109,6 @@ const DASHBOARD_ASSET_COLUMNS: [(&str, &str); 3] = [
     ("darkThemeLogoFileId", "dark-theme-logo"),
 ];
 
-fn unwrap_json_envelope(value: &Value, expected_type: &str) -> Option<Value> {
-    let mut owned: Option<Value> = None;
-    for _ in 0..MAX_UNWRAP_STEPS {
-        let cur: &Value = owned.as_ref().unwrap_or(value);
-        match cur {
-            Value::String(text) => {
-                let parsed: Value = serde_json::from_str(text.trim()).ok()?;
-                owned = Some(parsed);
-            }
-            Value::Object(map) => {
-                if map.get("_type").and_then(Value::as_str) == Some(expected_type) {
-                    if let Some(inner) = map.get("value") {
-                        owned = Some(inner.clone());
-                        continue;
-                    }
-                }
-                return Some(cur.clone());
-            }
-            _ => return None,
-        }
-    }
-    let cur = owned.as_ref().unwrap_or(value);
-    cur.is_object().then(|| cur.clone())
-}
-
-fn read_component_id(value: Option<&Value>) -> Option<String> {
-    let value = value?;
-    match value {
-        Value::String(s) => {
-            let trimmed = s.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        }
-        Value::Object(map) => map
-            .get("value")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string),
-        _ => None,
-    }
-}
-
-fn read_arguments_object(entry: &serde_json::Map<String, Value>) -> Option<Value> {
-    let raw = entry.get("arguments")?;
-    match raw {
-        Value::Object(_) => Some(raw.clone()),
-        Value::String(s) => serde_json::from_str::<Value>(s.trim())
-            .ok()
-            .filter(Value::is_object),
-        _ => None,
-    }
-}
-
-fn is_configured_query(val: &Value) -> Option<(&str, &str)> {
-    let obj = val.as_object()?;
-    let ds = obj
-        .get("dataSourceId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    let q = obj
-        .get("query")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    Some((ds, q))
-}
-
-fn configured_data_source_queries(component_type: &str, args: &Value) -> Vec<(String, String)> {
-    let Some(obj) = args.as_object() else {
-        return Vec::new();
-    };
-    match component_type {
-        "DataSourceChart" => obj
-            .get("queries")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(is_configured_query)
-                    .map(|(ds, q)| (ds.to_string(), q.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default(),
-        "DataSourceValue" | "DataSourceGauge" | "DataSourceTable" => obj
-            .get("query")
-            .and_then(is_configured_query)
-            .map(|(ds, q)| vec![(ds.to_string(), q.to_string())])
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
-fn is_data_source_component_type(component_type: &str) -> bool {
-    matches!(
-        component_type,
-        "DataSourceChart" | "DataSourceValue" | "DataSourceGauge" | "DataSourceTable"
-    )
-}
-
-/// Extracts public-safe stored PromQL queries from `dashboardViewConfig`,
-/// matching Node's `PublicDashboardViewConfig` / `PublicDashboardPromQLPolicy`.
-pub(crate) fn extract_stored_promql_queries(view_config: &Value) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let Some(config_val) = unwrap_json_envelope(view_config, "DashboardViewConfig") else {
-        return out;
-    };
-    let Some(config_obj) = config_val.as_object() else {
-        return out;
-    };
-    let raw_components = match config_obj.get("components") {
-        Some(Value::Array(arr)) => arr.clone(),
-        Some(Value::String(s)) => serde_json::from_str::<Value>(s.trim())
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
-
-    // Keep every served component in order (excluding DataSource widgets that
-    // do not read exclusively oneuptime-metrics) so derived IDs stay aligned.
-    let mut served: Vec<serde_json::Map<String, Value>> = Vec::new();
-    for raw in &raw_components {
-        let Some(unwrapped) = unwrap_json_envelope(raw, "DashboardComponent") else {
-            continue;
-        };
-        let Some(entry) = unwrapped.as_object() else {
-            continue;
-        };
-        let comp_type = entry
-            .get("componentType")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if is_data_source_component_type(comp_type) {
-            let queries = read_arguments_object(entry)
-                .map(|args| configured_data_source_queries(comp_type, &args))
-                .unwrap_or_default();
-            let reads_only_project_metrics = !queries.is_empty()
-                && queries
-                    .iter()
-                    .all(|(ds, _)| ds == PROJECT_METRICS_DATA_SOURCE_ID);
-            if !reads_only_project_metrics {
-                continue;
-            }
-        }
-        served.push(entry.clone());
-    }
-
-    // Assign stable IDs matching StoredDashboardViewConfig.assignIds.
-    let raw_ids: Vec<Option<String>> = served
-        .iter()
-        .map(|entry| read_component_id(entry.get("componentId").or_else(|| entry.get("id"))))
-        .collect();
-    let held: HashSet<String> = raw_ids.iter().flatten().cloned().collect();
-    let mut claimed: HashSet<String> = HashSet::new();
-    let mut seq: u64 = 0;
-
-    for (entry, raw_id) in served.iter().zip(raw_ids) {
-        let comp_id = match raw_id {
-            Some(id) if !claimed.contains(&id) => {
-                claimed.insert(id.clone());
-                id
-            }
-            _ => loop {
-                let candidate = format!("00000000-0000-4000-8000-{seq:012x}");
-                seq = seq.saturating_add(1);
-                if !held.contains(&candidate) && !claimed.contains(&candidate) {
-                    claimed.insert(candidate.clone());
-                    break candidate;
-                }
-            },
-        };
-
-        let comp_type = entry
-            .get("componentType")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if !is_data_source_component_type(comp_type) {
-            continue;
-        }
-        if let Some(args) = read_arguments_object(entry) {
-            let queries = configured_data_source_queries(comp_type, &args);
-            if let Some((_, first_query)) = queries.into_iter().next() {
-                out.insert(comp_id, first_query);
-            }
-        }
-    }
-
-    out
-}
-
 impl PgPlatformStore {
     pub(crate) async fn pg_find_dashboard(
         &self,
@@ -314,6 +122,7 @@ impl PgPlatformStore {
         let (row, looked_up_host) = if let Some(dash_uuid) = id_of(needle) {
             let found = sqlx::query(
                 r#"SELECT "_id", "projectId", "name", "description",
+                          "pageTitle", "pageDescription", "theme", "ipWhitelist", "requireSignIn",
                           "dashboardViewConfig", "isPublicDashboard", "isArchived",
                           "enableMasterPassword", "masterPassword", "masterPasswordSalt",
                           "faviconFileId", "logoFileId", "darkThemeLogoFileId"
@@ -334,6 +143,8 @@ impl PgPlatformStore {
                 .trim_end_matches('.');
             let found = sqlx::query(
                 r#"SELECT d."_id", d."projectId", d."name", d."description",
+                          d."pageTitle", d."pageDescription", d."theme", d."ipWhitelist",
+                          d."requireSignIn",
                           d."dashboardViewConfig", d."isPublicDashboard", d."isArchived",
                           d."enableMasterPassword", d."masterPassword", d."masterPasswordSalt",
                           d."faviconFileId", d."logoFileId", d."darkThemeLogoFileId"
@@ -358,6 +169,7 @@ impl PgPlatformStore {
         };
 
         let dash_uuid: Uuid = row.try_get("_id").map_err(failed)?;
+        let project_uuid: Uuid = row.try_get("projectId").map_err(failed)?;
         let domains: Vec<String> = sqlx::query_scalar(
             r#"SELECT "fullDomain" FROM "DashboardDomain"
                WHERE "dashboardId" = $1 AND "deletedAt" IS NULL
@@ -384,21 +196,30 @@ impl PgPlatformStore {
             }
         }
         let mut assets = BTreeMap::new();
+        let mut asset_file_types = BTreeMap::new();
+        let mut owned_ids: BTreeMap<&str, String> = BTreeMap::new();
         if !named.is_empty() {
             let file_ids: Vec<Uuid> = named.iter().map(|(fid, _)| *fid).collect();
             let files = sqlx::query(
-                r#"SELECT "_id", "file" FROM "File"
-                   WHERE "_id" = ANY($1) AND "deletedAt" IS NULL"#,
+                r#"SELECT "_id", "file", "fileType" FROM "File"
+                   WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
             )
             .bind(&file_ids)
+            .bind(project_uuid)
             .fetch_all(self.pool())
             .await
             .map_err(failed)?;
             for file in &files {
                 let fid: Uuid = file.try_get("_id").map_err(failed)?;
                 let bytes: Vec<u8> = file.try_get("file").map_err(failed)?;
+                let file_type: String = file
+                    .try_get::<Option<String>, _>("fileType")
+                    .map_err(failed)?
+                    .unwrap_or_else(|| "image/png".to_string());
                 for (_, key) in named.iter().filter(|(named_id, _)| *named_id == fid) {
                     assets.insert((*key).to_string(), bytes.clone());
+                    asset_file_types.insert((*key).to_string(), file_type.clone());
+                    owned_ids.insert(*key, fid.to_string());
                 }
             }
         }
@@ -416,25 +237,50 @@ impl PgPlatformStore {
                 hash,
                 salt: master_password_salt,
             });
+        let ip_whitelist = row
+            .try_get::<Option<String>, _>("ipWhitelist")
+            .map_err(failed)?
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
 
         let view_config: Value = row.try_get("dashboardViewConfig").map_err(failed)?;
         let stored_promql_queries = extract_stored_promql_queries(&view_config);
 
         Ok(Some(DashboardRecord {
             id: dash_uuid.to_string(),
-            project_id: id_text(&row, "projectId").map_err(failed)?,
+            project_id: project_uuid.to_string(),
             name: row.try_get("name").map_err(failed)?,
             description: row
                 .try_get::<Option<String>, _>("description")
                 .map_err(failed)?
                 .unwrap_or_default(),
+            page_title: row
+                .try_get::<Option<String>, _>("pageTitle")
+                .map_err(failed)?
+                .unwrap_or_default(),
+            page_description: row
+                .try_get::<Option<String>, _>("pageDescription")
+                .map_err(failed)?
+                .unwrap_or_default(),
+            theme: row.try_get("theme").map_err(failed)?,
             custom_domain,
             is_public: row.try_get("isPublicDashboard").map_err(failed)?,
             is_archived: row.try_get("isArchived").map_err(failed)?,
+            enable_master_password: enabled_pw,
             master_password,
+            ip_whitelist,
+            require_sign_in: row.try_get("requireSignIn").map_err(failed)?,
+            favicon_file_id: owned_ids.remove("favicon"),
+            logo_file_id: owned_ids.remove("logo"),
+            dark_theme_logo_file_id: owned_ids.remove("dark-theme-logo"),
             stored_promql_queries,
             view_config,
             assets,
+            asset_file_types,
         }))
     }
 

@@ -35,6 +35,8 @@ mod pg_status_page;
 pub mod pg_store;
 mod pg_subscribers;
 mod pg_topology;
+pub mod public_dashboard;
+pub mod public_form;
 pub mod request_transport;
 pub mod rule_run_permission;
 pub mod security_data;

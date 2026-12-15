@@ -6,6 +6,12 @@
 
 use crate::file_response::attachment_response;
 use crate::node_rows::object_id;
+use crate::pg_store::{failed, id_of, SYSTEM_ACTOR};
+use crate::public_form::{
+    build_public_form, create_form_target_and_submission, get_form_questions_for_template,
+    pg_load_form_build_inputs, read_form_fields, resolve_hidden_template_answers,
+    sort_form_answers, validate_form_submission, FormTargetType, FORM_SUBMISSION_BODY_MESSAGE,
+};
 use crate::request_transport::is_https_request;
 use crate::state::{
     verify_and_upgrade_master_password, ActiveFormPrivateUserSession, AttachmentHolder,
@@ -29,7 +35,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put, MethodFilter};
 use axum::{Json, Router};
 use ou_base_api::extract_cookie_value;
-use ou_crypto::{sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
+use ou_crypto::{encrypt, sign_hs256_jwt, timing_safe_equal, verify_hs256_jwt};
 use ou_db_pg::server_products::ProductKey;
 use ou_db_pg::{DatabaseRequestType, PlanType};
 use ou_http_kit::request_host::{normalize_request_host, request_host};
@@ -2220,10 +2226,25 @@ fn require_form_page_header(headers: &HeaderMap) -> Result<(), PlatformError> {
 fn require_json_content_type(headers: &HeaderMap) -> Result<(), PlatformError> {
     if !SameOriginRequest::is_json_content_type(headers) {
         return Err(PlatformError::BadData(
-            "Form submissions require Content-Type: application/json.".to_string(),
+            FORM_SUBMISSION_BODY_MESSAGE.to_string(),
         ));
     }
     Ok(())
+}
+
+fn no_cache_json_response(value: Value) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+            ),
+            (header::PRAGMA, HeaderValue::from_static("no-cache")),
+        ],
+        Json(value),
+    )
+        .into_response()
 }
 
 async fn enforce_form_rate_limit(
@@ -2547,7 +2568,7 @@ async fn form_public_get(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
     Path(share_key): Path<String>,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
     guard_form_same_origin(&state, &headers, None)?;
     require_form_page_header(&headers)?;
     let form_key = FormRateLimit::resolve_form_key(Some(&share_key));
@@ -2556,13 +2577,9 @@ async fn form_public_get(
     if form.require_sign_in {
         require_signed_in_form_session(&state, &form, &headers).await?;
     }
-    Ok(Json(json!({
-        "id": form.id,
-        "title": form.title,
-        "description": form.description,
-        "fields": form.fields,
-        "requireSignIn": form.require_sign_in,
-    })))
+    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &form).await?;
+    let built = build_public_form(&form, &inputs, state.config.captcha.is_enabled());
+    Ok(no_cache_json_response(built.public_json))
 }
 
 async fn form_public_submit(
@@ -2672,7 +2689,7 @@ async fn form_custom_domain_sign_in_state(
 async fn form_custom_domain_get(
     State(state): State<Arc<PlatformDomainState>>,
     headers: RequestHeaders,
-) -> Result<Json<Value>, PlatformError> {
+) -> Result<Response, PlatformError> {
     let host = extract_host_without_port(&headers);
     guard_form_same_origin(&state, &headers, Some(&host))?;
     require_form_page_header(&headers)?;
@@ -2682,13 +2699,9 @@ async fn form_custom_domain_get(
     if form.require_sign_in {
         require_signed_in_form_session(&state, &form, &headers).await?;
     }
-    Ok(Json(json!({
-        "id": form.id,
-        "title": form.title,
-        "description": form.description,
-        "fields": form.fields,
-        "requireSignIn": form.require_sign_in,
-    })))
+    let inputs = pg_load_form_build_inputs(state.store.pg_pool(), &form).await?;
+    let built = build_public_form(&form, &inputs, state.config.captcha.is_enabled());
+    Ok(no_cache_json_response(built.public_json))
 }
 
 async fn form_custom_domain_submit(
@@ -2808,7 +2821,7 @@ async fn form_custom_domain_cname_verification(
 async fn submit_form_core(
     state: &PlatformDomainState,
     form: &FormRecord,
-    headers: &HeaderMap,
+    headers: &RequestHeaders,
     payload: &Value,
 ) -> Result<Json<Value>, PlatformError> {
     let settings = state.store.get_form_security_settings(&form.id).await?;
@@ -2826,22 +2839,182 @@ async fn submit_form_core(
 
     if !payload.is_object() {
         return Err(PlatformError::BadData(
-            "The submission must be a JSON object with the form's answers.".to_string(),
+            FORM_SUBMISSION_BODY_MESSAGE.to_string(),
         ));
     }
-    if let Some(captcha) = payload.get("captchaToken") {
-        if !captcha.is_null() {
-            let Some(s) = captcha.as_str() else {
-                return Err(PlatformError::BadData(
-                    "The verification token must be text.".to_string(),
-                ));
-            };
+    let captcha_token: Option<&str> = match payload.get("captchaToken") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
             if s.len() > FORM_CAPTCHA_TOKEN_MAX_LENGTH {
                 return Err(PlatformError::BadData(
                     "The verification token is too long.".to_string(),
                 ));
             }
+            Some(s.as_str())
         }
+        Some(_) => {
+            return Err(PlatformError::BadData(
+                "The verification token must be text.".to_string(),
+            ));
+        }
+    };
+
+    let verified_email = verified_session
+        .as_ref()
+        .and_then(|s| parse_follow_up_email(Some(&s.email)));
+
+    let structured_fields = read_form_fields(&form.fields);
+    let has_data_envelope = payload.get("data").is_some();
+
+    if has_data_envelope || !structured_fields.is_empty() {
+        let Some(data_val) = payload.get("data").filter(|v| v.is_object()) else {
+            return Err(PlatformError::BadData(
+                FORM_SUBMISSION_BODY_MESSAGE.to_string(),
+            ));
+        };
+
+        if state.config.captcha.is_enabled() {
+            state
+                .config
+                .captcha
+                .verify(captcha_token, headers.client_ip())
+                .await
+                .map_err(|err| PlatformError::BadData(err.to_string()))?;
+        }
+
+        let inputs = pg_load_form_build_inputs(state.store.pg_pool(), form).await?;
+        let built = build_public_form(form, &inputs, state.config.captcha.is_enabled());
+        let template_id = data_val
+            .get("templateId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let matched_template =
+            template_id.and_then(|id| built.stored_templates.iter().find(|t| t.id == id));
+        let questions =
+            get_form_questions_for_template(&built, matched_template.map(|t| t.id.as_str()));
+
+        let mut answers =
+            validate_form_submission(&questions.asked, data_val).map_err(PlatformError::BadData)?;
+        let hidden_answers = resolve_hidden_template_answers(
+            &built,
+            matched_template.map(|t| t.id.as_str()),
+            &questions.answered_by_template,
+        );
+        for (k, v) in hidden_answers {
+            answers.entry(k).or_insert(v);
+        }
+
+        let sorted = sort_form_answers(&built, &answers);
+        let created = create_form_target_and_submission(
+            state.store.pg_pool(),
+            form,
+            &built,
+            &answers,
+            &sorted,
+            matched_template.map(|t| t.name.as_str()),
+            None,
+        )
+        .await?;
+
+        let follow_up_email = if form.require_sign_in {
+            verified_email.clone()
+        } else {
+            verified_email
+                .clone()
+                .or_else(|| parse_follow_up_email(sorted.submitter_email.as_deref()))
+        };
+
+        let mut follow_up_json: Option<Value> = None;
+        if settings.enable_follow_ups && form.enable_follow_ups {
+            if let Some(email) = follow_up_email {
+                let follower_id = Uuid::new_v4();
+                let access_token =
+                    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+                if let (Some(pool), Some(project_uuid), Some(form_uuid), Some(sub_uuid)) = (
+                    state.store.pg_pool(),
+                    id_of(&form.project_id),
+                    id_of(&form.id),
+                    id_of(&created.submission_id),
+                ) {
+                    let encrypted_token = encrypt(&access_token, &state.config.encryption_secret);
+                    let follower_name = sorted
+                        .submitter_name
+                        .as_deref()
+                        .map(|s| s.chars().take(100).collect::<String>());
+                    sqlx::query(
+                        r#"INSERT INTO "FormSubmissionFollower" (
+                               "_id", "projectId", "formId", "formSubmissionId",
+                               "email", "name", "isSubmitter", "accessToken",
+                               "version", "createdByActorType", "createdAt", "updatedAt"
+                           ) VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, 1, $8, NOW(), NOW())"#,
+                    )
+                    .bind(follower_id)
+                    .bind(project_uuid)
+                    .bind(form_uuid)
+                    .bind(sub_uuid)
+                    .bind(&email)
+                    .bind(follower_name)
+                    .bind(encrypted_token)
+                    .bind(SYSTEM_ACTOR)
+                    .execute(pool)
+                    .await
+                    .map_err(failed)?;
+                } else {
+                    let mut followers = BTreeMap::new();
+                    followers.insert(follower_id.to_string(), email.clone());
+                    let follow_up = FormFollowUpRecord {
+                        record_id: created.record_id.clone(),
+                        record_type: FormTargetType::from_stored(&form.target_type)
+                            .as_str()
+                            .to_string(),
+                        form_id: form.id.clone(),
+                        project_id: form.project_id.clone(),
+                        submitter_email: email.clone(),
+                        answers: Value::Object(answers),
+                        replies: Vec::new(),
+                        followers,
+                        stopped_emails: HashSet::new(),
+                    };
+                    state.store.upsert_follow_up(follow_up).await?;
+                    state
+                        .store
+                        .set_follow_up_follower_token(&follower_id.to_string(), &access_token)
+                        .await?;
+                }
+
+                follow_up_json = if form.require_sign_in || verified_email.is_some() {
+                    Some(json!({
+                        "submissionId": created.submission_id,
+                        "emailedTo": email,
+                    }))
+                } else {
+                    Some(json!({
+                        "credential": format_follow_up_credential(
+                            &follower_id.to_string(),
+                            &access_token,
+                        ),
+                        "emailedTo": email,
+                    }))
+                };
+            }
+        }
+
+        let mut resp = Map::new();
+        if let Some(reference) = created.reference {
+            resp.insert("reference".to_string(), Value::String(reference));
+        }
+        if let Some(msg) = form
+            .success_message
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            resp.insert("successMessage".to_string(), Value::String(msg.to_string()));
+        }
+        if let Some(fu) = follow_up_json {
+            resp.insert("followUp".to_string(), fu);
+        }
+        return Ok(Json(Value::Object(resp)));
     }
 
     let answers = payload
@@ -2857,9 +3030,6 @@ async fn submit_form_core(
 
     // On a form requiring sign-in, the submitter's email comes ONLY from the
     // verified form session — never from client-supplied fields or headers.
-    let verified_email = verified_session
-        .as_ref()
-        .and_then(|s| parse_follow_up_email(Some(&s.email)));
     let body_email = parse_follow_up_email(
         payload
             .get("submitterEmail")
@@ -2869,7 +3039,7 @@ async fn submit_form_core(
     let follow_up_email = if form.require_sign_in {
         verified_email.clone()
     } else {
-        verified_email.clone().or(body_email.clone())
+        verified_email.clone().or_else(|| body_email.clone())
     };
     let stored_email = follow_up_email.clone().unwrap_or_default();
 

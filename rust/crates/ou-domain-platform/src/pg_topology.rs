@@ -818,11 +818,7 @@ impl PgPlatformStore {
                 count_qb.push(
                     r#" SELECT COUNT(*)::int AS "total", COUNT(*) FILTER (WHERE n."active")::int AS "active" FROM nodes n"#,
                 );
-                let count_row = count_qb
-                    .build()
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(failed)?;
+                let count_row = count_qb.build().fetch_one(&mut *tx).await.map_err(failed)?;
                 let total_i32: i32 = count_row.try_get("total").map_err(failed)?;
                 let active_i32: i32 = count_row.try_get("active").map_err(failed)?;
                 nodes_total = usize::try_from(total_i32)
@@ -963,8 +959,8 @@ impl PgPlatformStore {
                         "total": deps_total,
                     });
                 }
-                let mut shipped: Vec<(usize, usize, Option<i64>, Option<i64>, Option<i64>)> =
-                    Vec::new();
+                type InfraDepEdge = (usize, usize, Option<i64>, Option<i64>, Option<i64>);
+                let mut shipped: Vec<InfraDepEdge> = Vec::new();
                 for row in &dep_rows {
                     let from_key: String = row.try_get("from").map_err(failed)?;
                     let to_key: String = row.try_get("to").map_err(failed)?;
@@ -1054,11 +1050,7 @@ impl PgPlatformStore {
             req.include_inactive,
             &req.name_terms,
         );
-        let count_row = count_qb
-            .build()
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(failed)?;
+        let count_row = count_qb.build().fetch_one(&mut *tx).await.map_err(failed)?;
         let total_i32: i32 = count_row.try_get("total").map_err(failed)?;
         let total = usize::try_from(total_i32).unwrap_or(0);
 

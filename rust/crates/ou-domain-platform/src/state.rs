@@ -18,7 +18,7 @@ use chrono::{DateTime, Duration, Utc};
 use ou_base_api::SubscriptionPlan;
 use ou_cache::{AtomicCacheBackend, LocalCacheBackend};
 use ou_config::{ConfigWarning, DatastoreConfig, EnvSource};
-use ou_db_ch::ClickHouseConfig;
+use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
 use ou_db_pg::server_products::{
     off_product_of_record_table, parse_server_products_starting_value, product_off_message,
     server_products_off, OffProduct, ProductKey, ServerProductOffReason, ServerProducts,
@@ -30,7 +30,7 @@ use ou_db_pg::{
     WorkflowTriggerEmitter,
 };
 use ou_security::{
-    ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
+    CaptchaVerifier, ClientIpResolver, FormRateLimit, FormRateLimitConfig, InMemoryRateLimitStore,
     OnCallCalendarFeedRateLimit, OnCallCalendarFeedRateLimitConfig, PublicDashboardRateLimit,
     PublicDashboardRateLimitConfig, RateLimitStore,
 };
@@ -204,6 +204,8 @@ pub struct PlatformConfig {
     pub clickhouse: Option<ClickHouseConfig>,
     /// Subscription plans defined by `SUBSCRIPTION_PLAN_*` environment variables.
     pub subscription_plans: Vec<SubscriptionPlan>,
+    /// hCaptcha verifier (`CAPTCHA_ENABLED` + `CAPTCHA_SECRET_KEY`).
+    pub captcha: CaptchaVerifier,
 }
 
 impl Default for PlatformConfig {
@@ -230,6 +232,7 @@ impl Default for PlatformConfig {
             now_override: RwLock::new(None),
             clickhouse: None,
             subscription_plans: Vec::new(),
+            captcha: CaptchaVerifier::new(false, None),
         }
     }
 }
@@ -295,6 +298,7 @@ impl PlatformConfig {
                 &DatastoreConfig::from_env(env).clickhouse,
             )),
             subscription_plans: subscription_plans_from_env(env),
+            captcha: CaptchaVerifier::from_env(env),
             ..Self::default()
         }
     }
@@ -1329,11 +1333,11 @@ pub struct FormRecord {
     pub custom_domain: Option<String>,
     /// Optional CNAME verification token.
     pub cname_verification_token: Option<String>,
-    /// Form title.
+    /// Form title (`Form.name`).
     pub title: String,
     /// Form description.
     pub description: String,
-    /// Questions schema.
+    /// Questions schema (`Form.fields`).
     pub fields: Vec<Value>,
     /// Whether form is enabled.
     pub is_enabled: bool,
@@ -1341,6 +1345,72 @@ pub struct FormRecord {
     pub require_sign_in: bool,
     /// Allowed client IP CIDRs/addresses (empty = allow all).
     pub ip_allowlist: Vec<String>,
+    /// Record kind created on submit (`Incident`, `ScheduledMaintenance`, `Alert`).
+    #[serde(default = "default_form_target_type")]
+    pub target_type: String,
+    /// Target creation settings (`Form.targetSettings`).
+    #[serde(default)]
+    pub target_settings: Option<Value>,
+    /// Prefill / field-setting templates (`Form.templates`).
+    #[serde(default)]
+    pub templates: Option<Value>,
+    /// Markdown thank-you message shown after submit (`Form.successMessage`).
+    #[serde(default)]
+    pub success_message: Option<String>,
+    /// Whether submitter follow-up links are enabled (`Form.enableFollowUps`).
+    #[serde(default = "default_true")]
+    pub enable_follow_ups: bool,
+    /// Optional logo `File._id` (`Form.logoFileId`).
+    #[serde(default)]
+    pub logo_file_id: Option<String>,
+    /// Optional logo alt text (`Form.logoAltText`).
+    #[serde(default)]
+    pub logo_alt_text: Option<String>,
+    /// Optional favicon `File._id` (`Form.faviconFileId`).
+    #[serde(default)]
+    pub favicon_file_id: Option<String>,
+    /// Owned branding logo `(fileType, bytes)` loaded only when `File.projectId == form.projectId`.
+    #[serde(default)]
+    pub branding_logo: Option<(String, Vec<u8>)>,
+    /// Owned branding favicon `(fileType, bytes)` loaded only when `File.projectId == form.projectId`.
+    #[serde(default)]
+    pub branding_favicon: Option<(String, Vec<u8>)>,
+}
+
+fn default_form_target_type() -> String {
+    "Incident".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for FormRecord {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            project_id: String::new(),
+            share_key: String::new(),
+            custom_domain: None,
+            cname_verification_token: None,
+            title: String::new(),
+            description: String::new(),
+            fields: Vec::new(),
+            is_enabled: true,
+            require_sign_in: false,
+            ip_allowlist: Vec::new(),
+            target_type: default_form_target_type(),
+            target_settings: None,
+            templates: None,
+            success_message: None,
+            enable_follow_ups: true,
+            logo_file_id: None,
+            logo_alt_text: None,
+            favicon_file_id: None,
+            branding_logo: None,
+            branding_favicon: None,
+        }
+    }
 }
 
 /// Stored Form follow-up record (submitted request + replies + followers).
@@ -1658,20 +1728,78 @@ pub struct DashboardRecord {
     pub name: String,
     /// Description.
     pub description: String,
+    /// Public page title (`Dashboard.pageTitle`).
+    #[serde(default)]
+    pub page_title: String,
+    /// Public page description (`Dashboard.pageDescription`).
+    #[serde(default)]
+    pub page_description: String,
+    /// Public theme (`Light`, `Dark`, `System`).
+    #[serde(default)]
+    pub theme: Option<String>,
     /// Custom domain hostname.
     pub custom_domain: Option<String>,
     /// Whether publicly shared.
     pub is_public: bool,
     /// Whether archived.
     pub is_archived: bool,
+    /// Whether master-password protection is enabled (`Dashboard.enableMasterPassword`).
+    #[serde(default)]
+    pub enable_master_password: bool,
     /// Optional master password hash and salt (when `enableMasterPassword` is true).
     pub master_password: Option<HashedSecret>,
+    /// Allowed client IP CIDRs/addresses (empty = allow all).
+    #[serde(default)]
+    pub ip_whitelist: Vec<String>,
+    /// Whether private-user sign-in is required on the public link (`Dashboard.requireSignIn`).
+    #[serde(default)]
+    pub require_sign_in: bool,
+    /// Owned favicon `File._id`.
+    #[serde(default)]
+    pub favicon_file_id: Option<String>,
+    /// Owned light-theme logo `File._id`.
+    #[serde(default)]
+    pub logo_file_id: Option<String>,
+    /// Owned dark-theme logo `File._id`.
+    #[serde(default)]
+    pub dark_theme_logo_file_id: Option<String>,
     /// Stored PromQL widget queries (`widgetId` -> PromQL expression).
     pub stored_promql_queries: BTreeMap<String, String>,
     /// Widget config JSON.
     pub view_config: Value,
     /// Asset bytes (favicon, logo, dark-theme-logo).
     pub assets: BTreeMap<String, Vec<u8>>,
+    /// Asset MIME types (`favicon`, `logo`, `dark-theme-logo`).
+    #[serde(default)]
+    pub asset_file_types: BTreeMap<String, String>,
+}
+
+impl Default for DashboardRecord {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            project_id: String::new(),
+            name: String::new(),
+            description: String::new(),
+            page_title: String::new(),
+            page_description: String::new(),
+            theme: None,
+            custom_domain: None,
+            is_public: false,
+            is_archived: false,
+            enable_master_password: false,
+            master_password: None,
+            ip_whitelist: Vec::new(),
+            require_sign_in: false,
+            favicon_file_id: None,
+            logo_file_id: None,
+            dark_theme_logo_file_id: None,
+            stored_promql_queries: BTreeMap::new(),
+            view_config: Value::Object(Map::new()),
+            assets: BTreeMap::new(),
+            asset_file_types: BTreeMap::new(),
+        }
+    }
 }
 
 /// Verifies a presented master password against `stored` using the current
@@ -2210,6 +2338,11 @@ pub trait PlatformStore: Send + Sync + fmt::Debug {
         None
     }
 
+    /// Underlying ClickHouse client when backed by PostgreSQL + ClickHouse (`PgPlatformStore`).
+    fn clickhouse_client(&self) -> Option<&ClickHouseClient> {
+        None
+    }
+
     // -- SLOs ---------------------------------------------------------------
     /// Loads an SLO by project & ID.
     async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>>;
@@ -2731,6 +2864,8 @@ impl HealthCheckCoordinator {
 // Complete In-Memory Reference Implementations
 // ============================================================================
 
+type VerifiedDomainEntry = (String, bool, bool);
+
 /// Thread-safe in-memory reference `PlatformStore`.
 #[derive(Debug, Default)]
 pub struct InMemoryPlatformStore {
@@ -2739,7 +2874,7 @@ pub struct InMemoryPlatformStore {
     policy_tiers: RwLock<HashMap<String, Vec<SloErrorBudgetPolicyTierRecord>>>,
     status_pages: RwLock<HashMap<String, StatusPageRecord>>,
     status_page_master_pages: RwLock<HashMap<String, StatusPageMasterPageRecord>>,
-    status_page_verified_domains: RwLock<HashMap<String, Vec<(String, bool, bool)>>>,
+    status_page_verified_domains: RwLock<HashMap<String, Vec<VerifiedDomainEntry>>>,
     status_page_contents: RwLock<HashMap<String, StatusPageContent>>,
     status_page_domains: RwLock<HashMap<String, Vec<StatusPageDomainRecord>>>,
     acme_challenges: RwLock<HashMap<String, String>>,

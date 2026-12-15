@@ -495,22 +495,20 @@ pub fn parse_iso_datetime_strict(raw: &str) -> Result<DateTime<Utc>, &'static st
 
     // Validate time part: `HH:MM`, `HH:MM:SS`, or `HH:MM:SS.f{1,9}`.
     let tb = time_part.as_bytes();
+    let is_hhmmss = tb.len() == 8
+        && tb[2] == b':'
+        && tb[5] == b':'
+        && [0, 1, 3, 4, 6, 7].iter().all(|&i| tb[i].is_ascii_digit());
+    let is_hhmmss_frac = (10..=18).contains(&tb.len())
+        && tb[2] == b':'
+        && tb[5] == b':'
+        && tb[8] == b'.'
+        && [0, 1, 3, 4, 6, 7].iter().all(|&i| tb[i].is_ascii_digit())
+        && tb[9..].iter().all(u8::is_ascii_digit);
     let time_normalized =
         if tb.len() == 5 && tb[2] == b':' && [0, 1, 3, 4].iter().all(|&i| tb[i].is_ascii_digit()) {
             format!("{time_part}:00")
-        } else if tb.len() == 8
-            && tb[2] == b':'
-            && tb[5] == b':'
-            && [0, 1, 3, 4, 6, 7].iter().all(|&i| tb[i].is_ascii_digit())
-        {
-            time_part.to_string()
-        } else if (10..=18).contains(&tb.len())
-            && tb[2] == b':'
-            && tb[5] == b':'
-            && tb[8] == b'.'
-            && [0, 1, 3, 4, 6, 7].iter().all(|&i| tb[i].is_ascii_digit())
-            && tb[9..].iter().all(u8::is_ascii_digit)
-        {
+        } else if is_hhmmss || is_hhmmss_frac {
             time_part.to_string()
         } else {
             return Err("rangeStart must be an ISO 8601 date-time");
@@ -1163,7 +1161,8 @@ pub fn evaluate_infrastructure(
     }
 
     // Type counts over live infrastructure rows (matches infrastructureTypeCountsStatement).
-    let mut type_stats: BTreeMap<&str, (usize, usize, Option<i64>, Option<i64>)> = BTreeMap::new();
+    type TypeCountStats = (usize, usize, Option<i64>, Option<i64>);
+    let mut type_stats: BTreeMap<&str, TypeCountStats> = BTreeMap::new();
     for item in &live_items {
         if !is_topology_infrastructure_type(&item.entity_type) {
             continue;
@@ -1415,7 +1414,8 @@ pub fn evaluate_infrastructure(
                     "total": total_dep_rows,
                 });
             }
-            let mut mapped: Vec<(usize, usize, Option<i64>, Option<i64>, Option<i64>)> = Vec::new();
+            type InfraDepEdge = (usize, usize, Option<i64>, Option<i64>, Option<i64>);
+            let mut mapped: Vec<InfraDepEdge> = Vec::new();
             for r in dep_rows {
                 if let (Some(&from), Some(&to)) = (
                     service_index_by_key.get(r.from_entity_key.as_str()),

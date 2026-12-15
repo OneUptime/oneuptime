@@ -108,6 +108,7 @@ fn seed_public_dashboard(store: &InMemoryPlatformStore) -> (String, String) {
         view_config: json!({ "components": [] }),
         stored_promql_queries: BTreeMap::from([("q1".to_string(), "up".to_string())]),
         assets: BTreeMap::new(),
+        ..DashboardRecord::default()
     });
     (project_id, dashboard_id)
 }

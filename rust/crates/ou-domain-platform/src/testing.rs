@@ -1293,11 +1293,48 @@ impl TwinStore {
         let id = uuid(&form.id)?;
         let project = uuid(&form.project_id)?;
         ensure_project(pool, project).await?;
+        let logo_file_id = form.logo_file_id.as_deref().map(uuid).transpose()?;
+        let favicon_file_id = form.favicon_file_id.as_deref().map(uuid).transpose()?;
+        if let (Some(fid), Some((file_type, bytes))) = (logo_file_id, &form.branding_logo) {
+            sqlx::query(
+                r#"INSERT INTO "File" ("_id", "projectId", "file", "name", "fileType", "slug",
+                       "isPublic", "version", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 'form-logo', $4, $5, false, 1, $6, now(), now())
+                   ON CONFLICT ("_id") DO NOTHING"#,
+            )
+            .bind(fid)
+            .bind(project)
+            .bind(bytes)
+            .bind(file_type)
+            .bind(slug_of("form-logo", "file"))
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+        }
+        if let (Some(fid), Some((file_type, bytes))) = (favicon_file_id, &form.branding_favicon) {
+            sqlx::query(
+                r#"INSERT INTO "File" ("_id", "projectId", "file", "name", "fileType", "slug",
+                       "isPublic", "version", "createdByActorType", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, 'form-favicon', $4, $5, false, 1, $6, now(), now())
+                   ON CONFLICT ("_id") DO NOTHING"#,
+            )
+            .bind(fid)
+            .bind(project)
+            .bind(bytes)
+            .bind(file_type)
+            .bind(slug_of("form-favicon", "file"))
+            .bind(SYSTEM_ACTOR)
+            .execute(pool)
+            .await?;
+        }
         sqlx::query(
             r#"INSERT INTO "Form" ("_id", "projectId", "name", "description", "isEnabled",
-                   "shareKey", "fields", "ipWhitelist", "requireSignIn", "version",
-                   "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1, $10, now(), now())"#,
+                   "shareKey", "fields", "ipWhitelist", "requireSignIn",
+                   "targetType", "targetSettings", "templates", "successMessage",
+                   "enableFollowUps", "logoFileId", "logoAltText", "faviconFileId",
+                   "version", "createdByActorType", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
+                   1, $18, now(), now())"#,
         )
         .bind(id)
         .bind(project)
@@ -1308,6 +1345,14 @@ impl TwinStore {
         .bind(serde_json::Value::Array(form.fields.clone()))
         .bind(form.ip_allowlist.join("\n"))
         .bind(form.require_sign_in)
+        .bind(&form.target_type)
+        .bind(&form.target_settings)
+        .bind(&form.templates)
+        .bind(&form.success_message)
+        .bind(form.enable_follow_ups)
+        .bind(logo_file_id)
+        .bind(&form.logo_alt_text)
+        .bind(favicon_file_id)
         .bind(SYSTEM_ACTOR)
         .execute(pool)
         .await?;
@@ -1442,6 +1487,12 @@ async fn seed_status_page_domain(
 impl PlatformStore for TwinStore {
     fn pg_pool(&self) -> Option<&PgPool> {
         self.postgres.as_ref().and_then(|store| store.pg_pool())
+    }
+
+    fn clickhouse_client(&self) -> Option<&ou_db_ch::ClickHouseClient> {
+        self.postgres
+            .as_ref()
+            .and_then(|store| store.clickhouse_client())
     }
 
     async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {

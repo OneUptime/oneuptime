@@ -257,8 +257,10 @@ fn maintenance_of(row: &PgRow) -> Result<ScheduledMaintenanceRecord, sqlx::Error
 
 const FORM_COLUMNS: &str = r#"
     f."_id", f."projectId", f."shareKey", f."name", f."description", f."fields",
-    f."isEnabled", f."requireSignIn", f."ipWhitelist", fd."fullDomain",
-    fd."cnameVerificationToken"
+    f."isEnabled", f."requireSignIn", f."ipWhitelist",
+    f."targetType", f."targetSettings", f."templates", f."successMessage",
+    f."enableFollowUps", f."logoFileId", f."logoAltText", f."faviconFileId",
+    fd."fullDomain", fd."cnameVerificationToken"
 "#;
 
 const FORM_DOMAIN_JOIN: &str = r#"
@@ -297,6 +299,24 @@ fn form_of(row: &PgRow) -> Result<FormRecord, sqlx::Error> {
         is_enabled: row.try_get("isEnabled")?,
         require_sign_in: row.try_get("requireSignIn")?,
         ip_allowlist,
+        target_type: row
+            .try_get::<Option<String>, _>("targetType")?
+            .unwrap_or_else(|| "Incident".to_string()),
+        target_settings: row.try_get("targetSettings")?,
+        templates: row.try_get("templates")?,
+        success_message: row.try_get("successMessage")?,
+        enable_follow_ups: row
+            .try_get::<Option<bool>, _>("enableFollowUps")?
+            .unwrap_or(true),
+        logo_file_id: row
+            .try_get::<Option<Uuid>, _>("logoFileId")?
+            .map(|u| u.to_string()),
+        logo_alt_text: row.try_get("logoAltText")?,
+        favicon_file_id: row
+            .try_get::<Option<Uuid>, _>("faviconFileId")?
+            .map(|u| u.to_string()),
+        branding_logo: None,
+        branding_favicon: None,
     })
 }
 
@@ -558,6 +578,46 @@ impl PgPlatformStore {
         }))
     }
 
+    async fn hydrate_form_branding(&self, mut form: FormRecord) -> Result<FormRecord, sqlx::Error> {
+        let logo_uuid = form.logo_file_id.as_deref().and_then(id_of);
+        let favicon_uuid = form.favicon_file_id.as_deref().and_then(id_of);
+        let Some(project_uuid) = id_of(&form.project_id) else {
+            return Ok(form);
+        };
+        let mut ids = Vec::new();
+        if let Some(u) = logo_uuid {
+            ids.push(u);
+        }
+        if let Some(u) = favicon_uuid {
+            if !ids.contains(&u) {
+                ids.push(u);
+            }
+        }
+        if ids.is_empty() {
+            return Ok(form);
+        }
+        let files = sqlx::query(
+            r#"SELECT "_id", "fileType", "file" FROM "File"
+               WHERE "_id" = ANY($1) AND "projectId" = $2 AND "deletedAt" IS NULL"#,
+        )
+        .bind(&ids)
+        .bind(project_uuid)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in &files {
+            let fid: Uuid = row.try_get("_id")?;
+            let file_type: String = row.try_get("fileType")?;
+            let bytes: Vec<u8> = row.try_get("file")?;
+            if logo_uuid == Some(fid) {
+                form.branding_logo = Some((file_type.clone(), bytes.clone()));
+            }
+            if favicon_uuid == Some(fid) {
+                form.branding_favicon = Some((file_type, bytes));
+            }
+        }
+        Ok(form)
+    }
+
     async fn form_where(
         &self,
         condition: &str,
@@ -567,13 +627,15 @@ impl PgPlatformStore {
             r#"SELECT {FORM_COLUMNS} FROM "Form" f {FORM_DOMAIN_JOIN}
                WHERE f."deletedAt" IS NULL AND {condition}"#
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(key)
             .fetch_optional(&self.pool)
             .await?
-            .as_ref()
-            .map(form_of)
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        let form = form_of(&row)?;
+        self.hydrate_form_branding(form).await.map(Some)
     }
 }
 
@@ -581,6 +643,10 @@ impl PgPlatformStore {
 impl PlatformStore for PgPlatformStore {
     fn pg_pool(&self) -> Option<&sqlx::PgPool> {
         Some(self.pool())
+    }
+
+    fn clickhouse_client(&self) -> Option<&ClickHouseClient> {
+        self.clickhouse()
     }
 
     async fn get_slo(&self, project_id: &str, slo_id: &str) -> StoreResult<Option<SloRecord>> {
@@ -894,12 +960,19 @@ impl PlatformStore for PgPlatformStore {
                WHERE f."deletedAt" IS NULL AND lower(fd."fullDomain") = lower($1)
                ORDER BY fd."createdAt" DESC LIMIT 1"#
         );
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             // A Host header's port is not part of the domain.
             .bind(domain.split(':').next().unwrap_or(domain).trim())
             .fetch_optional(&self.pool)
             .await
-            .and_then(|row| row.as_ref().map(form_of).transpose())
+            .map_err(failed)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let form = form_of(&row).map_err(failed)?;
+        self.hydrate_form_branding(form)
+            .await
+            .map(Some)
             .map_err(failed)
     }
 

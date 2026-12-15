@@ -67,6 +67,7 @@ async fn seeded_records_read_back_as_they_were_kept() -> TwinResult {
         is_enabled: true,
         require_sign_in: true,
         ip_allowlist: vec!["203.0.113.7".to_string(), "2001:db8::/32".to_string()],
+        ..FormRecord::default()
     };
     store.seed_form(form.clone()).await?;
     let page = StatusPageRecord {
@@ -1483,6 +1484,7 @@ async fn pg_form_follow_ups_round_trip_with_fk_safety_and_encryption() -> TestRe
             is_enabled: true,
             require_sign_in: false,
             ip_allowlist: vec![],
+            ..FormRecord::default()
         })
         .await?;
 
