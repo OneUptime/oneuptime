@@ -358,11 +358,13 @@ async fn stripe_provider_payment_intent_invoice_email_and_pay_failover() -> Test
         ("BILLING_PRIVATE_KEY", "sk_test_123"),
         ("WATCHED_TABLE_STRIPE_PRICE_ID", "price_wt"),
         ("SUBSCRIPTION_PLAN_FREE", "Free,p_fm,p_fy,0,0,1,0"),
+        ("SUBSCRIPTION_PLAN_BASIC", "Basic,p_bm,p_by,10,100,1,0"),
         ("SUBSCRIPTION_PLAN_GROWTH", "Growth,p_gm,p_gy,22,220,2,14"),
     ]);
     let settings = billing_settings_from_env(&env);
     assert!(settings.enabled && settings.test_environment);
     let parsed_plans = subscription_plans_from_env(&env);
+    assert_eq!(parsed_plans.plan_type("p_bm")?, "Basic");
     assert_eq!(parsed_plans.plan_type("p_gm")?, "Growth");
 
     // LoggingMarketingEventSink coverage.
@@ -1665,10 +1667,19 @@ async fn billing_model_hooks_refresh_cache_lock_detach_and_enqueue_jobs() -> Tes
 
     // Second read within 5m hits Valkey cache without hitting Stripe!
     let calls_before_cached = mock.calls().len();
-    let cached_count = svc
-        .count_by(inv_table, Map::new(), None, &read_inv_props, false)
+    let cached_find = svc
+        .find_by(
+            inv_table,
+            Map::new(),
+            None,
+            None,
+            0,
+            10,
+            &read_inv_props,
+            false,
+        )
         .await?;
-    assert_eq!(cached_count.count, 2);
+    assert_eq!(cached_find.rows.len(), 2);
     assert_eq!(mock.calls().len(), calls_before_cached);
 
     // Forget cache -> diff-based keepInvoices updates in_h1 and soft-deletes in_h2!
@@ -4143,6 +4154,19 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
         .find_by(inv_t, Map::new(), None, None, 0, 5, &root_mp2, false)
         .await
         .is_err());
+    // count_by never syncs Stripe and succeeds even when paymentProviderCustomerId is NULL:
+    assert_eq!(
+        svc.count_by(pm_t, Map::new(), None, &root_noc, false)
+            .await?
+            .count,
+        0
+    );
+    assert_eq!(
+        svc.count_by(inv_t, Map::new(), None, &root_noc, false)
+            .await?
+            .count,
+        0
+    );
     // count_by with ignore_hooks = true skips hooks:
     let mut root_ign = root_p.clone();
     root_ign.ignore_hooks = true;
@@ -4211,7 +4235,24 @@ async fn billing_edge_cases_and_full_branch_coverage() -> TestResult {
     let _ = svc
         .find_by(pm_t, Map::new(), None, None, 0, 5, &root_p, false)
         .await?;
-    let _ = svc.count_by(pm_t, Map::new(), None, &root_p, false).await?;
+    let _ = svc
+        .find_by(pm_t, Map::new(), None, None, 0, 5, &root_p, false)
+        .await?;
+    // count_by makes zero Stripe calls even with a live provider and NULL customer ID:
+    let calls_before_count = m_pin.calls().len();
+    assert_eq!(
+        svc.count_by(pm_t, Map::new(), None, &root_noc, false)
+            .await?
+            .count,
+        0
+    );
+    assert_eq!(
+        svc.count_by(inv_t, Map::new(), None, &root_noc, false)
+            .await?
+            .count,
+        0
+    );
+    assert_eq!(m_pin.calls().len(), calls_before_count);
 
     // Invoice lock cache double-check: hold lock briefly, write cache while held, release -> waiter sees cache!
     let lock_req = ou_cache::redis_semaphore::LockRequest {

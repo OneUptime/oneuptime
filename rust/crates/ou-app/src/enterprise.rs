@@ -359,6 +359,16 @@ pub fn licensing(
     module?.licensing(context)
 }
 
+/// The payment provider of `module` on `context`: what `ProjectHooks` and
+/// pay-as-you-go CRUD gates call on a server with billing enabled. None
+/// without a module, or when billing is disabled.
+pub fn billing_provider(
+    module: Option<&Arc<dyn EnterpriseModule>>,
+    context: &EnterpriseContext<'_>,
+) -> Option<Arc<dyn BillingProvider>> {
+    module?.billing_provider(context)
+}
+
 /// Runs `module`'s `init` on `context`, if there is a module, as Node's
 /// loader runs it ([`init_within`] [`INIT_TIMEOUT`]).
 pub async fn init(

@@ -202,6 +202,9 @@ impl Composition {
                 if let Some(licensing) = crate::enterprise::licensing(module, &enterprise) {
                     self.database.set_licensing(licensing);
                 }
+                if let Some(provider) = crate::enterprise::billing_provider(module, &enterprise) {
+                    self.database.set_billing_provider(provider);
+                }
             })
             .await;
         let session_lengths = crate::enterprise::session_lengths(module, &enterprise);

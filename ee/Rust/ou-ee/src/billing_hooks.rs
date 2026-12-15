@@ -157,22 +157,6 @@ pub fn register_billing_model_hooks(
     Ok(())
 }
 
-async fn count_via_find(
-    hooks: &dyn ModelHooks,
-    ctx: HookContext<'_>,
-    count_by: CountBy,
-) -> Result<CountBy, DbError> {
-    if count_by.props.ignore_hooks {
-        return Ok(count_by);
-    }
-    let mut find_by = FindBy::new(count_by.query, count_by.props);
-    find_by.narrowed_by = count_by.narrowed_by;
-    let read = hooks.on_before_find(ctx, find_by).await?.find_by;
-    let mut next = CountBy::new(read.query, read.props);
-    next.narrowed_by = read.narrowed_by;
-    Ok(next)
-}
-
 fn require_tenant_id(props: &InteractionProps) -> Result<Uuid, DbError> {
     props
         .normalized_tenant_id()
@@ -424,10 +408,10 @@ impl ModelHooks for BillingPaymentMethodHooks {
 
     async fn on_before_count(
         &self,
-        ctx: HookContext<'_>,
+        _ctx: HookContext<'_>,
         count_by: CountBy,
     ) -> Result<CountBy, DbError> {
-        count_via_find(self, ctx, count_by).await
+        Ok(count_by)
     }
 
     async fn on_before_delete(
@@ -585,10 +569,10 @@ impl ModelHooks for BillingInvoiceHooks {
 
     async fn on_before_count(
         &self,
-        ctx: HookContext<'_>,
+        _ctx: HookContext<'_>,
         count_by: CountBy,
     ) -> Result<CountBy, DbError> {
-        count_via_find(self, ctx, count_by).await
+        Ok(count_by)
     }
 }
 
