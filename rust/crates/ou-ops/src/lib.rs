@@ -18,6 +18,7 @@ pub mod dumps;
 pub mod encryption_secret;
 pub mod files;
 pub mod http;
+pub mod in_container;
 pub mod ingress;
 pub mod init;
 pub mod install;
@@ -64,6 +65,8 @@ pub enum OpsCommand {
     /// Tell OneUptime how a backup went, as `node scripts/backup-check-in.js` does in the app's pod.
     #[command(disable_help_flag = true)]
     BackupCheckIn(backup_check_in::BackupCheckInArgs),
+    /// Run distroless in-container health and diagnostic helpers inside the app container.
+    InContainer(in_container::InContainerArgs),
 }
 
 /// `oneuptime sleep`'s options.
@@ -87,6 +90,7 @@ pub async fn run(command: OpsCommand) -> i32 {
         OpsCommand::AdoptEncryptionSecret(args) => encryption_secret::main_adopt(&args).await,
         OpsCommand::WaitFor(args) => wait_for::main(&args).await,
         OpsCommand::BackupCheckIn(args) => backup_check_in::main(&args).await,
+        OpsCommand::InContainer(args) => in_container::main(&args).await,
         OpsCommand::Sleep(args) => {
             tokio::time::sleep(Duration::from_secs(args.seconds)).await;
             0

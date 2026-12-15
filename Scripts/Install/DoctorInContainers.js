@@ -141,11 +141,37 @@ const whyNotRunOf = (result) => {
   return `it ended with exit code ${result.status}`;
 };
 
+const isMissingCommand = (result) => {
+  if (!result || result.status === 0) {
+    return false;
+  }
+
+  const stderr = String(result.stderr || "");
+
+  return (
+    result.status === 126 ||
+    result.status === 127 ||
+    /executable file not found|not found|no such file/i.test(stderr)
+  );
+};
+
 /*
  * The app's own diagnosis, asked inside its container: as appAnswerOf. The
- * command line holds the script, never the key.
+ * distroless Rust app image runs `oneuptime in-container doctor` directly
+ * (no Node.js or shell); falls back to `node -e` only on older Node images
+ * that lack the `oneuptime` binary. The command line never holds the key.
  */
 const askTheApp = (runCommand) => {
+  const rustResult = runCommand(
+    "docker",
+    execIn(APP_SERVICE, ["oneuptime", "in-container", "doctor"]),
+  );
+  const answer = appAnswerOf(rustResult);
+
+  if (answer || !isMissingCommand(rustResult)) {
+    return answer;
+  }
+
   return appAnswerOf(
     runCommand(
       "docker",

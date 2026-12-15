@@ -108,8 +108,6 @@ const MIGRATE_COMMAND = [
   "-e",
   "ONEUPTIME_ALLOW_MAJOR_SKIP",
   "app",
-  "npm",
-  "run",
   "migrate",
 ];
 

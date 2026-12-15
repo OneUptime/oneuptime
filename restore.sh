@@ -950,8 +950,8 @@ if [ "$RESTORE_IS_ONEUPTIME" = "true" ] && [ "$ROLLBACK" != "true" ]; then
     # while the current one is still in its place: one that fails leaves it
     # there. A restore onto a newer release, or before APP_TAG is set back,
     # brings the data up to the release that runs on it.
-    docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" app npm run migrate ||
-        restore_fail "npm run migrate did not bring the restored database up to this OneUptime: its output above says why."
+    docker compose run --rm -T -e DATABASE_NAME="$RESTORED_DATABASE" app migrate ||
+        restore_fail "oneuptime migrate did not bring the restored database up to this OneUptime: its output above says why."
 fi
 
 # ---------------------------------------------------------------------------

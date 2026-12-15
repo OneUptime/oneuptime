@@ -273,12 +273,19 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
       path.join(directory, "bin", "docker"),
       [
         "#!/bin/bash",
+        'if [ "$1" = "inspect" ]; then',
+        '  case "$*" in',
+        `    *"Config.Env"*) printf "APP_VERSION=${VERSION}\\n" ;;`,
+        `    *"Config.Labels"*) printf "${VERSION}\\n" ;;`,
+        "  esac",
+        "  exit 0",
+        "fi",
         'if [ "$1" = "compose" ]; then',
         '  printf "%s\\n" "$*" >> "$RUNTIME_LOG"',
         '  case "$*" in',
-        `    *"printenv APP_VERSION"*) printf "${VERSION}\\n" ;;`,
+        '    "compose ps --all --quiet app") printf "abcdef012345\\n" ;;',
         '    "compose ps "*) printf "app\\nprobe-1\\npostgres\\nvalkey\\nclickhouse\\n" ;;',
-        '    *"npm run migrate")',
+        '    *" app migrate")',
         '      database=""',
         '      for argument in "$@"; do case "$argument" in DATABASE_NAME=*) database="${argument#DATABASE_NAME=}" ;; esac; done',
         '      if [ -n "${RUNTIME_MIGRATE_FAILS:-}" ]; then echo "QueryFailedError: the migration failed" >&2; exit 1; fi',
@@ -428,7 +435,7 @@ describeRuntime("restore.sh against a real PostgreSQL (#12896)", () => {
     );
     expect(compose).toContain("compose stop app probe-1\n");
     expect(compose.indexOf("compose stop app probe-1")).toBeLessThan(
-      compose.indexOf("npm run migrate"),
+      compose.indexOf(" app migrate"),
     );
   });
 

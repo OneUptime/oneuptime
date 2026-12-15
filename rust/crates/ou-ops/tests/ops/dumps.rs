@@ -401,7 +401,7 @@ fn the_install_is_read_as_with_config_sh_exports_it() -> TestResult {
         "18.7.0"
     );
     assert_eq!(
-        install_without.installed_version(&World::with(&[("printenv", failed(1, ""))])),
+        install_without.installed_version(&World::with(&[("docker inspect", failed(1, ""))])),
         ""
     );
     fs::write(
@@ -410,7 +410,7 @@ fn the_install_is_read_as_with_config_sh_exports_it() -> TestResult {
     )?;
     install_without.folder = path.to_path_buf();
     assert_eq!(
-        install_without.installed_version(&World::with(&[("printenv", ok("\n"))])),
+        install_without.installed_version(&World::with(&[("docker inspect", ok("[]\n"))])),
         "18.6.0"
     );
     let world = World::with(&[]);

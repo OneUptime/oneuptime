@@ -146,7 +146,7 @@ async fn it_restores_beside_the_live_database_and_switches() -> TestResult {
         .cloned()
         .unwrap_or_default();
     assert_eq!(pg_restore, format!("docker run --net=host --rm -e PGPASSWORD --add-host=host.docker.internal:127.0.0.1 --volume={}:/var/lib/postgresql/data postgres:15 /usr/bin/pg_restore --no-owner --no-acl --no-comments --no-publications --no-subscriptions --no-security-labels --exit-on-error --dbname=postgresql://postgres@host.docker.internal:5400/oneuptimedb_restore_20261212120000 /var/lib/postgresql/data/{DUMP}", folder.path().join("Backups").display()));
-    assert!(seen.iter().any(|shown| shown == "docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_20261212120000 app npm run migrate"));
+    assert!(seen.iter().any(|shown| shown == "docker compose run --rm -T -e DATABASE_NAME=oneuptimedb_restore_20261212120000 app migrate"));
     assert!(folder
         .path()
         .join("Backups/before-restore-2026-12-12T1200Z-v18.7.0.backup")
@@ -183,7 +183,7 @@ async fn a_step_that_fails_leaves_the_database_as_it_was() -> TestResult {
         ("", vec![("--no-owner", failed(3, "pg_restore: error"))], &[], "pg_restore exited with 3: its error is above.\nThe new database oneuptimedb_restore_20261212120000 was dropped.\noneuptimedb was not changed.\n", 3),
         ("", vec![("--no-owner", failed(1, "")), ("compose start", failed(1, ""))], &[], "Could not start app ingress again: run npm start.\noneuptimedb was not changed.\n", 1),
         ("", vec![("--no-owner", failed(1, "")), ("DROP DATABASE IF EXISTS", failed(1, ""))], &[], "Could not drop the new database oneuptimedb_restore_20261212120000. Drop it yourself: DROP DATABASE \"oneuptimedb_restore_20261212120000\";", 1),
-        ("", vec![("npm run migrate", failed(1, ""))], &[], "npm run migrate did not bring the restored database up to this OneUptime: its output above says why.", 1),
+        ("", vec![("app migrate", failed(1, ""))], &[], "oneuptime migrate did not bring the restored database up to this OneUptime: its output above says why.", 1),
         ("", vec![("WITH ALLOW_CONNECTIONS false", failed(1, "")), ("SELECT NOT EXISTS", ok("false"))], &[], "PostgreSQL did not rename the databases: its error is above.", 1),
         ("", vec![("pg_roles", ok("true||0|true|")), ("RENAME TO", failed(1, ""))], &[], "PostgreSQL did not rename oneuptimedb_restore_20261212120000 to oneuptimedb.", 1),
         ("", vec![("up --remove-orphans", failed(4, ""))], &[], "OneUptime did not start on the restored data (exit status 4): the output above says why.\nThe database from before the restore is back as oneuptimedb, and OneUptime was started on it. The restored one is kept as oneuptimedb_restore_20261212120000.", 1),
@@ -231,12 +231,12 @@ async fn clickhouse_is_restored_or_left_as_it_was() -> TestResult {
         (vec![(views, failed(1, ""))], "ClickHouse did not rename", "was dropped."),
         (vec![("RENAME DATABASE `oneuptime_restore_20261212120000` TO", failed(1, ""))], "ClickHouse did not rename the databases: its error is above.", "was dropped."),
         (vec![("RENAME DATABASE `oneuptime_restore_20261212120000` TO", failed(1, "")), ("RENAME DATABASE `oneuptime_old_20261212120000` TO", failed(1, ""))], "and did not put its oneuptime back as it was.", "While oneuptime_old_20261212120000 is there"),
-        (vec![("npm run migrate", failed(1, ""))], "npm run migrate did not bring", switched_back),
-        (vec![("npm run migrate", failed(1, "")), ("DROP DATABASE IF EXISTS `oneuptime_restore", failed(1, ""))], "npm run migrate did not bring", "ClickHouse's oneuptime is back as it was, with its views. The restored one, oneuptime_restore_20261212120000, could not be dropped."),
-        (vec![("npm run migrate", failed(1, "")), ("RENAME DATABASE `oneuptime` TO `oneuptime_restore", failed(1, ""))], "npm run migrate did not bring", "ClickHouse did not switch back"),
-        (vec![("npm run migrate", failed(1, "")), ("('oneuptime_old_20261212120000')", ok("x"))], "npm run migrate did not bring", "ClickHouse did not switch back"),
-        (vec![("npm run migrate", failed(1, "")), ("('oneuptime_old_20261212120000')", ok("0"))], "npm run migrate did not bring", switched_back),
-        (vec![("npm run migrate", failed(1, "")), ("#2 DROP TABLE IF EXISTS `oneuptime`.`MonitorView`", failed(1, ""))], "npm run migrate did not bring", "ClickHouse did not switch back"),
+        (vec![("app migrate", failed(1, ""))], "oneuptime migrate did not bring", switched_back),
+        (vec![("app migrate", failed(1, "")), ("DROP DATABASE IF EXISTS `oneuptime_restore", failed(1, ""))], "oneuptime migrate did not bring", "ClickHouse's oneuptime is back as it was, with its views. The restored one, oneuptime_restore_20261212120000, could not be dropped."),
+        (vec![("app migrate", failed(1, "")), ("RENAME DATABASE `oneuptime` TO `oneuptime_restore", failed(1, ""))], "oneuptime migrate did not bring", "ClickHouse did not switch back"),
+        (vec![("app migrate", failed(1, "")), ("('oneuptime_old_20261212120000')", ok("x"))], "oneuptime migrate did not bring", "ClickHouse did not switch back"),
+        (vec![("app migrate", failed(1, "")), ("('oneuptime_old_20261212120000')", ok("0"))], "oneuptime migrate did not bring", switched_back),
+        (vec![("app migrate", failed(1, "")), ("#2 DROP TABLE IF EXISTS `oneuptime`.`MonitorView`", failed(1, ""))], "oneuptime migrate did not bring", "ClickHouse did not switch back"),
         (vec![("up --remove-orphans", failed(1, ""))], "OneUptime did not start on the restored data", "ClickHouse's oneuptime from before the restore is back too, with its views. The restored one is kept as oneuptime_restore_20261212120000."),
         (vec![("up --remove-orphans", failed(1, "")), ("RENAME DATABASE `oneuptime` TO `oneuptime_restore", failed(1, ""))], "OneUptime did not start on the restored data", "ClickHouse did not switch back"),
         (vec![("system.databases", failed(1, ""))], "ClickHouse does not answer. Check that it is running", "ClickHouse's oneuptime was not changed."),
@@ -399,7 +399,10 @@ async fn the_operator_chooses_what_is_restored_and_how() -> TestResult {
     };
     let restored = restore_with(
         &older,
-        &World::with(&[("printenv", ok("18.9.0"))]),
+        &World::with(&[(
+            "docker inspect",
+            ok("[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.9.0\"]}}]\n"),
+        )]),
         &[YES],
         "",
     )
@@ -424,7 +427,7 @@ async fn the_operator_chooses_what_is_restored_and_how() -> TestResult {
         assert!(restored.said.contains(line), "missing {line:?} in {}", restored.said);
     }
     assert_eq!(
-        world.ran("npm run migrate") + world.ran("up --remove-orphans"),
+        world.ran("app migrate") + world.ran("up --remove-orphans"),
         0
     );
     let unnamed = RestoreArgs {
@@ -435,7 +438,7 @@ async fn the_operator_chooses_what_is_restored_and_how() -> TestResult {
     fs::write(backups.join("db-07.backup"), "PGDMP")?;
     let restored = restore_with(
         &unnamed,
-        &World::with(&[("printenv", failed(1, ""))]),
+        &World::with(&[("docker inspect", failed(1, ""))]),
         &[YES],
         "",
     )

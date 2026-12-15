@@ -979,7 +979,14 @@ FLUENT_LOGS_CONCURRENCY=4
     fs::write(bundle.path().join("oneuptime-images.tar"), b"tar")?;
 
     let runner = FakeRunner::new(&[
-        ("docker compose exec", Finished::exited(0, "18.6.0\n")),
+        ("docker compose ps --all --quiet app", Finished::exited(0, "abcdef012345\n")),
+        (
+            "docker inspect",
+            Finished::exited(
+                0,
+                "[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.6.0\"]}}]\n",
+            ),
+        ),
         ("git rev-parse", Finished::exited(1, "")),
         ("docker load", Finished::exited(0, "Loaded image\n")),
         ("docker compose up", Finished::exited(0, "")),
@@ -1142,7 +1149,14 @@ async fn rollback_switches_version_and_pins_app_tag() -> TestResult {
     )?;
 
     let runner = FakeRunner::new(&[
-        ("docker compose exec", Finished::exited(0, "18.7.0\n")),
+        ("docker compose ps --all --quiet app", Finished::exited(0, "abcdef012345\n")),
+        (
+            "docker inspect",
+            Finished::exited(
+                0,
+                "[{\"State\":{\"Running\":true},\"Config\":{\"Env\":[\"APP_VERSION=18.7.0\"]}}]\n",
+            ),
+        ),
         ("git rev-parse", Finished::exited(0, "true\n")),
         ("git status", Finished::exited(0, "")),
         ("git checkout", Finished::exited(0, "")),

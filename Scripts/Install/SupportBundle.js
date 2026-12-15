@@ -858,12 +858,47 @@ const askForTheBundle = async (given) => {
   };
 };
 
+const isMissingCommand = (result) => {
+  if (!result || result.status === 0) {
+    return false;
+  }
+
+  const stderr = String(result.stderr || "");
+
+  return (
+    result.status === 126 ||
+    result.status === 127 ||
+    /executable file not found|not found|no such file/i.test(stderr)
+  );
+};
+
 /*
  * The app's support bundle, asked inside its container: as
- * DoctorInContainers.js's appAnswerOf reads the line the script prints. The
- * command line holds the script, never the key.
+ * DoctorInContainers.js's appAnswerOf reads the line it prints. The
+ * distroless Rust app image runs `oneuptime in-container support-bundle`
+ * directly (no Node.js or shell); falls back to `node -e` only on older Node
+ * images that lack the `oneuptime` binary. The command line never holds the key.
  */
 const askTheAppInItsContainer = (run) => {
+  const rustResult = run(
+    "docker",
+    [
+      "compose",
+      "exec",
+      "-T",
+      APP_SERVICE,
+      "oneuptime",
+      "in-container",
+      "support-bundle",
+    ],
+    { timeout: APP_BUNDLE_COMMAND_TIMEOUT_MS },
+  );
+  const answer = appAnswerOf(rustResult);
+
+  if (answer || !isMissingCommand(rustResult)) {
+    return answer;
+  }
+
   return appAnswerOf(
     run(
       "docker",

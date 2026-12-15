@@ -947,14 +947,12 @@ pub async fn run(args: &RestoreArgs, context: &Context<'_>, console: &mut Consol
                 "-e",
                 &format!("DATABASE_NAME={restored}"),
                 "app",
-                "npm",
-                "run",
                 "migrate",
             ]),
         )
         .stdout(Output::Inherit);
         if !context.runner.run(&migrate).succeeded() {
-            return r.fail("npm run migrate did not bring the restored database up to this OneUptime: its output above says why.", 1, console).await;
+            return r.fail("oneuptime migrate did not bring the restored database up to this OneUptime: its output above says why.", 1, console).await;
         }
     }
     if live_exists {
