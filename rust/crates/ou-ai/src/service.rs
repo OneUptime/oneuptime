@@ -58,10 +58,7 @@ pub const LLM_LOG_PREVIEW_NOT_KEPT: &str =
 /// (`LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS`).
 pub const LLM_LOG_PROVIDER_ERROR_WITHOUT_DETAILS: &str = "The LLM provider request failed. Review the provider under Project Settings → AI → LLM Providers, then try again.";
 
-/// How an error for a request that did not fit in the model's context window begins
-/// (`LLMService.CONTEXT_WINDOW_OVERFLOW_ERROR`): such an error is logged whole.
-pub const CONTEXT_WINDOW_OVERFLOW_ERROR: &str =
-    "the request is larger than the model's context window";
+pub use crate::llm::CONTEXT_WINDOW_OVERFLOW_ERROR;
 
 /// The temperature of a call that names none.
 pub const DEFAULT_TEMPERATURE: f64 = 0.7;
@@ -303,9 +300,19 @@ pub fn format_provider_error_for_log(failure: &CallFailure, fallback: &str) -> S
         CallFailure::Llm(LlmError::ProviderHttp {
             message,
             provider_message,
+            hint,
             ..
         }) => match extract_safe_first_line(provider_message) {
-            Some(line) => format!("{}{line}", provider_error_prefix(message)),
+            Some(line) => {
+                let prefix = provider_error_prefix(message);
+                let hint_part = hint
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|h| !h.is_empty())
+                    .map(|h| format!("{h} "))
+                    .unwrap_or_default();
+                format!("{prefix}{hint_part}{line}")
+            }
             None => fallback.to_string(),
         },
         _ => {

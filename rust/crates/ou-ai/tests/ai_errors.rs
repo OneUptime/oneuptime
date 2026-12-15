@@ -133,6 +133,7 @@ fn an_llm_error_becomes_the_api_error_node_throws() {
                 status: 401,
                 message: "OpenAI API error: {}".into(),
                 provider_message: String::new(),
+                hint: None,
             },
             "OpenAI API error: {}",
         ),
@@ -144,8 +145,11 @@ fn an_llm_error_becomes_the_api_error_node_throws() {
     }
     for error in [
         LlmError::RedirectRefused(302),
-        LlmError::AnswerTooLarge { max_bytes: 10 },
-        LlmError::Transport("reset".into()),
+        LlmError::AnswerTooLarge {
+            provider: Some("OpenAI".to_string()),
+            max_bytes: 10,
+        },
+        LlmError::Transport("OpenAI API request failed: the LLM provider closed the connection before responding.".into()),
     ] {
         let message = error.to_string();
         assert_eq!(mapped(error), (ExceptionCode::ServerException, message));
